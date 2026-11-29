@@ -218,8 +218,11 @@ function MailApp() {
   useEffect(() => { loadAll(); }, [loadAll]);
   const live = useRef({ accountId, folderId, loadFolders, checkOutbox, loadAll });
   live.current = { accountId, folderId, loadFolders, checkOutbox, loadAll };
+  const reconnectEvents = useRef(() => {});
   useEffect(() => {
     let es: EventSource, retry: ReturnType<typeof setTimeout> | undefined, wasDown = false;
+    // coming back to the tab: a stream the browser gave up on is opened again now, not at the next 60-second retry
+    reconnectEvents.current = () => { if (es?.readyState === EventSource.CLOSED) { clearTimeout(retry); connect(); } };
     const connect = () => {
       es = new EventSource("/api/events");
       es.onmessage = (m) => {
@@ -241,6 +244,47 @@ function MailApp() {
     };
     connect();
     return () => { clearTimeout(retry); es.close(); };
+  }, []);
+
+  // ---- Coming back to a tab left alone ----
+  // While the tab was hidden, connections to the mail server may have been dropped (by the server, a firewall, the laptop
+  // sleeping). Instead of greeting the person with an error from then, check again quietly: reopen the live updates, sync
+  // the account and the open folder, and only show a problem that is still there afterwards.
+  const [rechecking, setRechecking] = useState(false);
+  const recheck = useRef(async () => {});
+  recheck.current = async () => {
+    const { accountId: acct, folderId: fid } = live.current;
+    if (!acct) return;
+    setRechecking(true);
+    try {
+      reconnectEvents.current();
+      await api(`/accounts/${acct}/sync`, { method: "POST" }).catch(() => {});
+      if (fid && fid !== "unified") {
+        await api(`/folders/${fid}/sync`, { method: "POST" }).catch(() => {});
+        const until = Date.now() + 20_000; // wait for that sync to finish (or give up waiting) before showing its outcome
+        while (Date.now() < until) {
+          await new Promise((r) => setTimeout(r, 500));
+          const f = await api<Folder>(`/folders/${fid}`).catch(() => null);
+          if (f && !f.syncing && !f.queued) break;
+        }
+      }
+      await live.current.loadFolders();
+      window.dispatchEvent(new Event("ncmail:refresh"));
+    } finally { setRechecking(false); }
+  };
+  useEffect(() => {
+    let hiddenAt = document.hidden ? Date.now() : 0;
+    const onVisible = () => {
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      if (hiddenAt && Date.now() - hiddenAt >= 30_000) recheck.current();
+      hiddenAt = 0;
+    };
+    const onOnline = () => recheck.current();
+    const onAsk = () => recheck.current(); // "Try again" on a folder's warning
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("ncmail:recheck", onAsk);
+    return () => { document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("online", onOnline); window.removeEventListener("ncmail:recheck", onAsk); };
   }, []);
 
   // Unread count in the tab title.
@@ -366,7 +410,7 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><p className="hint">{loaded ? "Loading folders…" : "Loading…"}</p></div></main>
         ) : (
-          <MailView key={folder.id} focus={focus} onFocused={() => setFocus(null)} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onCompose={openCompose}
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={() => setFocus(null)} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onCompose={openCompose}
             search={q ? { q, scope, text: textMode, onScope: setScope, onText: setTextMode, onClear: () => { setTyped(""); setQ(""); } } : undefined} />
         )}
       </div>

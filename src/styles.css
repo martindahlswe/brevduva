@@ -543,3 +543,7 @@ body.resizing iframe { pointer-events: none; }
 .html-sig-frame { display: block; width: 100%; height: 40px; border: 0; background: transparent; color-scheme: light; }
 .html-sig-preview { padding: 10px; border: 1px solid var(--c-border, #d8dce1); background: #fff; }
 textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+
+/* a folder that could not be updated, even after checking again: the text, and Try again at the end */
+.sync-warning { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.sync-warning .btn { flex: 0 0 auto; }

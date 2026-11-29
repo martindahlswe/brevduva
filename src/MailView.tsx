@@ -35,7 +35,9 @@ interface Selection { key: string; messageId: string; threadId: string | null; i
 const typing = (t: EventTarget | null) => { const el = t as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable); };
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-export function MailView({ folder, folders, accounts, search, onFolderUpdate, onCompose, focus, onFocused }: {
+export function MailView({ folder, folders, accounts, search, onFolderUpdate, onCompose, focus, onFocused, rechecking = false }: {
+  /** Checking again after the tab was left alone: a sync error from before is not shown meanwhile. */
+  rechecking?: boolean;
   focus?: MessageItem & { folderId: string } | null; onFocused?: () => void; folder: Folder; folders: Folder[]; accounts: AccountSummary[]; search?: SearchState; onFolderUpdate: () => void; onCompose: (i: ComposeInit) => void;
 }) {
   const toast = useToast();
@@ -575,7 +577,13 @@ export function MailView({ folder, folders, accounts, search, onFolderUpdate, on
           </div>
         )}
         {meta?.notes.map((n) => <div key={n} className="note warning" style={{ margin: "0 12px 8px" }}>{n}</div>)}
-        {folder.syncError && <div className="note error" style={{ margin: "0 12px 8px" }}>Sync error: {folder.syncError}</div>}
+        {folder.syncError && !rechecking && (
+          // shown only once a fresh attempt failed too (App checks again when you come back to the tab)
+          <div className="note warning sync-warning" role="status" style={{ margin: "0 12px 8px" }}>
+            <span>This folder could not be updated. {folder.syncError}</span>
+            <button className="btn sm" onClick={() => window.dispatchEvent(new Event("ncmail:recheck"))}>Try again</button>
+          </div>
+        )}
         <div className="list-scroll" ref={scroller} onContextMenu={onListContext}>
           {items.length === 0 && !ready && Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton" />)}
           {items.length === 0 && ready && (
