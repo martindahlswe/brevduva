@@ -113,7 +113,7 @@ export function FolderTree({ folders, accountId, activeId, onSelect, onMoved, ca
     const name = await dialog.prompt({ title: `Rename ${f.name}`, label: "New name", initial: f.name, confirmLabel: "Rename" });
     if (!name || name === f.name) return;
     try {
-      const r = await api<{ path: string; filtersUpdated: number; filtersNotUpdated?: number }>(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+      const r = await api<{ path: string; filtersUpdated: number; filtersNotUpdated?: number; filtersPending?: boolean; filtersFailed?: boolean }>(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
       // keep open branches open under their new name
       const delim = f.delimiter || "/";
       setOpen((cur) => {
@@ -123,7 +123,10 @@ export function FolderTree({ folders, accountId, activeId, onSelect, onMoved, ca
       });
       const filters = r.filtersUpdated ? ` ${r.filtersUpdated === 1 ? "1 filter now files" : `${r.filtersUpdated} filters now file`} into the new name.` : "";
       const left = r.filtersNotUpdated ? ` ${r.filtersNotUpdated === 1 ? "1 filter still files" : `${r.filtersNotUpdated} filters still file`} into the old name, because the new folder path is too long for a filter: change ${r.filtersNotUpdated === 1 ? "it" : "them"} in Settings, Filters.` : "";
-      toast({ kind: left ? "info" : "success", message: `Renamed to ${name}.${filters}${left}`, ttl: left ? 12000 : undefined });
+      const later = r.filtersPending ? " Your filters that file into it are being updated to the new name." : "";
+      const failed = r.filtersFailed ? " Your filters could not be updated to the new name: check them under Settings > Filters and vacation." : "";
+      const note = !!(left || failed);
+      toast({ kind: note ? "info" : "success", message: `Renamed to ${name}.${filters}${later}${left}${failed}`, ttl: note ? 12000 : undefined });
       changed();
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
