@@ -142,7 +142,8 @@ export const isEmail = (s: string) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(s)
 /** "Anna <a@b.c>, d@e.f" -> list of entries; entries that are not an address are flagged invalid. */
 export function parseRecipients(s: string): { raw: string; label: string; address: string; valid: boolean }[] {
   return s.split(/[,;]/).map((x) => x.trim()).filter(Boolean).map((raw) => {
-    const m = raw.match(/^(.*?)<([^>]+)>$/);
+    // one <...> at most: with two, the server would deliver to a different one than the chip shows, so it is not an address
+    const m = raw.match(/^([^<>]*)<([^<>]+)>$/);
     const address = (m ? m[2]! : raw).trim(), name = m ? m[1]!.replace(/^"|"$/g, "").trim() : "";
     return { raw, label: name || address, address, valid: isEmail(address) };
   });
