@@ -21,26 +21,33 @@ const once = (type: string[], ms: number) => new Promise<any>((resolve) => {
 });
 export const onParent = (type: string, fn: (m: any) => void) => { const l: Listener = (m) => { if (m.type === type) fn(m); }; listeners.add(l); return () => { listeners.delete(l); }; };
 
-let inflight: Promise<boolean> | null = null;
-/** Ask Nextcloud for a token and exchange it for a session. False when Nextcloud will not vouch for the user any more. */
-export function handshake(first = false): Promise<boolean> {
-  if (!inFrame || !parentOrigin) return Promise.resolve(false); // nobody to ask (yet)
+let inflight: Promise<string | null> | null = null;
+/**
+ * Ask Nextcloud for a token and exchange it for a session. Returns the user Nextcloud vouched for (the session is now theirs),
+ * or null when Nextcloud will not vouch for anyone any more.
+ */
+export function handshake(first = false): Promise<string | null> {
+  if (!inFrame || !parentOrigin) return Promise.resolve(null); // nobody to ask (yet)
   return (inflight ??= (async () => {
     try {
       const reply = once(["ncmail:token", "ncmail:no-session"], 10_000);
       post(first ? "ncmail:hello" : "ncmail:token-request");
       const m = await reply;
-      if (m?.type !== "ncmail:token") return false;
+      if (m?.type !== "ncmail:token") return null;
       const r = await fetch("/api/auth/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: m.token }) });
-      return r.ok;
-    } catch { return false; } finally { inflight = null; }
+      if (!r.ok) return null;
+      return String((await r.json().catch(() => ({})))?.user ?? "") || null;
+    } catch { return null; } finally { inflight = null; }
   })());
 }
 
-/** Keep the session alive while the page is in use: renew every few minutes and whenever the tab comes back. */
-export function keepSession(seconds: number, onLost: () => void) {
+/**
+ * Keep the session alive while the page is in use: renew every few minutes and whenever the tab comes back. If Nextcloud now
+ * vouches for someone else (another person signed in to Nextcloud in this browser), the page starts over for that person.
+ */
+export function keepSession(seconds: number, user: string, onLost: () => void, onOtherUser: () => void) {
   let last = Date.now();
-  const renew = async () => { if (await handshake()) last = Date.now(); else onLost(); };
+  const renew = async () => { const u = await handshake(); if (!u) onLost(); else if (u !== user) onOtherUser(); else last = Date.now(); };
   const every = Math.max(60, Math.min(300, Math.floor(seconds / 3))) * 1000;
   const t = setInterval(() => { if (!document.hidden) renew(); }, every);
   const vis = () => { if (!document.hidden && Date.now() - last > every / 2) renew(); };

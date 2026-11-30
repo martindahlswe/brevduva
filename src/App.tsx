@@ -53,16 +53,20 @@ export function App() {
     let user: string | null = m.user;
     if (!user) {
       if (!inFrame) { setGate(m.standalone ? "ended" : "blocked"); return; }
-      if (!(await handshake(true))) { setGate("ended"); return; }
-      user = (await fetch("/api/auth/me").then((r) => r.json()).catch(() => ({}))).user ?? null;
+      user = await handshake(true);
       if (!user) { setGate("ended"); return; }
-    } else if (inFrame) handshake(true).catch(() => {}); // learn the theme and get a fresh session in the background
+    } else if (inFrame) {
+      // A session cookie is still there, but it may be someone else's (an earlier Nextcloud user in this browser): what counts
+      // is the user Nextcloud vouches for now. The handoff replaces the session with theirs.
+      user = await handshake(true);
+      if (!user) { setGate("ended"); return; }
+    }
     const known = localStorage.getItem("ncmail.user");
     if (known !== null && known !== user) { clearPersisted(); localStorage.removeItem("ncmail.last"); } // a different person on this browser
     localStorage.setItem("ncmail.user", user!);
     started.current = true;
     setGate("ok");
-    if (inFrame) stop.current = keepSession(m.sessionSeconds ?? 900, () => setGate("ended"));
+    if (inFrame) stop.current = keepSession(m.sessionSeconds ?? 900, user!, () => setGate("ended"), () => location.reload());
   }, []);
   useEffect(() => {
     start();
