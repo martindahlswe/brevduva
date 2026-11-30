@@ -9,7 +9,8 @@ import { Node } from "@tiptap/react";
 
 /** The page the signature is shown in: the app's look for plain text, the signature's own styles for everything else. */
 export const signatureDoc = (html: string) =>
-  `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>html,body{margin:0;padding:0;background:transparent}body{font:14px/1.45 system-ui,sans-serif;color:#222;overflow:hidden}img{max-width:100%;height:auto}</style></head><body>${html}</body></html>`;
+  // the same kind of policy as the mail reader: pictures and inline styles only, nothing that runs or loads anything else
+  `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'"><base target="_blank"><style>html,body{margin:0;padding:0;background:transparent}body{font:14px/1.45 system-ui,sans-serif;color:#222;overflow:hidden}img{max-width:100%;height:auto}</style></head><body>${html}</body></html>`;
 
 /** A sandboxed frame (no scripts) that grows to the height of what it shows. */
 export function signatureFrame(html: string, title = "Signature"): HTMLIFrameElement {
