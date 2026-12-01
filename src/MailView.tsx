@@ -3,7 +3,7 @@ import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@ncmail/shared";
 import { load as cload, peek, prefetch, listPath } from "./cache.ts";
 import {
-  api, bulk, can, undoMove, fmtDate, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
+  api, bulk, liveEvents, can, undoMove, fmtDate, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
   type BulkAction, type FilterKey, type Folder, type ListPage, type MessageFull, type MessageItem, type SearchState, type SortKey,
 } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
@@ -22,7 +22,24 @@ import type { ComposeInit } from "./Compose.tsx";
 
 const PAGE = 50;
 const LATER_PAGE = 150;
-const READ_AHEAD_ROWS = 300; // keep this many rows loaded ahead of time, so the first screens of scrolling never wait
+/** Run `fn` when the browser has nothing else to do (soon at the latest); returns a cancel function. */
+const whenIdle = (fn: () => void) => {
+  const w = window as any;
+  if (w.requestIdleCallback) { const h = w.requestIdleCallback(fn, { timeout: 2000 }); return () => w.cancelIdleCallback(h); }
+  const t = setTimeout(fn, 300); return () => clearTimeout(t);
+};
+/**
+ * Lists scrolled further than their first page, kept for this session: going back to a folder shows (and keeps) what was
+ * loaded, and the fresh first page is merged in at the top, instead of fetching the later pages again. Bounded: a few lists.
+ */
+const MAX_LISTS = 8, MAX_LIST_ROWS = 1000;
+const lists = new Map<string, { items: MessageItem[]; next: ListPage["next"] }>();
+const keepList = (path: string, items: MessageItem[], next: ListPage["next"]) => {
+  lists.delete(path);
+  if (items.length <= PAGE) return;
+  lists.set(path, { items: items.slice(0, MAX_LIST_ROWS), next: items.length > MAX_LIST_ROWS ? null : next });
+  for (const k of lists.keys()) { if (lists.size <= MAX_LISTS) break; lists.delete(k); }
+};
 
 /** Checkbox that can show the indeterminate ("some selected") state. */
 function TriCheck({ state, onChange }: { state: "none" | "some" | "all"; onChange: () => void }) {
@@ -48,6 +65,23 @@ const reconcile = (cur: MessageItem[], fresh: MessageItem[]) => {
   let same = cur.length === fresh.length;
   const out = fresh.map((i, n) => { const o = old.get(i.id); const r = o && sameItem(o, i) ? o : i; if (r !== cur[n]) same = false; return r; });
   return same ? cur : out;
+};
+
+/**
+ * Put a fresh first page on top of what is shown: everything newer than its oldest row must be in it (otherwise it is gone);
+ * older rows stay. (Other orders: only the rows already there are updated.)
+ */
+const mergeHead = (cur: MessageItem[], p: ListPage, keyOf: (i: MessageItem) => string, newestFirst: boolean) => {
+  if (!p.next) return reconcile(cur, p.items); // the page covers the whole folder
+  if (!newestFirst) {
+    const fresh = new Map(p.items.map((i) => [keyOf(i), i]));
+    return reconcile(cur, cur.map((i) => fresh.get(keyOf(i)) ?? i));
+  }
+  const last = p.items[p.items.length - 1];
+  const newer = (i: MessageItem) => !last || i.date > last.date || (i.date === last.date && Number(i.id) > Number(last.id));
+  const fresh = new Set(p.items.map(keyOf));
+  const kept = cur.filter((i) => !newer(i) && !fresh.has(keyOf(i)));
+  return reconcile(cur, [...p.items, ...kept]);
 };
 
 /** What a row's controls do: MailView's latest handlers behind one object that never changes, so rows can be memoized. */
@@ -97,11 +131,10 @@ const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scrolle
   virtRef.current = virt;
   useEffect(() => { virt.measure(); }, [rowHeight]);
   const vItems = virt.getVirtualItems();
-  useEffect(() => {
-    const last = vItems[vItems.length - 1];
-    if (last && last.index >= items.length - 10) loadMore();
-    else if (items.length > 0 && items.length < READ_AHEAD_ROWS && hasNext) loadMore(); // read ahead while idle
-  }, [vItems, items.length, loadMore]);
+  const lastIndex = vItems[vItems.length - 1]?.index ?? -1;
+  useEffect(() => { if (lastIndex >= 0 && lastIndex >= items.length - 10) loadMore(); }, [lastIndex, items.length, loadMore]);
+  // with only the first page there: read one more page ahead once the browser is idle (not competing with opening a message)
+  useEffect(() => (items.length > 0 && items.length <= PAGE && hasNext ? whenIdle(loadMore) : undefined), [items.length, hasNext, loadMore]);
   const anyChecked = checked.size > 0 || wholeFolder;
   return (
     <div style={{ height: virt.getTotalSize(), position: "relative" }}>
@@ -117,10 +150,12 @@ const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scrolle
 
 /** Memo: App passes stable props (callbacks, the search object), so its other state changes do not redraw the list and reader. */
 export const MailView = memo(MailViewImpl);
-function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCompose, focus, onFocused, rechecking = false }: {
+function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUnseen, onCompose, focus, onFocused, rechecking = false }: {
   /** Checking again after the tab was left alone: a sync error from before is not shown meanwhile. */
   rechecking?: boolean;
   focus?: MessageItem & { folderId: string } | null; onFocused?: () => void; folder: Folder; folders: Folder[]; accounts: AccountSummary[]; search?: SearchState; onFolderUpdate: () => void; onCompose: (i: ComposeInit) => void;
+  /** A message was read or marked unread here: change that folder's unread count at once. */
+  onUnseen?: (folderId: string, delta: number) => void;
 }) {
   const toast = useToast();
   const ctxMenu = useContextMenu();
@@ -204,12 +239,17 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCom
   };
   useEffect(() => () => searchReq.current?.abort(), []);
 
+  const lastTick = useRef(reloadTick);
   useEffect(() => {
     const g = ++gen.current;
     searchReq.current?.abort(); searchReq.current = null;
     const keep = !!search && showingResults.current; // another query: the old results stay (dimmed) until the new ones arrive
     showingResults.current = !!search;
-    const cached = search ? undefined : peek<ListPage>(firstPath);
+    const reloaded = lastTick.current !== reloadTick; lastTick.current = reloadTick;
+    if (reloaded) lists.delete(firstPath); // (after a change to many messages the later pages are not trusted)
+    const newestFirst = sort === "date_desc";
+    const kept = search || !newestFirst ? undefined : lists.get(firstPath);
+    const cached = search ? undefined : kept ?? peek<ListPage>(firstPath);
     if (keep) setNext(null); // (no "load more" of the old query meanwhile)
     else { setItems(cached?.items ?? []); setNext(cached?.next ?? null); setMeta(null); setReady(!!cached); }
     setSelection(null); setChecked(new Set()); setWholeFolder(false); setConfirmDelete(false); anchor.current = null;
@@ -219,8 +259,14 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCom
       return;
     }
     setSearchBusy(false); setSyncing(!isUnified);
-    if (!isUnified) api(`/folders/${folder.id}/sync`, { method: "POST" }).catch(() => {});
-    cload<ListPage>(firstPath).then((p) => { if (g === gen.current) { setItems((cur) => reconcile(cur, p.items)); setNext(p.next); setReady(true); } }).catch(() => g === gen.current && setReady(true));
+    // (the server skips this when the folder was synced moments ago, or is an inbox its IDLE connection keeps up to date)
+    if (!isUnified) api(`/folders/${folder.id}/sync?ifStale=1`, { method: "POST" }).catch(() => {});
+    cload<ListPage>(firstPath).then((p) => {
+      if (g !== gen.current) return;
+      // a list kept from before keeps its later pages (and where to go on from) below the fresh first page
+      if (kept && p.next) setItems((cur) => mergeHead(cur, p, keyOf, true)); else { setItems((cur) => reconcile(cur, p.items)); setNext(p.next); }
+      setReady(true);
+    }).catch(() => g === gen.current && setReady(true));
   }, [folder.id, filter, sort, threadMode, searchKey, reloadTick]);
 
   // Refresh the head of the list. Also reconciles server-side removals (moved/deleted/replaced drafts):
@@ -232,25 +278,28 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCom
     const [f, p] = await Promise.all([isUnified ? Promise.resolve({ syncing: false } as Folder) : api<Folder>(`/folders/${folder.id}`), cload<ListPage>(firstPath)]).catch(() => [null, null] as const);
     if (!f || !p || g !== gen.current) return;
     setSyncing(f.syncing);
+    // (the folder list is reloaded by App on the same server event; a sync that ended without changes sends none, so the
+    // folder list is asked here then, for its counts and spinner)
+    if (wasSyncing.current && !f.syncing) onFolderUpdate();
+    wasSyncing.current = f.syncing;
     // (nothing changed, as on most refreshes: the same list and item objects, so nothing redraws)
-    setItems((cur) => {
-      if (!p.next) return reconcile(cur, p.items); // the page covers the whole folder
-      if (sort !== "date_desc") { // other orders: update what is on screen; new mail appears on the next reload
-        const fresh = new Map(p.items.map((i) => [keyOf(i), i]));
-        return reconcile(cur, cur.map((i) => fresh.get(keyOf(i)) ?? i));
-      }
-      const last = p.items[p.items.length - 1];
-      const newer = (i: MessageItem) => !last || i.date > last.date || (i.date === last.date && Number(i.id) > Number(last.id));
-      const fresh = new Set(p.items.map(keyOf));
-      const kept = cur.filter((i) => !newer(i) && !fresh.has(keyOf(i)));
-      return reconcile(cur, [...p.items, ...kept]);
-    });
-    onFolderUpdate();
+    // other orders: update what is on screen; new mail appears on the next reload
+    setItems((cur) => mergeHead(cur, p, keyOf, sort === "date_desc"));
   };
+  const wasSyncing = useRef(false);
+  // Polling is the fallback: while live updates flow, only a running sync is watched; nothing while the tab is hidden.
   useEffect(() => {
-    const t = setInterval(() => refreshRef.current(), syncing ? 2000 : 30000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (document.hidden || (liveEvents.open && !syncing)) return;
+      refreshRef.current();
+      if (!liveEvents.open && !syncing) onFolderUpdate();
+    }, syncing ? 2000 : 30000);
+    const onVisible = () => { if (!document.hidden && !liveEvents.open) refreshRef.current(); }; // (missed polls while hidden)
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVisible); };
   }, [folder.id, filter, sort, threadMode, syncing, searchKey]);
+  // the list as loaded so far is kept for coming back to this folder
+  useEffect(() => { if (!search && sort === "date_desc" && ready) keepList(firstPath, items, next); }, [items, next]);
   useEffect(() => {
     const onRefresh = () => refreshRef.current();
     const onMoved = (e: Event) => {
@@ -330,10 +379,20 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCom
   }, [focus, folder.id]);
 
   // Changes made in the reader. In conversation mode the row's counts depend on the whole thread, so re-query.
+  // (read state: the folder's count is changed at once by unseenLocal; the server's next event confirms it)
   const patchLocal = useStableFn((id: string, p: { seen?: boolean; flagged?: boolean }) => {
     setItems((cur) => cur.map((i) => (i.id === id && !threadMode ? { ...i, ...p } : i)));
-    if (threadMode) setTimeout(() => refreshRef.current(), 300);
-    onFolderUpdate();
+    if (threadMode && Object.keys(p).some((k) => k !== "seen")) setTimeout(() => refreshRef.current(), 300);
+  });
+  const unseenLocal = useStableFn((folderId: string, delta: number) => {
+    onUnseen?.(folderId, delta);
+    // a conversation row counts its unread messages: the open one is the row that changed
+    const key = selection?.key;
+    if (threadMode && key) setItems((cur) => cur.map((i) => {
+      if (keyOf(i) !== key) return i;
+      const unseenCount = Math.max(0, (i.unseenCount ?? (i.seen ? 0 : 1)) + delta);
+      return { ...i, unseenCount, seen: unseenCount === 0 };
+    }));
   });
   const removeLocal = useStableFn((id: string) => {
     // a conversation row survives while it still has other messages; a single message's row goes
@@ -539,6 +598,12 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCom
     setSelection({ key: keyOf(m), messageId: m.id, threadId: threadMode && (m.count ?? 1) > 1 ? m.threadId ?? null : null, item: m });
     virt.current?.scrollToIndex(index, { align: "auto" });
     anchor.current = index; rangeCursor.current = index; // a newly opened message is where a Shift+arrow selection starts
+    // the next and previous rows are what j / k open next: warm them now
+    for (const n of [items[index + 1], items[index - 1]]) {
+      if (!n) continue;
+      prefetch(`/messages/${n.id}`);
+      if (threadMode && n.threadId && (n.count ?? 1) > 1) prefetch(`/threads/${n.threadId}?folderId=${folder.id}`);
+    }
   };
   /** j / k / Enter from the list: the opened row takes the keyboard focus, so Tab goes on into the message (not back to the top). */
   const openRowByKey = (index: number) => {
@@ -752,7 +817,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCom
       <section className="reader-pane" aria-label="Message">
         {selection
           ? <Reader key={selection.threadId ?? selection.messageId} selection={selection} folder={folders.find((f) => f.id === selection.item.folderId) ?? folder} folders={folders} accounts={accounts}
-              onChanged={patchLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty} />
+              onChanged={patchLocal} onUnseen={unseenLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty} />
           : <div className="reader-empty"><Icon name="mailOpen" size={44} /><span>Select a message to read</span><span className="hint">Tip: press <kbd>?</kbd> for keyboard shortcuts</span></div>}
       </section>
     </div>

@@ -12,7 +12,7 @@ import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
-import { useNc } from "./nc.ts";
+import { isKnownContact, setKnownContact, useNc } from "./nc.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { NcFilePicker } from "./NcFilePicker.tsx";
 import { PickTime, timeMenu } from "./schedule.tsx";
@@ -82,6 +82,8 @@ type Patch = { seen?: boolean; flagged?: boolean; labels?: string[] };
 interface Common {
   folders: Folder[]; accounts: AccountSummary[];
   onChanged: (id: string, patch: Patch) => void;
+  /** A message in this folder was read (-1) or marked unread (+1) here: its unread count changes at once. */
+  onUnseen?: (folderId: string, delta: number) => void;
   onRemoved: (id: string) => void;
   onCompose: (init: ComposeInit) => void;
   /** Move / copy / delete / spam by message id, with the list's undo toast. */
@@ -118,7 +120,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const prefs = useReaderPrefs();
   const [receiptDone, setReceiptDone] = useState(false);
   useEffect(() => { setUnsubscribed(false); setReceiptDone(false); }, [m?.id]);
-  useEffect(() => { setKnown(null); if (expanded && m && nc.connected) api<{ known: boolean }>(`/nextcloud/contacts/known?email=${encodeURIComponent(m.fromAddr)}`).then((r) => setKnown(r.known)).catch(() => {}); }, [expanded, m?.id, nc.connected]);
+  useEffect(() => { setKnown(null); if (expanded && m?.fromAddr && nc.connected) isKnownContact(m.fromAddr).then(setKnown).catch(() => {}); }, [expanded, m?.id, nc.connected]);
   useEffect(() => setSeen(item.seen), [item.seen]);
 
   useEffect(() => {
@@ -132,7 +134,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       if (!live) return;
       setM(x);
       if (!x.seen && can(folder, "s")) api(`/messages/${x.id}`, { method: "PATCH", body: JSON.stringify({ seen: true }) })
-        .then(() => { setSeen(true); c.onChanged(x.id, { seen: true }); patchCached<MessageFull>(path, (v) => ({ ...v, seen: true })); }).catch(() => {});
+        .then(() => { setSeen(true); c.onChanged(x.id, { seen: true }); c.onUnseen?.(folder.id, -1); patchCached<MessageFull>(path, (v) => ({ ...v, seen: true })); }).catch(() => {});
     }).catch((e) => live && setErr(e.message));
     return () => { live = false; };
   }, [item.id, expanded]);
@@ -174,11 +176,14 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   // Optimistic: the button reacts at once; if the server refuses, it goes back.
   const patch = async (p: Patch) => {
     const before = m;
+    const delta = p.seen === undefined || p.seen === m.seen ? 0 : p.seen ? -1 : 1;
     setM({ ...m, ...p }); if (p.seen !== undefined) setSeen(p.seen); c.onChanged(m.id, p);
+    if (delta) c.onUnseen?.(folder.id, delta);
     patchCached<MessageFull>(`/messages/${m.id}`, (v) => ({ ...v, ...p }));
     try { await api(`/messages/${m.id}`, { method: "PATCH", body: JSON.stringify(p) }); }
     catch {
       setM(before); setSeen(before.seen); c.onChanged(m.id, { seen: before.seen, flagged: before.flagged });
+      if (delta) c.onUnseen?.(folder.id, -delta);
       patchCached<MessageFull>(`/messages/${m.id}`, () => before);
       toast({ message: "Could not update the message", kind: "error" });
     }
@@ -189,7 +194,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const addContact = async () => {
-    try { await api("/nextcloud/contacts", { method: "POST", body: JSON.stringify({ name: m.fromName, email: m.fromAddr }) }); setKnown(true); toast({ kind: "success", message: `Added ${m.fromName || m.fromAddr} to your Nextcloud contacts` }); }
+    try { await api("/nextcloud/contacts", { method: "POST", body: JSON.stringify({ name: m.fromName, email: m.fromAddr }) }); setKnown(true); setKnownContact(m.fromAddr); toast({ kind: "success", message: `Added ${m.fromName || m.fromAddr} to your Nextcloud contacts` }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const isDraft = folder.specialUse === "\\Drafts";

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
-import { api, type Folder } from "./api.ts";
+import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import { setDark } from "./theme.ts";
 import type { SettingsPage } from "./Settings.tsx";
@@ -15,7 +15,7 @@ import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
 import { askParentToLink, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
-import { refreshNc } from "./nc.ts";
+import { loadNc, refreshNc } from "./nc.ts";
 import { Scheduled, type ScheduledItem } from "./Scheduled.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels } from "./labels.ts";
@@ -178,7 +178,7 @@ function MailApp() {
       const files = Array.isArray(open?.attach) ? open.attach.filter((p: unknown): p is string => typeof p === "string").slice(0, 20) : [];
       if (files.length) {
         // the files come from Nextcloud through the app password; the first time, Nextcloud has to create it first
-        const nc = await api<{ available: boolean; connected: boolean }>("/nextcloud").catch(() => null);
+        const nc = await refreshNc();
         if (nc?.available && !nc.connected) { await askParentToLink().catch(() => {}); refreshNc(); }
         const names = files.map((p: string) => p.split("/").pop() || p);
         setCompose({ to: open.compose ? String(open.compose) : "", subject: open.subject ?? (names.length === 1 ? names[0] : `${names.length} files`), body: open.body ?? "", ncFiles: files });
@@ -196,7 +196,7 @@ function MailApp() {
   // The first time, Nextcloud creates the app password for Files and Contacts by itself (no separate sign-in)
   useEffect(() => {
     if (!inFrame) return;
-    api<{ available: boolean; connected: boolean }>("/nextcloud").then(async (n) => { if (n.available && !n.connected) { await askParentToLink(); refreshNc(); } }).catch(() => {});
+    loadNc().then(async (n) => { if (n.available && !n.connected) { await askParentToLink(); refreshNc(); } }).catch(() => {}); // (shares the request useNc makes)
   }, []);
 
   // ---- messages waiting to be sent (undo-send) and ones that failed: a failure is never silent ----
@@ -235,21 +235,21 @@ function MailApp() {
         const cur = live.current;
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
-        if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); window.dispatchEvent(new Event("ncmail:refresh")); return; }
+        if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
         if (e.accountId === cur.accountId) {
           clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => live.current.loadFolders(), 300); // counts / folder list (bursts coalesce)
-          if (!e.folderId || e.folderId === cur.folderId) window.dispatchEvent(new Event("ncmail:refresh"));
+          if (!e.folderId || e.folderId === cur.folderId) refreshSoon(); // the open list (bursts coalesce too)
         }
       };
       es.onerror = () => {
-        wasDown = true;
+        wasDown = true; liveEvents.open = false; // (the open list polls meanwhile)
         // The browser gives up on a refused stream (for example 429: too many open windows); try again later ourselves.
         if (es.readyState === EventSource.CLOSED) { clearTimeout(retry); retry = setTimeout(connect, 60_000); }
       };
-      es.onopen = () => { if (wasDown) { wasDown = false; live.current.loadFolders(); window.dispatchEvent(new Event("ncmail:refresh")); } };
+      es.onopen = () => { liveEvents.open = true; if (wasDown) { wasDown = false; live.current.loadFolders(); refreshSoon(); } };
     };
     connect();
-    return () => { clearTimeout(retry); es.close(); };
+    return () => { clearTimeout(retry); es.close(); liveEvents.open = false; };
   }, []);
 
   // ---- Coming back to a tab left alone ----
@@ -313,6 +313,11 @@ function MailApp() {
   useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch]);
   const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
+  // a message read or marked unread here: the folder's count changes at once (the server's next event confirms it)
+  const adjustUnseen = useCallback((id: string, delta: number) => {
+    const fix = (list: Folder[]) => (list.some((f) => f.id === id) ? list.map((f) => (f.id === id ? { ...f, unseen: Math.max(0, f.unseen + delta) } : f)) : list);
+    setFolders(fix); setAllFolders(fix);
+  }, []);
   const clearFocus = useCallback(() => setFocus(null), []);
   const clearSearch = useCallback(() => runSearch(""), [runSearch]);
   const search = useMemo(() => (q ? { q, scope, text: textMode, onScope: setScope, onText: setTextMode, onClear: clearSearch } : undefined), [q, scope, textMode, clearSearch]);
@@ -421,7 +426,7 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><p className="hint">{loaded ? "Loading folders…" : "Loading…"}</p></div></main>
         ) : (
-          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onCompose={openCompose} search={search} />
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} />
         )}
       </div>
       {view === "settings" && (
