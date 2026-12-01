@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { load as cload, peek, patchCached } from "./cache.ts";
 import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { ToNextcloud, useIntegrations, type ToKind } from "./ToNextcloud.tsx";
-import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
+import { api, can, folderPath, fullDateFmt, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, Menu, useDialog, useToast } from "./ui.tsx";
@@ -89,7 +89,7 @@ interface Common {
   onBack: () => void;
 }
 
-const fullDate = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fullDateFmt.format(d); };
 
 /** One message: collapsed summary row, or expanded with toolbar, body and attachments. */
 function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, ...c }: Common & {
@@ -142,6 +142,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const autoImages = !!m?.imagesTrustable && imagesAllowedFor(prefs.imageSenders, m.fromAddr);
   const showImages = (allowImages || autoImages) && !m?.remoteBlocked;
   const doc = useMemo(() => (m ? srcDoc(m, showImages, linkCheck.html) : ""), [m, showImages, linkCheck]);
+  // (sorted once per folder list, not on every render; above the early returns below, as hooks must be)
+  const sameAcct = useMemo(() => (expanded ? sortFolders(c.folders.filter((f) => f.selectable && f.accountId === folder.accountId)) : []), [expanded, c.folders, folder.accountId]);
 
   // keyboard shortcuts r / a / l / f act on the message you are reading
   const compose = useRef<{ reply: () => void; replyAll: () => void; replyList: () => void; forward: () => void }>({ reply() {}, replyAll() {}, replyList() {}, forward() {} });
@@ -191,7 +193,6 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const isDraft = folder.specialUse === "\\Drafts";
-  const sameAcct = sortFolders(c.folders.filter((f) => f.selectable && f.accountId === folder.accountId));
   // in a folder someone shared with you, only what the server allows
   const mayRemove = can(folder, "te"), mayFlag = can(folder, "w"), maySeen = can(folder, "s");
   const archive = sameAcct.find((f) => f.specialUse === "\\Archive");
@@ -450,7 +451,9 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   );
 }
 
-export function Reader({ selection, folder, onEmpty, ...c }: Common & {
+/** Memo: MailView passes stable callbacks, so redrawing the list (selection, refreshes) leaves the open message alone. */
+export const Reader = memo(ReaderImpl);
+function ReaderImpl({ selection, folder, onEmpty, ...c }: Common & {
   selection: { messageId: string; threadId: string | null; item: MessageItem }; folder: Folder; onEmpty: () => void;
 }) {
   if (selection.threadId) return <ThreadView threadId={selection.threadId} folder={folder} onEmpty={onEmpty} {...c} />;

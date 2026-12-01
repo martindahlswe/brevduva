@@ -73,16 +73,26 @@ export const folderPath = (f: { path: string; delimiter: string | null; specialU
   f.specialUse === "\\Inbox" ? "Inbox" : f.path.split(f.delimiter || "/").filter(Boolean).join("/");
 const SPECIAL = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 /** Folders in the order people expect: the standard ones first, then the rest by path, so subfolders sit under their parents. */
+const folderCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }); // (one collator: localeCompare with options builds a new one per comparison)
 export const sortFolders = <T extends { path: string; delimiter: string | null; specialUse: string | null }>(list: T[]) =>
-  [...list].sort((a, b) => { const ra = SPECIAL.indexOf(a.specialUse ?? ""), rb = SPECIAL.indexOf(b.specialUse ?? ""); return (ra < 0 ? 99 : ra) - (rb < 0 ? 99 : rb) || folderPath(a).localeCompare(folderPath(b), undefined, { numeric: true, sensitivity: "base" }); });
+  list.map((f) => { const r = SPECIAL.indexOf(f.specialUse ?? ""); return { f, r: r < 0 ? 99 : r, p: folderPath(f) }; })
+    .sort((a, b) => a.r - b.r || folderCollator.compare(a.p, b.p)).map((x) => x.f);
 
 export const fmtAddr = (a: Addr) => (a.name ? `${a.name} <${a.address}>` : a.address);
 export const fmtSize = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+// Formatters made once: toLocale*String with options builds a new one on every call (one per list row).
+const timeFmt = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat([], { month: "short", day: "numeric" });
+const yearFmt = new Intl.DateTimeFormat([], { year: "numeric", month: "short", day: "numeric" });
+export const fullDateFmt = new Intl.DateTimeFormat([], { dateStyle: "medium", timeStyle: "short" });
+let today = { from: 0, to: -1, year: 0 }; // today's span in local time, worked out again once it has passed
 export function fmtDate(iso: string) {
-  const d = new Date(iso), now = new Date();
-  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString([], { month: "short", day: "numeric" });
-  return d.toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
+  const d = new Date(iso), t = d.getTime(), now = Date.now();
+  if (Number.isNaN(t)) return "Invalid Date"; // (what toLocaleDateString said; format() would throw)
+  if (now < today.from || now >= today.to) { const n = new Date(now); today = { from: new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime(), to: new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1).getTime(), year: n.getFullYear() }; }
+  if (t >= today.from && t < today.to) return timeFmt.format(d);
+  if (d.getFullYear() === today.year) return dayFmt.format(d);
+  return yearFmt.format(d);
 }
 
 /** "Re: Fwd: Topic" -> "Topic" (conversation titles). */

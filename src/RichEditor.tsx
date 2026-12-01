@@ -1,5 +1,5 @@
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { EditorContent, Node, useEditor, useEditorState } from "@tiptap/react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { EditorContent, Node, useEditor, useEditorState, type Editor, type EditorOptions } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { EditorView } from "@tiptap/pm/view";
 import { isInlinePicture, picturesIn, preparePicture, type PictureLimits } from "./pictures.ts";
@@ -44,7 +44,11 @@ export interface EditorHandle {
   setSignature: (html: string, insertIfMissing: boolean, asHtml?: boolean) => void;
   /** Insert HTML where the cursor is (a template); the editor keeps only what its schema allows. */
   insertHtml: (html: string) => void;
+  /** The text as it is now (null before the editor exists or after it is gone). Read when needed, not on every keystroke. */
+  getValue: () => EditorValue | null;
 }
+
+const valueOf = (editor: Editor): EditorValue => ({ html: editor.getHTML(), text: editor.getText({ blockSeparator: "\n" }) });
 
 /** "example.com" -> "https://example.com"; keeps mailto:/tel:/http(s) as typed. */
 const normalizeUrl = (u: string) => (/^(https?:|mailto:|tel:)/i.test(u) ? u : /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u) ? `mailto:${u}` : `https://${u}`);
@@ -59,17 +63,21 @@ function Btn({ label, title, active, disabled, onClick }: { label: React.ReactNo
 }
 
 export const RichEditor = forwardRef<EditorHandle, {
-  initialHtml: string; autofocus?: "start" | false; compact?: boolean; onChange: (v: EditorValue) => void;
+  initialHtml: string; autofocus?: "start" | false; compact?: boolean;
+  /** Every change, with the whole text (serialised on each keystroke: for small editors). */
+  onChange?: (v: EditorValue) => void;
+  /** Every change, without the text (read it with getValue() when needed). */
+  onEdit?: () => void;
   /** Allow pictures in the text (pasted, dropped or from the Picture button), within these limits. */
   pictures?: PictureLimits;
   onError?: (message: string) => void;
   /** Pasted HTML this editor would flatten (tables, styles, or HTML source pasted as text). Return true to take it over. */
   onPasteHtml?: (html: string) => boolean;
-}>(function RichEditor({ initialHtml, autofocus = false, compact, onChange, pictures, onError, onPasteHtml }, ref) {
+}>(function RichEditor({ initialHtml, autofocus = false, compact, onChange, onEdit, pictures, onError, onPasteHtml }, ref) {
   // the editor's handlers are created once, so they read the current props through a ref
-  const props = useRef({ pictures, onError, onPasteHtml });
-  props.current = { pictures, onError, onPasteHtml };
-  const insertPictures = async (view: EditorView, files: File[], at?: number) => {
+  const props = useRef({ pictures, onError, onPasteHtml, onChange, onEdit });
+  props.current = { pictures, onError, onPasteHtml, onChange, onEdit };
+  const insertPictures = useRef(async (view: EditorView, files: File[], at?: number) => {
     const { pictures: limits, onError: fail } = props.current;
     if (!limits) return;
     for (const f of files) {
@@ -80,32 +88,35 @@ export const RichEditor = forwardRef<EditorHandle, {
         view.dispatch(tr);
       } catch (e: any) { fail?.(e.message); }
     }
-  };
+  }).current;
+  // Made once: TipTap compares the options on every render, and new objects here would reconfigure the editor on each keystroke.
+  const extensions = useMemo(() => [StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: "https" } }), Signature, HtmlSignature, Picture], []);
+  const editorProps = useMemo((): EditorOptions["editorProps"] => ({
+    attributes: { "aria-label": "Message", class: "editor-body" },
+    handlePaste: (view, e) => {
+      const rich = props.current.onPasteHtml ? pastedSignatureHtml(e.clipboardData) : null;
+      if (rich && props.current.onPasteHtml!(rich)) { e.preventDefault(); return true; }
+      const files = props.current.pictures ? picturesIn(e.clipboardData) : [];
+      if (!files.length) return false;
+      e.preventDefault(); insertPictures(view, files);
+      return true;
+    },
+    // pictures dropped on the text go into the text; anything else falls through and is attached
+    handleDrop: (view, e, _slice, moved) => {
+      const files = !moved && props.current.pictures ? picturesIn(e.dataTransfer) : [];
+      if (!files.length || files.length !== (e.dataTransfer?.files.length ?? 0)) return false;
+      e.preventDefault();
+      insertPictures(view, files, view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos);
+      return true;
+    },
+    handleKeyDown: (_v, e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); window.dispatchEvent(new Event("ncmail:editor-link")); return true; } return false; },
+  }), []);
   const editor = useEditor({
-    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: "https" } }), Signature, HtmlSignature, Picture],
+    extensions,
     content: initialHtml,
     autofocus,
-    editorProps: {
-      attributes: { "aria-label": "Message", class: "editor-body" },
-      handlePaste: (view, e) => {
-        const rich = props.current.onPasteHtml ? pastedSignatureHtml(e.clipboardData) : null;
-        if (rich && props.current.onPasteHtml!(rich)) { e.preventDefault(); return true; }
-        const files = props.current.pictures ? picturesIn(e.clipboardData) : [];
-        if (!files.length) return false;
-        e.preventDefault(); insertPictures(view, files);
-        return true;
-      },
-      // pictures dropped on the text go into the text; anything else falls through and is attached
-      handleDrop: (view, e, _slice, moved) => {
-        const files = !moved && props.current.pictures ? picturesIn(e.dataTransfer) : [];
-        if (!files.length || files.length !== (e.dataTransfer?.files.length ?? 0)) return false;
-        e.preventDefault();
-        insertPictures(view, files, view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos);
-        return true;
-      },
-      handleKeyDown: (_v, e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); window.dispatchEvent(new Event("ncmail:editor-link")); return true; } return false; },
-    },
-    onUpdate: ({ editor }) => onChange({ html: editor.getHTML(), text: editor.getText({ blockSeparator: "\n" }) }),
+    editorProps,
+    onUpdate: ({ editor }) => { const p = props.current; p.onEdit?.(); p.onChange?.(valueOf(editor)); },
   });
   const s = useEditorState({
     editor,
@@ -139,6 +150,7 @@ export const RichEditor = forwardRef<EditorHandle, {
     insertHtml(html) {
       editor?.chain().focus().insertContent(html).run();
     },
+    getValue: () => (editor && !editor.isDestroyed ? valueOf(editor) : null),
   }), [editor]);
 
   const openLinkRef = useRef(() => {});

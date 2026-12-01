@@ -6,6 +6,7 @@ const registrable = (host: string) => { const p = host.split("."); const n = p.l
 const TEXT_URL = /^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::\d+)?(?:[/?#].*)?$/i;
 
 export function analyzeLinks(html: string): { html: string; issues: LinkIssue[] } {
+  if (!/<a[\s/>]/i.test(html)) return { html, issues: [] }; // no links at all: skip parsing the whole body
   const doc = new DOMParser().parseFromString(html, "text/html");
   const issues: LinkIssue[] = [];
   for (const a of Array.from(doc.querySelectorAll("a[href]"))) {

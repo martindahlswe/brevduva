@@ -12,6 +12,7 @@ export async function refreshLabels(accountId: string) {
   bump();
 }
 /** An account's labels and saved searches (shared across the sidebar, list, reader and settings). */
+const NONE: never[] = []; // (one empty list, so memoized users see the same value every time)
 export function useLabels(accountId: string | null | undefined): { labels: Label[]; saved: Saved[] } {
   const [, setN] = useState(0);
   useEffect(() => {
@@ -21,5 +22,5 @@ export function useLabels(accountId: string | null | undefined): { labels: Label
     if (!labels.has(accountId)) refreshLabels(accountId);
     return () => { listeners.delete(l); };
   }, [accountId]);
-  return { labels: (accountId && labels.get(accountId)) || [], saved: (accountId && saved.get(accountId)) || [] };
+  return { labels: (accountId && labels.get(accountId)) || NONE, saved: (accountId && saved.get(accountId)) || NONE };
 }

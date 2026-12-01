@@ -3,7 +3,7 @@ import type { AccountSummary, Identity } from "@ncmail/shared";
 // the file itself, so the composer does not pull in the schema library with the rest of the package
 import { mentionsAttachment } from "@ncmail/shared/src/attachmentHint.ts";
 import { api, attachmentRef, htmlToPlain, parseRecipients, textToHtml, uploadFile, fmtSize, type UploadedFile } from "./api.ts";
-import { RichEditor, sigBlock, type EditorHandle } from "./RichEditor.tsx";
+import { RichEditor, sigBlock, type EditorHandle, type EditorValue } from "./RichEditor.tsx";
 import { RecipientInput } from "./RecipientInput.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog } from "./ui.tsx";
@@ -83,8 +83,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     : baseHtml.startsWith("<p></p>")
       ? "<p></p>" + sigHtml + baseHtml.slice("<p></p>".length)
       : baseHtml + sigHtml;
-  const [html, setHtml] = useState(initialHtml);
-  const [text, setText] = useState(init.html ? htmlToPlain(init.html) : init.body ?? "");
+  // The body is not React state: serialising the whole document on every keystroke (and redrawing the composer) made typing slow.
+  // It is read from the editor when something needs it (flushBody), and at the latest a moment after typing stops.
+  const body = useRef<EditorValue>(null!);
+  body.current ??= { html: initialHtml, text: init.html ? htmlToPlain(init.html) : init.body ?? "" };
+  const templateable = (h: string) => !!htmlToPlain(withoutSignature(h)).trim();
+  const [canTemplate, setCanTemplate] = useState(() => templateable(initialHtml));
   const [atts, setAtts] = useState<Att[]>(() => (init.attachments ?? []).map((a) => ({ key: `a${++attSeq}`, id: a.id, filename: a.filename, size: a.size, progress: 1 })));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -110,10 +114,20 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const chain = useRef<Promise<void>>(Promise.resolve());
-  const latest = useRef({ identityId, to, cc, bcc, subject, text, html, atts, sender, sec, readReceipt });
-  latest.current = { identityId, to, cc, bcc, subject, text, html, atts, sender, sec, readReceipt };
+  const latest = useRef({ identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, atts, sender, sec, readReceipt });
+  latest.current = { identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, atts, sender, sec, readReceipt };
+  /** Read the editor's text now, into `body` and `latest` (a new object: a kept version holds the old one). */
+  const flushBody = () => {
+    const v = editorRef.current?.getValue();
+    if (!v || (v.html === body.current.html && v.text === body.current.text)) return body.current;
+    body.current = v; latest.current = { ...latest.current, html: v.html, text: v.text };
+    return v;
+  };
+  const bodyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const edit = () => { touch(); clearTimeout(bodyTimer.current); bodyTimer.current = setTimeout(() => setCanTemplate(templateable(flushBody().html)), 300); };
+  useEffect(() => () => clearTimeout(bodyTimer.current), []);
   const attRefs = (list: Att[]) => list.filter((a) => a.id).map((a) => attachmentRef({ id: a.id!, filename: a.filename }));
-  const hasContent = () => { const l = latest.current; return !!(l.to || l.cc || l.bcc || l.subject || l.text.trim() || l.atts.length || /<img\b/i.test(l.html)); };
+  const hasContent = () => { flushBody(); const l = latest.current; return !!(l.to || l.cc || l.bcc || l.subject || l.text.trim() || l.atts.length || /<img\b/i.test(l.html)); };
   // Changed since it was opened or last saved with "Save draft": closing then asks what to do.
   const edited = useRef(false);
   // The version the person chose to keep (a reopened draft, or the last "Save draft"); "Discard" on closing goes back to it.
@@ -130,6 +144,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
 
   const saveDraft = () => {
     chain.current = chain.current.then(async () => {
+      flushBody();
       const l = latest.current;
       if (!dirty.current || !l.sender || !hasContent()) return;
       dirty.current = false;
@@ -245,12 +260,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     touch();
   };
   const saveTemplate = async () => {
-    const body = withoutSignature(html);
-    if (body.length > 200_000) { setErr("This message is too big to keep as a template. Pictures take a lot of room; remove them and try again."); return; }
+    const tpl = withoutSignature(flushBody().html);
+    if (tpl.length > 200_000) { setErr("This message is too big to keep as a template. Pictures take a lot of room; remove them and try again."); return; }
     const name = await dialog.prompt({ title: "Save as a template", label: "Name", initial: subject.trim() || "Template", confirmLabel: "Save template" });
     if (!name) return;
     try {
-      await api("/templates", { method: "POST", body: JSON.stringify({ name, subject, html: body }) });
+      await api("/templates", { method: "POST", body: JSON.stringify({ name, subject, html: tpl }) });
       loadTemplates();
     } catch (e: any) { setErr(e.message); }
   };
@@ -290,6 +305,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     if (!force) {
       if (!subject.trim()) { setConfirm("This message has no subject."); return; }
     }
+    const { html, text } = flushBody();
     if (!atts.some((a) => a.id) && mentionsAttachment(writtenText(html))) {
       const ok = await dialog.confirm({ title: "Send without an attachment?", message: "You mention an attachment, but nothing is attached.", confirmLabel: "Send anyway", cancelLabel: "Go back" });
       if (!ok) return;
@@ -369,7 +385,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           )}
           <div className="rcpt-row"><span className="hint">Subject</span><input aria-label="Subject" value={subject} onChange={(e) => { setSubject(e.target.value); touch(); }} /></div>
           <RichEditor ref={editorRef} initialHtml={initialHtml} autofocus={init.to ? "start" : false} pictures={MESSAGE_PICTURES} onError={setErr}
-            onChange={(v) => { setHtml(v.html); setText(v.text); touch(); }} />
+            onEdit={edit} />
           {atts.length > 0 && (
             <div className="att-list">
               {atts.map((a) => (
@@ -427,7 +443,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               ...(templates ?? []).map((t) => ({ label: t.name, onClick: () => applyTemplate(t) })),
               ...(templates && templates.length === 0 ? [{ label: "No templates yet", disabled: true }] : []),
               { label: "", divider: true },
-              { label: "Save this message as a template…", icon: "plus" as const, onClick: saveTemplate, disabled: !htmlToPlain(withoutSignature(html)).trim() },
+              { label: "Save this message as a template…", icon: "plus" as const, onClick: saveTemplate, disabled: !canTemplate },
             ]} />
             <button type="button" className={`btn ghost${wants ? " on" : ""}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title="Sign or encrypt this message">
               <Icon name={sec.encrypt ? "lock" : "shield"} size={15} /> {wants ? [sec.sign && "Signed", sec.encrypt && "Encrypted"].filter(Boolean).join(" + ") : "Security"}
