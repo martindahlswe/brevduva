@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
@@ -7,7 +7,7 @@ import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import { FolderTree } from "./FolderTree.tsx";
-import { SearchBox } from "./SearchBox.tsx";
+import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Help } from "./Help.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useToast } from "./ui.tsx";
@@ -127,13 +127,14 @@ function MailApp() {
   const [scheduled, setScheduled] = useState<ScheduledItem[]>([]);
   const [schedOpen, setSchedOpen] = useState(false);
 
-  // ---- search: typed text is applied after a short pause; picking a folder ends the search ----
-  const [typed, setTyped] = useState("");
+  // ---- search: the box applies typed text after a short pause (typing re-renders only the box); picking a folder ends the search ----
+  const searchBox = useRef<SearchHandle>(null);
   const [q, setQ] = useState("");
   const [scope, setScope] = useState<"all" | "folder">("all");
   const [textMode, setTextMode] = useState(false);
-  useEffect(() => { const t = setTimeout(() => setQ(typed.trim()), 300); return () => clearTimeout(t); }, [typed]);
-  useEffect(() => { setTyped(""); setQ(""); }, [accountId]);
+  const runSearch = useCallback((v: string) => { searchBox.current?.set(v); setQ(v.trim()); }, []);
+  const toMail = useCallback(() => setView("mail"), []);
+  useEffect(() => { runSearch(""); }, [accountId, runSearch]);
 
   useEffect(() => { idle(() => { loadCompose(); loadSettings(); }); }, []);
 
@@ -233,6 +234,7 @@ function MailApp() {
         const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string };
         const cur = live.current;
         if (e.type === "outbox") { cur.checkOutbox(); return; }
+        if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
         if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); window.dispatchEvent(new Event("ncmail:refresh")); return; }
         if (e.accountId === cur.accountId) {
           clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => live.current.loadFolders(), 300); // counts / folder list (bursts coalesce)
@@ -298,17 +300,22 @@ function MailApp() {
 
   const { labels, saved } = useLabels(accountId);
   const inboxes = allFolders.filter((f) => f.specialUse === "\\Inbox");
-  const unifiedFolder: Folder = { id: "unified", accountId: accountId ?? accounts[0]?.id ?? "", path: "", delimiter: null, name: "All inboxes", specialUse: "\\Inbox", selectable: true, syncing: false, syncError: null,
-    total: inboxes.reduce((n, f) => n + f.total, 0), unseen: inboxes.reduce((n, f) => n + f.unseen, 0) };
+  const unifiedAccount = accountId ?? accounts[0]?.id ?? "", unifiedTotal = inboxes.reduce((n, f) => n + f.total, 0), unifiedUnseen = inboxes.reduce((n, f) => n + f.unseen, 0);
+  // the same object while nothing in it changed, so the message list (memo) does not re-render for nothing
+  const unifiedFolder = useMemo<Folder>(() => ({ id: "unified", accountId: unifiedAccount, path: "", delimiter: null, name: "All inboxes", specialUse: "\\Inbox", selectable: true, syncing: false, syncError: null,
+    total: unifiedTotal, unseen: unifiedUnseen }), [unifiedAccount, unifiedTotal, unifiedUnseen]);
   const unifiedOn = folderId === "unified" && accounts.length > 1;
   useEffect(() => { if (folderId === "unified" && loaded && accounts.length < 2) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null); }, [folderId, accounts.length, loaded, folders]);
   const folder = unifiedOn ? unifiedFolder : folders.find((f) => f.id === folderId);
   const account = accounts.find((a) => a.id === accountId);
 
   // "Find messages from this sender" and similar ask the search box to run a query
-  useEffect(() => { const h = (e: Event) => { setTyped(String((e as CustomEvent).detail ?? "")); setView("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, []);
-  const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); setTyped(""); setQ(""); setNavOpen(false); }, []);
+  useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch]);
+  const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
+  const clearFocus = useCallback(() => setFocus(null), []);
+  const clearSearch = useCallback(() => runSearch(""), [runSearch]);
+  const search = useMemo(() => (q ? { q, scope, text: textMode, onScope: setScope, onText: setTextMode, onClear: clearSearch } : undefined), [q, scope, textMode, clearSearch]);
 
   // ---- sent: with "undo send" the message waits in the outbox for a few seconds ----
   const onSent = (s: SentInfo) => {
@@ -367,7 +374,7 @@ function MailApp() {
           <img className="brand-icon" src="/brand/icon.svg" alt="" />
           <span>Mail</span>
         </div>
-        {accounts.length > 0 && <SearchBox value={typed} onChange={(v) => { setTyped(v); if (view !== "mail") setView("mail"); }} />}
+        {accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
         <div className="header-actions">
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
@@ -392,11 +399,11 @@ function MailApp() {
             {accountId && <FolderTree folders={folders} accountId={accountId} activeId={folderId} onSelect={openFolder} onMoved={loadFolders} canShare={accounts.find((x) => x.id === accountId)?.supportsAcl}
               heading={account ? account.name || account.email : undefined} headingTitle={account?.email} />}
                         {labels.length > 0 && <div className="nav-heading">Labels</div>}
-            {labels.map((l) => <button key={l.slug} className="nav-item" onContextMenu={(e) => ctxMenu(e, [{ label: "Show messages", icon: "search", onClick: () => { setTyped(`label:${l.slug}`); setView("mail"); } }, { label: "Edit labels…", icon: "tag", onClick: () => { setSettingsPage({ kind: "account", id: accountId!, tab: "labels" }); setView("settings"); } }])} onClick={() => { setTyped(`label:${l.slug}`); setView("mail"); setNavOpen(false); }}><span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span></button>)}
+            {labels.map((l) => <button key={l.slug} className="nav-item" onContextMenu={(e) => ctxMenu(e, [{ label: "Show messages", icon: "search", onClick: () => { runSearch(`label:${l.slug}`); setView("mail"); } }, { label: "Edit labels…", icon: "tag", onClick: () => { setSettingsPage({ kind: "account", id: accountId!, tab: "labels" }); setView("settings"); } }])} onClick={() => { runSearch(`label:${l.slug}`); setView("mail"); setNavOpen(false); }}><span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span></button>)}
             {saved.length > 0 && <div className="nav-heading">Saved searches</div>}
             {saved.map((s) => (
-              <div key={s.id} className="nav-row" onContextMenu={(e) => ctxMenu(e, [{ label: "Run this search", icon: "search", onClick: () => { setTyped(s.query); setView("mail"); } }, { label: "Delete saved search", icon: "trash", danger: true, onClick: async () => { await api(`/accounts/${accountId}/saved-searches/${s.id}`, { method: "DELETE" }).catch(() => {}); refreshLabels(accountId!); } }])}>
-                <button className="nav-item" onClick={() => { setTyped(s.query); setView("mail"); setNavOpen(false); }}><Icon name="search" size={16} /><span className="nav-name">{s.name}</span></button>
+              <div key={s.id} className="nav-row" onContextMenu={(e) => ctxMenu(e, [{ label: "Run this search", icon: "search", onClick: () => { runSearch(s.query); setView("mail"); } }, { label: "Delete saved search", icon: "trash", danger: true, onClick: async () => { await api(`/accounts/${accountId}/saved-searches/${s.id}`, { method: "DELETE" }).catch(() => {}); refreshLabels(accountId!); } }])}>
+                <button className="nav-item" onClick={() => { runSearch(s.query); setView("mail"); setNavOpen(false); }}><Icon name="search" size={16} /><span className="nav-name">{s.name}</span></button>
                 <button className="nav-x" aria-label={`Delete saved search ${s.name}`} title="Delete this saved search" onClick={async () => { await api(`/accounts/${accountId}/saved-searches/${s.id}`, { method: "DELETE" }).catch(() => {}); refreshLabels(accountId!); }}><Icon name="x" size={13} /></button>
               </div>
             ))}
@@ -414,8 +421,7 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><p className="hint">{loaded ? "Loading folders…" : "Loading…"}</p></div></main>
         ) : (
-          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={() => setFocus(null)} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onCompose={openCompose}
-            search={q ? { q, scope, text: textMode, onScope: setScope, onText: setTextMode, onClear: () => { setTyped(""); setQ(""); } } : undefined} />
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onCompose={openCompose} search={search} />
         )}
       </div>
       {view === "settings" && (

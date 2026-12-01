@@ -63,6 +63,8 @@ export interface ListPage {
   items: MessageItem[]; next: { v?: string; date: string; id: string } | null;
   total?: number; capped?: boolean; partial?: boolean; notes?: string[];
   index?: { enabled: boolean; indexed: number; total: number };
+  /** Search only: older mail on the server is still being searched; an event ("search") says when it is done. */
+  pulling?: boolean;
 }
 export interface SearchState { q: string; scope: "all" | "folder"; text: boolean; onScope: (s: "all" | "folder") => void; onText: (t: boolean) => void; onClear: () => void }
 

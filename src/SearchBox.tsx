@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Icon } from "./icons.tsx";
 
 const TIPS: { token: string; text: string }[] = [
@@ -13,9 +13,20 @@ const TIPS: { token: string; text: string }[] = [
   { token: '"..."', text: "exact phrase;  -word excludes" },
 ];
 
-export function SearchBox({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export interface SearchHandle { set: (v: string) => void }
+
+/**
+ * The typed text lives here, so a keystroke re-renders only the search box: the rest of the app gets the query after a short
+ * pause (onQuery). Others put a search in (a label, a saved search, "find messages from this sender") through the handle.
+ */
+export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHandle>; onQuery: (q: string) => void; onEdit?: () => void }) {
   const ref = useRef<HTMLInputElement>(null);
   const [focused, setFocused] = useState(false);
+  const [value, setValue] = useState("");
+  const now = (v: string) => { setValue(v); onQuery(v.trim()); }; // applied at once, without the pause
+  useImperativeHandle(handle, () => ({ set: now }), [onQuery]);
+  useEffect(() => { const t = setTimeout(() => onQuery(value.trim()), 300); return () => clearTimeout(t); }, [value, onQuery]);
+  const onChange = (v: string) => { setValue(v); onEdit?.(); };
 
   // "/" focuses search from anywhere (unless you are typing in a field).
   useEffect(() => {
@@ -42,8 +53,8 @@ export function SearchBox({ value, onChange }: { value: string; onChange: (v: st
       <Icon name="search" size={16} className="search-icon" />
       <input ref={ref} type="search" aria-label="Search mail" placeholder="Search mail" value={value} spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Escape") { onChange(""); ref.current?.blur(); } }} />
-      {value && <button className="search-clear" aria-label="Clear search" onMouseDown={(e) => e.preventDefault()} onClick={() => onChange("")}><Icon name="x" size={14} /></button>}
+        onKeyDown={(e) => { if (e.key === "Escape") { now(""); ref.current?.blur(); } }} />
+      {value && <button className="search-clear" aria-label="Clear search" onMouseDown={(e) => e.preventDefault()} onClick={() => now("")}><Icon name="x" size={14} /></button>}
       {focused && (!value || value.endsWith(" ")) && (
         <div className="search-tips" role="group" aria-label="Search operators">
           <div className="hint" style={{ padding: "2px 12px 6px" }}>Search narrows with operators. Click one to add it:</div>

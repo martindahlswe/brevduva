@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@ncmail/shared";
 import { load as cload, peek, prefetch, listPath } from "./cache.ts";
@@ -35,7 +35,9 @@ interface Selection { key: string; messageId: string; threadId: string | null; i
 const typing = (t: EventTarget | null) => { const el = t as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable); };
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-export function MailView({ folder, folders, accounts, search, onFolderUpdate, onCompose, focus, onFocused, rechecking = false }: {
+/** Memo: App passes stable props (callbacks, the search object), so its other state changes do not redraw the list and reader. */
+export const MailView = memo(MailViewImpl);
+function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onCompose, focus, onFocused, rechecking = false }: {
   /** Checking again after the tab was left alone: a sync error from before is not shown meanwhile. */
   rechecking?: boolean;
   focus?: MessageItem & { folderId: string } | null; onFocused?: () => void; folder: Folder; folders: Folder[]; accounts: AccountSummary[]; search?: SearchState; onFolderUpdate: () => void; onCompose: (i: ComposeInit) => void;
@@ -61,7 +63,7 @@ export function MailView({ folder, folders, accounts, search, onFolderUpdate, on
   const dated = sort === "date_desc" || sort === "date_asc";
   const threadMode = threadPref && !search && dated && !isUnified; // search results, other orders and the unified inbox list individual messages
   const searchKey = search ? `${search.q}|${search.scope}|${search.text}` : "";
-  const [meta, setMeta] = useState<{ total: number; capped: boolean; partial: boolean; notes: string[]; index?: { enabled: boolean; indexed: number; total: number } } | null>(null);
+  const [meta, setMeta] = useState<{ total: number; capped: boolean; partial: boolean; notes: string[]; index?: { enabled: boolean; indexed: number; total: number }; pulling?: boolean } | null>(null);
   const indexOn = !!accounts.find((a) => a.id === folder.accountId)?.indexBodies;
   const [searchBusy, setSearchBusy] = useState(false);
 
@@ -102,19 +104,38 @@ export function MailView({ folder, folders, accounts, search, onFolderUpdate, on
   };
 
   // Reload when folder/filter/mode changes; kick off a background sync. A list seen before appears instantly from the cache.
+  // Search: one request at a time (a newer query cancels the one still running); the results on screen stay until new ones arrive.
+  const searchReq = useRef<AbortController | null>(null);
+  const showingResults = useRef(false);
+  const runSearch = useRef(() => {});
+  runSearch.current = () => {
+    searchReq.current?.abort();
+    const ac = new AbortController(); searchReq.current = ac;
+    const g = gen.current;
+    setSearchBusy(true);
+    api<ListPage>(query(), { signal: ac.signal }).then((p) => {
+      if (g !== gen.current || ac.signal.aborted) return;
+      setItems(p.items); setNext(p.next); setReady(true);
+      setMeta({ total: p.total ?? p.items.length, capped: !!p.capped, partial: !!p.partial, notes: p.notes ?? [], index: p.index, pulling: !!p.pulling });
+    }).catch((e) => {
+      if (g !== gen.current || ac.signal.aborted) return;
+      setItems([]); setNext(null); setReady(true); setMeta({ total: 0, capped: false, partial: false, notes: [e.message] });
+    }).finally(() => { if (searchReq.current === ac) { searchReq.current = null; setSearchBusy(false); } });
+  };
+  useEffect(() => () => searchReq.current?.abort(), []);
+
   useEffect(() => {
     const g = ++gen.current;
+    searchReq.current?.abort(); searchReq.current = null;
+    const keep = !!search && showingResults.current; // another query: the old results stay (dimmed) until the new ones arrive
+    showingResults.current = !!search;
     const cached = search ? undefined : peek<ListPage>(firstPath);
-    setItems(cached?.items ?? []); setNext(cached?.next ?? null); setSelection(null); setMeta(null); setReady(!!cached);
-    setChecked(new Set()); setWholeFolder(false); setConfirmDelete(false); anchor.current = null;
+    if (keep) setNext(null); // (no "load more" of the old query meanwhile)
+    else { setItems(cached?.items ?? []); setNext(cached?.next ?? null); setMeta(null); setReady(!!cached); }
+    setSelection(null); setChecked(new Set()); setWholeFolder(false); setConfirmDelete(false); anchor.current = null;
     if (search) {
-      setSyncing(false); setSearchBusy(true);
-      api<ListPage>(query()).then((p) => {
-        if (g !== gen.current) return;
-        setItems(p.items); setNext(p.next); setReady(true);
-        setMeta({ total: p.total ?? p.items.length, capped: !!p.capped, partial: !!p.partial, notes: p.notes ?? [], index: p.index });
-      }).catch((e) => g === gen.current && setMeta({ total: 0, capped: false, partial: false, notes: [e.message] }))
-        .finally(() => g === gen.current && setSearchBusy(false));
+      setSyncing(false);
+      runSearch.current();
       return;
     }
     setSearchBusy(false); setSyncing(!isUnified);
@@ -162,6 +183,27 @@ export function MailView({ folder, folders, accounts, search, onFolderUpdate, on
     window.addEventListener("ncmail:bulkmoved", onBulkMoved);
     return () => { window.removeEventListener("ncmail:refresh", onRefresh); window.removeEventListener("ncmail:moved", onMoved); window.removeEventListener("ncmail:bulkmoved", onBulkMoved); };
   }, []);
+
+  // The server finished looking for older mail for a search: ask again if it is the one on screen and it was still waiting for that.
+  const pullLive = useRef({ search, folder, pulling: false });
+  pullLive.current = { search, folder, pulling: !!meta?.pulling };
+  useEffect(() => {
+    const onDone = (e: Event) => {
+      const d = (e as CustomEvent<{ accountId: string; q: string; folderId?: string; text: boolean }>).detail;
+      const { search: s, folder: f, pulling } = pullLive.current;
+      if (!s || d.accountId !== f.accountId || d.q !== s.q || d.text !== s.text || (d.folderId ?? null) !== (s.scope === "folder" ? f.id : null)) return;
+      // (a request on its way may have read the list before the pull ended; a server text search waits for the pull itself)
+      if (pulling || (searchReq.current && !s.text)) runSearch.current();
+    };
+    window.addEventListener("ncmail:search-done", onDone);
+    return () => window.removeEventListener("ncmail:search-done", onDone);
+  }, []);
+  // (and without live updates, look again now and then until it is done)
+  useEffect(() => {
+    if (!meta?.pulling) return;
+    const t = setTimeout(() => runSearch.current(), 15_000);
+    return () => clearTimeout(t);
+  }, [meta]);
 
   // Ask the mail server for anything new in this folder now, then reload the list.
   const [refreshing, setRefreshing] = useState(false);
@@ -510,6 +552,7 @@ export function MailView({ folder, folders, accounts, search, onFolderUpdate, on
               <h2>Results</h2>
               <span className="hint">
                 {searchBusy ? (search.text ? "Searching the mail server…" : "Searching…") : meta ? `${meta.total.toLocaleString()}${meta.capped ? "+" : ""} found` : ""}
+                {!searchBusy && meta?.pulling && <span className="search-pulling"> · Looking for older mail on the server…</span>}
                 {!searchBusy && meta?.index?.enabled && meta.index.indexed < meta.index.total && (
                   <span className="folder-chip" style={{ marginLeft: 8 }} title="Message text is still being indexed, so text matches may be incomplete">
                     text index {Math.floor((meta.index.indexed / Math.max(1, meta.index.total)) * 100)}%
@@ -584,9 +627,9 @@ export function MailView({ folder, folders, accounts, search, onFolderUpdate, on
             <button className="btn sm" onClick={() => window.dispatchEvent(new Event("ncmail:recheck"))}>Try again</button>
           </div>
         )}
-        <div className="list-scroll" ref={scroller} onContextMenu={onListContext}>
-          {items.length === 0 && !ready && Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton" />)}
-          {items.length === 0 && ready && (
+        <div className={`list-scroll${search && searchBusy && items.length ? " stale" : ""}`} aria-busy={search ? searchBusy : undefined} ref={scroller} onContextMenu={onListContext}>
+          {items.length === 0 && (!ready || (!!search && searchBusy)) && Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton" />)}
+          {items.length === 0 && ready && !(search && searchBusy) && (
             <div className="empty">
               <Icon name={search ? "search" : folderIconFor(folder)} size={40} />
               <h3>{syncing && !search ? "Syncing…" : emptyMsg}</h3>

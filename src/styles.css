@@ -224,6 +224,7 @@ input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
 .bulk-head b { margin: 0 8px 0 4px; font-size: 13.5px; }
 .sel-all { display: inline-flex; align-items: center; padding: 4px; cursor: pointer; }
 .list-scroll { flex: 1; overflow-y: auto; border-top: 1px solid var(--c-border); }
+.list-scroll.stale > div { opacity: .6; transition: opacity .15s .1s; } /* older results while a new search runs */
 .msg-row { border-bottom: 1px solid var(--c-border); }
 .msg-row .msg { position: relative; display: flex; flex-direction: column; justify-content: center; gap: 1px; width: 100%; height: 100%; padding: 6px 14px 6px 64px; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; min-width: 0; }
 .msg-row:hover .msg { background: var(--c-hover); }

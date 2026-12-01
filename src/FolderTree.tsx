@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { api, bulk, can, isShared, undoMove, type Folder } from "./api.ts";
 import { ShareFolder } from "./ShareFolder.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -56,7 +56,9 @@ const mayCreateIn = (f: Folder) => own(f) || (f.rights ?? "").includes("k");
 const mayManage = (f: Folder) => !isInbox(f) && !f.specialUse && (own(f) || (f.rights ?? "").includes("x"));
 const inside = (path: string, root: string, delim: string) => path === root || (!!delim && path.startsWith(root + delim));
 
-export function FolderTree({ folders, accountId, activeId, onSelect, onMoved, canShare, heading, headingTitle }: {
+/** Memo: the props are stable (App keeps the same folder list and callbacks), so typing or opening a dialog does not redraw the tree. */
+export const FolderTree = memo(FolderTreeView);
+function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canShare, heading, headingTitle }: {
   folders: Folder[]; accountId: string; activeId: string | null; onSelect: (id: string) => void; onMoved: () => void;
   /** The account's name above its folders, with the New folder button beside it. */
   heading?: string; headingTitle?: string;
