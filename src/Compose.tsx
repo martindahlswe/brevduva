@@ -114,6 +114,19 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   latest.current = { identityId, to, cc, bcc, subject, text, html, atts, sender, sec, readReceipt };
   const attRefs = (list: Att[]) => list.filter((a) => a.id).map((a) => attachmentRef({ id: a.id!, filename: a.filename }));
   const hasContent = () => { const l = latest.current; return !!(l.to || l.cc || l.bcc || l.subject || l.text.trim() || l.atts.length || /<img\b/i.test(l.html)); };
+  // Changed since it was opened or last saved with "Save draft": closing then asks what to do.
+  const edited = useRef(false);
+  // The version the person chose to keep (a reopened draft, or the last "Save draft"); "Discard" on closing goes back to it.
+  type Kept = { uid: number; account: string; l: typeof latest.current };
+  const kept = useRef<Kept | null>(init.draftUid && initial ? { uid: init.draftUid, account: initial.account.id, l: latest.current } : null);
+  const postDraft = (l: typeof latest.current, replacesUid?: number) => api<{ uid: number | null }>(`/accounts/${l.sender!.account.id}/drafts`, {
+    method: "POST",
+    body: JSON.stringify({
+      identityId: l.identityId, to: addrs(l.to), cc: addrs(l.cc), bcc: addrs(l.bcc), subject: l.subject, text: l.text, html: l.html,
+      inReplyTo: init.inReplyTo, references: init.references ?? [], attachments: attRefs(l.atts), replacesUid, readReceipt: l.readReceipt,
+      security: l.sec.encrypt ? { encrypt: true, protocol: l.sec.protocol } : undefined,
+    }),
+  });
 
   const saveDraft = () => {
     chain.current = chain.current.then(async () => {
@@ -122,14 +135,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       dirty.current = false;
       setStatus("Saving draft…");
       try {
-        const r = await api<{ uid: number | null }>(`/accounts/${l.sender.account.id}/drafts`, {
-          method: "POST",
-          body: JSON.stringify({
-            identityId: l.identityId, to: addrs(l.to), cc: addrs(l.cc), bcc: addrs(l.bcc), subject: l.subject, text: l.text, html: l.html,
-            inReplyTo: init.inReplyTo, references: init.references ?? [], attachments: attRefs(l.atts), replacesUid: draftUid.current, readReceipt: l.readReceipt,
-            security: l.sec.encrypt ? { encrypt: true, protocol: l.sec.protocol } : undefined,
-          }),
-        });
+        const r = await postDraft(l, draftUid.current);
         draftUid.current = r.uid ?? undefined;
         draftAccount.current = l.sender.account.id;
         setStatus(`Draft saved ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
@@ -141,7 +147,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     });
     return chain.current;
   };
-  const touch = () => { dirty.current = true; setConfirm(null); clearTimeout(timer.current); timer.current = setTimeout(saveDraft, 4000); };
+  const touch = () => { dirty.current = true; edited.current = true; setConfirm(null); clearTimeout(timer.current); timer.current = setTimeout(saveDraft, 4000); };
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const deleteServerDraft = async () => {
@@ -160,8 +166,50 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     setIdentityId(id); touch();
   };
 
-  const close = async () => { clearTimeout(timer.current); atts.forEach((a) => !a.id && a.abort?.()); await saveDraft(); onClose(); };
+  // "Save draft" in the footer: saves now and stays open; that version is the one kept if later changes are discarded
+  const saveNow = async () => {
+    clearTimeout(timer.current);
+    if (!hasContent()) { setStatus("Nothing to save yet"); return; }
+    const l = latest.current;
+    dirty.current = true; await saveDraft();
+    if (!dirty.current && draftUid.current && draftAccount.current) { kept.current = { uid: draftUid.current, account: draftAccount.current, l }; edited.current = false; }
+  };
+  // Back to the kept version: nothing to do if autosave has not replaced it yet, otherwise it is saved again over the autosaved copy.
+  const restoreKept = async () => {
+    await chain.current;
+    const k = kept.current!;
+    if (draftUid.current === k.uid && draftAccount.current === k.account) return;
+    if (draftAccount.current !== k.account) await deleteServerDraft();
+    const r = await postDraft(k.l, draftAccount.current === k.account ? draftUid.current : undefined);
+    draftUid.current = r.uid ?? undefined; draftAccount.current = k.account; onChanged(); refresh(500);
+  };
   const discard = async () => { clearTimeout(timer.current); dirty.current = false; atts.forEach((a) => a.abort?.()); await deleteServerDraft(); onClose(); };
+  // Esc, the X or a click outside: asks whether to keep the changes; untouched messages just close.
+  const asking = useRef(false);
+  const close = async () => {
+    if (asking.current) return;
+    clearTimeout(timer.current);
+    const abortUploads = () => latest.current.atts.forEach((a) => !a.id && a.abort?.());
+    if (!edited.current) { abortUploads(); onClose(); return; }
+    if (!kept.current && !hasContent()) { dirty.current = false; abortUploads(); await deleteServerDraft(); onClose(); return; }
+    asking.current = true;
+    const choice = await dialog.choose({
+      title: kept.current ? "Save your changes to this draft?" : "Save this draft?",
+      message: kept.current ? "If you discard them, the draft stays as it was last saved." : "If you discard it, the message is deleted.",
+      choices: [{ value: "save", label: "Save draft" }, { value: "discard", label: kept.current ? "Discard changes" : "Discard" }],
+    }).finally(() => { asking.current = false; });
+    if (!choice) { if (dirty.current) timer.current = setTimeout(saveDraft, 4000); return; }
+    abortUploads();
+    if (choice === "save") {
+      await saveDraft();
+      if (dirty.current && hasContent()) return; // not saved: the error is shown and the message stays open
+    } else {
+      dirty.current = false;
+      if (!kept.current) await deleteServerDraft();
+      else try { await restoreKept(); } catch (e: any) { setStatus(`Earlier version not restored: ${e.message}`); return; }
+    }
+    onClose();
+  };
 
   // ---- attachments: uploaded as soon as they are added, with progress ----
   const attach = (files: FileList | File[] | null) => {
@@ -206,7 +254,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       loadTemplates();
     } catch (e: any) { setErr(e.message); }
   };
-  const removeAtt = (a: Att) => { a.abort?.(); if (a.id) api(`/uploads/${a.id}`, { method: "DELETE" }).catch(() => {}); setAtts((cur) => cur.filter((x) => x.key !== a.key)); touch(); };
+  // a file of the kept version stays uploaded, so that version can still be saved again
+  const removeAtt = (a: Att) => { a.abort?.(); if (a.id && !kept.current?.l.atts.some((k) => k.id === a.id)) api(`/uploads/${a.id}`, { method: "DELETE" }).catch(() => {}); setAtts((cur) => cur.filter((x) => x.key !== a.key)); touch(); };
   const uploading = atts.some((a) => !a.id && !a.error);
 
   const recipients = parseRecipients(`${to}, ${cc}, ${bcc}`);
@@ -268,11 +317,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     setBusy(false);
   };
 
-  // Ctrl/⌘+Enter sends, Esc closes (the draft is saved).
+  // Ctrl/⌘+Enter sends, Esc closes (asking about the draft when something changed).
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); send(); }
-    else if (e.key === "Escape" && !e.defaultPrevented) close();
+    // in Safari the editor marks every Esc as handled, though it does nothing with it
+    else if (e.key === "Escape" && (!e.defaultPrevented || (e.target as Element | null)?.closest?.(".ProseMirror"))) close();
   };
   useEffect(() => { const h = (e: KeyboardEvent) => keys.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
 
@@ -288,7 +338,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         <div className="modal-head">
           <b>{subject.trim() || "New message"}</b>
           <span className="hint" style={{ marginLeft: "auto", marginRight: 8, fontSize: 12.5 }}>{status}</span>
-          <IconButton icon="x" label="Close and save draft" hint="Esc" onClick={close} />
+          <IconButton icon="x" label="Close" hint="Esc" onClick={close} />
         </div>
         <div className="modal-body">
           <div className="from-row">
@@ -386,7 +436,10 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               { label: "Ask for a read receipt", checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
             ]} />
           </div>
-          <button className="btn ghost danger" onClick={discard}><Icon name="trash" size={15} /> Discard</button>
+          <div className="row">
+            <button type="button" className="btn ghost" onClick={saveNow}>Save draft</button>
+            <button className="btn ghost danger" onClick={discard}><Icon name="trash" size={15} /> Discard</button>
+          </div>
         </div>
       </div>
     </div>

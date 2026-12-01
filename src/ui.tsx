@@ -42,9 +42,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
 // ------------------------------------------------------------------ dialogs
 export interface ConfirmInput { title: string; message?: React.ReactNode; confirmLabel?: string; cancelLabel?: string; danger?: boolean }
 export interface PromptInput { title: string; label: string; initial?: string; confirmLabel?: string; message?: React.ReactNode }
-interface Dialogs { confirm: (o: ConfirmInput) => Promise<boolean>; prompt: (o: PromptInput) => Promise<string | null> }
-type Open = ({ kind: "confirm" } & ConfirmInput) | ({ kind: "prompt" } & PromptInput);
-const DialogCtx = createContext<Dialogs>({ confirm: async () => false, prompt: async () => null });
+/** More than one way to go on: the first choice is the main button (Enter, shown last); Cancel or Esc gives null. */
+export interface ChooseInput<T extends string = string> { title: string; message?: React.ReactNode; choices: { value: T; label: string; danger?: boolean }[]; cancelLabel?: string }
+interface Dialogs { confirm: (o: ConfirmInput) => Promise<boolean>; prompt: (o: PromptInput) => Promise<string | null>; choose: <T extends string>(o: ChooseInput<T>) => Promise<T | null> }
+type Open = ({ kind: "confirm" } & ConfirmInput) | ({ kind: "prompt" } & PromptInput) | ({ kind: "choose" } & ChooseInput);
+const DialogCtx = createContext<Dialogs>({ confirm: async () => false, prompt: async () => null, choose: async () => null });
 /** In-app replacements for window.confirm and window.prompt; each resolves when the person answers. */
 export const useDialog = () => useContext(DialogCtx);
 
@@ -59,10 +61,13 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
   const value = useRef<Dialogs>({
     confirm: (o) => ask<boolean>({ kind: "confirm", ...o }),
     prompt: (o) => ask<string | null>({ kind: "prompt", ...o }, o.initial ?? ""),
+    choose: <T extends string>(o: ChooseInput<T>) => ask<T | null>({ kind: "choose", ...o }),
   }).current;
-  const finish = (ok: boolean) => {
+  const finish = (ok: boolean, choice?: string) => {
     const r = resolver.current; resolver.current = null;
-    if (open?.kind === "prompt") r?.(ok ? text.trim() || null : null); else r?.(ok);
+    if (open?.kind === "prompt") r?.(ok ? text.trim() || null : null);
+    else if (open?.kind === "choose") r?.(ok ? choice ?? open.choices[0]?.value ?? null : null);
+    else r?.(ok);
     setOpen(null);
   };
   return (
@@ -84,11 +89,13 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
               )}
             </div>
             <div className="modal-foot dialog-foot">
-              <button type="button" className="btn" onClick={() => finish(false)}>{open.kind === "confirm" ? open.cancelLabel ?? "Cancel" : "Cancel"}</button>
-              <button type="submit" className={`btn ${open.kind === "confirm" && open.danger ? "danger" : "primary"}`} autoFocus={open.kind === "confirm"}
+              <button type="button" className="btn" onClick={() => finish(false)}>{open.kind !== "prompt" ? open.cancelLabel ?? "Cancel" : "Cancel"}</button>
+              {open.kind === "choose" ? open.choices.map((c, i) => (
+                <button key={c.value} type={i ? "button" : "submit"} className={`btn ${c.danger ? "danger" : i ? "" : "primary"}`} autoFocus={!i} onClick={i ? () => finish(true, c.value) : undefined}>{c.label}</button>
+              )).reverse() /* the main choice last, next to where the OK button sits */ : <button type="submit" className={`btn ${open.kind === "confirm" && open.danger ? "danger" : "primary"}`} autoFocus={open.kind === "confirm"}
                 disabled={open.kind === "prompt" && !text.trim()}>
                 {open.confirmLabel ?? "OK"}
-              </button>
+              </button>}
             </div>
           </form>
         </div>

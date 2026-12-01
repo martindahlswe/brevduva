@@ -15,7 +15,7 @@ const GROUPS: { title: string; rows: [React.ReactNode, string][] }[] = [
   ] },
   { title: "Writing", rows: [
     [<><K>⌘/Ctrl</K> <K>Enter</K></>, "Send"], [<><K>⌘/Ctrl</K> <K>B</K> / <K>I</K> / <K>U</K></>, "Bold, italic, underline"], [<><K>⌘/Ctrl</K> <K>K</K></>, "Insert a link"],
-    [<K>Esc</K>, "Close (a draft is saved)"], [<><K>⌘/Ctrl</K> + click</>, "Add or remove a message from the selection"], [<><K>Shift</K> + click</>, "Select a range in the list"], [<>Drag</>, "Drop messages on a folder to move them; files into the composer to attach"],
+    [<K>Esc</K>, "Close (asks whether to save the draft)"], [<><K>⌘/Ctrl</K> + click</>, "Add or remove a message from the selection"], [<><K>Shift</K> + click</>, "Select a range in the list"], [<>Drag</>, "Drop messages on a folder to move them; files into the composer to attach"],
   ] },
 ];
 
