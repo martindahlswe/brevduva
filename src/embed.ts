@@ -36,8 +36,12 @@ export function handshake(first = false): Promise<string | null> {
   return (inflight ??= (async () => {
     try {
       const reply = once(["ncmail:token", "ncmail:no-session"], 10_000);
-      post(first ? "ncmail:hello" : "ncmail:token-request");
-      const m = await reply;
+      // Asked again every second until Nextcloud answers: this frame can be ready before Nextcloud's page has run the script
+      // that listens (it is deferred), and a message sent before that is lost. Extra answers are ignored (a token unused expires).
+      const ask = () => post(first ? "ncmail:hello" : "ncmail:token-request");
+      ask();
+      const again = setInterval(ask, 1000);
+      const m = await reply.finally(() => clearInterval(again));
       if (m?.type !== "ncmail:token") return null;
       const r = await fetch("/api/auth/handoff", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: m.token }) });
       if (!r.ok) return null;
