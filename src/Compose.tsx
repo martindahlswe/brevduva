@@ -8,9 +8,9 @@ import { RecipientInput } from "./RecipientInput.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog } from "./ui.tsx";
 import { useNc } from "./nc.ts";
-import { PickTime, timeMenu, whenLabel } from "./schedule.tsx";
+import { timeMenu, whenLabel } from "./schedule.tsx";
+import { NcFilePicker, PickTime } from "./modals.tsx";
 import { Menu } from "./ui.tsx";
-import { NcFilePicker } from "./NcFilePicker.tsx";
 import { getPref } from "./prefs.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
 

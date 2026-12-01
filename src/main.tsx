@@ -6,12 +6,15 @@ import { primeLastView } from "./cache.ts";
 import { DialogProvider, ToastProvider } from "./ui.tsx";
 import { ContextMenuProvider } from "./ContextMenu.tsx";
 import { installModalFocus } from "./modalFocus.ts";
+import { authCheck } from "./embed.ts";
 
 performance.mark("ncmail:start");
 installModalFocus();
 
-// Start the requests the first screen needs right away (accounts, folders and the list of the view you left),
+// Start the requests the first screen needs right away (who is signed in, accounts, folders and the list of the view you left),
 // in parallel with loading the app, instead of discovering them one after another after rendering.
+authCheck();
 primeLastView();
+loadNextcloudTheme(); // applies when it arrives; nothing waits for it
 
-loadNextcloudTheme().finally(() => createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><App /></ContextMenuProvider></DialogProvider></ToastProvider>));
+createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><App /></ContextMenuProvider></DialogProvider></ToastProvider>);

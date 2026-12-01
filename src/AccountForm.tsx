@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { presets, type AccountSummary, type ServerConfig, type TestResult } from "@ncmail/shared";
+import type { AccountSummary, ServerConfig, TestResult } from "@ncmail/shared";
+import { presets } from "@ncmail/shared/src/presets.ts";
 import { api } from "./api.ts";
 
 interface MailServer { host: string; port: number; security: ServerConfig["security"] }

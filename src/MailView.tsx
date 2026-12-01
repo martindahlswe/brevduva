@@ -15,8 +15,8 @@ import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
-import { SourceModal } from "./Viewer.tsx";
-import { PickTime, timeMenu, whenLabel } from "./schedule.tsx";
+import { PickTime, SourceModal } from "./modals.tsx";
+import { timeMenu, whenLabel } from "./schedule.tsx";
 import { refreshLabels, useLabels, type Label } from "./labels.ts";
 import type { ComposeInit } from "./Compose.tsx";
 

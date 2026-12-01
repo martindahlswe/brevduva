@@ -1,8 +1,8 @@
 import { memo, useMemo, useRef, useState } from "react";
 import { api, bulk, can, isShared, undoMove, type Folder } from "./api.ts";
-import { ShareFolder } from "./ShareFolder.tsx";
+import { ShareFolder } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
-import { prefetch, listPath } from "./cache.ts";
+import { prefetch, openingListPath } from "./cache.ts";
 import { Icon, folderIcon } from "./icons.tsx";
 import { IconButton, useDialog, useToast, type MenuItem } from "./ui.tsx";
 const bulkMove = bulk;
@@ -215,7 +215,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
             style={{ visibility: hasKids ? "visible" : "hidden" }} onClick={() => toggle(n.key)}><Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} /></button>
           <button className={`nav-item${f && f.id === activeId ? " active" : ""}`} style={{ flex: 1, minWidth: 0 }}
             onClick={() => (selectable ? onSelect(f!.id) : toggle(n.key))}
-            onMouseEnter={() => { if (selectable) { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => prefetch(listPath(f!.id, { threads: localStorage.getItem("ncmail.threads") !== "0" })), 150); } }}
+            onMouseEnter={() => { if (selectable) { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => prefetch(openingListPath(f!.id)), 150); } }}
             onMouseLeave={() => clearTimeout(hoverTimer.current)}
             onDragOver={(e) => { if (selectable && can(f, "i") && f!.id !== activeId && (e.dataTransfer.types.includes("text/ncmail-message") || e.dataTransfer.types.includes("text/ncmail-bulk"))) { e.preventDefault(); setDropTarget(f!.id); } }}
             onDragLeave={() => setDropTarget((t) => (t === f?.id ? null : t))}

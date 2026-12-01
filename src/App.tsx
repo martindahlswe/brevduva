@@ -8,26 +8,42 @@ import { MailView } from "./MailView.tsx";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
-import { Help } from "./Help.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useToast } from "./ui.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
-import { askParentToLink, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
+import { askParentToLink, authCheck, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
 import { loadNc, refreshNc } from "./nc.ts";
-import { Scheduled, type ScheduledItem } from "./Scheduled.tsx";
+import type { ScheduledItem } from "./Scheduled.tsx";
+import { Help, Scheduled } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels } from "./labels.ts";
-import { clearPersisted } from "./cache.ts";
+import { forgetUser } from "./cache.ts";
 
-// The rich-text editor (ProseMirror) is most of the bundle but is not needed to show the inbox, so these load on demand.
-// They are fetched in the background right after the first paint, so opening the composer or settings is still instant.
+// The rich-text editor (ProseMirror) is most of the bundle but is not needed to show the inbox, so these load on demand: when
+// someone shows they are about to use them (a pointer on or focus in "New message", Reply, Forward or "Account & settings", or the
+// c/r/a/f/l keys), not for everyone a few seconds after start.
 const loadCompose = () => import("./Compose.tsx");
 const loadSettings = () => import("./Settings.tsx");
 const Compose = lazy(() => loadCompose().then((m) => ({ default: m.Compose })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
-const idle = (fn: () => void) => ("requestIdleCallback" in window ? (window as any).requestIdleCallback(fn, { timeout: 3000 }) : setTimeout(fn, 1500));
+const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward']";
+function usePreload() {
+  useEffect(() => {
+    let compose = false, settings = false;
+    const intent = (e: Event) => {
+      const el = e.target instanceof Element ? e.target : null;
+      if (!compose && (el?.closest(COMPOSE_INTENT) || (e instanceof KeyboardEvent && /^[crafl]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey && !typing(e.target)))) { compose = true; loadCompose().catch(() => {}); }
+      if (!settings && el?.closest("[data-settings]")) { settings = true; loadSettings().catch(() => {}); }
+      if (compose && settings) off();
+    };
+    const evs = ["pointerover", "focusin", "keydown"] as const;
+    const off = () => evs.forEach((t) => document.removeEventListener(t, intent, true));
+    evs.forEach((t) => document.addEventListener(t, intent, true));
+    return off;
+  }, []);
+}
 
 /** Keep the old array (and so skip re-rendering a long folder tree) when nothing visible changed. */
 const sameFolders = (a: Folder[], b: Folder[]) =>
@@ -46,9 +62,9 @@ export function App() {
   const stop = useRef<(() => void) | null>(null);
   const started = useRef(false);
   const start = useCallback(async () => {
-    const m = await fetch("/api/auth/me").then((r) => r.json()).catch(() => null);
+    const m = await authCheck(); // started in main.tsx
     if (!m || !m.authRequired) { setGate("ok"); return; } // single-user mode: nothing to check
-    setParentOrigin(m.nextcloudOrigin);
+    setParentOrigin(m.nextcloudOrigin ?? "");
     onParent("ncmail:theme", (t) => setDark(!!t.dark));
     let user: string | null = m.user;
     if (!user) {
@@ -61,8 +77,10 @@ export function App() {
       user = await handshake(true);
       if (!user) { setGate("ended"); return; }
     }
+    // A different person on this browser: drop their cached mail. That includes what primeLastView already asked for with the old
+    // cookie (m.user's session) before the handoff replaced it: still running or already in memory, it is theirs, not this user's.
     const known = localStorage.getItem("ncmail.user");
-    if (known !== null && known !== user) { clearPersisted(); localStorage.removeItem("ncmail.last"); } // a different person on this browser
+    if ((known !== null && known !== user) || (m.user && m.user !== user)) forgetUser();
     localStorage.setItem("ncmail.user", user!);
     started.current = true;
     setGate("ok");
@@ -80,10 +98,26 @@ export function App() {
     window.addEventListener("ncmail:auth-required", lost);
     return () => { window.removeEventListener("ncmail:auth-required", lost); stop.current?.(); };
   }, [start]);
-  if (gate === "checking") return null;
+  if (gate === "checking") return <Shell />;
   if (gate === "blocked") return <Notice title="Open Mail from Nextcloud" text="This mail app runs inside Nextcloud. Sign in to Nextcloud and choose Mail in its menu." />;
   if (gate === "ended") return <Notice title="Your session has ended" text="Mail follows your Nextcloud session. Reload the page, or sign in to Nextcloud again." action={inFrame ? { label: "Reload", run: () => location.reload() } : undefined} />;
   return <MailApp />;
+}
+
+/** What the app will look like, while Nextcloud vouches for the user (not announced to screen readers: the real one replaces it). */
+function Shell() {
+  return (
+    <div className={`app${inFrame ? " embedded" : ""}`} aria-hidden="true" inert>
+      <header className="header"><div className="brand"><img className="brand-icon" src="/brand/icon.svg" alt="" /><span>Mail</span></div></header>
+      <div className="layout">
+        <nav className="nav"><span className="btn primary new"><Icon name="compose" size={16} /> New message</span></nav>
+        <div className="mail">
+          <section className="list-pane"><div className="list-head" /><div className="list-scroll">{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton" />)}</div></section>
+          <section className="reader-pane" />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function Notice({ title, text, action }: { title: string; text: string; action?: { label: string; run: () => void } }) {
@@ -136,7 +170,7 @@ function MailApp() {
   const toMail = useCallback(() => setView("mail"), []);
   useEffect(() => { runSearch(""); }, [accountId, runSearch]);
 
-  useEffect(() => { idle(() => { loadCompose(); loadSettings(); }); }, []);
+  usePreload();
 
   const loadAccounts = useCallback(async () => {
     const list = await cload<AccountSummary[]>("/accounts").catch(() => null);
@@ -386,7 +420,7 @@ function MailApp() {
       </header>
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
         <nav className="nav" aria-label="Folders">
-          <button className="btn primary new" disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
+          <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
             <Icon name="compose" size={16} /> New message
           </button>
           {(accounts.length > 1 || scheduled.length > 0) && (
@@ -414,7 +448,7 @@ function MailApp() {
             ))}
           </div>
           <div className="nav-footer">
-            <button className="nav-item" onClick={() => {
+            <button className="nav-item" data-settings onClick={() => {
               setView("settings"); setNavOpen(false);
               // open on the account being used, so "its settings" is one click away
               if (settingsPage.kind === "general" && accountId) setSettingsPage({ kind: "account", id: accountId, tab: "details" });

@@ -3,7 +3,7 @@ import type { AccountSummary } from "@ncmail/shared";
 import { load as cload, peek, patchCached } from "./cache.ts";
 import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
-import { ToNextcloud, useIntegrations, type ToKind } from "./ToNextcloud.tsx";
+import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, fullDateFmt, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
@@ -14,10 +14,10 @@ import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
 import { isKnownContact, setKnownContact, useNc } from "./nc.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
-import { NcFilePicker } from "./NcFilePicker.tsx";
-import { PickTime, timeMenu } from "./schedule.tsx";
+import { timeMenu } from "./schedule.tsx";
 import { refreshLabels, useLabels } from "./labels.ts";
-import { AttachmentPreview, SourceModal, canPreview, mailCsp, printMessage } from "./Viewer.tsx";
+import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
+import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
@@ -260,7 +260,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       <div className="card-main">
         <div className="reader-toolbar" role="toolbar" aria-label="Message actions">
           <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
-          {isDraft ? <button className="btn sm primary" onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
+          {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
             <>
               <button className="btn sm ghost" title="Reply (r)" onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>
               <IconButton icon="replyAll" label="Reply all" hint="a" onClick={() => reply(true)} />

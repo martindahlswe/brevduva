@@ -14,17 +14,12 @@ export function setDark(dark: boolean) {
   if (linkEl && theme.cssUrl) linkEl.href = cssHref(theme.cssUrl);
 }
 
-function attach(info: ThemeInfo, wait: boolean): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const link = document.createElement("link");
-    linkEl = link;
-    link.rel = "stylesheet";
-    link.href = cssHref(info.cssUrl!);
-    link.onload = () => resolve();
-    link.onerror = () => resolve();
-    document.head.appendChild(link);
-    if (wait) setTimeout(resolve, 2000); else resolve();
-  });
+function attach(info: ThemeInfo) {
+  const link = document.createElement("link");
+  linkEl = link;
+  link.rel = "stylesheet";
+  link.href = cssHref(info.cssUrl!);
+  document.head.appendChild(link);
 }
 
 /**
@@ -32,21 +27,17 @@ function attach(info: ThemeInfo, wait: boolean): Promise<void> {
  * variable names (--color-primary-element, --color-main-background, ...) with built-in fallbacks,
  * so whatever theme the instance serves (default, admin-branded, dark, external theme) takes over.
  *
- * On repeat visits the stylesheet address is remembered, so the page attaches it immediately (it comes from the
- * browser cache) and does not wait for a request before the first paint; the theme info is refreshed in the background.
+ * Nothing waits for it: the page renders at once with the fallbacks. On repeat visits the stylesheet address is remembered,
+ * so it is attached straight away (from the browser cache) and applies before or with the first paint; the theme info is refreshed
+ * in the background. Only the very first visit attaches it when /api/theme answers, which is while Nextcloud is still vouching for
+ * the user (a skeleton is all there is to see then), so the real screen appears themed.
  */
-export async function loadNextcloudTheme(): Promise<void> {
+export function loadNextcloudTheme() {
   const known = saved();
-  if (known?.enabled && known.cssUrl) {
-    void attach(known, false);
-    fetch("/api/theme").then((r) => r.json()).then((info: ThemeInfo) => { theme = info; localStorage.setItem(KEY, JSON.stringify(info)); }).catch(() => {});
-    return;
-  }
-  try {
-    const info: ThemeInfo = await fetch("/api/theme").then((r) => r.json());
+  if (known?.enabled && known.cssUrl) attach(known);
+  fetch("/api/theme").then((r) => r.json()).then((info: ThemeInfo) => {
     theme = info;
     localStorage.setItem(KEY, JSON.stringify(info));
-    if (!info.enabled || !info.cssUrl) return;
-    await attach(info, true);
-  } catch { /* fall back to built-in defaults */ }
+    if (info.enabled && info.cssUrl && !linkEl) attach(info);
+  }).catch(() => { /* fall back to built-in defaults */ });
 }
