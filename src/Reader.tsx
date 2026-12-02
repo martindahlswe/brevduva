@@ -393,6 +393,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [err, setErr] = useState("");
   const seenIds = useRef(new Set<string>());
+  const dialog = useDialog();
 
   const apply = (list: ThreadItem[], initial: boolean) => {
     if (!list.length) { onEmpty(); return; }
@@ -427,6 +428,20 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   const last = items[items.length - 1]!;
   const people = new Set(items.map((m) => (m.fromAddr || m.fromName).toLowerCase())).size;
   const primaryId = [...items].reverse().find((m) => open.has(m.id))?.id;
+  // Deleting the conversation: every message in it you may remove goes to Trash (your replies in Sent too). Opened from
+  // Trash, it deletes forever, and only what is in Trash: a conversation never takes mail from Trash along otherwise.
+  const folderOf = (m: ThreadItem) => c.folders.find((f) => f.id === m.folderId) ?? folder;
+  const fromTrash = folder.specialUse === "\\Trash";
+  const removable = items.filter((m) => can(folderOf(m), "te") && (folderOf(m).specialUse === "\\Trash") === fromTrash);
+  const deleteAll = async () => {
+    const ids = removable.map((m) => m.id);
+    if (fromTrash && !(await dialog.confirm({ title: "Delete this conversation forever?", message: `${ids.length === 1 ? "Its message" : `Its ${ids.length} messages`} in Trash will be deleted. This cannot be undone.`, confirmLabel: "Delete forever", danger: true }))) return;
+    try { await c.act("delete", ids); } catch { return; /* toast already shown */ }
+    ids.forEach((id) => c.onRemoved(id));
+    const rest = items.filter((m) => !ids.includes(m.id));
+    setItems(rest);
+    if (!rest.length) onEmpty();
+  };
 
   return (
     <div className="reader">
@@ -438,6 +453,9 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
           <button className="btn link" onClick={() => setOpen(open.size === items.length ? new Set() : new Set(items.map((m) => m.id)))}>
             {open.size === items.length ? "Collapse all" : "Expand all"}
           </button>
+          {removable.length > 0 && (
+            <button className="btn ghost danger" onClick={deleteAll}><Icon name="trash" size={14} /> {fromTrash ? "Delete conversation forever…" : "Delete conversation"}</button>
+          )}
         </div>
       </div>
       <div className="thread-list">
