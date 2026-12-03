@@ -1,0 +1,14 @@
+# Brevduva builds NCMail's service and web app from the ncmail submodule (git submodule update --init).
+packages:
+  - ncmail/apps/api
+  - ncmail/apps/web
+  - ncmail/packages/*
+allowBuilds:
+  esbuild: true
+  electron: true
+  '@embedded-postgres/darwin-arm64': true
+  '@embedded-postgres/darwin-x64': true
+  '@embedded-postgres/linux-arm64': true
+  '@embedded-postgres/linux-x64': true
+  '@embedded-postgres/windows-x64': true
+  electron-winstaller: false

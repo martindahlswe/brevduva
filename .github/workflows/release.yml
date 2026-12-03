@@ -1,0 +1,68 @@
+name: Release
+
+# Push a tag like v0.6.3 on a commit on main (see CONTRIBUTING.md). This creates a DRAFT GitHub release with the
+# packages for macOS, Linux and Windows attached; a maintainer publishes it.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    name: Draft release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: The tag matches the version, which has a changelog section
+        run: node scripts/version.mjs --check --tag "$GITHUB_REF_NAME"
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          {
+            echo "Brevduva ${v}: see the [changelog](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md)."
+            echo
+            echo "Download the package for your system below. The packages are not signed yet: on macOS, open the app with right-click > Open the first time."
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Brevduva ${v}" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+
+  package:
+    name: Package (${{ matrix.os }})
+    needs: draft
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm dist
+      - name: Add the packages to the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          files=(release/*.dmg release/*.zip release/*.AppImage release/*.deb release/*.exe)
+          test ${#files[@]} -gt 0 || { echo "::error::no packages were built"; exit 1; }
+          gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"

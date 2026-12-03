@@ -1,0 +1,21 @@
+Brevduva
+Copyright 2026 Martin Dahl
+
+This product includes software developed by Martin Dahl and the NCMail contributors
+(https://github.com/martindahlswe/ncmail), licensed under the Apache License, Version 2.0. Its NOTICE file is
+included in the ncmail directory and applies to the parts of Brevduva built from it.
+
+The packages bundle:
+
+- Electron (https://www.electronjs.org), Copyright GitHub Inc. and contributors, under the MIT License. Electron
+  includes Chromium and Node.js; their licenses are in the LICENSES.chromium.html file shipped with each package.
+- PostgreSQL (https://www.postgresql.org), Portions Copyright (c) 1996-2026, The PostgreSQL Global Development Group,
+  and Portions Copyright (c) 1994, The Regents of the University of California, under the PostgreSQL License. The
+  binaries come from the embedded-postgres packages (https://github.com/leinelissen/embedded-postgres).
+
+Other dependencies are installed from the npm registry under their own licenses (MIT, MIT-0, BSD, ISC, Apache-2.0,
+LGPL-3.0-or-later for OpenPGP.js, used unmodified as a separate library); their license texts are included in each
+package.
+
+Nextcloud and Nextcloud Talk are trademarks of Nextcloud GmbH. Brevduva is an independent project and is not
+affiliated with or endorsed by Nextcloud GmbH.
