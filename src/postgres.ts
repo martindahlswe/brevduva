@@ -8,7 +8,9 @@ import pg from "pg";
  *
  * On macOS and Linux it listens on no network port at all, only on a Unix socket in a folder only this user can open, so
  * nothing else can reach it. Windows has no such socket for the client library, so there it listens on the loopback
- * address with a random password kept next to the data.
+ * address with a random password kept next to the data. On Windows the server is started through pg_ctl, which drops
+ * administrator rights first: PostgreSQL refuses to run with them, and an app run as administrator (or by an
+ * administrator with UAC off) would otherwise not start.
  */
 export interface PostgresOptions {
   binDir: string;
@@ -26,6 +28,7 @@ export class Postgres {
   private port = 5432;
   private password = "";
   private exited: Promise<void> = Promise.resolve();
+  private windowsUp = false;
 
   constructor(private o: PostgresOptions) {}
 
@@ -61,6 +64,7 @@ export class Postgres {
 
   /** Starts the server and waits until it takes connections. */
   async start(): Promise<void> {
+    if (WINDOWS) return this.startWindows();
     await this.clearStaleLock();
     if (WINDOWS) this.port = await freePort();
     const args = ["-D", this.o.dataDir, "-p", String(this.port),
@@ -108,10 +112,40 @@ export class Postgres {
     }
   }
 
-  get running() { return this.proc !== null; }
+  get running() { return this.proc !== null || this.windowsUp; }
+
+  private get serverLog() { return join(this.o.dataDir, "..", "logs", "postgres-server.log"); }
+
+  /** Windows: pg_ctl starts the server with administrator rights removed, and waits until it takes connections. */
+  private async startWindows(): Promise<void> {
+    const pgCtl = this.bin("pg_ctl");
+    if (existsSync(join(this.o.dataDir, "postmaster.pid"))) {
+      // a server of ours left running when the app crashed is stopped; a lock left by one that is gone is cleared by the next start
+      try { await run(pgCtl, ["stop", "-D", this.o.dataDir, "-m", "fast", "-w", "-t", "30"], this.o.log); this.o.log("stopped a PostgreSQL left running from before"); }
+      catch { /* none running */ }
+    }
+    this.port = await freePort();
+    this.o.log(`starting PostgreSQL from ${this.o.binDir}`);
+    const opts = `-p ${this.port} -c listen_addresses=127.0.0.1 -c max_connections=50 -c logging_collector=off`;
+    try {
+      await run(pgCtl, ["start", "-D", this.o.dataDir, "-w", "-t", "60", "-l", this.serverLog, "-o", opts], this.o.log);
+    } catch (e) {
+      let tail = "";
+      try { tail = readFileSync(this.serverLog, "utf8").slice(-2000); } catch { /* no log */ }
+      throw new Error(`${(e as Error).message}\n${tail}`);
+    }
+    this.windowsUp = true;
+  }
 
   /** A fast shutdown (open transactions are rolled back, data is safe); forced after a while. */
   async stop(): Promise<void> {
+    if (WINDOWS) {
+      if (!this.windowsUp) return;
+      await run(this.bin("pg_ctl"), ["stop", "-D", this.o.dataDir, "-m", "fast", "-w", "-t", "30"], this.o.log)
+        .catch(() => run(this.bin("pg_ctl"), ["stop", "-D", this.o.dataDir, "-m", "immediate", "-w"], this.o.log));
+      this.windowsUp = false;
+      return;
+    }
     const p = this.proc;
     if (!p) return;
     p.kill(WINDOWS ? undefined : "SIGINT");
