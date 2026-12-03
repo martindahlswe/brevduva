@@ -1,7 +1,7 @@
 {
   "name": "brevduva",
   "productName": "Brevduva",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "private": true,
   "type": "module",
   "description": "A desktop mail and calendar app for Nextcloud and any IMAP server, built on NCMail",
@@ -24,7 +24,7 @@
     "build": "pnpm --filter @ncmail/web build && node scripts/build.mjs",
     "start": "pnpm build && electron .",
     "dev": "node scripts/build.mjs && electron .",
-    "dist": "pnpm build && node scripts/build.mjs --stage && electron-builder --projectDir stage --config ../electron-builder.yml --publish never",
+    "dist": "pnpm build && node scripts/build.mjs --stage && electron-builder --projectDir stage --config ../electron-builder.config.cjs --publish never",
     "typecheck": "tsc -p . && pnpm --filter @ncmail/api --filter @ncmail/web typecheck",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:ncmail": "pnpm --dir ncmail test:up && pnpm --filter @ncmail/api test",

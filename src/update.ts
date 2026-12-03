@@ -38,7 +38,7 @@ export function isNewer(candidate: string, current: string): boolean {
   return false;
 }
 
-/** The package this install needs from a release, by the names electron-builder.yml gives them. */
+/** The package this install needs from a release, by the names electron-builder.config.cjs gives them. */
 export function pickAsset(release: Release, install: Install, arch: string): Asset | null {
   const v = release.tag_name.replace(/^v/, "");
   const want = install.kind === "mac" ? [`Brevduva-${v}-${arch}-mac.zip`]

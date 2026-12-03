@@ -5,7 +5,7 @@ import { build } from "esbuild";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -16,21 +16,50 @@ const dist = join(root, "dist");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 rmSync(dist, { recursive: true, force: true });
 
+/**
+ * Where the NCMail service names itself to others, Brevduva names itself instead: the IMAP ID command (RFC 2971, what mail
+ * server logs show as the client), the User-Agent of calendar and contacts requests and of one-click unsubscribe requests,
+ * the Nextcloud login flow (Nextcloud names the app password it creates after it: Settings > Security lists "Brevduva"),
+ * the PRODID of events it writes, and the Reporting-UA of read receipts.
+ * Files are named by their path in apps/api/src. Each must be found, so a change in NCMail stops the build rather than
+ * letting the app quietly call itself NCMail again.
+ */
+const UA = JSON.stringify(`Brevduva/${pkg.version}`);
+const IDENTITY = [
+  { file: "mail.ts", from: `clientInfo: { name: "NCMail",`, to: `clientInfo: { name: "Brevduva",` },
+  { file: "mail.ts", from: `"support-url": "https://github.com/martindahlswe/ncmail/issues"`, to: `"support-url": ${JSON.stringify(`${pkg.homepage.replace(/#.*$/, "")}/issues`)}` },
+  { file: "dav/client.ts", from: `"user-agent": "NCMail"`, to: `"user-agent": ${UA}` },
+  { file: "unsubscribe.ts", from: `"user-agent": "NCMail"`, to: `"user-agent": ${UA}` },
+  { file: "nextcloud/link.ts", from: `"user-agent": "Mail"`, to: `"user-agent": "Brevduva"` },
+  { file: "dav/events.ts", from: `"-//NCMail//NCMail//EN"`, to: `"-//Brevduva//Brevduva//EN"` },
+  { file: "nextcloud/integrations.ts", from: `"PRODID:-//NCMail//EN"`, to: `"PRODID:-//Brevduva//EN"` },
+  { file: "mdn.ts", from: `o.product ?? "NCMail"`, to: `o.product ?? "Brevduva"` },
+];
+
 const electronCommon = { bundle: true, platform: "node", target: "node22", format: "cjs", external: ["electron"], sourcemap: "linked", logLevel: "warning" };
 await build({ ...electronCommon, entryPoints: [join(root, "src", "main.ts")], outfile: join(dist, "main.cjs"), external: ["electron", "pg-native"] });
 await build({ ...electronCommon, entryPoints: [join(root, "src", "preload.ts")], outfile: join(dist, "preload.cjs"), sourcemap: false });
 
 // The service: ESM (it awaits at the top level). Bundled CommonJS dependencies still expect require/__dirname, given here.
-// It loads nodemailer's address parser through createRequire(import.meta.url), which a bundler cannot follow: make it an import.
-const addressparser = {
-  name: "addressparser",
+// Two changes to its source while bundling (esbuild uses the first onLoad that answers, so both are in one plugin):
+// - It loads nodemailer's address parser through createRequire(import.meta.url), which a bundler cannot follow: make it an import.
+// - Where it names itself to mail servers and web sites, it says Brevduva instead of NCMail (IDENTITY below).
+const serviceSource = {
+  name: "service-source",
   setup(b) {
     b.onLoad({ filter: /apps[\\/]api[\\/]src[\\/].*\.ts$/ }, (args) => {
       let src = readFileSync(args.path, "utf8");
+      let changed = false;
       const call = 'createRequire(import.meta.url)("nodemailer/lib/addressparser")';
-      if (!src.includes(call)) return undefined;
-      src = `import __addressparser from "nodemailer/lib/addressparser/index.js";\n${src.replaceAll(call, "__addressparser")}`;
-      return { contents: src, loader: "ts" };
+      if (src.includes(call)) { src = `import __addressparser from "nodemailer/lib/addressparser/index.js";\n${src.replaceAll(call, "__addressparser")}`; changed = true; }
+      const file = relative(join(api, "src"), args.path).split(sep).join("/");
+      for (const r of IDENTITY.filter((r) => r.file === file)) {
+        if (!src.includes(r.from)) throw new Error(`${file} no longer contains ${r.from}: update IDENTITY in scripts/build.mjs, so the app still names itself Brevduva`);
+        src = src.replaceAll(r.from, r.to);
+        r.done = true;
+        changed = true;
+      }
+      return changed ? { contents: src, loader: "ts" } : undefined;
     });
   },
 };
@@ -39,7 +68,7 @@ await build({
   entryPoints: [join(api, "src", "server.ts")],
   outfile: join(dist, "service", "server.mjs"),
   external: ["pg-native"],
-  plugins: [addressparser],
+  plugins: [serviceSource],
   absWorkingDir: api,
   banner: { js: [
     'import { createRequire as __ncmailRequire } from "node:module";',
@@ -51,7 +80,9 @@ await build({
   ].join("\n") },
 });
 // A module loaded through a require made at run time cannot be bundled and would be missing in the installed app (the
-// service only fails when that code runs). The addressparser plugin above handles the known case; a new one stops the build here.
+// service only fails when that code runs). The service-source plugin above handles the known case; a new one stops the build here.
+const missed = IDENTITY.filter((r) => !r.done);
+if (missed.length) throw new Error(`The service no longer has ${missed.map((r) => r.file).join(", ")}: update IDENTITY in scripts/build.mjs`);
 const service = readFileSync(join(dist, "service", "server.mjs"), "utf8");
 const dynamic = [...service.matchAll(/createRequire\(import\.meta\.url\)\(\s*["'`]([^"'`]+)/g)].map((m) => m[1]);
 if (dynamic.length) throw new Error(`The service loads ${dynamic.join(", ")} through createRequire(import.meta.url), which the desktop bundle cannot include. Import it instead (or extend the plugin in scripts/build.mjs).`);
@@ -63,7 +94,7 @@ if (process.argv.includes("--stage")) {
   mkdirSync(stage, { recursive: true });
   cpSync(dist, join(stage, "dist"), { recursive: true, filter: (p) => !p.endsWith(".map") });
   writeFileSync(join(stage, "package.json"), JSON.stringify({ name: "brevduva", productName: "Brevduva", version: pkg.version, description: pkg.description, author: pkg.author, homepage: pkg.homepage, license: pkg.license, main: "dist/main.cjs" }, null, 2));
-  // resources next to the app (see electron-builder.yml extraResources)
+  // resources next to the app (see electron-builder.config.cjs extraResources)
   const res = join(root, "resources");
   rmSync(res, { recursive: true, force: true });
   if (!existsSync(join(web, "index.html"))) throw new Error("The web app is not built: run pnpm --filter @ncmail/web build");

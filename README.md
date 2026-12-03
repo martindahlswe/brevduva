@@ -25,7 +25,7 @@ there, use its contacts and calendars, and open Nextcloud Talk meetings in the T
 ## Download
 
 Packages for macOS, Windows and Linux (AppImage and deb) are attached to each
-[release](https://github.com/martindahlswe/brevduva/releases). They are not signed yet: on macOS, open the app with
+[release](https://github.com/martindahlswe/brevduva/releases). The macOS app is not notarized yet: open it with
 right-click > Open the first time.
 
 Brevduva updates itself from the latest release here: it checks a minute after it starts and every six hours, downloads
@@ -71,7 +71,7 @@ desktop differs are marked by the desktop token (`ncmail/apps/api/src/desktop.ts
 | `src/migrate.ts` | moves data over from the app's earlier name, NCMail Desktop |
 | `src/update.ts`, `src/updater.ts` | updates from the latest GitHub release |
 | `scripts/build.mjs` | bundles the window scripts and the service; `--stage` prepares packaging |
-| `electron-builder.yml` | the packages for each system |
+| `electron-builder.config.cjs` | the packages for each system |
 
 ## Build
 
@@ -87,7 +87,7 @@ pnpm dist         # package for this system, into release/
 
 `dist` builds for the system you run it on (a DMG and zip on macOS, AppImage and deb on Linux, an installer on Windows)
 with that system's PostgreSQL binaries. To sign the macOS build, set your identity as `mac.identity` in
-`electron-builder.yml`.
+`electron-builder.config.cjs`.
 
 `pnpm test` runs Brevduva's own tests; `pnpm test:app` starts the built app in a data folder of its own and checks that
 it comes up and finds a newer release (from a stand-in for GitHub); `pnpm test:ncmail` starts NCMail's test servers
