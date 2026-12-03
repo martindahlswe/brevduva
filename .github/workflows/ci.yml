@@ -57,6 +57,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm dist
       - name: The app starts and checks for updates
+        timeout-minutes: 8
         shell: bash
         run: if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a pnpm test:app; else pnpm test:app; fi
       - name: Keep the packages (unsigned) for trying out the change

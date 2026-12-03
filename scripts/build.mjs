@@ -62,7 +62,7 @@ if (process.argv.includes("--stage")) {
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
   cpSync(dist, join(stage, "dist"), { recursive: true, filter: (p) => !p.endsWith(".map") });
-  writeFileSync(join(stage, "package.json"), JSON.stringify({ name: "brevduva", productName: "Brevduva", version: pkg.version, description: pkg.description, author: pkg.author, license: pkg.license, main: "dist/main.cjs" }, null, 2));
+  writeFileSync(join(stage, "package.json"), JSON.stringify({ name: "brevduva", productName: "Brevduva", version: pkg.version, description: pkg.description, author: pkg.author, homepage: pkg.homepage, license: pkg.license, main: "dist/main.cjs" }, null, 2));
   // resources next to the app (see electron-builder.yml extraResources)
   const res = join(root, "resources");
   rmSync(res, { recursive: true, force: true });

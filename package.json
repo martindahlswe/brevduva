@@ -28,7 +28,7 @@
     "typecheck": "tsc -p . && pnpm --filter @ncmail/api --filter @ncmail/web typecheck",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:ncmail": "pnpm --dir ncmail test:up && pnpm --filter @ncmail/api test",
-    "test:app": "node --experimental-strip-types --test test/app.e2e.ts",
+    "test:app": "node --experimental-strip-types --test --test-force-exit test/app.e2e.ts",
     "version:check": "node scripts/version.mjs --check"
   },
   "devDependencies": {
