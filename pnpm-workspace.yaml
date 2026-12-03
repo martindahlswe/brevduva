@@ -12,3 +12,10 @@ allowBuilds:
   '@embedded-postgres/linux-x64': true
   '@embedded-postgres/windows-x64': true
   electron-winstaller: false
+# electron-builder (26.18.0, the latest) still asks for tar 7, which has high-severity advisories (GHSA-9hmx-4f52-v64x and
+# others) fixed only in tar 8. It only packs and unpacks our own build files, and works with tar 8: drop this once
+# electron-builder moves to it.
+minimumReleaseAgeExclude:
+  - tar@8.1.0
+overrides:
+  tar: 8.1.0

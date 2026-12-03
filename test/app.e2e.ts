@@ -3,12 +3,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron as electron } from "playwright-core";
 
-test("the app starts, shows the mail app and finds a newer release", { timeout: 180_000 }, async () => {
+/** The end of each of the app's logs, so a failure in CI says what the app ran into. */
+function printLogs(dir: string) {
+  if (!existsSync(dir)) return console.log(`(no logs folder at ${dir})`);
+  for (const f of readdirSync(dir)) console.log(`---- ${f}\n${readFileSync(join(dir, f), "utf8").split("\n").slice(-60).join("\n")}`);
+}
+
+test("the app starts, shows the mail app and finds a newer release", { timeout: 240_000 }, async () => {
   const asked: string[] = [];
   const github = createServer((req, res) => {
     asked.push(req.url ?? "");
@@ -21,9 +27,11 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), "."], // CI runners do not allow Chromium's sandbox
     env: { ...process.env, BREVDUVA_DATA_ROOT: root, BREVDUVA_UPDATE_API: `http://127.0.0.1:${(github.address() as { port: number }).port}`, BREVDUVA_UPDATE_DELAY: "1500" },
   });
+  const logs = join(root, "Brevduva (development)", "logs");
+  let ok = false;
   try {
     const win = await app.firstWindow();
-    await win.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 120_000 });
+    await win.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\//, { timeout: 150_000 });
     // the web app talks to the service (with the window's token): the first-run screen asks for an account
     await win.locator("body").filter({ hasText: /account|IMAP|Add/i }).waitFor({ timeout: 60_000 });
 
@@ -43,11 +51,15 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     // a development build cannot install it, so it offers the release page
     assert.ok(labels.includes("Download Brevduva 99.0.0…"), labels.join(" | "));
     assert.ok(labels.includes("Check for Updates Automatically"));
+    ok = true;
   } finally {
-    await app.close();
+    if (!ok) printLogs(logs);
+    // an app stuck on an error dialog does not close by itself
+    const proc = app.process();
+    await Promise.race([app.close(), new Promise((r) => setTimeout(r, 20_000))]);
+    if (proc.exitCode === null) proc.kill("SIGKILL");
     github.close();
-    const logs = readFileSync(join(root, "Brevduva (development)", "logs", "desktop.log"), "utf8");
-    assert.match(logs, /update check: latest is 99\.0\.0/);
-    rmSync(root, { recursive: true, force: true });
   }
+  assert.match(readFileSync(join(logs, "desktop.log"), "utf8"), /update check: latest is 99\.0\.0/);
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });

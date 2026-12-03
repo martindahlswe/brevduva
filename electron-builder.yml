@@ -43,6 +43,9 @@ linux:
   target: [AppImage, deb]
   icon: ../build/icon.png
   mimeTypes: [x-scheme-handler/mailto]
+  # the .deb needs a maintainer with an address (GitHub's no-reply form: issues go to the repository)
+  maintainer: Martin Dahl <martindahlswe@users.noreply.github.com>
+  synopsis: Mail, calendar and contacts for Nextcloud and any IMAP server
 win:
   target: nsis
   artifactName: ${productName}-${version}-${arch}-setup.${ext}
