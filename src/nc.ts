@@ -14,6 +14,8 @@ export function refreshNc(): Promise<NcState> {
     return state;
   })());
 }
+/** The Nextcloud's address as last heard from the server ("" when there is none, or not known yet). */
+export const ncBaseUrl = () => state.baseUrl;
 /** What we know, asking the server only the first time. */
 export const loadNc = () => (loaded ? Promise.resolve(state) : refreshNc());
 /** The user's Nextcloud connection (for Contacts and Files features). */

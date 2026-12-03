@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import "./styles.css";
 import { loadNextcloudTheme } from "./theme.ts";
+import { installTheme } from "./themes.ts";
 import { primeLastView } from "./cache.ts";
 import { DialogProvider, ToastProvider } from "./ui.tsx";
 import { ContextMenuProvider } from "./ContextMenu.tsx";
@@ -15,6 +16,7 @@ installModalFocus();
 // in parallel with loading the app, instead of discovering them one after another after rendering.
 authCheck();
 primeLastView();
+installTheme(); // the theme chosen in Settings, before the first paint
 loadNextcloudTheme(); // applies when it arrives; nothing waits for it
 
 createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><App /></ContextMenuProvider></DialogProvider></ToastProvider>);

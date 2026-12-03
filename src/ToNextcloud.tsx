@@ -9,7 +9,7 @@ const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pa
 const localTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 /** Turn a message into a task or an event, or share it to a Talk conversation. */
-export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; message: MessageFull; onDone: (text: string) => void; onClose: () => void }) {
+export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; message: MessageFull; onDone: (text: string, openUrl?: string) => void; onClose: () => void }) {
   const [targets, setTargets] = useState<{ id: string; name: string }[] | null>(null);
   const [target, setTarget] = useState("");
   const [title, setTitle] = useState(message.subject || "");
@@ -49,8 +49,8 @@ export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; 
         const r = await api<{ calendar: string }>(`/messages/${message.id}/event`, { method: "POST", body: JSON.stringify({ calendar: target, title, note, location, allDay, start, end }) });
         onDone(`Event added to ${r.calendar}`);
       } else {
-        const r = await api<{ conversation: string }>(`/messages/${message.id}/talk`, { method: "POST", body: JSON.stringify({ token: target, note, includeText }) });
-        onDone(`Shared to ${r.conversation}`);
+        const r = await api<{ conversation: string; url?: string }>(`/messages/${message.id}/talk`, { method: "POST", body: JSON.stringify({ token: target, note, includeText }) });
+        onDone(`Shared to ${r.conversation}`, r.url); // "Open chat" opens the conversation at the shared message
       }
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };

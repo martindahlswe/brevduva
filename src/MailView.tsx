@@ -12,6 +12,7 @@ import { Icon, folderIcon, type IconName } from "./icons.tsx";
 import { IconButton, Menu, useToast, type MenuItem } from "./ui.tsx";
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
+import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
@@ -191,6 +192,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const anchor = useRef<number | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [syncing, setSyncing] = useState(false);
+  // cut off from the mail server: say so, with when the copy was made, instead of "syncing…"
+  const reach = useReach(folder.accountId, accounts.map((a) => a.id));
+  const pending = usePendingChanges();
+  const asOf = folder.lastSyncedAt ? new Date(folder.lastSyncedAt).toLocaleString([], new Date(folder.lastSyncedAt).toDateString() === new Date().toDateString() ? { hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const scroller = useRef<HTMLDivElement>(null);
   const gen = useRef(0); // guards against stale responses after switching folder/filter
 
@@ -450,6 +455,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   /** Run a bulk action on the server, then say what happened, with Undo where it can be undone. */
   const perform = async (body: Record<string, unknown>, action: BulkAction, target?: Folder) => {
     const r = await bulk(body);
+    recheckPending();
     const n = r.affected;
     const msg =
       action === "move" ? (target?.specialUse === "\\Archive" ? `Archived ${plural(n, "message")}` : `Moved ${plural(n, "message")} to ${target ? folderPath(target) : ""}`)
@@ -744,7 +750,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             <div className="list-head">
               <label className="sel-all" title="Select all loaded"><TriCheck state="none" onChange={selectAllLoaded} /></label>
               <h2>{folderLabel(folder)}</h2>
-              <span className="hint">{folder.total.toLocaleString()}{folder.queued ? " · waiting for other imports…" : syncing ? " · syncing…" : ""}</span>
+              <span className="hint">{folder.total.toLocaleString()}{reach !== "ok" ? <span title={`${reach === "offline" ? "This computer is offline" : "The mail server cannot be reached"}${asOf ? `; last synced ${asOf}` : ""}. Everything synced so far stays here and can be read; what you change is made on the server when the connection is back.`}> · offline</span> : folder.queued ? " · waiting for other imports…" : syncing ? " · syncing…" : ""}
+                {pending > 0 && <span title={`${pending} ${pending === 1 ? "change" : "changes"} made while the mail server could not be reached; made on the server as soon as it can be reached.`}> · {pending} waiting</span>}</span>
               <span className="spacer" />
               <IconButton icon="refresh" label="Refresh" className={refreshing ? "spin" : ""} disabled={refreshing} onClick={refreshNow} />
               <Menu icon="sort" label="Sort" items={sortItems} align="right" title={`Sort: ${SORT_LABELS[sort]}`} />

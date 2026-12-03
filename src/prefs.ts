@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 
 /** Small settings kept in this browser. Components re-render when one changes (also across tabs). */
-const DEFAULTS = { density: "comfortable" as "comfortable" | "compact", undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false };
+export type ThemeId = "auto" | "light" | "dark" | "macos" | "kde" | "gnome" | "denim" | "sapphire" | "quartz" | "indigo" | "onyx";
+const DEFAULTS = { density: "comfortable" as "comfortable" | "compact", undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId };
 export type Prefs = typeof DEFAULTS;
 
 const KEY = (k: string) => `ncmail.pref.${k}`;
@@ -23,6 +24,8 @@ export function setPref<K extends keyof Prefs>(k: K, v: Prefs[K]) {
   listeners.forEach((l) => l());
 }
 window.addEventListener("storage", () => listeners.forEach((l) => l()));
+/** Called whenever a setting changes, here or in another tab; returns a function that stops it. */
+export function onPrefChange(fn: () => void): () => void { listeners.add(fn); return () => { listeners.delete(fn); }; }
 
 export function usePref<K extends keyof Prefs>(k: K): [Prefs[K], (v: Prefs[K]) => void] {
   const v = useSyncExternalStore((cb) => { listeners.add(cb); return () => listeners.delete(cb); }, () => getPref(k));

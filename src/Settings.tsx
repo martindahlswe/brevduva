@@ -10,22 +10,25 @@ import { IndexSettings } from "./IndexSettings.tsx";
 import { SecuritySettings } from "./SecuritySettings.tsx";
 import { CalendarSettings } from "./CalendarSettings.tsx";
 import { NextcloudSettings } from "./NextcloudSettings.tsx";
+import { DavSettings } from "./DavSettings.tsx";
 import { LabelSettings } from "./LabelSettings.tsx";
 import { FilterSettings } from "./FilterSettings.tsx";
 import { useNc } from "./nc.ts";
+import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
+import { THEMES } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { useDialog } from "./ui.tsx";
 
 export type AccountTab = "details" | "servers" | "senders" | "security" | "calendar" | "labels" | "filters" | "search";
-export type SettingsPage = { kind: "general" } | { kind: "nextcloud" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
+export type SettingsPage = { kind: "general" } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
 
 const TABS: { id: AccountTab; label: string; blurb: string }[] = [
   { id: "details", label: "Account", blurb: "How this account is labelled, and its main address." },
   { id: "servers", label: "Servers", blurb: "Where mail is read from and sent through." },
   { id: "senders", label: "Sender addresses", blurb: "The names and addresses you send from, and their signatures." },
   { id: "security", label: "Security", blurb: "PGP keys and S/MIME certificates for signing and encrypting mail." },
-  { id: "calendar", label: "Calendar", blurb: "Put invitations from your mail into your Nextcloud calendar." },
+  { id: "calendar", label: "Calendar", blurb: "Which calendar the invitations you get by mail go into." },
   { id: "filters", label: "Filters and vacation", blurb: "Rules that sort incoming mail, and an automatic out-of-office reply. They run on your mail server." },
   { id: "labels", label: "Labels and searches", blurb: "Tags for your messages, and searches you want to keep." },
   { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
@@ -44,16 +47,16 @@ function SignedIn() {
   );
 }
 
-/** New mail as Nextcloud notifications (only when Mail runs inside Nextcloud). Kept on the server, so it holds on every device. */
+/** New mail as Nextcloud notifications (inside Nextcloud) or the computer's own (the desktop app). Kept on the server, so it holds on every device. */
 function Notifications() {
-  const [me, setMe] = useState<{ authRequired: boolean } | null>(null);
+  const [me, setMe] = useState<{ authRequired: boolean; desktop?: boolean } | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
     fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {});
     api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch(() => {});
   }, []);
-  if (!me?.authRequired || on === null) return null;
+  if (!(me?.authRequired || me?.desktop) || on === null) return null;
   const change = async (v: boolean) => {
     setOn(v); setErr("");
     try { await api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }); }
@@ -64,8 +67,11 @@ function Notifications() {
       <h3>Notifications</h3>
       <label className="check-row">
         <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} />
-        <span><b>Notify me in Nextcloud about new mail</b>
-          <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>
+        {me.desktop
+          ? <span><b>Show a notification for new mail</b>
+              <span className="field-hint">New unread mail in your inboxes appears in your computer's notifications, with the sender and subject. It goes away once you read the message.</span></span>
+          : <span><b>Notify me in Nextcloud about new mail</b>
+              <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>}
       </label>
       {err && <div className="note error">{err}</div>}
     </section>
@@ -158,6 +164,7 @@ function General() {
   const [threads, setThreads] = usePref("threads");
   const [remember, setRemember] = usePref("persist");
   const [density, setDensity] = usePref("density");
+  const [themeId] = usePref("theme");
   const [undoSend, setUndoSend] = usePref("undoSend");
   const [readReceipt, setReadReceipt] = usePref("readReceipt");
   return (
@@ -210,12 +217,16 @@ function General() {
       </section>
       <section className="card">
         <h3>Appearance</h3>
+        <ThemePicker />
         <p className="hint" style={{ margin: 0 }}>
-          {theme.enabled
-            ? <>Accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
-            : <>Not connected to a Nextcloud instance, so a built-in blue accent is used (and your system's light or dark setting). Set <code>NEXTCLOUD_URL</code> in <code>.env</code> to follow your instance's theme.</>}
+          {themeId !== "auto"
+            ? <>The theme is kept in this browser. Messages are always shown on white, the way most mail is written.</>
+            : theme.enabled
+            ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
+            : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
         </p>
       </section>
+      {desktop?.talkApps && <TalkAppSetting />}
       <section className="card">
         <h3>Keyboard</h3>
         <p className="hint" style={{ margin: 0 }}>Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>
@@ -272,6 +283,7 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
 
   let title = "General", blurb = "Preferences for this app.", panel: React.ReactNode = <General />;
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Contacts and Files from your Nextcloud."; panel = <NextcloudSettings />; }
+  if (page.kind === "dav") { title = "Calendars & contacts"; blurb = "Calendars for the calendar, and address books for recipient suggestions: your Nextcloud or any CalDAV and CardDAV server."; panel = <DavSettings />; }
   if (page.kind === "add") {
     title = "Add an account"; blurb = "Connect a mail account using its IMAP and SMTP servers. Passwords are stored encrypted.";
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "general" }) : undefined} />;
@@ -287,7 +299,7 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
       : page.tab === "senders" ? <IdentityEditor key={account.id} account={account} onChanged={onChanged} />
       : page.tab === "filters" ? <FilterSettings key={account.id} account={account} />
       : page.tab === "labels" ? <LabelSettings key={account.id} account={account} />
-      : page.tab === "calendar" ? <CalendarSettings key={account.id} account={account} />
+      : page.tab === "calendar" ? <CalendarSettings key={account.id} account={account} onManage={() => onPage({ kind: "dav" })} />
       : page.tab === "security" ? <SecuritySettings key={account.id} account={account} />
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;
   }
@@ -297,7 +309,8 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
       <nav className="settings-nav" aria-label="Settings">
         <h2>Settings</h2>
         {nav(page.kind === "general", () => onPage({ kind: "general" }), "General")}
-        {ncState.available && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncState.connected ? `Connected as ${ncState.user}` : "Not connected")}
+        {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars & contacts")}
+        {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncState.connected ? `Connected as ${ncState.user}` : ncState.available ? "Not connected" : "Not set up")}
         <div className="snav-group">Accounts</div>
         {accounts.map((a) => {
           const open = page.kind === "account" && page.id === a.id;
@@ -315,5 +328,55 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
         {panel}
       </section>
     </div>
+  );
+}
+
+/** The colour themes (themes.ts), each drawn as a small picture of the window: header, folder sidebar, list and accent. */
+function ThemePicker() {
+  const [current, setTheme] = usePref("theme");
+  return (
+    <div className="theme-grid" role="radiogroup" aria-label="Theme">
+      {THEMES.map((t) => (
+        <button key={t.id} role="radio" aria-checked={current === t.id} className={`theme-option${current === t.id ? " on" : ""}`} onClick={() => setTheme(t.id)}>
+          <span className="theme-preview" aria-hidden="true" style={{ background: t.swatch.bg }}>
+            <span className="tp-header" style={{ background: t.swatch.header }} />
+            <span className="tp-body">
+              <span className="tp-nav" style={{ background: t.swatch.nav }}><span style={{ background: t.swatch.accent }} /></span>
+              <span className="tp-main"><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span className="tp-btn" style={{ background: t.swatch.accent }} /></span>
+            </span>
+          </span>
+          <span className="theme-name">{t.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Desktop app: where Nextcloud Talk conversations (meetings, chats a mail was shared to) open (desktop/src/talk.ts). */
+function TalkAppSetting() {
+  const [s, setS] = useState<{ hubbub: boolean; talk: string | null; choice: "hubbub" | "talk" | "web" | null } | null>(null);
+  useEffect(() => { desktop?.talkApps?.().then(setS).catch(() => {}); }, []);
+  if (!s) return null;
+  const pick = async (v: string) => { const c = v === "ask" ? null : (v as "hubbub" | "talk" | "web"); await desktop?.setTalkApp?.(c); setS({ ...s, choice: c }); };
+  const both = s.hubbub && s.talk;
+  const found = [s.hubbub && "Hubbub", s.talk && "Nextcloud Talk"].filter(Boolean).join(" or ");
+  return (
+    <section className="card">
+      <h3>Nextcloud Talk</h3>
+      <p className="hint" style={{ margin: 0 }}>
+        Meetings (Join meeting) and chats a mail was shared to open {found ? <>in {found}, found on this computer</> : <>in Talk on the web: neither Hubbub nor Nextcloud Talk was found on this computer</>}.
+        {s.talk && <> Nextcloud Talk cannot be opened at a conversation by other apps: it starts, and the conversation's link is copied.</>}
+      </p>
+      {(both || s.choice) && (
+        <label className="field" style={{ maxWidth: 320 }}><span className="field-label">Open conversations in</span>
+          <select value={s.choice ?? "ask"} onChange={(e) => pick(e.target.value)}>
+            {both && <option value="ask">Ask each time</option>}
+            {!both && <option value="ask">Automatically</option>}
+            {s.hubbub && <option value="hubbub">Hubbub</option>}
+            {s.talk && <option value="talk">Nextcloud Talk</option>}
+            <option value="web">Web browser</option>
+          </select></label>
+      )}
+    </section>
   );
 }

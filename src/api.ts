@@ -19,6 +19,8 @@ export const refreshSoon = (ms = 300) => { clearTimeout(refreshTimer); refreshTi
 export interface Folder {
   id: string; accountId: string; path: string; delimiter: string | null; name: string; specialUse: string | null;
   selectable: boolean; total: number; unseen: number; syncing: boolean; syncError: string | null; queued?: boolean; olderOnServer?: number;
+  /** when the copy of this folder was last brought up to date with the server */
+  lastSyncedAt?: string | null;
   /** "personal", or someone else's ("other": shared by sharedOwner; "shared": a shared namespace). */
   namespace?: "personal" | "other" | "shared"; sharedOwner?: string | null;
   /** IMAP rights in a shared folder (RFC 4314), null when everything is allowed. */

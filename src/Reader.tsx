@@ -12,11 +12,12 @@ import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
-import { isKnownContact, setKnownContact, useNc } from "./nc.ts";
+import { isKnownContact, ncBaseUrl, setKnownContact, useNc } from "./nc.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu } from "./schedule.tsx";
 import { refreshLabels, useLabels } from "./labels.ts";
 import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
+import { isTalkLink, openTalk } from "./talk.ts";
 import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
 
@@ -34,6 +35,7 @@ function srcDoc(m: MessageFull, allowImages: boolean, html: string | null) {
 function AutoFrame({ doc }: { doc: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const dialog = useDialog();
+  const toast = useToast();
   const ro = useRef<ResizeObserver | null>(null);
   useEffect(() => () => ro.current?.disconnect(), []);
   const recent = useRef<{ h: number; at: number }[]>([]);
@@ -67,6 +69,9 @@ function AutoFrame({ doc }: { doc: string }) {
         // keyboard shortcuts keep working while the message body has focus
         // a link that is not what it says asks first (this runs in the app, so the question is not blocked by the message frame)
         d?.addEventListener("click", async (e) => {
+          const link = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+          // a Talk conversation on the user's own Nextcloud (a meeting link in the mail): in the Talk app chosen in the desktop app, else Talk on the web
+          if (link && !link.hasAttribute("data-ncmail-warn") && isTalkLink(link.href, ncBaseUrl())) { e.preventDefault(); openTalk(link.href, toast); return; }
           const a = (e.target as Element | null)?.closest?.("a[data-ncmail-warn]") as HTMLAnchorElement | null;
           if (!a) return;
           e.preventDefault();
@@ -359,7 +364,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <AutoFrame doc={doc} />
         {pickSnooze && <PickTime title="Snooze until" onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
         {showSource && <SourceModal messageId={m.id} onClose={() => setShowSource(false)} />}
-        {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text) => { setToNc(null); toast({ kind: "success", message: text }); }} />}
+        {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: "Open chat", run: () => openTalk(open, toast) } } : {}) }); }} />}
         {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> Save to Nextcloud</button> : undefined} />}
         {savePick && <NcFilePicker mode="folder" title={`Save ${savePick.label} to Nextcloud`} onPick={(p) => saveToNc(p[0]!)} onClose={() => setSavePick(null)} />}
         {m.attachments.length > 0 && (

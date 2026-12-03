@@ -1,0 +1,526 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "./api.ts";
+import { Icon } from "./icons.tsx";
+import { IconButton, useDialog, useToast } from "./ui.tsx";
+import { openTalk, talkLinkIn } from "./talk.ts";
+import { useNc } from "./nc.ts";
+import "./calendar.css";
+
+/**
+ * The calendar: the events of the calendars connected under Settings > Calendars & contacts (Nextcloud or any CalDAV server),
+ * by day, week, month or as an agenda. Events are read from the servers for the range on screen (dav/routes.ts) and written
+ * back there, so they stay in step with every other calendar app.
+ */
+
+export interface CalInfo { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string }
+export interface CalEvent {
+  id: string; calendarId: string; color: string; readOnly: boolean; uid: string; recurrenceId: string;
+  title: string; start: string; end: string; allDay: boolean; location: string; description: string; status: string;
+  recurring: boolean; repeat: string; organizer: string; attendees: { email: string; name: string; status: string }[];
+  /** your answer when you are invited (not the organizer); null otherwise */
+  myStatus: string | null;
+}
+type View = "day" | "week" | "month" | "agenda";
+/** A calendar whose server could not be reached: it is shown from its copy, made at syncedAt. */
+interface CalError { calendarId: string; error: string; syncedAt: string | null }
+type Repeat = "none" | "daily" | "weekly" | "monthly" | "yearly";
+
+// ---- dates (local time; all-day events are plain dates) ----
+const sod = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const sow = (d: Date) => addDays(sod(d), -((d.getDay() + 6) % 7)); // weeks start on Monday
+const pad = (n: number) => String(n).padStart(2, "0");
+const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const parseDay = (s: string) => { const [y, m, d] = s.slice(0, 10).split("-").map(Number); return new Date(y!, m! - 1, d!); };
+const startOf = (e: CalEvent) => (e.allDay ? parseDay(e.start) : new Date(e.start));
+const endOf = (e: CalEvent) => (e.allDay ? parseDay(e.end) : new Date(e.end));
+const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+const timeFmt = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat([], { weekday: "short", day: "numeric" });
+const longDayFmt = new Intl.DateTimeFormat([], { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+const monthFmt = new Intl.DateTimeFormat([], { month: "long", year: "numeric" });
+const shortDateFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "short" });
+const weekdayFmt = new Intl.DateTimeFormat([], { weekday: "short" });
+
+function rangeOf(view: View, anchor: Date): [Date, Date] {
+  if (view === "day") return [sod(anchor), addDays(anchor, 1)];
+  if (view === "week") return [sow(anchor), addDays(sow(anchor), 7)];
+  if (view === "month") { const first = sow(new Date(anchor.getFullYear(), anchor.getMonth(), 1)); return [first, addDays(first, 42)]; }
+  return [sod(anchor), addDays(anchor, 30)];
+}
+function titleOf(view: View, anchor: Date): string {
+  if (view === "day") return longDayFmt.format(anchor);
+  if (view === "month") return monthFmt.format(anchor);
+  const [a, b] = rangeOf(view, anchor), last = addDays(b, -1);
+  return a.getMonth() === last.getMonth() ? `${a.getDate()}–${last.getDate()} ${monthFmt.format(a)}` : `${shortDateFmt.format(a)} – ${shortDateFmt.format(last)} ${last.getFullYear()}`;
+}
+function whenText(e: CalEvent): string {
+  const s = startOf(e), en = endOf(e);
+  if (e.allDay) {
+    const last = addDays(en, -1);
+    return sameDay(s, last) ? `${longDayFmt.format(s)} · all day` : `${longDayFmt.format(s)} – ${longDayFmt.format(last)}`;
+  }
+  return sameDay(s, en) ? `${longDayFmt.format(s)} · ${timeFmt.format(s)}–${timeFmt.format(en)}` : `${longDayFmt.format(s)} ${timeFmt.format(s)} – ${longDayFmt.format(en)} ${timeFmt.format(en)}`;
+}
+/** When a copy was made, as people say it: "10:42", "yesterday 18:05", "3 Dec 09:12". */
+function fmtSince(iso: string): string {
+  const d = new Date(iso), now = new Date();
+  if (sameDay(d, now)) return timeFmt.format(d);
+  if (sameDay(d, addDays(now, -1))) return `yesterday ${timeFmt.format(d)}`;
+  return `${shortDateFmt.format(d)} ${timeFmt.format(d)}`;
+}
+const REPEAT_TEXT: Record<string, string> = { daily: "Every day", weekly: "Every week", monthly: "Every month", yearly: "Every year", custom: "Repeats" };
+const STATUS_TEXT: Record<string, string> = { ACCEPTED: "Going", DECLINED: "Not going", TENTATIVE: "Maybe", "NEEDS-ACTION": "No answer", DELEGATED: "Delegated" };
+
+const VIEW_KEY = "ncmail.cal.view";
+const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return v === "day" || v === "month" || v === "agenda" ? v : "week"; };
+
+export function CalendarApp({ navOpen, onCloseNav, onManage, showDay }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null }) {
+  const toast = useToast();
+  const dialog = useDialog();
+  const [view, setViewState] = useState<View>(savedView);
+  const setView = (v: View) => { setViewState(v); localStorage.setItem(VIEW_KEY, v); };
+  const [anchor, setAnchor] = useState(() => sod(new Date()));
+  const [calendars, setCalendars] = useState<CalInfo[] | null>(null);
+  const [events, setEvents] = useState<CalEvent[]>([]);
+  const [errors, setErrors] = useState<CalError[]>([]);
+  const [pending, setPending] = useState(0); // changes made offline, waiting for the calendar server
+  const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState<CalEvent | null>(null);
+  const [editor, setEditor] = useState<{ event?: CalEvent; init?: Partial<Draft> } | null>(null);
+  const [from, to] = useMemo(() => rangeOf(view, anchor), [view, anchor]);
+  useEffect(() => { if (showDay) { setAnchor(parseDay(showDay)); if (view === "agenda") setView("week"); } }, [showDay]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const loadCalendars = useCallback(() => api<CalInfo[]>("/calendar/calendars").then(setCalendars).catch(() => setCalendars([])), []);
+  const seq = useRef(0);
+  const loadEvents = useCallback(async (refresh = false) => {
+    const n = ++seq.current;
+    setLoading(true);
+    try {
+      const r = await api<{ events: CalEvent[]; errors: CalError[]; pending?: number; failed?: string[] }>(`/calendar/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}${refresh ? "&refresh=1" : ""}`);
+      if (n !== seq.current) return;
+      setEvents(r.events); setErrors(r.errors); setPending(r.pending ?? 0);
+      for (const f of r.failed ?? []) toast({ kind: "error", ttl: 15000, message: f });
+      setSelected((s) => (s ? r.events.find((e) => e.id === s.id) ?? null : s));
+    } catch (e: any) { if (n === seq.current) toast({ kind: "error", message: e.message }); }
+    finally { if (n === seq.current) setLoading(false); }
+  }, [from, to, toast]);
+  useEffect(() => { loadCalendars(); }, [loadCalendars]);
+  const enabledKey = (calendars ?? []).filter((c) => c.enabled).map((c) => `${c.id}${c.color}`).join();
+  useEffect(() => { if (calendars?.length) loadEvents(); else setEvents([]); }, [loadEvents, enabledKey, calendars?.length]);
+  // what changed in other apps shows when you come back, and every few minutes
+  useEffect(() => {
+    const again = () => { if (!document.hidden) loadEvents(); };
+    window.addEventListener("focus", again);
+    const t = setInterval(again, 3 * 60_000);
+    return () => { window.removeEventListener("focus", again); clearInterval(t); };
+  }, [loadEvents]);
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented && !editor) setSelected(null); };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [editor]);
+
+  const toggle = async (c: CalInfo) => {
+    setCalendars((l) => l?.map((x) => (x.id === c.id ? { ...x, enabled: !x.enabled } : x)) ?? l);
+    await api(`/dav/collections/${c.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !c.enabled }) }).catch((e) => toast({ kind: "error", message: e.message }));
+  };
+  const step = (dir: number) => setAnchor((a) => (view === "day" ? addDays(a, dir) : view === "week" ? addDays(a, 7 * dir) : view === "month" ? new Date(a.getFullYear(), a.getMonth() + dir, 1) : addDays(a, 30 * dir)));
+  const writable = (calendars ?? []).filter((c) => c.enabled && !c.readOnly);
+  const newAt = (start: Date, allDay = false) => {
+    if (!writable.length) { toast({ kind: "error", message: calendars?.length ? "None of the shown calendars can be written to." : "Connect a calendar first." }); return; }
+    setEditor({ init: draftAt(start, allDay) });
+  };
+  const remove = async (e: CalEvent) => {
+    let scope: "series" | "occurrence" = "series";
+    if (e.recurring) {
+      const c = await dialog.choose({ title: `Delete "${e.title}"?`, message: "It repeats.", choices: [{ value: "occurrence", label: "Only this one" }, { value: "series", label: "Every occurrence", danger: true }] });
+      if (!c) return;
+      scope = c as "series" | "occurrence";
+    } else if (!(await dialog.confirm({ title: `Delete "${e.title}"?`, message: "It is deleted from the calendar on the server, for every app that shows it.", confirmLabel: "Delete", danger: true }))) return;
+    try {
+      await api(`/calendar/event?id=${encodeURIComponent(e.id)}&scope=${scope}`, { method: "DELETE" });
+      setSelected(null);
+      toast({ kind: "success", message: "Event deleted" });
+      loadEvents();
+    } catch (err: any) { toast({ kind: "error", message: err.message }); }
+  };
+  const answer = async (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => {
+    setSelected({ ...e, myStatus: a });
+    try {
+      await api(`/calendar/event/answer?id=${encodeURIComponent(e.id)}`, { method: "POST", body: JSON.stringify({ answer: a }) });
+      toast({ kind: "success", message: a === "ACCEPTED" ? "You are going" : a === "TENTATIVE" ? "You answered maybe" : "You are not going" });
+      loadEvents();
+    } catch (err: any) { setSelected(e); toast({ kind: "error", message: err.message }); }
+  };
+  const calName = (id: string) => calendars?.find((c) => c.id === id);
+  const accounts = [...new Set((calendars ?? []).map((c) => c.account))];
+
+  return (
+    <>
+      <nav className="nav cal-nav" aria-label="Calendars">
+        <button className="btn primary new" disabled={!writable.length} onClick={() => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); }}>
+          <Icon name="plus" size={16} /> New event
+        </button>
+        <MiniMonth anchor={anchor} from={view === "day" || view === "week" ? from : anchor} to={view === "day" || view === "week" ? to : anchor} onPick={(d) => { setAnchor(d); onCloseNav(); }} />
+        <div className="nav-scroll">
+          {accounts.map((acc) => (
+            <div key={acc} className="cal-group">
+              <div className="nav-heading">{acc}</div>
+              {(calendars ?? []).filter((c) => c.account === acc).map((c) => (
+                <label key={c.id} className="cal-toggle" title={c.readOnly ? `${c.name} (read-only)` : c.name}>
+                  <input type="checkbox" checked={c.enabled} onChange={() => toggle(c)} style={{ accentColor: c.color || undefined }} />
+                  <span className="cal-swatch" style={{ background: c.color || "var(--c-primary)" }} />
+                  <span className="nav-name">{c.name}</span>
+                  {c.readOnly && <Icon name="lock" size={12} />}
+                </label>
+              ))}
+            </div>
+          ))}
+        </div>
+        <div className="nav-footer">
+          <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">Calendars &amp; contacts</span></button>
+        </div>
+      </nav>
+      <main className="cal-main" aria-label="Calendar">
+        <div className="cal-toolbar">
+          <button className="btn sm" onClick={() => setAnchor(sod(new Date()))}>Today</button>
+          <IconButton icon="left" label="Previous" onClick={() => step(-1)} />
+          <IconButton icon="right" label="Next" onClick={() => step(1)} />
+          <h1 className="cal-title">{titleOf(view, anchor)}</h1>
+          {loading && <span className="hint cal-loading">Loading…</span>}
+          <span className="cal-spacer" />
+          <IconButton icon="refresh" label="Refresh" onClick={() => { loadCalendars(); loadEvents(true); }} />
+          <div className="seg" role="group" aria-label="View">
+            {(["day", "week", "month", "agenda"] as View[]).map((v) => <button key={v} className={view === v ? "on" : ""} aria-pressed={view === v} onClick={() => setView(v)}>{v[0]!.toUpperCase() + v.slice(1)}</button>)}
+          </div>
+        </div>
+        {errors.length > 0 && (
+          <div className="note warning cal-note" title={errors.map((er) => `${calName(er.calendarId)?.name ?? "A calendar"}: ${er.error}`).join("\n")}>
+            <b>{errors.length === 1 ? calName(errors[0]!.calendarId)?.name ?? "A calendar" : `${errors.length} calendars`}</b> could not be updated
+            {errors.every((er) => er.syncedAt) ? <>: showing {errors.length === 1 ? "its" : "their"} copy from {fmtSince(errors.map((er) => er.syncedAt!).sort()[0]!)}. Changes you make are kept here and saved to the server when it can be reached.</> : <>. {errors[0]!.error}</>}
+          </div>
+        )}
+        {pending > 0 && <div className="note cal-note">{pending} {pending === 1 ? "change" : "changes"} made offline waiting to be saved to the calendar server.</div>}
+        {calendars && calendars.length === 0 ? (
+          <div className="cal-empty">
+            <div className="card">
+              <h3>Connect a calendar</h3>
+              <p className="hint" style={{ margin: 0 }}>Show the calendars of your Nextcloud, or of any CalDAV server (Fastmail, iCloud, Radicale, Baïkal and others). Contacts from CardDAV address books are added to the recipient suggestions too.</p>
+              <div className="row"><button className="btn primary" onClick={onManage}><Icon name="plus" size={15} /> Connect a calendar</button></div>
+            </div>
+          </div>
+        ) : view === "month" ? (
+          <MonthGrid anchor={anchor} from={from} events={events} onOpen={setSelected} onNew={(d) => newAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9))} onDay={(d) => { setAnchor(d); setView("day"); }} />
+        ) : view === "agenda" ? (
+          <Agenda from={from} to={to} events={events} onOpen={setSelected} />
+        ) : (
+          <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, i) => addDays(from, i))} events={events} selectedId={selected?.id} onOpen={setSelected} onNew={newAt} />
+        )}
+      </main>
+      {selected && (
+        <EventPanel event={selected} calendar={calName(selected.calendarId)} onClose={() => setSelected(null)}
+          onEdit={() => setEditor({ event: selected })} onDelete={() => remove(selected)} onAnswer={answer} />
+      )}
+      {navOpen && <div className="scrim cal-scrim" onClick={onCloseNav} />}
+      {editor && (
+        <EventEditor event={editor.event} init={editor.init} calendars={writable}
+          onClose={() => setEditor(null)} onSaved={() => { setEditor(null); loadEvents(); }} />
+      )}
+    </>
+  );
+}
+
+// ---- the small month in the sidebar ----
+function MiniMonth({ anchor, from, to, onPick }: { anchor: Date; from: Date; to: Date; onPick: (d: Date) => void }) {
+  const [month, setMonth] = useState(() => new Date(anchor.getFullYear(), anchor.getMonth(), 1));
+  useEffect(() => { setMonth(new Date(anchor.getFullYear(), anchor.getMonth(), 1)); }, [anchor]);
+  const first = sow(month), today = sod(new Date());
+  const days = Array.from({ length: 42 }, (_, i) => addDays(first, i));
+  return (
+    <div className="mini-month">
+      <div className="mini-head">
+        <b>{monthFmt.format(month)}</b>
+        <IconButton icon="left" label="Previous month" size={13} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} />
+        <IconButton icon="right" label="Next month" size={13} onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))} />
+      </div>
+      <div className="mini-grid" role="grid" aria-label={monthFmt.format(month)}>
+        {days.slice(0, 7).map((d) => <span key={`h${d.getDay()}`} className="mini-dow" aria-hidden="true">{weekdayFmt.format(d).slice(0, 2)}</span>)}
+        {days.map((d) => {
+          const cls = ["mini-day", d.getMonth() !== month.getMonth() ? "out" : "", sameDay(d, today) ? "today" : "", d >= from && d < to ? "in" : "", sameDay(d, anchor) ? "on" : ""].join(" ");
+          return <button key={ymd(d)} className={cls} aria-label={longDayFmt.format(d)} onClick={() => onPick(d)}>{d.getDate()}</button>;
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---- day and week: hours down, days across ----
+const HOUR = 48;
+interface Seg { e: CalEvent; top: number; height: number; col: number; cols: number }
+function layoutDay(day: Date, events: CalEvent[]): Seg[] {
+  const d0 = sod(day).getTime(), d1 = addDays(day, 1).getTime();
+  const items = events.filter((e) => {
+    if (e.allDay) return false;
+    const s = startOf(e).getTime(), en = endOf(e).getTime();
+    return (s < d1 && en > d0) || (s === en && s >= d0 && s < d1); // overlaps the day, or starts in it with no length
+  }).map((e) => ({ e, s: Math.max(startOf(e).getTime(), d0), en: Math.min(endOf(e).getTime(), d1) }))
+    .sort((a, b) => a.s - b.s || b.en - a.en);
+  const out: Seg[] = [];
+  let cluster: (Seg & { en: number })[] = [], clusterEnd = -Infinity, ends: number[] = [];
+  const close = () => { const n = ends.length; for (const c of cluster) c.cols = n; cluster = []; ends = []; };
+  for (const x of items) {
+    if (x.s >= clusterEnd) { close(); clusterEnd = -Infinity; }
+    const minEnd = Math.max(x.en, x.s + 20 * 60_000); // very short events still get room for a line of text
+    let col = ends.findIndex((t) => t <= x.s);
+    if (col < 0) { col = ends.length; ends.push(minEnd); } else ends[col] = minEnd;
+    const seg = { e: x.e, top: ((x.s - d0) / 3_600_000) * HOUR, height: Math.max(((x.en - x.s) / 3_600_000) * HOUR, 20), col, cols: 1, en: minEnd };
+    cluster.push(seg); out.push(seg);
+    clusterEnd = Math.max(clusterEnd, minEnd);
+  }
+  close();
+  return out;
+}
+function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; events: CalEvent[]; selectedId?: string; onOpen: (e: CalEvent) => void; onNew: (d: Date, allDay?: boolean) => void }) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 60_000); return () => clearInterval(t); }, []);
+  useEffect(() => { if (scroller.current) scroller.current.scrollTop = 7 * HOUR; }, [days.length]);
+  const allDay = (d: Date) => events.filter((e) => (e.allDay || endOf(e).getTime() - startOf(e).getTime() >= 86_400_000) && startOf(e) < addDays(d, 1) && endOf(e) > d);
+  const timed = events.filter((e) => !e.allDay && endOf(e).getTime() - startOf(e).getTime() < 86_400_000);
+  const cols = { gridTemplateColumns: `56px repeat(${days.length}, minmax(0, 1fr))` };
+  return (
+    <div className="tg">
+      <div className="tg-head" style={cols}>
+        <span />
+        {days.map((d) => <div key={ymd(d)} className={`tg-day${sameDay(d, now) ? " today" : ""}`}>{dayFmt.format(d)}</div>)}
+      </div>
+      <div className="tg-allday" style={cols}>
+        <span className="tg-allday-label">All day</span>
+        {days.map((d) => (
+          <div key={ymd(d)} className="tg-allday-cell" onDoubleClick={() => onNew(d, true)}>
+            {allDay(d).map((e) => <EventChip key={e.id} e={e} selected={e.id === selectedId} onOpen={onOpen} />)}
+          </div>
+        ))}
+      </div>
+      <div className="tg-scroll" ref={scroller}>
+        <div className="tg-body" style={{ ...cols, height: 24 * HOUR }}>
+          <div className="tg-hours">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR }}>{h ? `${pad(h)}:00` : ""}</span>)}</div>
+          {days.map((d) => (
+            <div key={ymd(d)} className="tg-col" onClick={(ev) => {
+              if (ev.target !== ev.currentTarget) return;
+              const y = ev.nativeEvent.offsetY, half = Math.floor(y / (HOUR / 2));
+              onNew(new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(half / 2), (half % 2) * 30));
+            }}>
+              {layoutDay(d, timed).map((s) => (
+                <button key={s.e.id} className={`tg-event${s.e.id === selectedId ? " sel" : ""}${s.e.status === "CANCELLED" ? " cancelled" : ""}`}
+                  style={{ top: s.top, height: s.height, left: `calc(${(s.col / s.cols) * 100}% + 2px)`, width: `calc(${100 / s.cols}% - 4px)`, ["--ev" as any]: s.e.color || "var(--c-primary)" }}
+                  onClick={() => onOpen(s.e)}>
+                  <b>{s.e.title}</b>
+                  {s.height >= 36 && <span>{timeFmt.format(startOf(s.e))}–{timeFmt.format(endOf(s.e))}{s.e.location ? ` · ${s.e.location}` : ""}</span>}
+                </button>
+              ))}
+              {sameDay(d, now) && <div className="tg-now" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }} />}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+function EventChip({ e, selected, onOpen, showTime }: { e: CalEvent; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean }) {
+  return (
+    <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} onClick={(x) => { x.stopPropagation(); onOpen(e); }} title={e.title}>
+      {showTime && !e.allDay && <span className="ev-time">{timeFmt.format(startOf(e))}</span>}
+      <span className="ev-title">{e.title}</span>
+    </button>
+  );
+}
+
+// ---- month ----
+function MonthGrid({ anchor, from, events, onOpen, onNew, onDay }: { anchor: Date; from: Date; events: CalEvent[]; onOpen: (e: CalEvent) => void; onNew: (d: Date) => void; onDay: (d: Date) => void }) {
+  const today = sod(new Date());
+  const days = Array.from({ length: 42 }, (_, i) => addDays(from, i));
+  return (
+    <div className="mg">
+      <div className="mg-head">{days.slice(0, 7).map((d) => <span key={d.getDay()}>{weekdayFmt.format(d)}</span>)}</div>
+      <div className="mg-grid">
+        {days.map((d) => {
+          const list = events.filter((e) => startOf(e) < addDays(d, 1) && (endOf(e) > d || (+endOf(e) === +startOf(e) && sameDay(startOf(e), d))))
+            .sort((a, b) => Number(b.allDay) - Number(a.allDay) || startOf(a).getTime() - startOf(b).getTime());
+          const more = list.length - 3;
+          return (
+            <div key={ymd(d)} className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
+              <button className="mg-date" aria-label={longDayFmt.format(d)} onClick={() => onDay(d)}>{d.getDate()}</button>
+              {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} onOpen={onOpen} showTime />)}
+              {more > 0 && <button className="mg-more" onClick={() => onDay(d)}>{more + 1} more</button>}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---- agenda ----
+function Agenda({ from, to, events, onOpen }: { from: Date; to: Date; events: CalEvent[]; onOpen: (e: CalEvent) => void }) {
+  const days: Date[] = [];
+  for (let d = from; d < to; d = addDays(d, 1)) days.push(d);
+  const groups = days.map((d) => ({ d, list: events.filter((e) => startOf(e) < addDays(d, 1) && (endOf(e) > d || sameDay(startOf(e), d))) })).filter((g) => g.list.length);
+  if (!groups.length) return <div className="cal-empty"><p className="hint">Nothing in the next 30 days.</p></div>;
+  return (
+    <div className="agenda">
+      {groups.map((g) => (
+        <section key={ymd(g.d)} className="agenda-day">
+          <h2 className={sameDay(g.d, new Date()) ? "today" : ""}>{longDayFmt.format(g.d)}</h2>
+          {g.list.map((e) => (
+            <button key={e.id} className="agenda-row" onClick={() => onOpen(e)}>
+              <span className="agenda-time">{e.allDay ? "All day" : `${timeFmt.format(startOf(e))}–${timeFmt.format(endOf(e))}`}</span>
+              <span className="cal-swatch" style={{ background: e.color || "var(--c-primary)" }} />
+              <span className="agenda-title">{e.title}{e.location && <span className="hint"> · {e.location}</span>}</span>
+              {e.recurring && <Icon name="refresh" size={13} />}
+            </button>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+// ---- one event ----
+const ANSWERS: { value: "ACCEPTED" | "TENTATIVE" | "DECLINED"; label: string }[] = [{ value: "ACCEPTED", label: "Going" }, { value: "TENTATIVE", label: "Maybe" }, { value: "DECLINED", label: "Not going" }];
+function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
+  const toast = useToast();
+  const meeting = talkLinkIn(useNc().baseUrl, e.location, e.description); // a Talk meeting on the user's own Nextcloud
+  return (
+    <aside className="cal-panel" aria-label="Event">
+      <div className="cal-panel-head">
+        <span className="cal-swatch lg" style={{ background: e.color || "var(--c-primary)" }} />
+        <h2>{e.title}</h2>
+        <IconButton icon="x" label="Close" onClick={onClose} />
+      </div>
+      <div className="cal-panel-body">
+        {meeting && e.status !== "CANCELLED" && (
+          <button className="btn primary cal-join" onClick={() => openTalk(meeting, toast, e.title)}><Icon name="video" size={16} /> Join meeting</button>
+        )}
+        <div className="cal-fact"><Icon name="clock" size={15} /><span>{whenText(e)}{e.recurring && <><br /><span className="hint">{REPEAT_TEXT[e.repeat] ?? "Repeats"}</span></>}</span></div>
+        <div className="cal-fact"><Icon name="calendar" size={15} /><span>{calendar?.name ?? "Calendar"}{calendar && <span className="hint"> · {calendar.account}</span>}</span></div>
+        {e.location && <div className="cal-fact"><Icon name="pin" size={15} /><span>{meeting && e.location.trim() === meeting ? "Nextcloud Talk meeting" : e.location}</span></div>}
+        {e.status === "CANCELLED" && <div className="note warning">This event was cancelled.</div>}
+        {e.myStatus && !e.readOnly && e.status !== "CANCELLED" && (
+          <div className="cal-answer">
+            <span className="field-label">Your answer</span>
+            <div className="seg" role="group" aria-label="Your answer">
+              {ANSWERS.map((a) => <button key={a.value} className={e.myStatus === a.value ? "on" : ""} aria-pressed={e.myStatus === a.value} onClick={() => onAnswer(e, a.value)}>{a.label}</button>)}
+            </div>
+          </div>
+        )}
+        {e.description && <p className="cal-desc">{e.description}</p>}
+        {(e.organizer || e.attendees.length > 0) && (
+          <div className="cal-people">
+            <div className="nav-heading" style={{ margin: "4px 0" }}>{e.attendees.length} invited</div>
+            {e.organizer && <div className="cal-person"><span>{e.organizer}</span><span className="chip on">Organizer</span></div>}
+            {e.attendees.filter((a) => a.email !== e.organizer).map((a) => (
+              <div key={a.email} className="cal-person"><span title={a.email}>{a.name || a.email}</span><span className={`chip${a.status === "ACCEPTED" ? " ok" : a.status === "DECLINED" ? " bad" : ""}`}>{STATUS_TEXT[a.status] ?? a.status}</span></div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="cal-panel-foot">
+        {e.readOnly ? <span className="hint">This calendar is read-only.</span> : (
+          <>
+            <button className="btn" onClick={onEdit}><Icon name="edit" size={15} /> Edit</button>
+            <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>
+          </>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+// ---- the editor ----
+interface Draft { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string; repeat: Repeat | "custom"; location: string; description: string; calendarId: string }
+function draftAt(start: Date, allDay: boolean): Partial<Draft> {
+  const end = allDay ? start : new Date(start.getTime() + 3_600_000);
+  return { allDay, startDate: ymd(start), startTime: hm(start), endDate: ymd(end), endTime: hm(end) };
+}
+function draftOf(e: CalEvent): Draft {
+  const s = startOf(e), en = endOf(e);
+  const lastDay = e.allDay ? addDays(en, -1) : en;
+  return { title: e.title, allDay: e.allDay, startDate: ymd(s), startTime: hm(s), endDate: ymd(lastDay), endTime: hm(en), repeat: (e.repeat as Draft["repeat"]) || "none", location: e.location, description: e.description, calendarId: e.calendarId };
+}
+function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: CalEvent; init?: Partial<Draft>; calendars: CalInfo[]; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [d, setD] = useState<Draft>(() => event ? draftOf(event) : { title: "", allDay: false, startDate: ymd(new Date()), startTime: "09:00", endDate: ymd(new Date()), endTime: "10:00", repeat: "none", location: "", description: "", calendarId: calendars[0]?.id ?? "", ...init });
+  const [scope, setScope] = useState<"occurrence" | "series">("occurrence");
+  const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
+  const title = useRef<HTMLInputElement>(null);
+  useEffect(() => { title.current?.focus(); }, []);
+  useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
+
+  const save = async () => {
+    setErr("");
+    const start = d.allDay ? d.startDate : new Date(`${d.startDate}T${d.startTime}`).toISOString();
+    const end = d.allDay ? ymd(addDays(parseDay(d.endDate < d.startDate ? d.startDate : d.endDate), 1)) : new Date(`${d.endDate}T${d.endTime}`).toISOString();
+    if (!d.allDay && new Date(end) <= new Date(start)) { setErr("The event ends before it starts."); return; }
+    const body: Record<string, unknown> = { title: d.title.trim() || "New event", allDay: d.allDay, start, end, location: d.location, description: d.description };
+    if (d.repeat !== "custom" && (!event || !event.recurring || scope === "series")) body.repeat = d.repeat;
+    setBusy(true);
+    try {
+      const r = event
+        ? await api<{ queued?: boolean }>(`/calendar/event?id=${encodeURIComponent(event.id)}`, { method: "PATCH", body: JSON.stringify({ ...body, scope: event.recurring ? scope : "series", occurrenceStart: event.start }) })
+        : await api<{ queued?: boolean }>("/calendar/events", { method: "POST", body: JSON.stringify({ ...body, calendarId: d.calendarId }) });
+      toast({ kind: "success", message: r.queued ? "Saved here; it goes to the calendar server when it can be reached" : event ? "Event saved" : "Event added" });
+      onSaved();
+    } catch (e: any) { setErr(e.message); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <form className="modal cal-editor" role="dialog" aria-label={event ? "Edit event" : "New event"} onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <div className="modal-head"><b>{event ? "Edit event" : "New event"}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" onClick={onClose} /></div>
+        <div className="modal-body cal-form">
+          <label className="field"><span className="field-label">Title</span><input ref={title} value={d.title} onChange={(e) => set({ title: e.target.value })} placeholder="New event" /></label>
+          <label className="check-row"><input type="checkbox" checked={d.allDay} onChange={(e) => set({ allDay: e.target.checked })} /><span>All day</span></label>
+          <div className="cal-when">
+            <label className="field"><span className="field-label">Starts</span>
+              <span className="cal-dt"><input type="date" value={d.startDate} onChange={(e) => { const v = e.target.value; set({ startDate: v, ...(d.endDate < v ? { endDate: v } : {}) }); }} required />
+                {!d.allDay && <input type="time" value={d.startTime} onChange={(e) => set({ startTime: e.target.value })} required />}</span></label>
+            <label className="field"><span className="field-label">Ends</span>
+              <span className="cal-dt"><input type="date" value={d.endDate} min={d.startDate} onChange={(e) => set({ endDate: e.target.value })} required />
+                {!d.allDay && <input type="time" value={d.endTime} onChange={(e) => set({ endTime: e.target.value })} required />}</span></label>
+          </div>
+          <div className="form-grid g2">
+            <label className="field"><span className="field-label">Repeats</span>
+              <select value={d.repeat} onChange={(e) => set({ repeat: e.target.value as Draft["repeat"] })} disabled={!!event?.recurring && scope === "occurrence"}>
+                <option value="none">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option>
+                {d.repeat === "custom" && <option value="custom">As set in another app</option>}
+              </select></label>
+            {!event && (
+              <label className="field"><span className="field-label">Calendar</span>
+                <select value={d.calendarId} onChange={(e) => set({ calendarId: e.target.value })}>
+                  {calendars.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.account})</option>)}
+                </select></label>
+            )}
+          </div>
+          <label className="field"><span className="field-label">Location</span><input value={d.location} onChange={(e) => set({ location: e.target.value })} /></label>
+          <label className="field"><span className="field-label">Notes</span><textarea rows={4} value={d.description} onChange={(e) => set({ description: e.target.value })} /></label>
+          {event?.recurring && (
+            <fieldset className="cal-scope">
+              <legend className="field-label">This event repeats. Change</legend>
+              <label className="check-row"><input type="radio" name="scope" checked={scope === "occurrence"} onChange={() => setScope("occurrence")} /><span>Only this one</span></label>
+              <label className="check-row"><input type="radio" name="scope" checked={scope === "series"} onChange={() => setScope("series")} /><span>Every occurrence</span></label>
+            </fieldset>
+          )}
+          {err && <div className="note error">{err}</div>}
+        </div>
+        <div className="modal-foot"><span className="hint">{event ? "" : "Saved to the calendar on the server."}</span>
+          <div className="row"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button></div>
+        </div>
+      </form>
+    </div>
+  );
+}

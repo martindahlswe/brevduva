@@ -30,7 +30,9 @@
 }
 
 /* ---- 2. Tokens ---- */
-:root {
+/* Declared on the header and the folder sidebar too, so a theme can give those their own colours (themes.css): the derived
+   tokens are worked out again there from that area's base colours. */
+:root, .header, .nav {
   --c-primary: var(--color-primary-element);
   --c-primary-text: var(--color-primary-element-text);
   --c-bg: var(--color-main-background);
@@ -548,3 +550,10 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fon
 /* a folder that could not be updated, even after checking again: the text, and Try again at the end */
 .sync-warning { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .sync-warning .btn { flex: 0 0 auto; }
+
+/* the Mail / Calendar switch in the header, and rows in Settings > Calendars & contacts */
+.mode-switch { flex: none; }
+.mode-switch button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; font-size: 13px; }
+@media (max-width: 720px) { .mode-switch button { padding: 0 8px; } }
+.dav-row { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+.dav-row input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid var(--c-border); border-radius: 6px; background: none; cursor: pointer; }

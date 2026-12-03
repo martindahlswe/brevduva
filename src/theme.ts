@@ -19,7 +19,15 @@ function attach(info: ThemeInfo) {
   linkEl = link;
   link.rel = "stylesheet";
   link.href = cssHref(info.cssUrl!);
+  link.disabled = !ncThemeOn;
   document.head.appendChild(link);
+}
+
+let ncThemeOn = true;
+/** A theme chosen in Settings takes the place of Nextcloud's: its stylesheet is switched off (and back on for "Automatic"). */
+export function setNextcloudThemeOn(on: boolean) {
+  ncThemeOn = on;
+  if (linkEl) linkEl.disabled = !on;
 }
 
 /**

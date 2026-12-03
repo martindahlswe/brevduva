@@ -19,6 +19,22 @@ const once = (type: string[], ms: number) => new Promise<any>((resolve) => {
   const t = setTimeout(() => { listeners.delete(l); resolve(null); }, ms);
   listeners.add(l);
 });
+/**
+ * In a desktop app there is no Nextcloud around the page: the app itself asks to open things (a mailto: link,
+ * a message from a notification, "New Message" in its menu). Its preload script offers that as window.ncmailDesktop.
+ */
+type DesktopBridge = {
+  onNavigate: (fn: (open: unknown) => void) => void; ready: () => void;
+  openTalk?: (url: string) => Promise<{ app: "hubbub" | "talk" | "web" | null; copied?: boolean }>;
+  talkApps?: () => Promise<{ hubbub: boolean; talk: string | null; choice: "hubbub" | "talk" | "web" | null } | null>;
+  setTalkApp?: (app: "hubbub" | "talk" | "web" | null) => Promise<void>;
+  /** The window as it was opened: native chrome (the macOS theme on a Mac, the GNOME theme on Linux), the system accent colour, the platform. */
+  native?: { chrome: boolean; accent: string | null; platform: string };
+  setNativeLook?: (on: boolean) => void;
+  onAccent?: (fn: (accent: string | null) => void) => void;
+};
+export const desktop: DesktopBridge | undefined = (window as any).ncmailDesktop;
+desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "ncmail:navigate", open })));
 export const onParent = (type: string, fn: (m: any) => void) => { const l: Listener = (m) => { if (m.type === type) fn(m); }; listeners.add(l); return () => { listeners.delete(l); }; };
 
 export interface Me { authRequired?: boolean; user?: string | null; nextcloudOrigin?: string; standalone?: boolean; sessionSeconds?: number }
@@ -64,7 +80,7 @@ export function keepSession(seconds: number, user: string, onLost: () => void, o
   return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
 }
 
-export const tellParentReady = () => post("ncmail:ready");
+export const tellParentReady = () => { post("ncmail:ready"); desktop?.ready(); };
 // One request at a time: each one replaces Nextcloud's app password, so two at once could leave the service with a revoked one.
 let linking: Promise<void> | null = null;
 export const askParentToLink = (): Promise<void> => linking ??= (async () => {

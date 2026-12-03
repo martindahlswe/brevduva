@@ -1,3 +1,4 @@
+import { usePendingChanges } from "./connection.ts";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
@@ -28,6 +29,7 @@ const loadCompose = () => import("./Compose.tsx");
 const loadSettings = () => import("./Settings.tsx");
 const Compose = lazy(() => loadCompose().then((m) => ({ default: m.Compose })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
+const CalendarApp = lazy(() => import("./Calendar.tsx").then((m) => ({ default: m.CalendarApp })));
 const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward']";
 function usePreload() {
   useEffect(() => {
@@ -156,6 +158,21 @@ function MailApp() {
   const [settingsPage, setSettingsPage] = useState<SettingsPage>({ kind: "general" });
   const [compose, setCompose] = useState<ComposeInit | null>(null);
   const [navOpen, setNavOpen] = useState(false);
+  // Mail or the calendar, remembered for next time
+  const [mode, setModeState] = useState<"mail" | "calendar">(() => (localStorage.getItem("ncmail.mode") === "calendar" ? "calendar" : "mail"));
+  const setMode = useCallback((m: "mail" | "calendar") => { setModeState(m); localStorage.setItem("ncmail.mode", m); setNavOpen(false); }, []);
+  // changes made offline that the server would not take: said once
+  const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
+    for (const f of list) toast({ kind: "error", ttl: 15000, message: `A change made offline could not be made on the mail server (${f.action}): ${f.error}` });
+  }, [toast]);
+  usePendingChanges(onPendingFailed);
+  // "Show in calendar" on an invitation: the calendar, at that day
+  const [calendarDay, setCalendarDay] = useState<string | null>(null);
+  useEffect(() => {
+    const h = (e: Event) => { const d = String((e as CustomEvent).detail ?? ""); if (/^\d{4}-\d{2}-\d{2}$/.test(d)) { setCalendarDay(`${d}#${Date.now()}`); setMode("calendar"); } };
+    window.addEventListener("ncmail:show-date", h);
+    return () => window.removeEventListener("ncmail:show-date", h);
+  }, [setMode]);
   const [help, setHelp] = useState(false);
   const [allFolders, setAllFolders] = useState<Folder[]>([]); // every account's folders, for the unified inbox
   const [scheduled, setScheduled] = useState<ScheduledItem[]>([]);
@@ -413,11 +430,23 @@ function MailApp() {
           <img className="brand-icon" src="/brand/icon.svg" alt="" />
           <span>Mail</span>
         </div>
-        {accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
+        <div className="seg mode-switch" role="group" aria-label="Mail or calendar">
+          <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
+          <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> Calendar</button>
+        </div>
+        {mode === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
+        {mode === "calendar" && <span style={{ flex: 1 }} />}
         <div className="header-actions">
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
       </header>
+      {mode === "calendar" ? (
+        <div className={`layout${navOpen ? " nav-open" : ""}`}>
+          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
+            <CalendarApp showDay={calendarDay} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
+          </Suspense>
+        </div>
+      ) : (
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
         <nav className="nav" aria-label="Folders">
           <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
@@ -463,6 +492,7 @@ function MailApp() {
           <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} />
         )}
       </div>
+      )}
       {view === "settings" && (
         <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && setView("mail")}>
           <div className="modal settings-modal" role="dialog" aria-label="Settings">
