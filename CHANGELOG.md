@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to Brevduva are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). Changes to the mail and calendar app itself are in
+[NCMail's changelog](https://github.com/martindahlswe/ncmail/blob/main/CHANGELOG.md).
+
+## [Unreleased]
+
+## [0.6.1] - 2026-12-03
+
+The first release as Brevduva, the desktop app that was NCMail Desktop (`apps/desktop` in the NCMail repository),
+now a project of its own that builds NCMail from a git submodule.
+
+### Added
+- **NCMail as a desktop app** that runs on its own, with no Nextcloud, server or Docker. It bundles NCMail's service,
+  its web app and a private PostgreSQL (reachable only through a socket in the app's data folder), keeps the
+  encryption key in the system keychain, and adds a dock badge, notifications for new mail, `mailto:` links and native
+  save dialogs. A Nextcloud is optional: connect it with Nextcloud's login flow in the browser to attach files from
+  it, save attachments to it, and use its contacts and calendars.
+- **Calendar and contacts** from your Nextcloud or any CalDAV / CardDAV server, kept as a local copy that works offline.
+- **Works offline**: the last 30 days of mail in every folder can be read without a connection, and changes made
+  offline (to mail and to the calendar) are sent once the servers can be reached again.
+- **Nextcloud Talk meetings and chats** open in Hubbub (at the conversation, with its `hubbub://` links) or the
+  Nextcloud Talk desktop app, whichever is installed; with both it asks, with an option to always use the one chosen
+  (Settings > General > Nextcloud Talk). With neither, Talk opens in the browser.
+- **Native looks**: with the macOS theme the window uses the inset title bar with the traffic lights over a translucent
+  sidebar; with the GNOME theme on Linux the header becomes the window's title bar. The macOS, KDE and GNOME themes
+  follow the system's accent colour (on Linux read from Plasma's kdeglobals or GNOME's settings) as it changes.
+- **Moving over from NCMail Desktop**: the first start moves its data folder to Brevduva's (when NCMail is not
+  running) and, on macOS, its key from the "NCMail Safe Storage" keychain item to Brevduva's, after asking once.
+- **Automatic updates** from the latest release on GitHub: Brevduva checks a minute after it starts and every six
+  hours (Brevduva > Check for Updates…, or Help on Windows and Linux; switch it off with Check for Updates
+  Automatically). The package for your system is downloaded, checked against the SHA-256 GitHub reports for it, and
+  installed when you quit or choose Restart Now. This works for the macOS app in a folder you can write to (such as
+  Applications), the Windows installer and the AppImage; with the .deb, or a copy run from the disk image, it tells
+  you about the new version and opens its release page.
+- A new icon: a carrier pigeon with a letter.
+
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.1

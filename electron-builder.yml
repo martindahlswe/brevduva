@@ -1,0 +1,49 @@
+appId: io.github.martindahlswe.brevduva
+productName: Brevduva
+copyright: Copyright © Martin Dahl
+# Run with --projectDir stage (see package.json): the app is fully bundled, so electron-builder must not look for node_modules
+# in the repository root, where it would pick up the PostgreSQL package a second time.
+directories:
+  app: .
+  output: ../release
+  buildResources: ../build
+electronVersion: 45.5.0
+asar: true
+electronLanguages: [en, en_GB]   # the interface is English only
+files:
+  - dist/**/*
+  - package.json
+  # everything is bundled into dist/; the repository's node_modules (above stage/) must not be packed in
+  - "!**/node_modules/**"
+extraResources:
+  - from: ../resources/web
+    to: web
+  - from: ../resources/service
+    to: service
+  - from: ../resources/postgres
+    to: postgres
+# Fixed file names: the app's updater (src/update.ts) finds its package in a release by them.
+artifactName: ${productName}-${version}-${arch}.${ext}
+protocols:
+  - name: Email
+    schemes: [mailto]
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+    - target: zip
+  icon: ../build/icon.png
+  identity: "-"   # ad-hoc: the whole bundle is signed consistently, but by no developer (set yours to sign properly)
+  hardenedRuntime: false   # only for a real signature, which also needs notarizing
+  artifactName: ${productName}-${version}-${arch}-mac.${ext}
+  extendInfo:
+    NSUserNotificationAlertStyle: banner
+linux:
+  category: Network;Email
+  target: [AppImage, deb]
+  icon: ../build/icon.png
+  mimeTypes: [x-scheme-handler/mailto]
+win:
+  target: nsis
+  artifactName: ${productName}-${version}-${arch}-setup.${ext}
+  icon: ../build/icon.png

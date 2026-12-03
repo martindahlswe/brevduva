@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#14b8a6"/>
+      <stop offset="1" stop-color="#1e40af"/>
+    </linearGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dbeafe"/>
+    </linearGradient>
+    <filter id="sh" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#0b1f4d" flood-opacity=".35"/>
+    </filter>
+  </defs>
+  <!-- macOS-style rounded square, inset so the shadow of the dock fits -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <g filter="url(#sh)">
+    <!-- far wing -->
+    <path d="M520 470 C 470 360, 520 250, 640 205 C 640 300, 620 390, 560 470 Z" fill="#c7d7f5"/>
+    <!-- tail -->
+    <path d="M330 560 L 215 515 L 240 585 L 205 640 L 340 610 Z" fill="#ffffff"/>
+    <!-- body -->
+    <path d="M300 585 C 360 505, 520 470, 640 470 C 700 470, 730 455, 755 420 C 790 380, 860 395, 860 445 C 860 470, 845 485, 825 495 C 800 610, 690 680, 560 680 C 440 680, 360 640, 300 585 Z" fill="#ffffff"/>
+    <!-- beak -->
+    <path d="M855 430 L 905 452 L 852 466 Z" fill="#f59e0b"/>
+    <!-- eye -->
+    <circle cx="810" cy="430" r="13" fill="#1e3a8a"/>
+    <!-- near wing -->
+    <path d="M430 520 C 400 400, 440 270, 560 190 C 600 290, 600 420, 540 530 C 510 560, 460 560, 430 520 Z" fill="url(#wing)"/>
+    <!-- the letter, carried under the body -->
+    <g transform="translate(520 640) rotate(-8)">
+      <line x1="40" y1="-30" x2="70" y2="20" stroke="#ffffff" stroke-width="10" stroke-linecap="round"/>
+      <rect x="0" y="10" width="190" height="128" rx="16" fill="#f59e0b"/>
+      <path d="M8 22 L 95 86 L 182 22" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

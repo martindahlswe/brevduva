@@ -1,0 +1,1 @@
+{ "extends": "./ncmail/tsconfig.base.json", "compilerOptions": { "types": ["node"], "module": "ESNext", "moduleResolution": "Bundler" }, "include": ["src", "test"] }
