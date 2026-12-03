@@ -1,4 +1,4 @@
-import { memo, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { api, bulk, can, isShared, undoMove, type Folder } from "./api.ts";
 import { ShareFolder } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -46,7 +46,15 @@ const rootLabel = (f: Folder | undefined, selectable: boolean) =>
   !f || selectable || !isShared(f) ? null : f.namespace === "other" && !f.sharedOwner ? "Shared with you" : f.namespace === "shared" && !f.path.includes(f.delimiter || "/") ? "Public folders" : null;
 
 const unseenTotal = (n: Node): number => (n.folder?.unseen ?? 0) + n.children.reduce((s, c) => s + unseenTotal(c), 0);
-const hasActive = (n: Node, id: string | null): boolean => !!id && (n.folder?.id === id || n.children.some((c) => hasActive(c, id)));
+/** The branches above a folder, outermost first. */
+const branchesAbove = (nodes: Node[], id: string, above: string[] = []): string[] | null => {
+  for (const n of nodes) {
+    if (n.folder?.id === id) return above;
+    const found = branchesAbove(n.children, id, [...above, n.key]);
+    if (found) return found;
+  }
+  return null;
+};
 
 const own = (f: Folder) => (f.namespace ?? "personal") === "personal";
 const isInbox = (f: Folder) => f.specialUse === "\\Inbox" || f.path.toUpperCase() === "INBOX";
@@ -97,6 +105,16 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     return next;
   });
   const changed = () => { onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); };
+  // A folder that becomes the open one (clicked, or opened from a search result or a link) has its branches opened once;
+  // after that they open and close as the person chooses, also while the open folder is inside them.
+  const openedFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!activeId || openedFor.current === activeId) return; // once per folder opened, not again on every folder-list refresh
+    const keys = branchesAbove(tree, activeId);
+    if (!keys) return; // not in the tree yet: when it arrives
+    openedFor.current = activeId;
+    if (keys.some((k) => !open.has(k))) expandKeys(keys);
+  }, [activeId, tree]);
 
   /** New folder at the top of the account, or inside `parent`. */
   const createFolder = async (parent?: Folder) => {
@@ -204,7 +222,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     const f = n.folder;
     const hasKids = n.children.length > 0;
     // The branch holding the selected folder is always shown open.
-    const expanded = open.has(n.key) || (hasKids && n.children.some((c) => hasActive(c, activeId)));
+    const expanded = open.has(n.key);
     const own = f?.unseen ?? 0;
     const hidden = hasKids && !expanded ? unseenTotal(n) - own : 0; // unread inside collapsed children
     const selectable = !!f?.selectable;
