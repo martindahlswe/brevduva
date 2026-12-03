@@ -7,6 +7,19 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-03
+
+Built on [NCMail 0.6.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.6.2), the NCMail release with the
+calendar, offline and desktop work Brevduva 0.6.1 was built from. It also stops reconnecting at once, again and again,
+to a mail server whose process crashes on a request for a shared folder's access rights.
+
+### Changed
+- **Brevduva names itself as Brevduva, not NCMail**: in the IMAP ID command (what mail server logs show as the
+  client), calendar and contacts requests, one-click unsubscribe requests, read receipts and the events it writes.
+  Nextcloud now lists the app password made when you connect it as "Brevduva" (it said "Mail").
+- The release workflow can sign the macOS app with a Developer ID and have Apple notarize it (see CONTRIBUTING.md); it
+  does so once the repository has the secrets for it. This release is still signed ad hoc.
+
 ## [0.6.1] - 2026-12-03
 
 The first release as Brevduva, the desktop app that was NCMail Desktop (`apps/desktop` in the NCMail repository),
@@ -37,5 +50,6 @@ now a project of its own that builds NCMail from a git submodule.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.2
 [0.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.1

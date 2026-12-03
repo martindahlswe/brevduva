@@ -63,3 +63,15 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
   assert.match(readFileSync(join(logs, "desktop.log"), "utf8"), /update check: latest is 99\.0\.0/);
   rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
+
+test("the service names itself Brevduva to mail servers and web sites, not NCMail", () => {
+  const service = readFileSync(join(import.meta.dirname, "..", "dist", "service", "server.mjs"), "utf8");
+  assert.match(service, /clientInfo: \{ name: "Brevduva",/); // the IMAP ID command
+  assert.match(service, /"support-url": "https:\/\/github\.com\/martindahlswe\/brevduva\/issues"/);
+  assert.equal(service.match(/"user-agent": "Brevduva\/\d+\.\d+\.\d+"/g)?.length, 2); // calendars and contacts; one-click unsubscribe
+  assert.match(service, /"user-agent": "Brevduva" \}/); // the Nextcloud login flow, which names the app password after it
+  assert.match(service, /"-\/\/Brevduva\/\/Brevduva\/\/EN"/); // PRODID of the events it writes
+  assert.match(service, /"PRODID:-\/\/Brevduva\/\/EN"/);
+  assert.match(service, /\?\? "Brevduva"/); // Reporting-UA of read receipts
+  assert.doesNotMatch(service, /name: "NCMail"|"user-agent": "(NCMail|Mail)"|\/\/NCMail\/\/|\?\? "NCMail"/);
+});

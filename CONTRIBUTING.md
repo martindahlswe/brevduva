@@ -39,7 +39,24 @@ A Brevduva release follows an NCMail release: move the submodule to NCMail's rel
 2. Tag the commit on main (`git tag v0.6.3 && git push origin v0.6.3`). The Release workflow builds the packages for
    each system and attaches them to a draft GitHub release, which a maintainer then publishes.
 3. Publishing it is what installed copies see: they update to the latest published release (drafts and pre-releases
-   are never offered). Keep the package names electron-builder.yml gives them, as the app looks for those.
+   are never offered). Keep the package names electron-builder.config.cjs gives them, as the app looks for those.
+
+### Signing and notarizing the macOS app
+
+Without these repository secrets the Release workflow signs the macOS app ad hoc, and macOS warns the first time it is
+opened. With them it signs the app with a Developer ID under the hardened runtime and has Apple notarize it, then
+checks the result (`codesign`, `stapler validate`, `spctl`). All of it needs a paid Apple Developer Program membership.
+
+| Secret | What it is |
+| --- | --- |
+| `MAC_CERTIFICATE` | the "Developer ID Application" certificate with its private key, exported from Keychain Access as .p12, in base64 (`base64 -i cert.p12`) |
+| `MAC_CERTIFICATE_PASSWORD` | the password chosen when exporting the .p12 |
+| `APPLE_API_KEY_P8` | the contents of an App Store Connect API key (.p8, with the Developer role) |
+| `APPLE_API_KEY_ID` | that key's ID |
+| `APPLE_API_ISSUER` | the issuer ID shown above the keys in App Store Connect (Users and Access > Integrations) |
+
+Add them with `gh secret set <name> --repo martindahlswe/brevduva`. Locally, `BREVDUVA_MAC_SIGN=1` with `CSC_LINK`,
+`CSC_KEY_PASSWORD`, `APPLE_API_KEY` (the .p8 file's path), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` does the same.
 
 By contributing you agree that your contributions are licensed under the Apache License 2.0, like the rest of the
 project.
