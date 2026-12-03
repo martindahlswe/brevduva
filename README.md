@@ -86,8 +86,8 @@ pnpm dist         # package for this system, into release/
 ```
 
 `dist` builds for the system you run it on (a DMG and zip on macOS, AppImage and deb on Linux, an installer on Windows)
-with that system's PostgreSQL binaries. To sign the macOS build, set your identity as `mac.identity` in
-`electron-builder.config.cjs`.
+with that system's PostgreSQL binaries. The macOS build is signed ad hoc; to sign it with a Developer ID and notarize it,
+see "Signing and notarizing the macOS app" in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 `pnpm test` runs Brevduva's own tests; `pnpm test:app` starts the built app in a data folder of its own and checks that
 it comes up and finds a newer release (from a stand-in for GitHub); `pnpm test:ncmail` starts NCMail's test servers
