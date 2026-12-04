@@ -7,7 +7,9 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
-Built on NCMail 0.7.0 and the changes that follow it (Contacts, certificates from the computer's own store).
+## [0.8.0] - 2026-12-04
+
+Built on [NCMail 0.8.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.0), which includes NCMail 0.7.0.
 
 ### Added
 - **Contacts.** A Contacts view next to Mail and Calendar: the people in your Nextcloud's address books or any CardDAV
@@ -82,6 +84,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.0
 [0.6.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.3
 [0.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.2
 [0.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.1
