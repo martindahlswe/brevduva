@@ -37,7 +37,7 @@ export const desktop: DesktopBridge | undefined = (window as any).ncmailDesktop;
 desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "ncmail:navigate", open })));
 export const onParent = (type: string, fn: (m: any) => void) => { const l: Listener = (m) => { if (m.type === type) fn(m); }; listeners.add(l); return () => { listeners.delete(l); }; };
 
-export interface Me { authRequired?: boolean; user?: string | null; nextcloudOrigin?: string; standalone?: boolean; sessionSeconds?: number }
+export interface Me { authRequired?: boolean; desktop?: boolean; user?: string | null; nextcloudOrigin?: string; standalone?: boolean; sessionSeconds?: number }
 let me: Promise<Me | null> | null = null;
 /** Who the session cookie belongs to (and how to sign in). Started by main.tsx before React loads, so the answer is usually there by the first render. */
 export const authCheck = () => me ??= fetch("/api/auth/me").then((r) => r.json()).catch(() => null);

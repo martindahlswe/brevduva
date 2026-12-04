@@ -14,7 +14,7 @@ import { IconButton, useToast } from "./ui.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
-import { askParentToLink, authCheck, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
+import { askParentToLink, authCheck, desktop, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
 import { loadNc, needsRelink, refreshNc } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
 import { Help, Scheduled } from "./modals.tsx";
@@ -163,6 +163,11 @@ function MailApp() {
   // Mail, the calendar or contacts, remembered for next time
   const [mode, setModeState] = useState<Mode>(() => { const m = localStorage.getItem("ncmail.mode"); return m === "calendar" || m === "contacts" ? m : "mail"; });
   const setMode = useCallback((m: Mode) => { setModeState(m); localStorage.setItem("ncmail.mode", m); setNavOpen(false); }, []);
+  // Calendar and Contacts are views of the desktop app only (it has no Nextcloud around it). In a browser and inside Nextcloud
+  // this is mail, and Nextcloud's own Calendar and Contacts (or the CalDAV and CardDAV servers' apps) show the rest.
+  const [views, setViews] = useState(!!desktop);
+  useEffect(() => { authCheck().then((m) => setViews(!!desktop || !!m?.desktop)); }, []);
+  const shown: Mode = views ? mode : "mail";
   // changes made offline that the server would not take: said once
   const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
     for (const f of list) toast({ kind: "error", ttl: 15000, message: `A change made offline could not be made on the mail server (${f.action}): ${f.error}` });
@@ -171,10 +176,10 @@ function MailApp() {
   // "Show in calendar" on an invitation: the calendar, at that day
   const [calendarDay, setCalendarDay] = useState<string | null>(null);
   useEffect(() => {
-    const h = (e: Event) => { const d = String((e as CustomEvent).detail ?? ""); if (/^\d{4}-\d{2}-\d{2}$/.test(d)) { setCalendarDay(`${d}#${Date.now()}`); setMode("calendar"); } };
+    const h = (e: Event) => { const d = String((e as CustomEvent).detail ?? ""); if (views && /^\d{4}-\d{2}-\d{2}$/.test(d)) { setCalendarDay(`${d}#${Date.now()}`); setMode("calendar"); } };
     window.addEventListener("ncmail:show-date", h);
     return () => window.removeEventListener("ncmail:show-date", h);
-  }, [setMode]);
+  }, [setMode, views]);
   const [help, setHelp] = useState(false);
   const [allFolders, setAllFolders] = useState<Folder[]>([]); // every account's folders, for the unified inbox
   const [scheduled, setScheduled] = useState<ScheduledItem[]>([]);
@@ -435,24 +440,24 @@ function MailApp() {
           <img className="brand-icon" src="/brand/icon.svg" alt="" />
           <span>Mail</span>
         </div>
-        <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
+        {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
           <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
           <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> Calendar</button>
           <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
-        </div>
-        {mode === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
-        {mode !== "mail" && <span style={{ flex: 1 }} />}
+        </div>}
+        {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
+        {shown !== "mail" && <span style={{ flex: 1 }} />}
         <div className="header-actions">
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
       </header>
-      {mode === "calendar" ? (
+      {shown === "calendar" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
             <CalendarApp showDay={calendarDay} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
         </div>
-      ) : mode === "contacts" ? (
+      ) : shown === "contacts" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
             <ContactsApp navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
