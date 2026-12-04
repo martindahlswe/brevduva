@@ -37,6 +37,7 @@ const IDENTITY = [
   { file: "mdn.ts", from: `o.product ?? "NCMail"`, to: `o.product ?? "Brevduva"` },
   { file: "calendar/vcal.ts", from: `"PRODID:-//NCMail//vCalendar 1.0//EN"`, to: `"PRODID:-//Brevduva//vCalendar 1.0//EN"` },
   { file: "calendar/tnef.ts", from: `"PRODID:-//NCMail//TNEF//EN"`, to: `"PRODID:-//Brevduva//TNEF//EN"` },
+  { file: "dav/vcard.ts", from: `"PRODID:-//NCMail//NCMail//EN"`, to: `"PRODID:-//Brevduva//Brevduva//EN"` },
 ];
 
 const electronCommon = { bundle: true, platform: "node", target: "node22", format: "cjs", external: ["electron"], sourcemap: "linked", logLevel: "warning" };

@@ -51,6 +51,23 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     // a development build cannot install it, so it offers the release page
     assert.ok(labels.includes("Download Brevduva 99.0.0…"), labels.join(" | "));
     assert.ok(labels.includes("Check for Updates Automatically"));
+
+    // Settings where the system has them, with Cmd+, / Ctrl+,
+    const settings = await app.evaluate(({ Menu }) => { const i = Menu.getApplicationMenu()?.getMenuItemById("settings"); return i && { label: i.label, accelerator: i.accelerator }; });
+    assert.deepEqual(settings, { label: process.platform === "darwin" ? "Settings…" : process.platform === "win32" ? "Settings" : "Preferences", accelerator: "CmdOrCtrl+," });
+    const dialog = win.getByRole("dialog", { name: "Settings" });
+    await dialog.waitFor({ timeout: 10_000 }); // the first start shows the settings by itself (to add an account)
+    await win.getByRole("button", { name: "Close settings" }).click();
+    await dialog.waitFor({ state: "hidden", timeout: 10_000 });
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("settings")?.click());
+    await dialog.waitFor({ timeout: 10_000 });
+    await win.getByRole("button", { name: "Close settings" }).click();
+    // View > Contacts switches the window to Contacts
+    await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("view-contacts")?.click());
+    await win.getByRole("button", { name: "Contacts", exact: true, pressed: true }).waitFor({ timeout: 10_000 });
+    await win.getByRole("button", { name: "New contact" }).waitFor({ timeout: 10_000 });
+    // the computer's certificates were handed to the service (an empty file where the system keeps none)
+    assert.ok(existsSync(join(root, "Brevduva (development)", "trusted-certs.pem")));
     ok = true;
   } finally {
     if (!ok) printLogs(logs);
