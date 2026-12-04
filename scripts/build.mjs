@@ -20,7 +20,8 @@ rmSync(dist, { recursive: true, force: true });
  * Where the NCMail service names itself to others, Brevduva names itself instead: the IMAP ID command (RFC 2971, what mail
  * server logs show as the client), the User-Agent of calendar and contacts requests and of one-click unsubscribe requests,
  * the Nextcloud login flow (Nextcloud names the app password it creates after it: Settings > Security lists "Brevduva"),
- * the PRODID of events it writes, and the Reporting-UA of read receipts.
+ * the PRODID of events it writes (and of invitations it converts from vCalendar 1.0 and winmail.dat), and the
+ * Reporting-UA of read receipts.
  * Files are named by their path in apps/api/src. Each must be found, so a change in NCMail stops the build rather than
  * letting the app quietly call itself NCMail again.
  */
@@ -34,6 +35,8 @@ const IDENTITY = [
   { file: "dav/events.ts", from: `"-//NCMail//NCMail//EN"`, to: `"-//Brevduva//Brevduva//EN"` },
   { file: "nextcloud/integrations.ts", from: `"PRODID:-//NCMail//EN"`, to: `"PRODID:-//Brevduva//EN"` },
   { file: "mdn.ts", from: `o.product ?? "NCMail"`, to: `o.product ?? "Brevduva"` },
+  { file: "calendar/vcal.ts", from: `"PRODID:-//NCMail//vCalendar 1.0//EN"`, to: `"PRODID:-//Brevduva//vCalendar 1.0//EN"` },
+  { file: "calendar/tnef.ts", from: `"PRODID:-//NCMail//TNEF//EN"`, to: `"PRODID:-//Brevduva//TNEF//EN"` },
 ];
 
 const electronCommon = { bundle: true, platform: "node", target: "node22", format: "cjs", external: ["electron"], sourcemap: "linked", logLevel: "warning" };
