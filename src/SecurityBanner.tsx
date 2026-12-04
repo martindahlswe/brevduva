@@ -41,7 +41,7 @@ export function SecurityBanner({ message, accountId }: { message: MessageFull; a
             <b>{!decrypted ? (enc.status === "no-key" ? "This message is encrypted and you cannot open it" : "This message could not be decrypted")
               : unverified ? `Encrypted (${proto(enc.protocol)}), but not verified: it is not signed by the sender`
               : `Encrypted (${proto(enc.protocol)}): only you and the other recipients can read this`}</b>
-            {(!decrypted || unverified) && <div className="hint">{enc.message}{enc.status === "no-key" ? " Add the matching private key under Settings > Security." : ""}</div>}
+            {(!decrypted || unverified) && <div className="hint">{enc.message}{enc.status === "no-key" ? " Add the matching private key under Settings > (account) > Encryption." : ""}</div>}
           </div>
         </div>
       )}

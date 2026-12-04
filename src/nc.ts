@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
 
-export interface NcState { available: boolean; connected: boolean; user: string; baseUrl: string }
-let state: NcState = { available: false, connected: false, user: "", baseUrl: "" };
+/** valid: false when Nextcloud no longer accepts the saved app password (revoked there); null when not known. */
+export interface NcState { available: boolean; connected: boolean; valid?: boolean | null; user: string; baseUrl: string }
+let state: NcState = { available: false, connected: false, valid: null, user: "", baseUrl: "" };
+/** Connected, but Nextcloud stopped accepting the connection: it has to be made again. */
+export const needsRelink = (s: NcState) => s.available && (!s.connected || s.valid === false);
 let loaded = false;
 let inflight: Promise<NcState> | null = null;
 const listeners = new Set<(s: NcState) => void>();

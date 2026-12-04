@@ -25,7 +25,7 @@ export interface ComposeInit {
   security?: SecurityChoice;
   /** Files in the user's Nextcloud to attach right away ("Send by mail" in Files). */
   ncFiles?: string[];
-  /** Ask for a read receipt (when not given: the setting under Settings > General). */
+  /** Ask for a read receipt (when not given: the setting under Settings > Writing). */
   readReceipt?: boolean;
 }
 export interface Template { id: string; name: string; subject: string; html: string }
@@ -304,8 +304,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const encOk = (p: "pgp" | "smime") => (caps?.recipients.length ?? 0) > 0 && missing(p).length === 0;
   const feasible = (p: "pgp" | "smime", c: SecurityChoice) => (!c.sign || signOk(p)) && (!c.encrypt || encOk(p));
   const secProblem = !wants || !caps ? null
-    : sec.sign && !signOk(sec.protocol) ? `You have no ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${caps.from}. Add one under Settings > Security, or switch the type.`
-    : sec.encrypt && !encOk(sec.protocol) ? (caps.recipients.length === 0 ? "Add a recipient to encrypt." : `No ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${missing(sec.protocol).join(", ")}. Add theirs under Settings > Security, or switch the type.`)
+    : sec.sign && !signOk(sec.protocol) ? `You have no ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${caps.from}. Add one under Settings > (account) > Encryption, or switch the type.`
+    : sec.encrypt && !encOk(sec.protocol) ? (caps.recipients.length === 0 ? "Add a recipient to encrypt." : `No ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${missing(sec.protocol).join(", ")}. Add theirs under Settings > (account) > Encryption, or switch the type.`)
     : null;
   const toggle = (what: "sign" | "encrypt") => {
     const next = { ...sec, [what]: !sec[what] };

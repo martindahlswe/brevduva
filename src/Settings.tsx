@@ -8,7 +8,6 @@ import { AccountForm } from "./AccountForm.tsx";
 import { IdentityEditor } from "./IdentityEditor.tsx";
 import { IndexSettings } from "./IndexSettings.tsx";
 import { SecuritySettings } from "./SecuritySettings.tsx";
-import { CalendarSettings } from "./CalendarSettings.tsx";
 import { NextcloudSettings } from "./NextcloudSettings.tsx";
 import { DavSettings } from "./DavSettings.tsx";
 import { LabelSettings } from "./LabelSettings.tsx";
@@ -20,32 +19,25 @@ import { THEMES } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { useDialog } from "./ui.tsx";
 
-export type AccountTab = "details" | "servers" | "senders" | "security" | "calendar" | "labels" | "filters" | "search";
-export type SettingsPage = { kind: "general" } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
+export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
+type PrefPage = "reading" | "writing" | "privacy" | "look";
+export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
 
-const TABS: { id: AccountTab; label: string; blurb: string }[] = [
-  { id: "details", label: "Account", blurb: "How this account is labelled, and its main address." },
-  { id: "servers", label: "Servers", blurb: "Where mail is read from and sent through." },
-  { id: "senders", label: "Sender addresses", blurb: "The names and addresses you send from, and their signatures." },
-  { id: "security", label: "Security", blurb: "PGP keys and S/MIME certificates for signing and encrypting mail." },
-  { id: "calendar", label: "Calendar", blurb: "Which calendar the invitations you get by mail go into." },
-  { id: "filters", label: "Filters and vacation", blurb: "Rules that sort incoming mail, and an automatic out-of-office reply. They run on your mail server." },
-  { id: "labels", label: "Labels and searches", blurb: "Tags for your messages, and searches you want to keep." },
-  { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
+const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
+  { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
+  { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
+  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what this browser keeps, and whose images load by themselves." },
+  { id: "look", label: "Appearance and keyboard", blurb: "Theme, list density and keyboard shortcuts." },
 ];
 
-function SignedIn() {
-  const [me, setMe] = useState<{ authRequired: boolean; user: string | null } | null>(null);
-  useEffect(() => { fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {}); }, []);
-  if (!me?.authRequired || !me.user) return null;
-  return (
-    <section className="card">
-      <h3>Nextcloud user</h3>
-      <p className="hint" style={{ margin: 0 }}>Signed in as <b>{me.user}</b>. The mail accounts you add belong to this user and are not visible to anyone else.</p>
-      <p className="hint" style={{ margin: 0 }}>Mail signs out when you sign out of Nextcloud.</p>
-    </section>
-  );
-}
+const TABS: { id: AccountTab; label: string; blurb: string }[] = [
+  { id: "account", label: "Account and servers", blurb: "How this account is labelled, its main address, and where mail is read from and sent through." },
+  { id: "senders", label: "Sender addresses", blurb: "The names and addresses you send from, and their signatures." },
+  { id: "filters", label: "Filters and vacation", blurb: "Rules that sort incoming mail, and an automatic out-of-office reply. They run on your mail server." },
+  { id: "labels", label: "Labels and saved searches", blurb: "Tags for your messages, and searches you want to keep." },
+  { id: "encryption", label: "Encryption", blurb: "PGP keys and S/MIME certificates for signing and encrypting mail." },
+  { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
+];
 
 /** New mail as Nextcloud notifications (inside Nextcloud) or the computer's own (the desktop app). Kept on the server, so it holds on every device. */
 function Notifications() {
@@ -160,35 +152,29 @@ function ImageSenders() {
   );
 }
 
-function General() {
+function Reading() {
   const [threads, setThreads] = usePref("threads");
-  const [remember, setRemember] = usePref("persist");
-  const [density, setDensity] = usePref("density");
-  const [themeId] = usePref("theme");
-  const [undoSend, setUndoSend] = usePref("undoSend");
-  const [readReceipt, setReadReceipt] = usePref("readReceipt");
   return (
     <div className="stack">
-      <SignedIn />
-      <Notifications />
       <section className="card">
-        <h3>Reading</h3>
+        <h3>Messages</h3>
         <label className="check-row">
           <input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} />
           <span><b>Group messages into conversations</b><span className="field-hint">Replies are shown together as one row. You can switch this from the list header too.</span></span>
         </label>
-        <div className="field">
-          <span className="field-label">List density</span>
-          <div className="seg" role="group" aria-label="List density" style={{ justifySelf: "start" }}>
-            <button className={density === "comfortable" ? "on" : ""} onClick={() => setDensity("comfortable")}>Comfortable</button>
-            <button className={density === "compact" ? "on" : ""} onClick={() => setDensity("compact")}>Compact</button>
-          </div>
-          <span className="field-hint">Compact shows more messages at once and hides the sender pictures.</span>
-        </div>
         <ReadReceipts />
       </section>
+    </div>
+  );
+}
+
+function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p: SettingsPage) => void }) {
+  const [undoSend, setUndoSend] = usePref("undoSend");
+  const [readReceipt, setReadReceipt] = usePref("readReceipt");
+  return (
+    <div className="stack">
       <section className="card">
-        <h3>Writing</h3>
+        <h3>Sending</h3>
         <div className="field">
           <span className="field-label">Undo send</span>
           <select aria-label="Undo send" value={undoSend} onChange={(e) => setUndoSend(Number(e.target.value))} style={{ maxWidth: 220 }}>
@@ -203,8 +189,26 @@ function General() {
         </label>
       </section>
       <Templates />
+      {accounts.length > 0 && (
+        <section className="card">
+          <h3>Signatures</h3>
+          <p className="hint" style={{ margin: 0 }}>Each sender address has its own signature, set under the account's <b>Sender addresses</b>.</p>
+          <div className="row">
+            {accounts.map((a) => <button key={a.id} className="btn sm" onClick={() => onPage({ kind: "account", id: a.id, tab: "senders" })}>{a.name}: Sender addresses</button>)}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Privacy() {
+  const [remember, setRemember] = usePref("persist");
+  return (
+    <div className="stack">
+      <Notifications />
       <section className="card">
-        <h3>Speed and privacy</h3>
+        <h3>Privacy</h3>
         <label className="check-row">
           <input type="checkbox" checked={remember} onChange={(e) => {
             if (!e.target.checked) { clearPersisted(); localStorage.removeItem("ncmail.last"); }
@@ -215,8 +219,17 @@ function General() {
         </label>
         <ImageSenders />
       </section>
+    </div>
+  );
+}
+
+function Look() {
+  const [density, setDensity] = usePref("density");
+  const [themeId] = usePref("theme");
+  return (
+    <div className="stack">
       <section className="card">
-        <h3>Appearance</h3>
+        <h3>Theme</h3>
         <ThemePicker />
         <p className="hint" style={{ margin: 0 }}>
           {themeId !== "auto"
@@ -225,8 +238,15 @@ function General() {
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
         </p>
+        <div className="field">
+          <span className="field-label">List density</span>
+          <div className="seg" role="group" aria-label="List density" style={{ justifySelf: "start" }}>
+            <button className={density === "comfortable" ? "on" : ""} onClick={() => setDensity("comfortable")}>Comfortable</button>
+            <button className={density === "compact" ? "on" : ""} onClick={() => setDensity("compact")}>Compact</button>
+          </div>
+          <span className="field-hint">Compact shows more messages at once and hides the sender pictures.</span>
+        </div>
       </section>
-      {desktop?.talkApps && <TalkAppSetting />}
       <section className="card">
         <h3>Keyboard</h3>
         <p className="hint" style={{ margin: 0 }}>Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>
@@ -281,43 +301,50 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
     </button>
   );
 
-  let title = "General", blurb = "Preferences for this app.", panel: React.ReactNode = <General />;
-  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Contacts and Files from your Nextcloud."; panel = <NextcloudSettings />; }
-  if (page.kind === "dav") { title = "Calendars & contacts"; blurb = "Calendars for the calendar, and address books for recipient suggestions: your Nextcloud or any CalDAV and CardDAV server."; panel = <DavSettings />; }
+  const pref = PREFS.find((p) => p.id === page.kind);
+  let title = "", blurb = "", panel: React.ReactNode = null;
+  if (pref) {
+    title = pref.label; blurb = pref.blurb;
+    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy /> : <Look />;
+  }
+  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
+  if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }
   if (page.kind === "add") {
     title = "Add an account"; blurb = "Connect a mail account using its IMAP and SMTP servers. Passwords are stored encrypted.";
-    panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "general" }) : undefined} />;
+    panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
   } else if (page.kind === "account" && account) {
-    const tab = TABS.find((t) => t.id === page.tab)!;
+    const tab = TABS.find((t) => t.id === page.tab) ?? TABS[0]!;
     title = `${account.name} · ${tab.label}`; blurb = tab.blurb;
-    panel = page.tab === "details" ? (
+    panel = tab.id === "account" ? (
       <div className="stack">
         <AccountForm key={`d-${account.id}`} mode="details" account={account} onDone={() => onChanged()} />
+        <AccountForm key={`s-${account.id}`} mode="servers" account={account} onDone={() => onChanged()} />
         <RemoveAccount account={account} onRemoved={onRemoved} />
       </div>
-    ) : page.tab === "servers" ? <AccountForm key={`s-${account.id}`} mode="servers" account={account} onDone={() => onChanged()} />
-      : page.tab === "senders" ? <IdentityEditor key={account.id} account={account} onChanged={onChanged} />
-      : page.tab === "filters" ? <FilterSettings key={account.id} account={account} />
-      : page.tab === "labels" ? <LabelSettings key={account.id} account={account} />
-      : page.tab === "calendar" ? <CalendarSettings key={account.id} account={account} onManage={() => onPage({ kind: "dav" })} />
-      : page.tab === "security" ? <SecuritySettings key={account.id} account={account} />
+    ) : tab.id === "senders" ? <IdentityEditor key={account.id} account={account} onChanged={onChanged} />
+      : tab.id === "filters" ? <FilterSettings key={account.id} account={account} />
+      : tab.id === "labels" ? <LabelSettings key={account.id} account={account} />
+      : tab.id === "encryption" ? <SecuritySettings key={account.id} account={account} />
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;
   }
 
+  const ncSub = !ncState.available ? "Not set up" : !ncState.connected ? "Not connected" : ncState.valid === false ? "Needs reconnecting" : `Connected as ${ncState.user}`;
   return (
     <div className="settings">
       <nav className="settings-nav" aria-label="Settings">
         <h2>Settings</h2>
-        {nav(page.kind === "general", () => onPage({ kind: "general" }), "General")}
-        {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars & contacts")}
-        {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncState.connected ? `Connected as ${ncState.user}` : ncState.available ? "Not connected" : "Not set up")}
+        <div className="snav-group">Preferences</div>
+        {PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), p.label)}</div>)}
+        <div className="snav-group">Connections</div>
+        {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
+        {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars and contacts")}
         <div className="snav-group">Accounts</div>
         {accounts.map((a) => {
           const open = page.kind === "account" && page.id === a.id;
           return (
             <div key={a.id}>
-              {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "details" }), a.name, a.email, 0, open)}
-              {open && TABS.map((t) => nav(page.kind === "account" && page.tab === t.id, () => onPage({ kind: "account", id: a.id, tab: t.id }), t.label, undefined, 1))}
+              {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }), a.name, a.email, 0, open)}
+              {open && TABS.map((t) => <div key={t.id}>{nav(page.kind === "account" && page.tab === t.id, () => onPage({ kind: "account", id: a.id, tab: t.id }), t.label, undefined, 1)}</div>)}
             </div>
           );
         })}

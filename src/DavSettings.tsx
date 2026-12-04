@@ -3,10 +3,13 @@ import { api } from "./api.ts";
 import { useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { useDialog, useToast } from "./ui.tsx";
+import type { AccountSummary } from "@ncmail/shared";
+import { InvitationSettings } from "./CalendarSettings.tsx";
 
 /**
- * Settings > Calendars & contacts: the CalDAV and CardDAV servers whose calendars show in the calendar and whose contacts are
- * suggested as recipients. Your Nextcloud (through its existing connection) or any other server, found from its address.
+ * Settings > Calendars and contacts: the CalDAV and CardDAV servers whose calendars show in the calendar and whose contacts are
+ * suggested as recipients. Your Nextcloud (through its existing connection, connected by itself when Nextcloud is) first, then
+ * which calendar each mail account's invitations go to, then any other server, found from its address.
  */
 interface DavCalendar { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; invitationsFor: string[] }
 interface DavBook { id: string; name: string; enabled: boolean; contacts: number }
@@ -19,13 +22,14 @@ const PROVIDERS: { label: string; url: string; hint: string }[] = [
   { label: "Posteo", url: "https://posteo.de:8443", hint: "Your Posteo address and password." },
 ];
 
-export function DavSettings() {
+export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
   const toast = useToast();
   const nc = useNc();
   const [list, setList] = useState<DavAccount[] | null>(null);
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState("");
-  const load = () => api<DavAccount[]>("/dav/accounts").then(setList).catch((e) => setErr(e.message));
+  const [version, setVersion] = useState(0);
+  const load = () => api<DavAccount[]>("/dav/accounts").then((l) => { setList(l); setVersion((v) => v + 1); }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []);
   const hasNc = list?.some((a) => a.useNextcloud);
 
@@ -35,25 +39,29 @@ export function DavSettings() {
     catch (e: any) { setErr(e.message); }
   };
 
+  const ncAccounts = list?.filter((a) => a.useNextcloud) ?? [], others = list?.filter((a) => !a.useNextcloud) ?? [];
   return (
     <div className="stack">
       {err && <div className="note error">{err}</div>}
-      {list?.map((a) => <AccountCard key={a.id} account={a} onChanged={load} />)}
-      {list && list.length === 0 && !adding && (
-        <section className="card">
-          <h3>Nothing connected yet</h3>
-          <p className="hint" style={{ margin: 0 }}>Connect a calendar server to see your calendars next to your mail, and an address book to get its people suggested when you write.</p>
-        </section>
-      )}
-      {nc.connected && !hasNc && (
+      {ncAccounts.map((a) => <AccountCard key={a.id} account={a} onChanged={load} />)}
+      {nc.connected && list && !hasNc && (
         <section className="card">
           <h3>Your Nextcloud</h3>
           <p className="hint" style={{ margin: 0 }}>Use the calendars and contacts of <b>{nc.user}</b> at {nc.baseUrl}, through the connection you already have. No password needed.</p>
           <div className="row"><button className="btn primary" onClick={connectNextcloud}><Icon name="cloud" size={15} /> Use my Nextcloud calendars and contacts</button></div>
         </section>
       )}
+      {list && list.length === 0 && !nc.connected && !adding && (
+        <section className="card">
+          <h3>Nothing connected yet</h3>
+          <p className="hint" style={{ margin: 0 }}>Connect a calendar server to see your calendars next to your mail, and an address book to get its people suggested when you write.</p>
+        </section>
+      )}
+      {list && <InvitationSettings accounts={accounts} version={version} />}
+      <h3 className="settings-subhead">Other servers</h3>
+      {others.map((a) => <AccountCard key={a.id} account={a} onChanged={load} />)}
       {adding ? <AddServer onDone={() => { setAdding(false); load(); }} onCancel={() => setAdding(false)} />
-        : <div className="row"><button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> Connect a CalDAV / CardDAV server</button></div>}
+        : <div className="row"><button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={15} /> Connect a CalDAV or CardDAV server</button></div>}
     </div>
   );
 }
@@ -73,7 +81,7 @@ function AddServer({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   };
   return (
     <section className="card">
-      <h3>Connect a CalDAV / CardDAV server</h3>
+      <h3>Connect a CalDAV or CardDAV server</h3>
       <p className="hint" style={{ margin: 0 }}>The calendars and address books are found from the server's address. If that does not work, enter the full address your provider gives for CalDAV (for example <code>https://dav.example.com/dav/</code>).</p>
       <div className="row">
         {PROVIDERS.map((p) => <button key={p.label} type="button" className="chip" onClick={() => { setUrl(p.url); setHint(p.hint); if (!name) setName(p.label); }}>{p.label}</button>)}

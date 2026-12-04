@@ -7,7 +7,7 @@ import { useNc } from "./nc.ts";
 import "./calendar.css";
 
 /**
- * The calendar: the events of the calendars connected under Settings > Calendars & contacts (Nextcloud or any CalDAV server),
+ * The calendar: the events of the calendars connected under Settings > Calendars and contacts (Nextcloud or any CalDAV server),
  * by day, week, month or as an agenda. Events are read from the servers for the range on screen (dav/routes.ts) and written
  * back there, so they stay in step with every other calendar app.
  */
@@ -180,7 +180,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay }: { navOpe
           ))}
         </div>
         <div className="nav-footer">
-          <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">Calendars &amp; contacts</span></button>
+          <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">Calendars and contacts</span></button>
         </div>
       </nav>
       <main className="cal-main" aria-label="Calendar">

@@ -15,7 +15,7 @@ import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
 import { askParentToLink, authCheck, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
-import { loadNc, refreshNc } from "./nc.ts";
+import { loadNc, needsRelink, refreshNc } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
 import { Help, Scheduled } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -155,7 +155,7 @@ function MailApp() {
   const [folders, setFolders] = useState<Folder[]>(boot.fl);
   const [folderId, setFolderId] = useState<string | null>(boot.fid);
   const [view, setView] = useState<"mail" | "settings">("mail");
-  const [settingsPage, setSettingsPage] = useState<SettingsPage>({ kind: "general" });
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>({ kind: "reading" });
   const [compose, setCompose] = useState<ComposeInit | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   // Mail or the calendar, remembered for next time
@@ -230,7 +230,7 @@ function MailApp() {
       if (files.length) {
         // the files come from Nextcloud through the app password; the first time, Nextcloud has to create it first
         const nc = await refreshNc();
-        if (nc?.available && !nc.connected) { await askParentToLink().catch(() => {}); refreshNc(); }
+        if (nc && needsRelink(nc)) { await askParentToLink().catch(() => {}); refreshNc(); }
         const names = files.map((p: string) => p.split("/").pop() || p);
         setCompose({ to: open.compose ? String(open.compose) : "", subject: open.subject ?? (names.length === 1 ? names[0] : `${names.length} files`), body: open.body ?? "", ncFiles: files });
       } else if (open?.compose) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
@@ -247,7 +247,7 @@ function MailApp() {
   // The first time, Nextcloud creates the app password for Files and Contacts by itself (no separate sign-in)
   useEffect(() => {
     if (!inFrame) return;
-    loadNc().then(async (n) => { if (n.available && !n.connected) { await askParentToLink(); refreshNc(); } }).catch(() => {}); // (shares the request useNc makes)
+    loadNc().then(async (n) => { if (needsRelink(n)) { await askParentToLink(); refreshNc(); } }).catch(() => {}); // (shares the request useNc makes)
   }, []);
 
   // ---- messages waiting to be sent (undo-send) and ones that failed: a failure is never silent ----
@@ -480,7 +480,7 @@ function MailApp() {
             <button className="nav-item" data-settings onClick={() => {
               setView("settings"); setNavOpen(false);
               // open on the account being used, so "its settings" is one click away
-              if (settingsPage.kind === "general" && accountId) setSettingsPage({ kind: "account", id: accountId, tab: "details" });
+              if (settingsPage.kind === "reading" && accountId) setSettingsPage({ kind: "account", id: accountId, tab: "account" });
             }}><Icon name="settings" size={16} /><span className="nav-name">Account &amp; settings</span></button>
           </div>
         </nav>
@@ -500,7 +500,7 @@ function MailApp() {
             <Suspense fallback={<div className="settings"><p className="hint" style={{ padding: 24 }}>Loading…</p></div>}>
               <Settings accounts={accounts} page={settingsPage} onPage={setSettingsPage} onChanged={loadAccounts}
                 onAdded={(a) => { setAccountId(a.id); setView("mail"); loadAccounts(); }}
-                onRemoved={() => { setSettingsPage({ kind: "general" }); loadAccounts(); }} />
+                onRemoved={() => { setSettingsPage({ kind: "reading" }); loadAccounts(); }} />
             </Suspense>
           </div>
         </div>

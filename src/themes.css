@@ -1,5 +1,5 @@
 /* =====================================================================================================
-   Themes (Settings > General > Appearance). "Automatic", the default, sets nothing here: colours come from Nextcloud's
+   Themes (Settings > Appearance and keyboard). "Automatic", the default, sets nothing here: colours come from Nextcloud's
    theme inside Nextcloud and from the fallbacks in styles.css (following the system's light or dark mode) elsewhere.
    A chosen theme sets the same base colours on <html data-ncmail-theme="…">; everything else (borders, hover, the soft
    accent) is derived from them in styles.css. Most themes also give the folder sidebar and the header colours of their own:

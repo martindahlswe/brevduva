@@ -4,7 +4,7 @@ import { desktop } from "./embed.ts";
 import "./themes.css";
 
 /**
- * The colour themes offered under Settings > General > Appearance (their colours are in themes.css). "Automatic" is how
+ * The colour themes offered under Settings > Appearance and keyboard (their colours are in themes.css). "Automatic" is how
  * Mail always looked: Nextcloud's theme inside Nextcloud, otherwise the system's light or dark mode. The choice is kept in
  * this browser (like the list density) so it applies before the first paint.
  */
