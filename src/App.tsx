@@ -30,6 +30,7 @@ const loadSettings = () => import("./Settings.tsx");
 const Compose = lazy(() => loadCompose().then((m) => ({ default: m.Compose })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const CalendarApp = lazy(() => import("./Calendar.tsx").then((m) => ({ default: m.CalendarApp })));
+const ContactsApp = lazy(() => import("./Contacts.tsx").then((m) => ({ default: m.ContactsApp })));
 const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward']";
 function usePreload() {
   useEffect(() => {
@@ -59,6 +60,7 @@ const GO: Record<string, string> = { i: "\\Inbox", s: "\\Sent", d: "\\Drafts", a
  * into a session; the session is renewed the same way, so it lasts as long as the Nextcloud session. Opened any other way there is nothing to sign in with.
  */
 type Gate = "checking" | "ok" | "blocked" | "ended";
+type Mode = "mail" | "calendar" | "contacts";
 export function App() {
   const [gate, setGate] = useState<Gate>("checking");
   const stop = useRef<(() => void) | null>(null);
@@ -158,9 +160,9 @@ function MailApp() {
   const [settingsPage, setSettingsPage] = useState<SettingsPage>({ kind: "reading" });
   const [compose, setCompose] = useState<ComposeInit | null>(null);
   const [navOpen, setNavOpen] = useState(false);
-  // Mail or the calendar, remembered for next time
-  const [mode, setModeState] = useState<"mail" | "calendar">(() => (localStorage.getItem("ncmail.mode") === "calendar" ? "calendar" : "mail"));
-  const setMode = useCallback((m: "mail" | "calendar") => { setModeState(m); localStorage.setItem("ncmail.mode", m); setNavOpen(false); }, []);
+  // Mail, the calendar or contacts, remembered for next time
+  const [mode, setModeState] = useState<Mode>(() => { const m = localStorage.getItem("ncmail.mode"); return m === "calendar" || m === "contacts" ? m : "mail"; });
+  const setMode = useCallback((m: Mode) => { setModeState(m); localStorage.setItem("ncmail.mode", m); setNavOpen(false); }, []);
   // changes made offline that the server would not take: said once
   const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
     for (const f of list) toast({ kind: "error", ttl: 15000, message: `A change made offline could not be made on the mail server (${f.action}): ${f.error}` });
@@ -234,6 +236,9 @@ function MailApp() {
         const names = files.map((p: string) => p.split("/").pop() || p);
         setCompose({ to: open.compose ? String(open.compose) : "", subject: open.subject ?? (names.length === 1 ? names[0] : `${names.length} files`), body: open.body ?? "", ncFiles: files });
       } else if (open?.compose) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
+      // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
+      if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts") setMode(open.view);
+      if (open?.settings) setView("settings");
       if (open?.message) {
         const m = await api<any>(`/messages/${encodeURIComponent(open.message)}`).catch(() => null);
         if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
@@ -243,7 +248,7 @@ function MailApp() {
     });
     tellParentReady();
     return off;
-  }, [toast]);
+  }, [toast, setMode]);
   // The first time, Nextcloud creates the app password for Files and Contacts by itself (no separate sign-in)
   useEffect(() => {
     if (!inFrame) return;
@@ -430,12 +435,13 @@ function MailApp() {
           <img className="brand-icon" src="/brand/icon.svg" alt="" />
           <span>Mail</span>
         </div>
-        <div className="seg mode-switch" role="group" aria-label="Mail or calendar">
+        <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
           <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
           <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> Calendar</button>
+          <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
         </div>
         {mode === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
-        {mode === "calendar" && <span style={{ flex: 1 }} />}
+        {mode !== "mail" && <span style={{ flex: 1 }} />}
         <div className="header-actions">
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
@@ -445,6 +451,14 @@ function MailApp() {
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
             <CalendarApp showDay={calendarDay} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
+        </div>
+      ) : mode === "contacts" ? (
+        <div className={`layout${navOpen ? " nav-open" : ""}`}>
+          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
+            <ContactsApp navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
+              onCompose={(to) => { if (accounts.length) setCompose({ to, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} />
+          </Suspense>
+          <div className="scrim" onClick={() => setNavOpen(false)} />
         </div>
       ) : (
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
