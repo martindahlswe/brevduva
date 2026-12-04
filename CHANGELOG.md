@@ -7,6 +7,19 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-04
+
+Built on [NCMail 0.6.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.6.3).
+
+### Changed
+- **Calendar invitations are added without setting anything up.** An invitation that arrives by mail goes into your
+  calendar as a tentative entry, with your answer left open: into the calendar chosen for the mail account, or, with
+  none chosen, your first calendar that can be written to. Invitations are found in every folder except Sent, Drafts,
+  Junk and Trash, and one that could not be added (the calendar or mail server out of reach, as on a laptop that is
+  offline) is tried again later.
+- **More kinds of invitations**: older vCalendar files (.vcs, from Outlook, Lotus Notes and phones) and meeting requests
+  in Outlook's winmail.dat, as well as .ics files.
+
 ## [0.6.2] - 2026-12-03
 
 Built on [NCMail 0.6.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.6.2), the NCMail release with the
@@ -50,6 +63,7 @@ now a project of its own that builds NCMail from a git submodule.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.3
 [0.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.2
 [0.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.1
