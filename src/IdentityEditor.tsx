@@ -29,11 +29,19 @@ function SignatureEditor({ identity, base, onSaved, onCancel }: { identity: Iden
   const [text, setText] = useState(identity.signatureText);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  // The plain-text signature follows the rich one when it was only a copy of it (or the rich one was made from it) and was
+  // not edited here: changing the rich signature alone would otherwise leave the old one in the text part of every email.
+  const [initialHtml] = useState(html);
+  const textTouched = useRef(false);
+  const same = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
   const save = async () => {
     setBusy(true); setErr("");
     try {
       const empty = !htmlToPlain(html).trim() && !/<img\b/i.test(html);
-      await api(`${base}/${identity.id}`, { method: "PATCH", body: JSON.stringify({ signatureHtml: empty ? "" : html, signatureIsHtml: asHtml && !empty, signatureText: text.trim() ? text : "" }) });
+      const copied = !identity.signatureHtml || same(identity.signatureText, signaturePlain(initialHtml));
+      const followRich = !textTouched.current && html !== initialHtml && copied;
+      const signatureText = followRich || !text.trim() ? "" : text;
+      await api(`${base}/${identity.id}`, { method: "PATCH", body: JSON.stringify({ signatureHtml: empty ? "" : html, signatureIsHtml: asHtml && !empty, signatureText }) });
       onSaved();
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };
@@ -61,9 +69,9 @@ function SignatureEditor({ identity, base, onSaved, onCancel }: { identity: Iden
           : <button className="btn sm" type="button" onClick={() => setAsHtml(true)}>Edit as HTML</button>}
       </div>
       <div className="field-label" style={{ marginTop: 6 }}>Plain-text signature <span className="field-hint">(used for the plain-text part of every email)</span></div>
-      <textarea aria-label="Plain-text signature" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="Leave blank to generate it from the rich signature" />
+      <textarea aria-label="Plain-text signature" rows={4} value={text} onChange={(e) => { textTouched.current = true; setText(e.target.value); }} placeholder="Leave blank to generate it from the rich signature" />
       <div className="row" style={{ justifyContent: "flex-start" }}>
-        <button className="btn" style={{ flex: "0 0 auto" }} type="button" onClick={() => setText(signaturePlain(html))}>Fill from rich signature</button>
+        <button className="btn" style={{ flex: "0 0 auto" }} type="button" onClick={() => { textTouched.current = true; setText(signaturePlain(html)); }}>Fill from rich signature</button>
         <button className="btn primary" style={{ flex: "0 0 auto" }} disabled={busy} onClick={save}>{busy ? "Saving…" : "Save signature"}</button>
         <button className="btn" style={{ flex: "0 0 auto" }} disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
