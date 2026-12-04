@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSy
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { certSource, syncCertStore } from "./certstore.ts";
 import { Postgres, freePort } from "./postgres.ts";
 import { linuxAccent, watchLinuxAccent } from "./linuxlook.ts";
 import { LEGACY_NAME, legacyKeyDone, legacyKeyPending, moveLegacyData, readLegacyKey } from "./migrate.ts";
@@ -106,6 +107,16 @@ function socketDir(): string {
   return join(tmpdir(), `brevduva-${process.getuid?.() ?? "user"}`);
 }
 
+// ---- people's certificates the computer keeps (keychain, certificate store): signatures made with them are trusted ----
+const TRUSTED_CERTS = join(DATA, "trusted-certs.pem");
+let certsReadAt = 0;
+/** Reads them again (at start, every ten minutes, and when the window comes to the front after a minute or more). */
+function refreshCerts() {
+  if (Date.now() - certsReadAt < 60_000) return;
+  certsReadAt = Date.now();
+  syncCertStore(TRUSTED_CERTS).then((n) => { if (n !== null) log(`${n} certificates from ${certSource}`); }).catch((e) => log(`could not read ${certSource}: ${(e as Error).message.split("\n")[0]}`));
+}
+
 // ---- state ----
 const TOKEN = randomBytes(32).toString("base64url");
 let pgServer: Postgres | null = null;
@@ -147,6 +158,8 @@ async function start() {
   await pgServer.ensureDatabase("ncmail");
 
   // 2. the mail service
+  refreshCerts();
+  setInterval(() => refreshCerts(), 10 * 60_000).unref();
   config.port = await freePort(config.port ?? 20000 + Math.floor(Math.random() * 30000));
   saveConfig(); // the same port next time keeps the page's address, and with it what the page remembers (layout, last folder)
   origin = `http://127.0.0.1:${config.port}`;
@@ -177,6 +190,7 @@ async function startService(): Promise<void> {
     NCMAIL_BODY_CACHE_DAYS: "0",
     NCMAIL_OFFLINE_CHANGES: "1", // what you change offline is kept and made on the servers when they can be reached again
     NCMAIL_UPLOAD_DIR: join(DATA, "uploads"), // attachments being written, kept with the rest of the app's data
+    NCMAIL_TRUSTED_CERTS: TRUSTED_CERTS, NCMAIL_TRUSTED_CERTS_SOURCE: certSource,
     WEB_DIST,
   });
   log(`starting the mail service on ${origin}`);
@@ -272,6 +286,7 @@ function createWindow() {
   const remember = () => { if (!win || win.isMinimized() || win.isFullScreen()) return; config.bounds = { ...(win.isMaximized() ? config.bounds ?? win.getBounds() : win.getBounds()), maximized: win.isMaximized() }; };
   win.on("resize", remember);
   win.on("move", remember);
+  win.on("focus", () => { if (service) refreshCerts(); }); // a certificate saved meanwhile counts at once
   win.on("close", (e) => {
     saveConfig();
     // On macOS the app keeps running with the window closed (new mail still shows a notification and the badge); ⌘Q quits.
@@ -426,10 +441,13 @@ function updateItems(): MenuItemConstructorOptions[] {
   ];
 }
 function buildMenu() {
-  const mac = process.platform === "darwin";
+  const mac = process.platform === "darwin", windows = process.platform === "win32";
+  // Settings where each system has them: the app menu on a Mac (Cmd+,), File on Windows, Edit > Preferences on Linux (Ctrl+,)
+  const settings: MenuItemConstructorOptions = { id: "settings", label: mac ? "Settings…" : windows ? "Settings" : "Preferences", accelerator: "CmdOrCtrl+,", click: () => navigate({ settings: true }) };
   const template: MenuItemConstructorOptions[] = [
     ...(mac ? [{ label: APP_NAME, submenu: [
       { role: "about" }, { type: "separator" },
+      settings, { type: "separator" },
       ...updateItems(), { type: "separator" },
       { label: "Make Brevduva the Default Mail App", click: makeDefault },
       { type: "separator" }, { role: "services" }, { type: "separator" },
@@ -439,10 +457,19 @@ function buildMenu() {
       { label: "New Message", accelerator: "CmdOrCtrl+N", click: () => navigate({ compose: "" }) },
       { type: "separator" },
       ...(!mac ? [{ label: "Make Brevduva the Default Mail App", click: makeDefault }, { type: "separator" }] as MenuItemConstructorOptions[] : []),
+      ...(windows ? [settings, { type: "separator" }] as MenuItemConstructorOptions[] : []),
       mac ? { role: "close" } : { role: "quit" },
     ] },
-    { role: "editMenu" },
+    mac || windows ? { role: "editMenu" } : { label: "Edit", submenu: [
+      { role: "undo" }, { role: "redo" }, { type: "separator" },
+      { role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "delete" }, { type: "separator" }, { role: "selectAll" },
+      { type: "separator" }, settings,
+    ] },
     { label: "View", submenu: [
+      { id: "view-mail", label: "Mail", accelerator: "CmdOrCtrl+1", click: () => navigate({ view: "mail" }) },
+      { id: "view-calendar", label: "Calendar", accelerator: "CmdOrCtrl+2", click: () => navigate({ view: "calendar" }) },
+      { id: "view-contacts", label: "Contacts", accelerator: "CmdOrCtrl+3", click: () => navigate({ view: "contacts" }) },
+      { type: "separator" },
       { role: "reload" }, { role: "forceReload" }, { role: "toggleDevTools" }, { type: "separator" },
       { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" },
     ] },
