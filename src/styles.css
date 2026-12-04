@@ -176,8 +176,9 @@ input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
 
 /* ---- 5. App shell ---- */
 .app { display: flex; flex-direction: column; height: 100%; }
-.header { height: var(--header-h); flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 14px 0 16px; background: var(--c-bg); border-bottom: 1px solid var(--c-border); }
-.brand { display: flex; align-items: center; gap: 9px; min-width: calc(var(--nav-w) - 32px); font-weight: 700; font-size: 16px; letter-spacing: -.02em; }
+.header { --header-pl: 16px; height: var(--header-h); flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 0 14px 0 var(--header-pl); background: var(--c-bg); border-bottom: 1px solid var(--c-border); }
+/* the brand fills the header above the sidebar, so what follows it (the view switch, search) starts over the content */
+.brand { display: flex; align-items: center; gap: 9px; flex: none; width: calc(var(--nav-w) - var(--header-pl)); font-weight: 700; font-size: 16px; letter-spacing: -.02em; }
 .brand .logo { height: 26px; max-width: 110px; object-fit: contain; }
 .brand-mark { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--c-primary); color: var(--c-primary-text); }
 .header-actions { display: flex; align-items: center; gap: 2px; margin-left: auto; }
@@ -413,7 +414,7 @@ input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
 @media (max-width: 1100px) {
   :root { --list-w: clamp(300px, 38vw, 400px); }
   .menu-btn { display: inline-flex; }
-  .brand { min-width: 0; }
+  .brand { width: auto; }
   .nav { position: fixed; z-index: 70; top: var(--header-h); bottom: 0; left: 0; width: min(300px, 86vw); transform: translateX(-102%); transition: transform .2s ease; box-shadow: var(--shadow-lg); }
   .layout.nav-open .nav { transform: none; }
   .layout.nav-open .scrim { display: block; position: fixed; z-index: 60; inset: var(--header-h) 0 0 0; background: rgb(8 10 14 / .4); }

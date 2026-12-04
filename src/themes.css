@@ -188,9 +188,11 @@ html.native-chrome[data-ncmail-theme="macos"], html.native-chrome[data-ncmail-th
 html.native-chrome[data-ncmail-theme="macos"] { --mac-sidebar: rgb(235 234 240 / .55); }
 @media (prefers-color-scheme: dark) { html.native-chrome[data-ncmail-theme="macos"] { --mac-sidebar: rgb(30 30 34 / .5); } }
 html.native-chrome[data-ncmail-theme="macos"] :is(.list-pane, .reader-pane, .content, .cal-main, .cal-panel) { background: var(--c-bg); }
-html.native-chrome[data-ncmail-theme="macos"] .header { padding-left: 86px; -webkit-app-region: drag; }
+html.native-chrome[data-ncmail-theme="macos"] .header { --header-pl: 86px; padding-left: var(--header-pl); -webkit-app-region: drag; }
 html.native-chrome[data-ncmail-theme="macos"] .header :is(button, input, select, a, label, .seg, .search) { -webkit-app-region: no-drag; }
-html.native-chrome[data-ncmail-theme="macos"] .brand { display: none; }
+/* the traffic lights take the brand's place; its space stays, so the toolbar's controls start over the content */
+html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
+@media (max-width: 1100px) { html.native-chrome[data-ncmail-theme="macos"] .brand { display: none; } }
 
 /* =====================================================================================================
    KDE: Breeze as in Plasma 6. Noto Sans at 10pt, the window colour behind the toolbar and sidebar, framed controls with a
@@ -309,7 +311,7 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { display: none; }
 :root[data-ncmail-theme="gnome"] .nav { --color-main-background: var(--gn-sidebar); }
 
 /* the header bar: the sidebar's part in the sidebar colour, the rest in the content colour */
-:root[data-ncmail-theme="gnome"] .header { border-bottom: 0; gap: 6px; padding: 0 6px 0 12px; position: relative;
+:root[data-ncmail-theme="gnome"] .header { --header-pl: 12px; border-bottom: 0; gap: 6px; padding: 0 6px 0 var(--header-pl); position: relative;
   background: linear-gradient(to right, var(--gn-sidebar) var(--nav-w), var(--c-bg) var(--nav-w)); }
 :root[data-ncmail-theme="gnome"] .header::after { content: ""; position: absolute; left: var(--nav-w); right: 0; bottom: 0; height: 1px; background: var(--gn-line); }
 :root[data-ncmail-theme="gnome"] .brand { font-weight: 700; }
@@ -369,3 +371,9 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { display: none; }
 html.native-chrome[data-ncmail-theme="gnome"] .header { -webkit-app-region: drag;
   padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 6px); }
 html.native-chrome[data-ncmail-theme="gnome"] .header :is(button, input, select, a, label, .seg, .search) { -webkit-app-region: no-drag; }
+
+/* ---- narrow windows (styles.css, section 11): the sidebar slides in over the content, so the header has no sidebar part ---- */
+@media (max-width: 1100px) {
+  :root[data-ncmail-theme="macos"] .header, :root[data-ncmail-theme="gnome"] .header { background: var(--c-bg); }
+  :root[data-ncmail-theme="macos"] .header::after, :root[data-ncmail-theme="gnome"] .header::after { left: 0; }
+}
