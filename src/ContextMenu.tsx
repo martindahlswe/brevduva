@@ -63,7 +63,15 @@ function Panel({ items, x, y, root, close, onLeft, filter }: { items: MenuItem[]
     if (root) setPos({ left: Math.max(6, Math.min(x!, W - r.width - 6)), top: Math.max(6, Math.min(y!, H - r.height - 6)) });
     else { setFlip(r.right > W - 6); if (r.bottom > H - 6) el.style.top = `${Math.min(0, H - 6 - r.bottom) - 4}px`; }
   }, [root, x, y, items.length, q]);
-  useEffect(() => { if (root) ref.current?.focus(); }, [root]);
+  // once placed: a hidden panel cannot take the focus, and without it the keyboard could not use a menu opened from the keyboard
+  const placed = !!pos;
+  useEffect(() => { if (root && placed) ref.current?.focus(); }, [root, placed]);
+  // and on closing, the focus goes back to where it was, unless the chosen entry put it somewhere
+  useEffect(() => {
+    if (!root) return;
+    const before = document.activeElement;
+    return () => { if (before instanceof HTMLElement && before.isConnected && (!document.activeElement || document.activeElement === document.body)) before.focus(); };
+  }, [root]);
 
   const choose = (it: MenuItem) => { if (it.disabled || it.divider) return; if (it.children) { return; } close(); it.onClick?.(); };
   const move = (d: number) => { if (!live.length) return; const at = live.findIndex((r) => r.i === hi); setHi(live[(at + d + live.length) % live.length]!.i); setChild(-1); };

@@ -4,7 +4,7 @@ import type { AccountSummary, Identity } from "@ncmail/shared";
 import { mentionsAttachment } from "@ncmail/shared/src/attachmentHint.ts";
 import { api, attachmentRef, htmlToPlain, parseRecipients, textToHtml, uploadFile, fmtSize, type UploadedFile } from "./api.ts";
 import { RichEditor, sigBlock, type EditorHandle, type EditorValue } from "./RichEditor.tsx";
-import { RecipientInput } from "./RecipientInput.tsx";
+import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog } from "./ui.tsx";
 import { useNc } from "./nc.ts";
@@ -164,6 +164,24 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   };
   const touch = () => { dirty.current = true; edited.current = true; setConfirm(null); clearTimeout(timer.current); timer.current = setTimeout(saveDraft, 4000); };
   useEffect(() => () => clearTimeout(timer.current), []);
+
+  // Address fields: a chip can be moved between them from its menu, or dragged (Cc and Bcc show up while a chip is dragged).
+  const chipDragging = useChipDragging();
+  const fields = [
+    { label: "To", value: to, set: setTo },
+    { label: "Cc", value: cc, set: setCc },
+    { label: "Bcc", value: bcc, set: setBcc },
+  ];
+  const fieldProps = (label: string) => {
+    const f = fields.find((x) => x.label === label)!;
+    return {
+      label, value: f.value, accountId: sender?.account.id,
+      onChange: (v: string) => { f.set(v); if (label !== "To") setShowCc(true); touch(); },
+      moveTo: fields.filter((x) => x.label !== label).map((x) => ({
+        label: x.label, add: (raw: string) => { x.set((v) => addRecipient(v, raw)); if (x.label !== "To") setShowCc(true); touch(); },
+      })),
+    };
+  };
 
   const deleteServerDraft = async () => {
     await chain.current;
@@ -373,14 +391,14 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           <div className="rcpt-row">
             <span className="hint">To</span>
             <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
-              <div style={{ flex: 1, minWidth: 0 }}><RecipientInput label="To" value={to} onChange={(v) => { setTo(v); touch(); }} accountId={sender?.account.id} autoFocus={!init.to} /></div>
-              {!showCc && <button type="button" className="btn sm ghost" onClick={() => setShowCc(true)}>Cc / Bcc</button>}
+              <div style={{ flex: 1, minWidth: 0 }}><RecipientInput {...fieldProps("To")} autoFocus={!init.to} /></div>
+              {!showCc && !chipDragging && <button type="button" className="btn sm ghost" onClick={() => setShowCc(true)}>Cc / Bcc</button>}
             </div>
           </div>
-          {showCc && (
+          {(showCc || chipDragging) && (
             <>
-              <div className="rcpt-row"><span className="hint">Cc</span><RecipientInput label="Cc" value={cc} onChange={(v) => { setCc(v); touch(); }} accountId={sender?.account.id} /></div>
-              <div className="rcpt-row"><span className="hint">Bcc</span><RecipientInput label="Bcc" value={bcc} onChange={(v) => { setBcc(v); touch(); }} accountId={sender?.account.id} /></div>
+              <div className="rcpt-row"><span className="hint">Cc</span><RecipientInput {...fieldProps("Cc")} /></div>
+              <div className="rcpt-row"><span className="hint">Bcc</span><RecipientInput {...fieldProps("Bcc")} /></div>
             </>
           )}
           <div className="rcpt-row"><span className="hint">Subject</span><input aria-label="Subject" value={subject} onChange={(e) => { setSubject(e.target.value); touch(); }} /></div>
