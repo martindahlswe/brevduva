@@ -23,6 +23,10 @@ function when(i: Invite) {
   return i.end && i.end !== i.start ? `${f(i.start)} to ${f(i.end)}` : f(i.start);
 }
 
+type Answer = "accepted" | "tentative" | "declined";
+/** The same words as the calendar's own answer buttons. */
+const ANSWERS: { value: Answer; label: string }[] = [{ value: "accepted", label: "Going" }, { value: "tentative", label: "Maybe" }, { value: "declined", label: "Not going" }];
+
 /** A calendar invitation in a message: what it is, and whether it is in your calendar yet. */
 export function InviteBanner({ messageId }: { messageId: string }) {
   const toast = useToast();
@@ -36,28 +40,42 @@ export function InviteBanner({ messageId }: { messageId: string }) {
   const meeting = cancelled ? null : talkLinkIn(nc.baseUrl, inv.location, inv.description); // a Talk meeting on the user's own Nextcloud
   const add = async () => {
     setBusy(true);
-    try { await api(`/messages/${messageId}/invite/add`, { method: "POST" }); toast({ kind: "success", message: "Added to your calendar as tentative. Answer it in the calendar." }); await load(); }
+    try { await api(`/messages/${messageId}/invite/add`, { method: "POST" }); toast({ kind: "success", message: "Added to your calendar as tentative." }); await load(); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
     setBusy(false);
   };
+  // answering also adds it to the calendar first when it is not there; the calendar server sends the reply to the organizer
+  const answer = async (a: Answer) => {
+    setBusy(true);
+    try { await api(`/messages/${messageId}/invite/answer`, { method: "POST", body: JSON.stringify({ answer: a }) }); toast({ kind: "success", message: `Answered: ${ANSWERS.find((x) => x.value === a)!.label}.` }); await load(); }
+    catch (e: any) { toast({ kind: "error", message: e.message }); }
+    setBusy(false);
+  };
+  const removed = inv.answer === "removed";
+  const canAnswer = inv.linked && !cancelled && inv.imported !== "cancelled";
   return (
-    <div className={`sec ${cancelled ? "bad" : "ok"}`} style={{ alignItems: "center" }}>
+    <div className={`sec ${cancelled ? "bad" : "ok"}`} style={{ alignItems: "center", flexWrap: "wrap" }}>
       <Icon name="calendar" size={18} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <b>{cancelled ? "Cancelled: " : "Invitation: "}{inv.summary || "(no title)"}</b>
         <div className="hint">{when(inv)}{inv.location ? ` · ${meeting && inv.location.trim() === meeting ? "Talk meeting" : inv.location}` : ""}{inv.organizer ? ` · from ${inv.organizer.name || inv.organizer.email}` : ""}{inv.attendees > 1 ? ` · ${inv.attendees} people` : ""}</div>
         <div className="hint" style={{ marginTop: 2 }}>
           {inv.imported ? (inv.imported === "cancelled" ? "Marked as cancelled in your calendar."
-            : inv.answer === "accepted" ? "You accepted this. It is in your calendar."
-            : inv.answer === "declined" ? "You declined this."
+            : inv.answer === "accepted" ? "You are going. It is in your calendar."
+            : inv.answer === "declined" ? "You are not going."
             : inv.answer === "tentative" ? "You answered maybe. It is in your calendar."
-            : inv.answer === "removed" ? "You removed it from your calendar."
-            : <>In your calendar{inv.calendarName ? ` (${inv.calendarName})` : ""} as tentative. Accept or decline it there.</>)
-            : inv.linked ? "Not in your calendar yet." : "Choose a calendar for invitations under Settings > this account > Calendar to add them automatically."}
+            : removed ? "You removed it from your calendar."
+            : <>In your calendar{inv.calendarName ? ` (${inv.calendarName})` : ""} as tentative, not answered yet.</>)
+            : inv.linked ? (cancelled ? "Not in your calendar." : "Not in your calendar yet.") : "Choose a calendar for invitations under Settings > Calendars and contacts > Invitations to add and answer them here."}
         </div>
       </div>
       {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting, toast, inv.summary)}><Icon name="video" size={14} /> Join meeting</button>}
-      {inv.linked && !inv.imported && !cancelled && <button className="btn sm" disabled={busy} onClick={add}>Add to calendar</button>}
+      {canAnswer && (
+        <div className="seg" role="group" aria-label="Your answer">
+          {ANSWERS.map((a) => <button key={a.value} className={inv.answer === a.value ? "on" : ""} aria-pressed={inv.answer === a.value} disabled={busy} onClick={() => answer(a.value)}>{a.label}</button>)}
+        </div>
+      )}
+      {inv.linked && (!inv.imported || removed) && !cancelled && <button className="btn sm" disabled={busy} onClick={add}>Add to calendar</button>}
       {inv.imported && inv.answer !== "removed" && inv.inApp && <button className="btn sm" onClick={() => window.dispatchEvent(new CustomEvent("ncmail:show-date", { detail: inv.start.slice(0, 10) }))}>Show in calendar</button>}
       {inv.imported && inv.answer !== "removed" && !inv.inApp && inv.calendarAppUrl && <a className="btn sm" href={inv.calendarAppUrl} target="_blank" rel="noreferrer">Open calendar</a>}
     </div>
