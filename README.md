@@ -13,14 +13,19 @@ there, use its contacts and calendars, and open Nextcloud Talk meetings in the T
   vacation replies (Sieve), shared folders, OpenPGP and S/MIME
 - **Calendar** by day, week, month or agenda, from your Nextcloud or any CalDAV server (Fastmail, iCloud, mailbox.org,
   Posteo, Radicale, Baïkal…), with invitations you answer from the mail
-- **Contacts** from CardDAV address books, suggested as you write
+- **Contacts** from your Nextcloud or any CardDAV address book: look people up, add and edit them, write to them, and
+  get them suggested as you write
+- **Signed mail you can trust**: S/MIME certificates of people you keep in your keychain (macOS), the Windows
+  certificate store, or the shared NSS database on Linux count as trusted for their addresses
 - **Works offline**: the last 30 days of mail and your calendars stay readable without a connection, and what you
   change meanwhile (read, star, move, delete, calendar edits) is sent once you are back online
 - **Nextcloud Talk**: meeting links open in [Hubbub](https://github.com/tobberydberg/hubbub) or the Nextcloud Talk
   desktop app, whichever you have, or in the browser
 - **Looks at home** on macOS, KDE and GNOME (native window, system accent colour, light and dark), or in one of the
   other themes
-- **Desktop extras**: a dock badge with unread mail, notifications for new mail, `mailto:` links, native save dialogs
+- **Desktop extras**: a dock badge with unread mail, notifications for new mail, `mailto:` links, native save dialogs,
+  Settings where your system has them (Brevduva > Settings… with Cmd+, on a Mac, File > Settings on Windows, Edit >
+  Preferences on Linux, both Ctrl+,) and View > Mail, Calendar and Contacts (Cmd/Ctrl+1, 2, 3)
 
 ## Download
 
@@ -52,7 +57,8 @@ it any time in Nextcloud under Settings > Security). Then:
 
 - **From Nextcloud** in the composer attaches files from your Nextcloud, next to Attach for files on your computer
 - **Save to Nextcloud** on an attachment puts it in a Nextcloud folder, next to Download for your computer
-- your Nextcloud calendars and address books can be switched on under **Settings > Calendars & contacts**
+- your Nextcloud calendars and address books are connected by themselves, and can be switched on and off under
+  **Settings > Calendars and contacts**
 
 Plain `http://` is accepted only for a Nextcloud on your own machine or local network.
 

@@ -7,6 +7,24 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+Built on NCMail 0.7.0 and the changes that follow it (Contacts, certificates from the computer's own store).
+
+### Added
+- **Contacts.** A Contacts view next to Mail and Calendar: the people in your Nextcloud's address books or any CardDAV
+  server's, searched as you type, with Write email; add, edit and delete contacts on the server. (View > Contacts, or
+  Cmd/Ctrl+3.)
+- **S/MIME certificates you keep on your computer are trusted.** A message signed with a certificate in your keychain
+  (macOS), the Windows certificate store (Other People, Personal, Trusted People) or the shared NSS database on Linux
+  (`~/.pki/nssdb`, with `certutil` installed) counts as trusted for the addresses that certificate names, and says it
+  was found there. The certificates are read again every ten minutes and when you come back to the window.
+- **Settings where your system has them**: Brevduva > Settings… (Cmd+,) on a Mac, File > Settings on Windows and
+  Edit > Preferences on Linux (Ctrl+,). View > Mail, Calendar and Contacts switch between them (Cmd/Ctrl+1, 2, 3).
+
+### Changed
+- **NCMail 0.7.0**: settings regrouped, invitations answered from the message, recipients dragged between To, Cc and
+  Bcc, your Nextcloud calendars and address books connected by themselves, and a fix for mail that arrived during a sync
+  being skipped. See [NCMail's changelog](https://github.com/martindahlswe/ncmail/blob/main/CHANGELOG.md#070---2026-12-04).
+
 ## [0.6.3] - 2026-12-04
 
 Built on [NCMail 0.6.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.6.3).
