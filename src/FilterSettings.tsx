@@ -4,7 +4,7 @@ import { api, folderPath, sortFolders, type Folder } from "./api.ts";
 import { load as cload } from "./cache.ts";
 import { useLabels } from "./labels.ts";
 import { Icon } from "./icons.tsx";
-import { useToast } from "./ui.tsx";
+import { EmptyState, Skeleton, useToast } from "./ui.tsx";
 
 type Cond = { field: string; op: string; value: string };
 type Act = { type: string; value: string };
@@ -45,7 +45,7 @@ export function FilterSettings({ account }: { account: AccountSummary }) {
     try { await api(`/accounts/${account.id}/sieve/connection`, { method: "PUT", body: JSON.stringify({ host: conn.host, port: conn.port, security: conn.security, useImapLogin: !conn.separate, username: conn.username, password: conn.password || undefined }) }); setConn((c) => ({ ...c, password: "" })); await load(); }
     catch (e: any) { setErr(e.message); }
   };
-  if (!st) return <p className="hint">Connecting to your mail server…</p>;
+  if (!st) return <Skeleton label="Connecting to your mail server…" lines={4} />;
 
   const connForm = (
     <div className="form-grid g1">
@@ -104,7 +104,7 @@ export function FilterSettings({ account }: { account: AccountSummary }) {
       <section className="card">
         <h3>Filter rules</h3>
         <p className="hint" style={{ margin: 0 }}>Rules run on your mail server as mail arrives, from top to bottom. A message that is moved to a folder does not go on to the rules below it.</p>
-        {cfg.rules.length === 0 && <p className="hint">No rules yet.</p>}
+        {cfg.rules.length === 0 && <EmptyState small icon="filter" title="No rules yet" text="Rules sort incoming mail into folders, label it or mark it, on your mail server." />}
         {cfg.rules.map((r, i) => (
           <div className="subcard" key={r.id}>
             <div className="row">

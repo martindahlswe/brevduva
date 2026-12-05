@@ -687,6 +687,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
 
   return (
     <div className={`mail${reading ? " reading" : ""}`}>
+      {/* phones: the folder sidebar with "New message" is a drawer, so writing gets its own round button */}
+      <button className="fab" title="New message" aria-label="New message" onClick={() => onCompose({ accountId: accounts.some((a) => a.id === folder.accountId) ? folder.accountId : undefined })}><Icon name="compose" size={20} /></button>
       <section className="list-pane" aria-label="Messages">
         {anyChecked ? (
           <div className="list-head bulk-head" role="toolbar" aria-label="Bulk actions">

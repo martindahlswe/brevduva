@@ -448,23 +448,27 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         </div>
         <div className="modal-foot">
           <div className="row">
-            <button className="btn primary" disabled={!canSend} onClick={() => send()} title="Send (Ctrl/⌘+Enter)">
-              <Icon name="send" size={15} />{busy ? "Sending…" : uploading ? "Uploading…" : "Send"}
-            </button>
-            <Menu icon="clock" iconOnly label="Send later" items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
-            {/* sending | attaching | how the message is written and protected */}
-            <label className="btn ghost" style={{ cursor: "pointer" }} title="Attach files (or drop them here)">
-              <Icon name="paperclip" size={15} /> Attach<input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
+            {/* Send, with sending later on its arrow */}
+            <div className="split-btn">
+              <button className="btn primary" disabled={!canSend} onClick={() => send()} title="Send (Ctrl/⌘+Enter)">
+                <Icon name="send" size={15} />{busy ? "Sending…" : uploading ? "Uploading…" : "Send"}
+              </button>
+              <Menu icon="chevronDown" iconOnly variant="primary" label="Send later" disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
+            </div>
+            <span className="foot-sep" />
+            {/* attaching | how the message is written and protected: icons, each named in its tooltip */}
+            <label className="btn ghost icon" style={{ cursor: "pointer" }} title="Attach files (or drop them here)">
+              <Icon name="paperclip" size={16} /><span className="sr-only">Attach</span><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
             </label>
-            {nc.connected && <button type="button" className="btn ghost" title="Attach a file from your Nextcloud" onClick={() => setPicker(true)}><Icon name="cloud" size={15} /> From Nextcloud</button>}
+            {nc.connected && <button type="button" className="btn ghost icon" title="Attach a file from your Nextcloud" aria-label="From Nextcloud" onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
             <Menu icon="file" iconOnly label="Templates" title="Templates: insert one, or save this message as one" filterable items={[
               ...(templates ?? []).map((t) => ({ label: t.name, onClick: () => applyTemplate(t) })),
               ...(templates && templates.length === 0 ? [{ label: "No templates yet", disabled: true }] : []),
               { label: "", divider: true },
               { label: "Save this message as a template…", icon: "plus" as const, onClick: saveTemplate, disabled: !canTemplate },
             ]} />
-            <button type="button" className={`btn ghost${wants ? " on" : ""}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title="Sign or encrypt this message">
-              <Icon name={sec.encrypt ? "lock" : "shield"} size={15} /> {wants ? [sec.sign && "Signed", sec.encrypt && "Encrypted"].filter(Boolean).join(" + ") : "Security"}
+            <button type="button" className={`btn ghost${wants ? " on" : " icon"}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title="Sign or encrypt this message" aria-label={wants ? undefined : "Security"}>
+              <Icon name={sec.encrypt ? "lock" : "shield"} size={16} />{wants && <> {[sec.sign && "Signed", sec.encrypt && "Encrypted"].filter(Boolean).join(" + ")}</>}
             </button>
             <Menu icon="more" iconOnly label="Options" title="More options" align="right" items={[
               { label: "Ask for a read receipt", checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
@@ -472,7 +476,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           </div>
           <div className="row">
             <button type="button" className="btn ghost" onClick={saveNow}>Save draft</button>
-            <button className="btn ghost danger" onClick={discard}><Icon name="trash" size={15} /> Discard</button>
+            <button className="btn ghost icon danger" onClick={discard} title="Discard this message" aria-label="Discard"><Icon name="trash" size={16} /></button>
           </div>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState }
 import { EditorContent, Node, useEditor, useEditorState, type Editor, type EditorOptions } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { EditorView } from "@tiptap/pm/view";
+import { Icon } from "./icons.tsx";
 import { isInlinePicture, picturesIn, preparePicture, type PictureLimits } from "./pictures.ts";
 import { HtmlSignature, pastedSignatureHtml } from "./htmlSignature.ts";
 
@@ -175,16 +176,16 @@ export const RichEditor = forwardRef<EditorHandle, {
         <Btn label={<u>U</u>} title="Underline (Ctrl+U)" active={s.underline} onClick={() => run().toggleUnderline().run()} />
         <Btn label={<s>S</s>} title="Strikethrough" active={s.strike} onClick={() => run().toggleStrike().run()} />
         <span className="tb-sep" />
-        <Btn label={<><span aria-hidden>•</span> List</>} title="Bulleted list" active={s.bullet} onClick={() => run().toggleBulletList().run()} />
-        <Btn label={<><span className="ol-mark" /> List</>} title="Numbered list" active={s.ordered} onClick={() => run().toggleOrderedList().run()} />
-        <Btn label="Quote" title="Quote" active={s.quote} onClick={() => run().toggleBlockquote().run()} />
+        <Btn label={<Icon name="list" />} title="Bulleted list" active={s.bullet} onClick={() => run().toggleBulletList().run()} />
+        <Btn label={<Icon name="listOrdered" />} title="Numbered list" active={s.ordered} onClick={() => run().toggleOrderedList().run()} />
+        <Btn label={<Icon name="quote" size={15} />} title="Quote" active={s.quote} onClick={() => run().toggleBlockquote().run()} />
         <span className="tb-sep" />
-        <Btn label="Link" title="Add or edit link" active={s.link} onClick={openLink} />
-        {pictures && <Btn label="Picture" title="Insert a picture (you can also paste or drop one into the text)" onClick={() => pickRef.current?.click()} />}
-        <Btn label="Clear" title="Clear formatting" onClick={() => run().unsetAllMarks().clearNodes().run()} />
-        <span className="tb-sep" />
-        <Btn label="↶" title="Undo" disabled={!s.canUndo} onClick={() => run().undo().run()} />
-        <Btn label="↷" title="Redo" disabled={!s.canRedo} onClick={() => run().redo().run()} />
+        <Btn label={<Icon name="link" />} title="Add or edit link" active={s.link} onClick={openLink} />
+        {pictures && <Btn label={<Icon name="image" />} title="Insert a picture (you can also paste or drop one into the text)" onClick={() => pickRef.current?.click()} />}
+        <Btn label={<Icon name="eraser" />} title="Clear formatting" onClick={() => run().unsetAllMarks().clearNodes().run()} />
+        <span className="tb-grow" />
+        <Btn label={<Icon name="undo" size={15} />} title="Undo" disabled={!s.canUndo} onClick={() => run().undo().run()} />
+        <Btn label={<Icon name="redo" size={15} />} title="Redo" disabled={!s.canRedo} onClick={() => run().redo().run()} />
       </div>
       {linkOpen && (
         <div className="link-row">

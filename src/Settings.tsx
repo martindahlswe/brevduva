@@ -17,7 +17,7 @@ import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
 import { THEMES } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
-import { useDialog } from "./ui.tsx";
+import { EmptyState, useDialog } from "./ui.tsx";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
 type PrefPage = "reading" | "writing" | "privacy" | "look";
@@ -82,7 +82,7 @@ function Templates() {
     <section className="card">
       <h3>Templates</h3>
       <p className="hint" style={{ margin: 0 }}>Messages you send often. Insert one with <b>Templates</b> in the composer, where you can also save the message you are writing as a new one.</p>
-      {list && list.length === 0 && <p className="hint" style={{ margin: 0 }}>No templates yet.</p>}
+      {list && list.length === 0 && <EmptyState small icon="file" title="No templates yet" text="Write a message, then save it as a template from the composer." />}
       {list && list.length > 0 && (
         <div className="list">
           {list.map((t) => (
@@ -317,7 +317,7 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
   if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }
   if (page.kind === "add") {
-    title = "Add an account"; blurb = "Connect a mail account using its IMAP and SMTP servers. Passwords are stored encrypted.";
+    title = "Add an account"; blurb = "Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.";
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
   } else if (page.kind === "account" && account) {
     const tab = TABS.find((t) => t.id === page.tab) ?? TABS[0]!;
@@ -369,22 +369,37 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
 }
 
 /** The colour themes (themes.ts), each drawn as a small picture of the window: header, folder sidebar, list and accent. */
+// the themes in three kinds, so eleven tiles read as a choice of kind first
+const THEME_GROUPS: { label: string; ids: string[] }[] = [
+  { label: "Basic", ids: ["auto", "light", "dark"] },
+  { label: "Match your desktop", ids: ["macos", "kde", "gnome"] },
+  { label: "Colour", ids: ["denim", "sapphire", "quartz", "indigo", "onyx"] },
+];
+
 function ThemePicker() {
   const [current, setTheme] = usePref("theme");
+  const tile = (t: (typeof THEMES)[number]) => (
+    <button key={t.id} role="radio" aria-checked={current === t.id} className={`theme-option${current === t.id ? " on" : ""}`} onClick={() => setTheme(t.id)}>
+      <span className="theme-preview" aria-hidden="true" style={{ background: t.swatch.bg }}>
+        <span className="tp-header" style={{ background: t.swatch.header }} />
+        <span className="tp-body">
+          <span className="tp-nav" style={{ background: t.swatch.nav }}><span style={{ background: t.swatch.accent }} /></span>
+          <span className="tp-main"><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span className="tp-btn" style={{ background: t.swatch.accent }} /></span>
+        </span>
+      </span>
+      <span className="theme-name">{t.label}</span>
+    </button>
+  );
+  const grouped = new Set(THEME_GROUPS.flatMap((g) => g.ids));
   return (
-    <div className="theme-grid" role="radiogroup" aria-label="Theme">
-      {THEMES.map((t) => (
-        <button key={t.id} role="radio" aria-checked={current === t.id} className={`theme-option${current === t.id ? " on" : ""}`} onClick={() => setTheme(t.id)}>
-          <span className="theme-preview" aria-hidden="true" style={{ background: t.swatch.bg }}>
-            <span className="tp-header" style={{ background: t.swatch.header }} />
-            <span className="tp-body">
-              <span className="tp-nav" style={{ background: t.swatch.nav }}><span style={{ background: t.swatch.accent }} /></span>
-              <span className="tp-main"><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span className="tp-btn" style={{ background: t.swatch.accent }} /></span>
-            </span>
-          </span>
-          <span className="theme-name">{t.label}</span>
-        </button>
+    <div className="theme-groups" role="radiogroup" aria-label="Theme">
+      {THEME_GROUPS.map((g) => (
+        <div key={g.label} className="theme-group">
+          <div className="theme-group-label">{g.label}</div>
+          <div className="theme-grid">{THEMES.filter((t) => g.ids.includes(t.id)).map(tile)}</div>
+        </div>
       ))}
+      {THEMES.some((t) => !grouped.has(t.id)) && <div className="theme-grid">{THEMES.filter((t) => !grouped.has(t.id)).map(tile)}</div>}
     </div>
   );
 }

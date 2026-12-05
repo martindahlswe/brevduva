@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { useToast } from "./ui.tsx";
+import { Skeleton, useToast } from "./ui.tsx";
 
 interface KeyView {
   id: string; kind: "pgp" | "smime"; hasPrivate: boolean; name: string; emails: string[]; fingerprint: string;
@@ -90,7 +90,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
           Used to sign your mail (so people know it is from you) and to read mail encrypted for you. Each sender address lists only the keys and certificates
           that were issued for exactly that address.
         </p>
-        {!list ? <p className="hint">Loading…</p> : list.identities.map((i) => (
+        {!list ? <Skeleton label="Loading keys and certificates…" /> : list.identities.map((i) => (
           <div className="subcard" key={i.identityId}>
             <b>{i.name} <span className="hint">&lt;{i.email}&gt;</span></b>
             {i.keys.length === 0

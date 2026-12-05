@@ -73,6 +73,8 @@
 :root[data-ncmail-theme="onyx"] .header { --color-main-background: #24272d; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3; }
 
 /* ---- the picker in Settings ---- */
+.theme-groups { display: grid; gap: 14px; }
+.theme-group-label { font-size: 12px; font-weight: 600; color: var(--c-muted); margin-bottom: 6px; }
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }
 .theme-option { display: grid; gap: 6px; padding: 6px; border: 0; border-radius: var(--r); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; box-shadow: 0 0 0 1px var(--c-border); }
 .theme-option:hover { box-shadow: 0 0 0 1px var(--c-border-strong); }

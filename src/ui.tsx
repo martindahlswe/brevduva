@@ -108,8 +108,8 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean }
 
 /** A button that opens a small list of actions. Closes on outside click or Escape. */
-export function Menu({ label, icon, items, align = "left", variant = "ghost", iconOnly, title, filterable }: {
-  label?: string; icon?: IconName; items: MenuItem[]; align?: "left" | "right"; variant?: "ghost" | "default"; iconOnly?: boolean; title?: string;
+export function Menu({ label, icon, items, align = "left", variant = "ghost", iconOnly, title, filterable, disabled }: {
+  label?: string; icon?: IconName; items: MenuItem[]; align?: "left" | "right"; variant?: "ghost" | "default" | "primary"; iconOnly?: boolean; title?: string; disabled?: boolean;
   /** Show a type-to-filter box when the list is long (more than 7 entries). */
   filterable?: boolean;
 }) {
@@ -131,7 +131,7 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
   }, [open]);
   return (
     <div className="menu" ref={root}>
-      <button className={`btn sm ${variant === "ghost" ? "ghost" : ""}${iconOnly ? " icon" : ""}`} aria-haspopup="menu" aria-expanded={open} title={title ?? label} onClick={() => setOpen(!open)}>
+      <button className={`btn sm ${variant === "ghost" ? "ghost" : variant === "primary" ? "primary" : ""}${iconOnly ? " icon" : ""}`} aria-haspopup="menu" aria-expanded={open} title={title ?? label} disabled={disabled} onClick={() => setOpen(!open)}>
         {icon && <Icon name={icon} size={15} />}{!iconOnly && label && <span>{label}</span>}{!iconOnly && <Icon name="chevronDown" size={12} />}
       </button>
       {open && (
@@ -169,4 +169,38 @@ export function IconButton({ icon, label, hint, onClick, disabled, active, dange
       <Icon name={icon} size={size} filled={active && icon === "star"} />
     </button>
   );
+}
+
+/** An empty page or list: an icon, what goes here, and how to fill it. Small (inline) inside cards. */
+export function EmptyState({ icon, title, text, action, small }: { icon: IconName; title: string; text?: React.ReactNode; action?: React.ReactNode; small?: boolean }) {
+  return (
+    <div className={`empty-state${small ? " small" : ""}`}>
+      <span className="empty-icon" aria-hidden="true"><Icon name={icon} size={small ? 16 : 20} /></span>
+      <div className="empty-title">{title}</div>
+      {text && <div className="empty-text">{text}</div>}
+      {action}
+    </div>
+  );
+}
+
+/** Something on its way: grey bars in the shape of what comes, named for screen readers. */
+export function Skeleton({ label, lines = 3 }: { label: string; lines?: number }) {
+  return (
+    <div className="skeleton" role="status" aria-label={label}>
+      {Array.from({ length: lines }, (_, i) => <span key={i} style={{ width: `${[92, 70, 82, 60][i % 4]}%` }} />)}
+    </div>
+  );
+}
+
+/** Whether a media query matches, now and as the window changes (e.g. "(max-width: 560px)" for phones). */
+export function useMedia(query: string) {
+  const [on, setOn] = useState(() => typeof window !== "undefined" && !!window.matchMedia?.(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia?.(query);
+    if (!mq) return;
+    const h = () => setOn(mq.matches);
+    h(); mq.addEventListener("change", h);
+    return () => mq.removeEventListener("change", h);
+  }, [query]);
+  return on;
 }

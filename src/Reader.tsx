@@ -7,7 +7,7 @@ import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, fullDateFmt, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
-import { IconButton, Menu, useDialog, useToast } from "./ui.tsx";
+import { IconButton, Menu, useDialog, useMedia, useToast } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
@@ -155,6 +155,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   // messages follow the theme; in a dark theme an HTML message can be shown as written instead (or is, when its colours
   // cannot be turned around well), on a white sheet
   const look = useLook();
+  // phones: the toolbar keeps to one row; marking, starring, snoozing and reporting spam move into More
+  const narrow = useMedia("(max-width: 560px)");
   const [original, setOriginal] = useState(false);
   const [asWritten, setAsWritten] = useState(false);
   useEffect(() => { setOriginal(false); setAsWritten(false); }, [item.id]);
@@ -278,7 +280,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
           {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
             <>
-              <button className="btn sm ghost" title="Reply (r)" onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>
+              {narrow ? <IconButton icon="reply" label="Reply" hint="r" onClick={() => reply(false)} />
+                : <button className="btn sm ghost" title="Reply (r)" onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>}
               <IconButton icon="replyAll" label="Reply all" hint="a" onClick={() => reply(true)} />
               {m.listPost && <IconButton icon="thread" label={`Reply to list (${m.listPost})`} hint="l" onClick={replyList} />}
               <IconButton icon="forward" label="Forward" hint="f" onClick={forward} />
@@ -288,17 +291,26 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <span className="sep" />
           {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label="Archive" hint="e" onClick={() => run("move", archive)} />}
           {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger onClick={() => (inTrash ? setConfirmDel(true) : run("delete"))} />}
-          {junk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" onClick={() => run(inJunk ? "notspam" : "spam")} />}
+          {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" onClick={() => run(inJunk ? "notspam" : "spam")} />}
+          {!narrow && <>
+            <span className="sep" />
+            {maySeen && <IconButton icon="mail" label="Mark as unread" hint="u" onClick={() => patch({ seen: false })} />}
+            {mayFlag && <IconButton icon="star" label={m.flagged ? "Remove star" : "Star"} hint="s" active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
+            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" items={timeMenu(snooze, () => setPickSnooze(true))} />}
+          </>}
           <span className="sep" />
-          {maySeen && <IconButton icon="mail" label="Mark as unread" hint="u" onClick={() => patch({ seen: false })} />}
-          {mayFlag && <IconButton icon="star" label={m.flagged ? "Remove star" : "Star"} hint="s" active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
-          {mayRemove && <Menu icon="clock" iconOnly label="Snooze" items={timeMenu(snooze, () => setPickSnooze(true))} />}
-          <span className="sep" />
-          {mayRemove && <Menu icon="move" label="Move to" filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
-          <Menu icon="copy" iconOnly label="Copy to" filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />
+          {mayRemove && <Menu icon="move" label="Move to" iconOnly={narrow} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
+          {!narrow && <Menu icon="copy" iconOnly label="Copy to" filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
           {mayFlag && <Menu icon="tag" iconOnly label="Labels" items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: "No labels yet: add some in Settings", disabled: true, onClick: () => {} }]} />}
           <span style={{ flex: 1 }} />
           <Menu icon="more" iconOnly label="More" align="right" items={[
+            ...(narrow ? [
+              ...(maySeen ? [{ label: "Mark as unread", icon: "mail" as const, hint: "u", onClick: () => patch({ seen: false }) }] : []),
+              ...(mayFlag ? [{ label: m.flagged ? "Remove star" : "Star", icon: "star" as const, hint: "s", onClick: () => patch({ flagged: !m.flagged }) }] : []),
+              ...(mayRemove ? [{ label: "Snooze…", icon: "clock" as const, onClick: () => setPickSnooze(true) }] : []),
+              ...(junk && mayRemove ? [{ label: inJunk ? "Not spam" : "Report spam", icon: "spam" as const, hint: "!", onClick: () => run(inJunk ? "notspam" : "spam") }] : []),
+              { label: "", divider: true },
+            ] : []),
             ...(!isDraft ? [
               ...(m.listPost ? [{ label: "Reply to list", icon: "thread" as const, hint: "l", onClick: replyList }] : []),
               { label: "Forward as attachment", icon: "forward" as const, onClick: forwardAsAttachment },

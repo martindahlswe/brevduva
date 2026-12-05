@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { IconButton, useDialog, useToast } from "./ui.tsx";
+import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
 import { useNc } from "./nc.ts";
 import "./calendar.css";
@@ -160,9 +160,10 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay }: { navOpe
   return (
     <>
       <nav className="nav cal-nav" aria-label="Calendars">
-        <button className="btn primary new" disabled={!writable.length} onClick={() => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); }}>
+        {/* nothing to add to before a calendar is connected: the button waits until there is one */}
+        {(!calendars || calendars.length > 0) && <button className="btn primary new" disabled={!writable.length} onClick={() => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); }}>
           <Icon name="plus" size={16} /> New event
-        </button>
+        </button>}
         <MiniMonth anchor={anchor} from={view === "day" || view === "week" ? from : anchor} to={view === "day" || view === "week" ? to : anchor} onPick={(d) => { setAnchor(d); onCloseNav(); }} />
         <div className="nav-scroll">
           {accounts.map((acc) => (
@@ -205,11 +206,8 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay }: { navOpe
         {pending > 0 && <div className="note cal-note">{pending} {pending === 1 ? "change" : "changes"} made offline waiting to be saved to the calendar server.</div>}
         {calendars && calendars.length === 0 ? (
           <div className="cal-empty">
-            <div className="card">
-              <h3>Connect a calendar</h3>
-              <p className="hint" style={{ margin: 0 }}>Show the calendars of your Nextcloud, or of any CalDAV server (Fastmail, iCloud, Radicale, Baïkal and others). Contacts from CardDAV address books are added to the recipient suggestions too.</p>
-              <div className="row"><button className="btn primary" onClick={onManage}><Icon name="plus" size={15} /> Connect a calendar</button></div>
-            </div>
+            <EmptyState icon="calendar" title="Connect a calendar" text="Your Nextcloud's calendars, or any CalDAV server's (Fastmail, iCloud, Radicale, Baïkal and others)."
+              action={<button className="btn primary" onClick={onManage}><Icon name="plus" size={15} /> Connect a calendar</button>} />
           </div>
         ) : view === "month" ? (
           <MonthGrid anchor={anchor} from={from} events={events} onOpen={setSelected} onNew={(d) => newAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9))} onDay={(d) => { setAnchor(d); setView("day"); }} />

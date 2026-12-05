@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, avatarColor, initials } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { IconButton, useDialog, useToast } from "./ui.tsx";
+import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
 import "./contacts.css";
 
 /**
@@ -128,7 +128,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
   return (
     <>
       <nav className="nav con-nav" aria-label="Address books">
-        <button className="btn primary new" disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> New contact</button>
+        {(!books || books.length > 0) && <button className="btn primary new" disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> New contact</button>}
         <div className="nav-scroll">
           <button className={`nav-item${bookFilter === null ? " active" : ""}`} onClick={() => { setBookFilter(null); onCloseNav(); }}>
             <Icon name="users" size={16} /><span className="nav-name">All contacts</span><span className="nav-count">{rows.length.toLocaleString()}</span>
@@ -157,11 +157,10 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
       </nav>
       <main className="con-main" aria-label="Contacts">
         {books && books.length === 0 ? (
-          <div className="cal-empty"><div className="card">
-            <h2 style={{ marginTop: 0 }}>No address books yet</h2>
-            <p className="hint">Connect your Nextcloud, or any CardDAV server (Fastmail, iCloud, mailbox.org and others), to see and edit your contacts here.</p>
-            <button className="btn primary" onClick={onManage}>Connect an address book</button>
-          </div></div>
+          <div className="cal-empty">
+            <EmptyState icon="users" title="Connect an address book" text="Your Nextcloud's contacts, or any CardDAV server's (Fastmail, iCloud, mailbox.org and others), to see and edit here."
+              action={<button className="btn primary" onClick={onManage}><Icon name="plus" size={15} /> Connect an address book</button>} />
+          </div>
         ) : (
           <div className="con-split">
             <section className="con-list" aria-label="Contact list">
