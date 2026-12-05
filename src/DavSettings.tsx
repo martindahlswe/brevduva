@@ -12,7 +12,7 @@ import { InvitationSettings } from "./CalendarSettings.tsx";
  * which calendar each mail account's invitations go to, then any other server, found from its address.
  */
 interface DavCalendar { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; invitationsFor: string[] }
-interface DavBook { id: string; name: string; enabled: boolean; contacts: number }
+interface DavBook { id: string; name: string; enabled: boolean; contacts: number; error: string | null }
 interface DavAccount { id: string; name: string; url: string; username: string; useNextcloud: boolean; calendars: DavCalendar[]; addressBooks: DavBook[] }
 
 const PROVIDERS: { label: string; url: string; hint: string }[] = [
@@ -128,7 +128,7 @@ function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged
           <span className="hint" style={{ fontSize: 13 }}>{a.useNextcloud ? `Your Nextcloud connection (${a.username})` : `${a.username} · ${a.url}`}</span>
         </div>
         <div className="row">
-          <button className="btn sm" disabled={busy} onClick={() => run(async () => { const r = await api<{ synced: number }>(`/dav/accounts/${a.id}/refresh`, { method: "POST" }); toast({ kind: "success", message: `Up to date · ${r.synced} contacts` }); })}><Icon name="refresh" size={14} /> Refresh</button>
+          <button className="btn sm" disabled={busy} onClick={() => run(async () => { const r = await api<{ synced: number | null }>(`/dav/accounts/${a.id}/refresh`, { method: "POST" }); if (r.synced !== null) toast({ kind: "success", message: `Up to date · ${r.synced} contacts` }); })}><Icon name="refresh" size={14} /> Refresh</button>
           <button className="btn sm" disabled={busy} onClick={rename}>Rename</button>
           {!a.useNextcloud && <button className="btn sm" disabled={busy} onClick={password}>Password</button>}
           <button className="btn sm danger" disabled={busy} onClick={remove}>Disconnect</button>
@@ -146,10 +146,13 @@ function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged
       ))}
       {a.addressBooks.length > 0 && <div className="nav-heading" style={{ margin: "6px 0 0" }}>Address books</div>}
       {a.addressBooks.map((b) => (
-        <label key={b.id} className="check-row dav-row" style={{ alignItems: "center" }}>
-          <input type="checkbox" checked={b.enabled} disabled={busy} onChange={(e) => patch(b.id, { enabled: e.target.checked })} />
-          <span style={{ flex: 1 }}>{b.name}</span><span className="hint" style={{ fontSize: 13 }}>{b.enabled ? `${b.contacts} with an address` : "not used"}</span>
-        </label>
+        <div key={b.id}>
+          <label className="check-row dav-row" style={{ alignItems: "center" }}>
+            <input type="checkbox" checked={b.enabled} disabled={busy} onChange={(e) => patch(b.id, { enabled: e.target.checked })} />
+            <span style={{ flex: 1 }}>{b.name}</span><span className="hint" style={{ fontSize: 13 }}>{b.enabled ? `${b.contacts} contact${b.contacts === 1 ? "" : "s"}` : "not used"}</span>
+          </label>
+          {b.error && <div className="note error" style={{ margin: "2px 0 6px" }}>Could not be read: {b.error}</div>}
+        </div>
       ))}
       {a.calendars.length === 0 && a.addressBooks.length === 0 && <p className="hint" style={{ margin: 0 }}>The server lists no calendars or address books for this user.</p>}
       {err && <div className="note error">{err}</div>}
