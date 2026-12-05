@@ -7,6 +7,19 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-05
+
+Built on [NCMail 0.8.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.2).
+
+### Changed
+- NCMail now shows Calendar and Contacts only in the desktop app (in a browser and inside Nextcloud it is mail, with
+  calendars and address books used for invitations and address suggestions). Brevduva keeps the Mail, Calendar and
+  Contacts switch and the View menu for them.
+
+### Fixed
+- The Mail, Calendar and Contacts switch no longer overlaps the sidebar's edge with the macOS and GNOME looks, and in
+  narrow windows those headers no longer keep a sidebar-coloured part.
+
 ## [0.8.0] - 2026-12-04
 
 Built on [NCMail 0.8.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.0), which includes NCMail 0.7.0.
@@ -84,6 +97,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.2
 [0.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.0
 [0.6.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.3
 [0.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.2
