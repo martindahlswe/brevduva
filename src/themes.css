@@ -45,22 +45,22 @@
 }
 
 /* ---- the folder sidebar ---- */
-:root[data-ncmail-theme="denim"] .nav {
+:root[data-ncmail-theme="denim"] :is(.nav, .settings-nav) {
   --color-main-background: #1e325c; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0;
   --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e;
 }
-:root[data-ncmail-theme="sapphire"] .nav {
+:root[data-ncmail-theme="sapphire"] :is(.nav, .settings-nav) {
   --color-main-background: #174ab5; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1;
   --color-primary-element: #ffffff; --color-primary-element-text: #133a91;
 }
-:root[data-ncmail-theme="quartz"] .nav {
+:root[data-ncmail-theme="quartz"] :is(.nav, .settings-nav) {
   --color-main-background: #f4f4f6; --color-main-text: #090a0b; --color-text-maxcontrast: #585c66;
 }
-:root[data-ncmail-theme="indigo"] .nav {
+:root[data-ncmail-theme="indigo"] :is(.nav, .settings-nav) {
   --color-main-background: #151e32; --color-main-text: #ffffff; --color-text-maxcontrast: #a9b0c0;
   --color-primary-element: #8fb1ff; --color-primary-element-text: #0b1121;
 }
-:root[data-ncmail-theme="onyx"] .nav {
+:root[data-ncmail-theme="onyx"] :is(.nav, .settings-nav) {
   --color-main-background: #202228; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3;
   --color-primary-element: #6cc0f5; --color-primary-element-text: #04192a;
 }
@@ -90,7 +90,7 @@
 .theme-name { font-size: 13px; font-weight: 600; }
 
 /* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
-.header, .nav { color: var(--c-text); }
+.header, .nav, .settings-nav { color: var(--c-text); }
 
 /* =====================================================================================================
    macOS: the conventions of a native Mac app on ncmail's own layout. System font at Mac sizes, the system accent colour
@@ -120,7 +120,7 @@
   }
 }
 :root[data-ncmail-theme="macos"] body { font-size: 13px; letter-spacing: -.08px; }
-:root[data-ncmail-theme="macos"] .nav { --color-primary-element: var(--system-accent, #007aff); }
+:root[data-ncmail-theme="macos"] :is(.nav, .settings-nav) { --color-primary-element: var(--system-accent, #007aff); }
 
 /* window parts */
 :root[data-ncmail-theme="macos"] .header { border-bottom: 0; gap: 10px; position: relative;
@@ -180,6 +180,12 @@
 :root[data-ncmail-theme="macos"] .modal { border-radius: 12px; box-shadow: 0 0 0 .5px var(--mac-hairline), 0 22px 70px rgb(0 0 0 / .3); }
 :root[data-ncmail-theme="macos"] .modal-head, :root[data-ncmail-theme="macos"] .modal-foot { border-color: var(--mac-hairline); }
 :root[data-ncmail-theme="macos"] .settings { background: color-mix(in srgb, var(--c-text) 4%, var(--c-bg)); }
+:root[data-ncmail-theme="macos"] .settings-nav { background: var(--mac-sidebar); border-right: .5px solid var(--mac-hairline); }
+:root[data-ncmail-theme="macos"] .snav-item { border-radius: 6px; color: var(--c-text); }
+:root[data-ncmail-theme="macos"] .snav-item:hover { background: transparent; }
+:root[data-ncmail-theme="macos"] .snav-item.active { background: var(--mac-select); color: var(--c-text); font-weight: 500; }
+:root[data-ncmail-theme="macos"] .snav-group .icon { color: var(--c-primary); }
+:root[data-ncmail-theme="macos"] .snav-items, :root[data-ncmail-theme="macos"] .snav-tabs, :root[data-ncmail-theme="macos"] .snav-section + .snav-section { border-color: var(--mac-hairline); }
 :root[data-ncmail-theme="macos"] .settings .card { border: 0; border-radius: 10px; box-shadow: 0 0 0 .5px var(--mac-hairline); background: var(--c-bg); }
 :root[data-ncmail-theme="macos"] .card > h3 { font-size: 13px; font-weight: 600; }
 
@@ -220,7 +226,7 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
   }
 }
 :root[data-ncmail-theme="kde"] body { font-size: 10pt; }
-:root[data-ncmail-theme="kde"] .nav { --color-primary-element: var(--system-accent, #3daee9); }
+:root[data-ncmail-theme="kde"] :is(.nav, .settings-nav) { --color-primary-element: var(--system-accent, #3daee9); }
 :root[data-ncmail-theme="kde"] :is(.header, .nav) { --color-main-background: var(--kde-window); }
 
 :root[data-ncmail-theme="kde"] .header { background: var(--kde-window); border-bottom: 1px solid var(--kde-line); gap: 8px; }
@@ -275,6 +281,11 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="kde"] .modal { border-radius: 8px; border: 1px solid var(--kde-frame); box-shadow: 0 10px 40px rgb(0 0 0 / .3); }
 :root[data-ncmail-theme="kde"] .modal-head, :root[data-ncmail-theme="kde"] .modal-foot { border-color: var(--kde-line); }
 :root[data-ncmail-theme="kde"] .settings { background: var(--kde-window); }
+:root[data-ncmail-theme="kde"] .settings-nav { background: var(--kde-window); border-right: 1px solid var(--kde-line); }
+:root[data-ncmail-theme="kde"] .snav-item { border-radius: 3px; border: 1px solid transparent; color: var(--c-text); }
+:root[data-ncmail-theme="kde"] .snav-item:hover { background: color-mix(in srgb, var(--c-primary) 14%, transparent); border-color: color-mix(in srgb, var(--c-primary) 55%, transparent); }
+:root[data-ncmail-theme="kde"] .snav-item.active { background: color-mix(in srgb, var(--c-primary) 28%, transparent); border-color: var(--c-primary); color: var(--c-text); font-weight: 400; }
+:root[data-ncmail-theme="kde"] .snav-items, :root[data-ncmail-theme="kde"] .snav-tabs, :root[data-ncmail-theme="kde"] .snav-section + .snav-section { border-color: var(--kde-line); }
 :root[data-ncmail-theme="kde"] .settings .card { border: 1px solid var(--kde-line); border-radius: 5px; box-shadow: none; background: var(--c-bg); }
 :root[data-ncmail-theme="kde"] .card > h3 { font-size: 10pt; font-weight: 600; }
 
@@ -307,8 +318,8 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
   }
 }
 :root[data-ncmail-theme="gnome"] body { font-size: 11pt; }
-:root[data-ncmail-theme="gnome"] .nav { --color-primary-element: var(--system-accent, #3584e4); }
-:root[data-ncmail-theme="gnome"] .nav { --color-main-background: var(--gn-sidebar); }
+:root[data-ncmail-theme="gnome"] :is(.nav, .settings-nav) { --color-primary-element: var(--system-accent, #3584e4); }
+:root[data-ncmail-theme="gnome"] :is(.nav, .settings-nav) { --color-main-background: var(--gn-sidebar); }
 
 /* the header bar: the sidebar's part in the sidebar colour, the rest in the content colour */
 :root[data-ncmail-theme="gnome"] .header { --header-pl: 12px; border-bottom: 0; gap: 6px; padding: 0 6px 0 var(--header-pl); position: relative;
@@ -364,6 +375,11 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="gnome"] .modal { border-radius: 14px; border: 0; box-shadow: 0 0 0 1px rgb(0 0 6 / .05), 0 10px 40px rgb(0 0 6 / .3); }
 :root[data-ncmail-theme="gnome"] .modal-head, :root[data-ncmail-theme="gnome"] .modal-foot { border-color: var(--gn-line); }
 :root[data-ncmail-theme="gnome"] .settings { background: var(--gn-window); }
+:root[data-ncmail-theme="gnome"] .settings-nav { background: var(--gn-sidebar); border-right: 1px solid var(--gn-line); }
+:root[data-ncmail-theme="gnome"] .snav-item { border-radius: 6px; color: var(--c-text); }
+:root[data-ncmail-theme="gnome"] .snav-item:hover { background: rgb(from var(--c-text) r g b / .05); }
+:root[data-ncmail-theme="gnome"] .snav-item.active { background: var(--gn-select); color: var(--c-text); font-weight: 600; }
+:root[data-ncmail-theme="gnome"] .snav-items, :root[data-ncmail-theme="gnome"] .snav-tabs, :root[data-ncmail-theme="gnome"] .snav-section + .snav-section { border-color: var(--gn-line); }
 :root[data-ncmail-theme="gnome"] .settings .card { border: 0; border-radius: 12px; box-shadow: var(--gn-card-shadow); background: var(--c-bg); }
 :root[data-ncmail-theme="gnome"] .card > h3 { font-size: 11pt; font-weight: 700; }
 

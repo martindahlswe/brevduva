@@ -17,22 +17,24 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu } from "./schedule.tsx";
 import { refreshLabels, useLabels } from "./labels.ts";
 import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
+import { recolor, themedCss, useLook, type Look } from "./messageLook.ts";
 import { isTalkLink, openTalk } from "./talk.ts";
 import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
-/** The message body lives in a sandboxed iframe (no scripts) with a CSP that blocks remote loads until allowed. */
-function srcDoc(m: MessageFull, allowImages: boolean, html: string | null) {
+/** The message body lives in a sandboxed iframe (no scripts) with a CSP that blocks remote loads until allowed. With a look
+ *  it is shown in the theme's colours (messageLook.ts), without one as it was written, on white. */
+function srcDoc(m: MessageFull, allowImages: boolean, html: string | null, look: Look | null) {
   const csp = mailCsp(allowImages);
   const body = html ?? `<pre style="white-space:pre-wrap;font:inherit;margin:0">${esc(m.text)}</pre>`;
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank">
-<style>html{color-scheme:light;background:#fff;color:#222;overflow-y:hidden;overflow-x:auto}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;margin:16px 24px;overflow-wrap:anywhere}img{max-width:100%;height:auto}blockquote{margin:0 0 0 .4em;padding-left:1em;border-left:3px solid #ddd;color:#555}a[data-ncmail-warn]{outline:2px solid #dc2626;outline-offset:2px;border-radius:2px}</style>${body}`;
+<style>html{color-scheme:light;background:#fff;color:#222;overflow-y:hidden;overflow-x:auto}body{font:14px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;margin:16px 24px;overflow-wrap:anywhere}img{max-width:100%;height:auto}blockquote{margin:0 0 0 .4em;padding-left:1em;border-left:3px solid #ddd;color:#555}a[data-ncmail-warn]{outline:2px solid #dc2626;outline-offset:2px;border-radius:2px}${look ? themedCss(look) : ""}</style>${body}`;
 }
 
 /** Iframe that grows to its content. Same-origin is safe here: scripts are disabled by the sandbox and the CSP. */
-function AutoFrame({ doc }: { doc: string }) {
+function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; recolorWith?: Look; sheet?: boolean; onCannotRecolor?: () => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const dialog = useDialog();
   const toast = useToast();
@@ -59,11 +61,13 @@ function AutoFrame({ doc }: { doc: string }) {
     if (el.style.height !== `${h}px`) el.style.height = `${h}px`;
   };
   return (
-    <iframe ref={ref} title="Message" className="reader-frame" srcDoc={doc}
+    <iframe ref={ref} title="Message" className={`reader-frame${sheet ? " sheet" : ""}`} srcDoc={doc}
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
       onLoad={() => {
-        fit();
         const d = ref.current?.contentDocument;
+        // a dark theme: the message's own colours, made for white paper, are turned around (or it is shown as written)
+        if (d && recolorWith?.dark && !recolor(d, recolorWith)) onCannotRecolor?.();
+        fit();
         ro.current?.disconnect();
         if (d && "ResizeObserver" in window) { ro.current = new ResizeObserver(fit); ro.current.observe(d.documentElement); }
         // keyboard shortcuts keep working while the message body has focus
@@ -148,7 +152,14 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   // images load when allowed for this message, or for its sender when the message can be trusted with that (see imagesTrustable)
   const autoImages = !!m?.imagesTrustable && imagesAllowedFor(prefs.imageSenders, m.fromAddr);
   const showImages = (allowImages || autoImages) && !m?.remoteBlocked;
-  const doc = useMemo(() => (m ? srcDoc(m, showImages, linkCheck.html) : ""), [m, showImages, linkCheck]);
+  // messages follow the theme; in a dark theme an HTML message can be shown as written instead (or is, when its colours
+  // cannot be turned around well), on a white sheet
+  const look = useLook();
+  const [original, setOriginal] = useState(false);
+  const [asWritten, setAsWritten] = useState(false);
+  useEffect(() => { setOriginal(false); setAsWritten(false); }, [item.id]);
+  const themed = !(look.dark && m?.html && (original || asWritten));
+  const doc = useMemo(() => (m ? srcDoc(m, showImages, linkCheck.html, themed ? look : null) : ""), [m, showImages, linkCheck, themed, look]);
   // (sorted once per folder list, not on every render; above the early returns below, as hooks must be)
   const sameAcct = useMemo(() => (expanded ? sortFolders(c.folders.filter((f) => f.selectable && f.accountId === folder.accountId)) : []), [expanded, c.folders, folder.accountId]);
 
@@ -361,7 +372,14 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             </>}
           </div>
         )}
-        <AutoFrame doc={doc} />
+        {look.dark && m.html && (
+          <div className="look-bar">
+            {asWritten
+              ? <span className="hint">Shown in its own colours: they can't be changed for the theme.</span>
+              : <button className="btn sm ghost" onClick={() => setOriginal(!original)}><Icon name={original ? "check" : "file"} size={14} />{original ? "Show in theme colours" : "Show original"}</button>}
+          </div>
+        )}
+        <AutoFrame key={themed ? "themed" : "original"} doc={doc} recolorWith={themed ? look : undefined} sheet={!themed} onCannotRecolor={() => setAsWritten(true)} />
         {pickSnooze && <PickTime title="Snooze until" onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
         {showSource && <SourceModal messageId={m.id} onClose={() => setShowSource(false)} />}
         {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: "Open chat", run: () => openTalk(open, toast) } } : {}) }); }} />}

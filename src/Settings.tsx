@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
-import { Icon } from "./icons.tsx";
+import { Icon, type IconName } from "./icons.tsx";
 import { theme } from "./theme.ts";
 import { clearPersisted } from "./cache.ts";
 import { AccountForm } from "./AccountForm.tsx";
@@ -233,7 +233,7 @@ function Look() {
         <ThemePicker />
         <p className="hint" style={{ margin: 0 }}>
           {themeId !== "auto"
-            ? <>The theme is kept in this browser. Messages are always shown on white, the way most mail is written.</>
+            ? <>The theme is kept in this browser. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.</>
             : theme.enabled
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
@@ -295,10 +295,17 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
 }) {
   const ncState = useNc();
   const account = page.kind === "account" ? accounts.find((a) => a.id === page.id) : undefined;
-  const nav = (active: boolean, onClick: () => void, label: React.ReactNode, sub?: string, depth = 0, open = false) => (
-    <button className={`snav-item${active ? " active" : ""}${open ? " open" : ""}`} style={{ paddingLeft: 12 + depth * 14 }} onClick={onClick}>
+  const nav = (active: boolean, onClick: () => void, label: React.ReactNode, sub?: string, open = false) => (
+    <button className={`snav-item${active ? " active" : ""}${open ? " open" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick}>
       <span className="snav-label">{label}</span>{sub && <span className="snav-sub">{sub}</span>}
     </button>
+  );
+  // a section of the menu: its heading stands out (an icon, the text's own colour), its pages sit under it on a guide line
+  const group = (icon: IconName, label: string, items: React.ReactNode) => (
+    <div className="snav-section">
+      <div className="snav-group"><Icon name={icon} size={15} />{label}</div>
+      <div className="snav-items">{items}</div>
+    </div>
   );
 
   const pref = PREFS.find((p) => p.id === page.kind);
@@ -328,30 +335,33 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;
   }
 
+  const section = pref ? "Preferences" : page.kind === "nextcloud" || page.kind === "dav" ? "Connections" : "Accounts";
   const ncSub = !ncState.available ? "Not set up" : !ncState.connected ? "Not connected" : ncState.valid === false ? "Needs reconnecting" : `Connected as ${ncState.user}`;
   return (
     <div className="settings">
       <nav className="settings-nav" aria-label="Settings">
         <h2>Settings</h2>
-        <div className="snav-group">Preferences</div>
-        {PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), p.label)}</div>)}
-        <div className="snav-group">Connections</div>
-        {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
-        {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars and contacts")}
-        <div className="snav-group">Accounts</div>
-        {accounts.map((a) => {
-          const open = page.kind === "account" && page.id === a.id;
-          return (
-            <div key={a.id}>
-              {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }), a.name, a.email, 0, open)}
-              {open && TABS.map((t) => <div key={t.id}>{nav(page.kind === "account" && page.tab === t.id, () => onPage({ kind: "account", id: a.id, tab: t.id }), t.label, undefined, 1)}</div>)}
-            </div>
-          );
-        })}
-        {nav(page.kind === "add", () => onPage({ kind: "add" }), <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><Icon name="plus" size={14} /> Add account</span>)}
+        {group("settings", "Preferences", PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), p.label)}</div>))}
+        {group("cloud", "Connections", <>
+          {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
+          {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars and contacts")}
+        </>)}
+        {group("users", "Accounts", <>
+          {accounts.map((a) => {
+            const open = page.kind === "account" && page.id === a.id;
+            return (
+              <div key={a.id}>
+                {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }),
+                  <span className="snav-account"><span className="snav-initial" aria-hidden="true">{(a.name || a.email).trim().charAt(0).toUpperCase()}</span>{a.name}</span>, a.email, open)}
+                {open && <div className="snav-tabs">{TABS.map((t) => <div key={t.id}>{nav(page.kind === "account" && page.tab === t.id, () => onPage({ kind: "account", id: a.id, tab: t.id }), t.label)}</div>)}</div>}
+              </div>
+            );
+          })}
+          {nav(page.kind === "add", () => onPage({ kind: "add" }), <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><Icon name="plus" size={14} /> Add account</span>)}
+        </>)}
       </nav>
       <section className="settings-panel">
-        <header className="settings-head"><h2>{title}</h2><p className="hint">{blurb}</p></header>
+        <header className="settings-head">{section && <div className="settings-crumb">{section}</div>}<h2>{title}</h2><p className="hint">{blurb}</p></header>
         {panel}
       </section>
     </div>

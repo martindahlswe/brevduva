@@ -32,7 +32,7 @@
 /* ---- 2. Tokens ---- */
 /* Declared on the header and the folder sidebar too, so a theme can give those their own colours (themes.css): the derived
    tokens are worked out again there from that area's base colours. */
-:root, .header, .nav {
+:root, .header, .nav, .settings-nav {
   --c-primary: var(--color-primary-element);
   --c-primary-text: var(--color-primary-element-text);
   --c-bg: var(--color-main-background);
@@ -120,6 +120,18 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--c
 input::placeholder, textarea::placeholder { color: var(--c-muted); opacity: .8; }
 input[type="checkbox"], input[type="radio"] { height: auto; accent-color: var(--c-primary); }
 input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
+/* Dropdowns draw their own arrow, so they look the same in every theme and browser (the list that opens still follows the
+   theme's light or dark mode). The selector outweighs the themes' field rules, which reset the background. */
+html:root select:not([multiple]):not([size]) { -webkit-appearance: none; appearance: none; padding-right: 30px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a909a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; background-size: 12px; }
+/* Settings are switched on and off: switches in the theme's accent colour instead of the browser's small checkboxes. */
+html:root .settings-panel input[type="checkbox"] { -webkit-appearance: none; appearance: none; flex: none; width: 34px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: 10px; cursor: pointer;
+  background: radial-gradient(circle at 10px 50%, #fff 0 7px, transparent 7.5px), var(--c-border-strong); box-shadow: none; }
+html:root .settings-panel input[type="checkbox"]:checked { background: radial-gradient(circle at 24px 50%, #fff 0 7px, transparent 7.5px), var(--c-primary); }
+html:root .settings-panel input[type="checkbox"]:focus-visible { outline: none; box-shadow: var(--ring); }
+html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
+.settings-panel .check-row input[type="checkbox"] { margin-top: 1px; }
 .card { border: 1px solid var(--c-border); border-radius: var(--r-lg); padding: 18px 20px; display: grid; gap: 12px; background: var(--c-bg); }
 .card > h3 { margin: 0; }
 .subcard { padding: 14px; border-radius: var(--r); background: var(--c-surface); border: 1px solid var(--c-border); display: grid; gap: 10px; margin: 8px 0 2px; }
@@ -276,7 +288,10 @@ input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
 .sender-main { min-width: 0; flex: 1; }
 .sender-name { font-weight: 650; }
 .sender-meta { color: var(--c-muted); font-size: 12.5px; overflow-wrap: anywhere; }
-.reader-frame { display: block; border: 0; width: 100%; background: #fff; min-height: 40px; }
+.reader-frame { display: block; border: 0; width: 100%; background: transparent; min-height: 40px; }
+/* a message shown as written in a dark theme: a white sheet, not a strip from edge to edge */
+.reader-frame.sheet { background: #fff; width: calc(100% - 32px); margin: 0 16px 16px; border-radius: var(--r-lg); box-shadow: 0 0 0 1px var(--c-border); }
+.look-bar { display: flex; justify-content: flex-end; align-items: center; padding: 0 16px 4px; min-height: 30px; }
 .attachments { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 24px 20px; border-top: 1px solid var(--c-border); }
 .attachments a { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border: 1px solid var(--c-border-strong); border-radius: var(--r); color: inherit; text-decoration: none; font-size: 13px; background: var(--c-surface); }
 .attachments a:hover { background: var(--c-hover); }
@@ -387,16 +402,28 @@ input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
 /* ---- 10. Settings ---- */
 .settings { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .settings-nav { width: 268px; flex-shrink: 0; border-right: 1px solid var(--c-border); background: var(--c-surface); padding: 20px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.settings-nav h2 { padding: 0 12px 10px; }
+.settings-nav h2 { padding: 0 12px 4px; }
 .settings-subhead { margin: 8px 0 -4px; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-muted); }
-.snav-group { margin: 18px 12px 5px; font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-muted); }
-.snav-item { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 7px 12px; border: 0; border-radius: var(--r); background: none; text-align: left; cursor: pointer; }
-.snav-item:hover { background: var(--c-hover); }
-.snav-item.active { background: var(--c-accent-soft); color: var(--c-primary); font-weight: 650; }
+/* the menu: a section's heading stands out (an icon, the full text colour, a line between sections); its pages sit under it,
+   quieter, on a guide line; an open account's pages on a second one */
+.snav-section + .snav-section { margin-top: 8px; border-top: 1px solid var(--c-border); }
+.snav-group { display: flex; align-items: center; gap: 8px; margin: 14px 12px 5px; font-size: 13.5px; font-weight: 650; color: var(--c-text); }
+.snav-group .icon { color: var(--c-muted); }
+.snav-items, .snav-tabs { display: flex; flex-direction: column; gap: 1px; margin-left: 19px; padding-left: 6px; border-left: 1px solid var(--c-border); }
+.snav-tabs { margin: 1px 0 4px 22px; }
+.snav-item { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--r); background: none; color: color-mix(in srgb, var(--c-text) 80%, var(--c-bg)); text-align: left; cursor: pointer; }
+.snav-tabs .snav-item { padding: 5px 10px; font-size: 13px; }
+.snav-item:hover { background: var(--c-hover); color: var(--c-text); }
+.snav-item.active { background: var(--c-accent-soft); color: var(--c-primary); font-weight: 600; }
+.snav-item.open .snav-account { font-weight: 650; }
+.snav-account { display: inline-flex; align-items: center; gap: 8px; color: var(--c-text); font-weight: 600; }
+.snav-initial { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--c-accent-soft); color: var(--c-primary); font-size: 11px; font-weight: 700; }
+.snav-item:has(.snav-account) .snav-sub { padding-left: 30px; }
 .snav-sub { font-size: 12px; font-weight: 400; color: var(--c-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .settings-panel { flex: 1; min-width: 0; overflow-y: auto; padding: 28px 36px 56px; }
 .settings-panel > * { max-width: 780px; }
-.settings-head { margin-bottom: 18px; } .settings-head p { margin: 3px 0 0; }
+.settings-head { margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--c-border); } .settings-head h2 { font-size: 22px; line-height: 1.25; } .settings-head p { margin: 4px 0 0; }
+.settings-crumb { font-size: 12px; font-weight: 600; color: var(--c-muted); margin-bottom: 2px; }
 .list { display: grid; }
 .list-row { padding: 14px 0; border-top: 1px solid var(--c-border); } .list-row:first-child { border-top: 0; padding-top: 2px; }
 .list-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -442,6 +469,7 @@ input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
   .settings { flex-direction: column; }
   .settings-nav { width: 100%; flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--c-border); padding: 8px; gap: 4px; flex-shrink: 0; }
   .settings-nav h2, .snav-group { display: none; }
+  .snav-section, .snav-items, .snav-tabs { display: contents; }
   .snav-item { width: auto; white-space: nowrap; } .snav-sub { display: none; }
   .settings-panel { padding: 18px 14px 48px; }
   .form-grid.g2, .form-grid.g3 { grid-template-columns: 1fr; }
@@ -475,14 +503,6 @@ body.resizing { user-select: none; cursor: col-resize; }
 body.resizing iframe { pointer-events: none; }
 @media (max-width: 1100px) { .layout > .resizer { display: none; } }
 @media (max-width: 820px) { .mail > .resizer { display: none; } }
-/* settings menu: clear selected state */
-.settings-nav { background: color-mix(in srgb, var(--c-text) 5%, var(--c-bg)); }
-.snav-item { border-left: 3px solid transparent; }
-.snav-item:hover { background: var(--c-press); }
-.snav-item.open { font-weight: 650; }
-.snav-item.active { background: var(--c-primary); color: var(--c-primary-text); font-weight: 650; }
-.snav-item.active .snav-sub { color: inherit; opacity: .85; }
-.snav-item.active:hover { background: color-mix(in srgb, var(--c-primary) 90%, black); }
 /* Nextcloud's logo is white (made for its coloured header), so it sits on the accent colour */
 .brand-mark img { width: 20px; height: 20px; object-fit: contain; }
 .spin .icon { animation: spin .8s linear infinite; }
