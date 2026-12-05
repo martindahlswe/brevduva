@@ -1,7 +1,7 @@
 {
   "name": "brevduva",
   "productName": "Brevduva",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "private": true,
   "type": "module",
   "description": "A desktop mail and calendar app for Nextcloud and any IMAP server, built on NCMail",
