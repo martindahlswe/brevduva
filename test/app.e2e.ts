@@ -68,7 +68,8 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     // View > Contacts switches the window to Contacts
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("view-contacts")?.click());
     await win.getByRole("button", { name: "Contacts", exact: true, pressed: true }).waitFor({ timeout: 10_000 });
-    await win.getByRole("button", { name: "New contact" }).waitFor({ timeout: 10_000 });
+    // Contacts shows New contact, or (since NCMail 0.8.5) offers to connect an address book while none is connected
+    await win.getByRole("button", { name: "New contact" }).or(win.getByRole("button", { name: "Connect an address book" })).first().waitFor({ timeout: 10_000 });
     // the computer's certificates were handed to the service (an empty file where the system keeps none)
     assert.ok(existsSync(join(root, "Brevduva (development)", "trusted-certs.pem")));
     ok = true;
