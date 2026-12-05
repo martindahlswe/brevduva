@@ -7,6 +7,17 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-05
+
+Built on [NCMail 0.8.4](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.4).
+
+### Changed
+- **Messages follow the look.** A message is shown in the look's colours instead of always on white; in a dark look, a
+  message's own colours are turned around (pictures and strong colours stay as they are). **Show original** shows it as
+  written, on a white sheet.
+- **Settings follow the look**: the settings menu takes the look's sidebar (the macOS, KDE and GNOME sidebars among them),
+  on/off settings are switches in the accent colour, and the menu is clearer, with section headings and icons.
+
 ## [0.8.3] - 2026-12-05
 
 Built on [NCMail 0.8.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.3).
@@ -108,6 +119,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.8.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.4
 [0.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.3
 [0.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.2
 [0.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.0
