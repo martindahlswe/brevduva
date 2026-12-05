@@ -7,6 +7,17 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-05
+
+Built on [NCMail 0.8.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.3).
+
+### Fixed
+- Large address books, such as Nextcloud's "Accounts" book of every user with photos, could not be read and showed 0
+  contacts with "Could not read the server's answer (The connection closed)". Contacts are now fetched a batch at a time,
+  and later only new or changed ones are fetched. A server that is too slow is now reported as such.
+- One address book that cannot be read no longer stops the others; Settings shows the error next to that book.
+- Switching an address book on or off while contacts were being copied now takes effect at once.
+
 ## [0.8.2] - 2026-12-05
 
 Built on [NCMail 0.8.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.2).
@@ -97,6 +108,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.3
 [0.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.2
 [0.8.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.0
 [0.6.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.6.3
