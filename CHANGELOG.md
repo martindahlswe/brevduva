@@ -7,6 +7,23 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-06
+
+Built on [NCMail 0.8.5](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.5).
+
+### Changed
+- **Simpler account setup:** adding an account asks only for the address, password and your name; the servers are looked
+  up and tested for you, and "Set up servers manually" opens only when needed.
+- **Compose** has icon buttons in its toolbar and send bar, with Send and "Send later" kept together.
+- **Settings** show a save bar with Reset only when there are unsaved changes, and the theme picker is grouped into
+  Basic, Match your desktop and Colour.
+- Clearer empty lists and loading in settings, calendars and contacts; New event and New contact are hidden until a
+  calendar or address book is connected.
+- Updated dependencies of the mail service.
+
+### Fixed
+- The IMAP security choice was cut off in the server settings.
+
 ## [0.8.4] - 2026-12-05
 
 Built on [NCMail 0.8.4](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.4).
@@ -119,6 +136,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.8.5]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.5
 [0.8.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.4
 [0.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.3
 [0.8.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.2
