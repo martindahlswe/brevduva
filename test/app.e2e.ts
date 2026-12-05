@@ -62,6 +62,9 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("settings")?.click());
     await dialog.waitFor({ timeout: 10_000 });
     await win.getByRole("button", { name: "Close settings" }).click();
+    // the desktop app keeps the Mail, Calendar and Contacts switch (NCMail shows it only in a desktop app since 0.8.1)
+    const views = win.getByRole("group", { name: "Mail, calendar or contacts" });
+    for (const name of ["Mail", "Calendar", "Contacts"]) await views.getByRole("button", { name, exact: true }).waitFor({ timeout: 10_000 });
     // View > Contacts switches the window to Contacts
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("view-contacts")?.click());
     await win.getByRole("button", { name: "Contacts", exact: true, pressed: true }).waitFor({ timeout: 10_000 });
