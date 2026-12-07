@@ -7,7 +7,7 @@
 /* ---- 1. Fallbacks for when no Nextcloud theme is loaded ---- */
 :root {
   /* the browser's own parts (open dropdown lists, date pickers, scrollbars) follow the system's light or dark mode, as the
-     colours below do; a chosen theme sets its own (themes.css), and Nextcloud's theme sets it from its variant (theme.ts) */
+     colours below do; a chosen theme sets its own (themes/), and Nextcloud's theme sets it from its variant (theme.ts) */
   color-scheme: light dark;
   --color-primary-element: #0b6bcb;
   --color-primary-element-text: #ffffff;
@@ -33,7 +33,7 @@
 }
 
 /* ---- 2. Tokens ---- */
-/* Declared on the header and the folder sidebar too, so a theme can give those their own colours (themes.css): the derived
+/* Declared on the header and the folder sidebar too, so a theme can give those their own colours (themes/): the derived
    tokens are worked out again there from that area's base colours. */
 :root, .header, .nav, .settings-nav {
   --c-primary: var(--color-primary-element);

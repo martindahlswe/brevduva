@@ -1,0 +1,105 @@
+/* =====================================================================================================
+   KDE: Breeze as in Plasma 6. Noto Sans at 10pt, the window colour behind the toolbar and sidebar, framed controls with a
+   1px border that turns the accent colour on hover and focus, and selections tinted with the accent colour and outlined
+   in it. The accent is the system's in the desktop app on Linux (as --system-accent), Breeze blue elsewhere.
+   ===================================================================================================== */
+:root[data-ncmail-theme="kde"] {
+  color-scheme: light;
+  --font-face: "Noto Sans", "Oxygen", "Ubuntu", "Segoe UI", system-ui, sans-serif;
+  /* text on the accent: dark on Breeze blue (white is 2.5:1 there); with the system's accent, worked out from its lightness */
+  --color-primary-element: var(--system-accent, #3daee9); --color-primary-element-text: var(--system-accent-text, #232629);
+  --color-main-background: #ffffff; --color-main-text: #232629; --color-text-maxcontrast: #66717d;
+  /* Breeze's negative, positive and neutral, darkened to read as text on white */
+  --color-error: #c4303f; --color-success: #1e8449; --color-warning: #a8650a;
+  --kde-window: #eff0f1; --kde-button: #fcfcfc;
+  --kde-frame: color-mix(in srgb, var(--c-text) 22%, var(--kde-window));
+  --kde-field-frame: color-mix(in srgb, var(--c-text) 46%, var(--c-bg)); /* a field's frame, at 3:1 against the page */
+  --kde-line: color-mix(in srgb, var(--c-text) 14%, var(--kde-window));
+  --r-sm: 3px; --r: 5px; --r-lg: 8px;
+  --header-h: 46px;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-ncmail-theme="kde"] {
+    color-scheme: dark;
+    --color-main-background: #141618; --color-main-text: #fcfcfc; --color-text-maxcontrast: #a1a9b1;
+    --color-error: #ed5565; --color-success: #27ae60; --color-warning: #f67400;
+    --kde-window: #202326; --kde-button: #292c30;
+  }
+}
+:root[data-ncmail-theme="kde"] body { font-size: 10pt; }
+:root[data-ncmail-theme="kde"] :is(.nav, .settings-nav) { --color-primary-element: var(--system-accent, #3daee9); }
+:root[data-ncmail-theme="kde"] :is(.header, .nav) { --color-main-background: var(--kde-window); }
+
+:root[data-ncmail-theme="kde"] .header { background: var(--kde-window); border-bottom: 1px solid var(--kde-line); gap: 8px; }
+:root[data-ncmail-theme="kde"] .brand { font-size: 10pt; font-weight: 600; }
+:root[data-ncmail-theme="kde"] .nav { background: var(--kde-window); border-right: 1px solid var(--kde-line); padding: 8px 6px; gap: 6px; }
+:root[data-ncmail-theme="kde"] .nav-heading { font-size: 9pt; font-weight: 600; letter-spacing: 0; text-transform: none; margin: 10px 8px 2px; }
+:root[data-ncmail-theme="kde"] .nav-item { height: 30px; gap: 8px; padding: 0 8px; border-radius: 3px; border: 1px solid transparent; color: var(--c-text); }
+:root[data-ncmail-theme="kde"] .nav-item .icon { color: var(--c-text); opacity: .85; }
+:root[data-ncmail-theme="kde"] .nav-item:hover { background: color-mix(in srgb, var(--c-primary) 14%, transparent); border-color: color-mix(in srgb, var(--c-primary) 55%, transparent); }
+:root[data-ncmail-theme="kde"] .nav-item.active { background: color-mix(in srgb, var(--c-primary) 28%, transparent); border-color: var(--c-primary); color: var(--c-text); font-weight: 400; }
+:root[data-ncmail-theme="kde"] .nav-item.active .icon { color: var(--c-text); }
+:root[data-ncmail-theme="kde"] .nav-count, :root[data-ncmail-theme="kde"] .nav-item.active .nav-count { color: var(--c-muted); font-weight: 400; }
+:root[data-ncmail-theme="kde"] .nav-footer, :root[data-ncmail-theme="kde"] .nav-views { border-color: var(--kde-line); }
+:root[data-ncmail-theme="kde"] .list-pane { border-right: 1px solid var(--kde-line); }
+:root[data-ncmail-theme="kde"] .list-head h2 { font-size: 12pt; font-weight: 600; }
+:root[data-ncmail-theme="kde"] .list-scroll { border-top: 1px solid var(--kde-line); }
+
+/* the message list: Breeze item views, flat rows with a tinted, outlined selection */
+:root[data-ncmail-theme="kde"] .msg-row { border-bottom: 0; padding: 0 4px; box-sizing: border-box; }
+:root[data-ncmail-theme="kde"] .msg-row .msg { border-radius: 3px; border: 1px solid transparent; }
+:root[data-ncmail-theme="kde"] .msg-row:hover .msg { background: color-mix(in srgb, var(--c-primary) 12%, transparent); border-color: color-mix(in srgb, var(--c-primary) 50%, transparent); }
+:root[data-ncmail-theme="kde"] .msg-row .msg.active::before { display: none; }
+:root[data-ncmail-theme="kde"] .msg-row .msg.active { background: color-mix(in srgb, var(--c-primary) 28%, transparent); border-color: var(--c-primary); }
+:root[data-ncmail-theme="kde"] .msg-row.checked .msg { background: color-mix(in srgb, var(--c-primary) 18%, transparent); }
+:root[data-ncmail-theme="kde"] .msg.unseen .msg-from, :root[data-ncmail-theme="kde"] .msg.unseen .msg-subject { font-weight: 600; }
+
+/* controls: framed push buttons and fields */
+:root[data-ncmail-theme="kde"] .btn { height: 32px; padding: 0 12px; border: 1px solid var(--kde-frame); border-radius: 5px; background: var(--kde-button); font-weight: 400; box-shadow: 0 1px 1px rgb(0 0 0 / .06); }
+:root[data-ncmail-theme="kde"] .btn:hover:not(:disabled) { background: var(--kde-button); border-color: var(--c-primary); }
+:root[data-ncmail-theme="kde"] .btn:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 25%, var(--kde-button)); }
+:root[data-ncmail-theme="kde"] .btn:focus-visible { outline: none; border-color: var(--c-focus); box-shadow: 0 0 0 1px var(--c-focus); }
+/* the default button: filled with the accent, as in the other themes, with the dark text that reads on it */
+:root[data-ncmail-theme="kde"] .btn.primary { background: var(--c-primary); border-color: color-mix(in srgb, var(--c-primary) 80%, var(--c-text)); color: var(--c-primary-text); }
+:root[data-ncmail-theme="kde"] .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 85%, #ffffff); border-color: color-mix(in srgb, var(--c-primary) 80%, var(--c-text)); }
+:root[data-ncmail-theme="kde"] .btn.primary:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 85%, var(--c-text)); }
+/* Send's arrow: the same fill as Send, a line between the two halves */
+html:root[data-ncmail-theme="kde"] .split-btn > .menu > .btn { border-color: color-mix(in srgb, var(--c-primary) 80%, var(--c-text)); border-left-width: 0; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 30%, transparent); }
+html:root[data-ncmail-theme="kde"] .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { background: color-mix(in srgb, var(--c-primary) 85%, #ffffff); }
+:root[data-ncmail-theme="kde"] .btn.danger { color: var(--c-danger); }
+:root[data-ncmail-theme="kde"] .btn.ghost, :root[data-ncmail-theme="kde"] .btn.icon { background: transparent; border-color: transparent; box-shadow: none; }
+:root[data-ncmail-theme="kde"] .btn.ghost:hover:not(:disabled), :root[data-ncmail-theme="kde"] .btn.icon:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 12%, transparent); border-color: color-mix(in srgb, var(--c-primary) 60%, transparent); }
+:root[data-ncmail-theme="kde"] .btn.sm { height: 26px; }
+:root[data-ncmail-theme="kde"] .btn.link { border: 0; box-shadow: none; background: none; height: auto; }
+:root[data-ncmail-theme="kde"] :is(input, select, textarea) { border: 1px solid var(--kde-field-frame); border-radius: 3px; background: var(--c-bg); box-shadow: none; }
+:root[data-ncmail-theme="kde"] :is(input, select) { height: 30px; }
+:root[data-ncmail-theme="kde"] :is(input, select, textarea):hover { border-color: color-mix(in srgb, var(--c-focus) 80%, var(--kde-field-frame)); }
+:root[data-ncmail-theme="kde"] :is(input, select, textarea):focus { outline: none; border-color: var(--c-focus); box-shadow: 0 0 0 1px var(--c-focus); }
+:root[data-ncmail-theme="kde"] input:is([type="checkbox"], [type="radio"]) { height: auto; box-shadow: none; accent-color: var(--c-primary); }
+:root[data-ncmail-theme="kde"] .search input { height: 30px; background: var(--c-bg); }
+/* tab bars: flat, the current tab underlined in the accent colour */
+:root[data-ncmail-theme="kde"] .seg { padding: 0; gap: 0; border-radius: 0; background: transparent; }
+:root[data-ncmail-theme="kde"] .seg button { height: 30px; border-radius: 0; font-weight: 400; color: var(--c-muted); box-shadow: inset 0 -1px 0 var(--kde-line); }
+:root[data-ncmail-theme="kde"] .seg button:hover { color: var(--c-text); background: color-mix(in srgb, var(--c-primary) 10%, transparent); }
+:root[data-ncmail-theme="kde"] .seg button.on { background: transparent; color: var(--c-text); box-shadow: inset 0 -3px 0 var(--c-primary); }
+
+/* menus and right-click menus: the entry under the pointer tinted with the accent and outlined in it, like a selected row */
+:root[data-ncmail-theme="kde"] :is(.menu-pop, .ctx-panel) { padding: 4px; border-radius: 5px; box-shadow: 0 0 0 1px var(--kde-frame), 0 6px 20px rgb(0 0 0 / .2); }
+:root[data-ncmail-theme="kde"] .menu-item { height: 30px; border-radius: 3px; border: 1px solid transparent; }
+:root[data-ncmail-theme="kde"] .menu-item:is(:hover, .hi):not(:disabled) { background: color-mix(in srgb, var(--c-primary) 18%, transparent); border-color: color-mix(in srgb, var(--c-primary) 70%, transparent); }
+:root[data-ncmail-theme="kde"] .menu-sep { margin: 3px 4px; background: var(--kde-line); }
+
+/* dialogs and settings: the window colour behind framed groups */
+:root[data-ncmail-theme="kde"] .modal { border-radius: 8px; border: 1px solid var(--kde-frame); box-shadow: 0 10px 40px rgb(0 0 0 / .3); }
+:root[data-ncmail-theme="kde"] .modal-head, :root[data-ncmail-theme="kde"] .modal-foot { border-color: var(--kde-line); }
+:root[data-ncmail-theme="kde"] .settings { background: var(--kde-window); }
+:root[data-ncmail-theme="kde"] .settings-nav { background: var(--kde-window); border-right: 1px solid var(--kde-line); }
+:root[data-ncmail-theme="kde"] .snav-item { border-radius: 3px; border: 1px solid transparent; color: var(--c-text); }
+:root[data-ncmail-theme="kde"] .snav-item:hover { background: color-mix(in srgb, var(--c-primary) 14%, transparent); border-color: color-mix(in srgb, var(--c-primary) 55%, transparent); }
+:root[data-ncmail-theme="kde"] .snav-item.active { background: color-mix(in srgb, var(--c-primary) 28%, transparent); border-color: var(--c-primary); color: var(--c-text); font-weight: 400; }
+:root[data-ncmail-theme="kde"] .snav-items, :root[data-ncmail-theme="kde"] .snav-tabs, :root[data-ncmail-theme="kde"] .snav-section + .snav-section { border-color: var(--kde-line); }
+:root[data-ncmail-theme="kde"] .settings .card { border: 1px solid var(--kde-line); border-radius: 5px; box-shadow: none; background: var(--c-bg); }
+:root[data-ncmail-theme="kde"] .card > h3 { font-size: 10pt; font-weight: 600; }
+
+/* the recipient field is the frame; the text box inside it has none of its own */
+:root[data-ncmail-theme="kde"] .rcpt input { border: 0; }

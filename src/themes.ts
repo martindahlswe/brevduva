@@ -1,10 +1,15 @@
 import { getPref, onPrefChange, type ThemeId } from "./prefs.ts";
 import { setNextcloudThemeOn } from "./theme.ts";
 import { desktop } from "./embed.ts";
-import "./themes.css";
+// the themes' CSS, one file each (themes/): the colour themes, what they share, then the desktop looks
+import "./themes/colours.css";
+import "./themes/shared.css";
+import "./themes/macos.css";
+import "./themes/kde.css";
+import "./themes/gnome.css";
 
 /**
- * The colour themes offered under Settings > Appearance and keyboard (their colours are in themes.css). "Automatic" is how
+ * The colour themes offered under Settings > Appearance and keyboard (their CSS is in themes/). "Automatic" is how
  * Mail always looked: Nextcloud's theme inside Nextcloud, otherwise the system's light or dark mode. The choice is kept in
  * this browser (like the list density) so it applies before the first paint.
  */
@@ -73,7 +78,7 @@ export function installTheme() {
   const native = desktop?.native;
   if (native) {
     if (native.chrome) document.documentElement.classList.add("native-chrome");
-    // and the text that goes on it (themes.css: --system-accent-text), worked out from its lightness
+    // and the text that goes on it (themes/macos.css and the others: --system-accent-text), worked out from its lightness
     const accent = (c: string | null) => {
       if (!c) return;
       const style = document.documentElement.style;

@@ -390,7 +390,7 @@ const THEME_GROUPS: { label: string; ids: string[] }[] = [
   { label: "Match your desktop", ids: ["macos", "kde", "gnome"] },
   { label: "Colour", ids: ["denim", "sapphire", "quartz", "indigo", "onyx"] },
 ];
-// the dark look of the themes that follow the system's light or dark mode (themes.css, styles.css), for the dark half of their tile
+// the dark look of the themes that follow the system's light or dark mode (themes/, styles.css), for the dark half of their tile
 const DARK_SWATCH: Record<string, ThemeOption["swatch"]> = {
   auto: { header: "#16181b", nav: "#1d1f23", bg: "#16181b", accent: "#5aa9f0" },
   macos: { header: "#2b2a2f", nav: "#2b2a2f", bg: "#1e1e1e", accent: "#0a84ff" },
