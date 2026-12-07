@@ -7,6 +7,30 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-07
+
+Built on [NCMail 0.9.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.2).
+
+### Added
+- **Search in Calendar:** "Search events" in the header finds events by title, place or notes.
+- **Dates and times** setting: as the system shows them, a 24-hour clock with the day first, or a 12-hour clock with the
+  month first.
+- Leaving Settings with unsaved changes asks whether to discard them.
+
+### Changed
+- **Readable text on the accent colour:** with the system accent, the macOS, KDE and GNOME looks pick white or dark text
+  from how light the accent is. Menus and right-click menus follow the macOS and KDE looks.
+- Talk meetings show as a card in the event's Location, with Copy link and Remove meeting, and the event panel has a
+  Talk meeting section with Join meeting, the password and the lobby.
+- Settings save the same way everywhere, ask before removing or switching off something, and are worded alike.
+- Deleting forever is asked the same way everywhere; "Delete all junk" is now "Move all junk to Trash", with Undo.
+
+### Fixed
+- Closing the event or contact editor with the close button no longer saves it.
+- The composer's trash button deleted a saved draft without asking.
+- In Automatic, dropdown lists and date pickers stayed light when the system was dark.
+- Menus can be used with the arrow keys, and screen readers announce questions and errors at once.
+
 ## [0.9.1] - 2026-12-07
 
 Built on [NCMail 0.9.1](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.1).
@@ -172,6 +196,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.9.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.2
 [0.9.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.1
 [0.9.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.0
 [0.8.5]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.5
