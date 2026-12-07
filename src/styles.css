@@ -492,6 +492,11 @@ html:root .split-btn > .menu > .btn { background: var(--c-primary); color: var(-
 @media (max-width: 640px) { .used-for { grid-template-columns: 1fr; gap: 2px; } .used-for dd { margin-bottom: 8px; } }
 .help-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px 32px; padding: 18px 22px 22px; }
 .help-cols h4 { margin-bottom: 8px; color: var(--c-muted); font-size: 11.5px; letter-spacing: .05em; text-transform: uppercase; }
+.help-intro { margin: 14px 22px 0; }
+.help-note { margin: 8px 0 0; font-size: 12.5px; }
+.help-divider { border-top: 1px solid var(--c-border); margin: 0 22px; }
+.help-cols + .help-divider + .help-cols { padding-top: 16px; }
+.person { border-radius: 3px; } .person:hover { text-decoration: underline dotted; }
 
 /* ---- 11. Responsive ---- */
 @media (max-width: 1100px) {

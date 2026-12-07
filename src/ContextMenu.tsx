@@ -7,18 +7,33 @@ import type { MenuItem } from "./ui.tsx";
  * Entries can have `children` (a submenu; add `filterable` for long lists), a shortcut hint, and can be disabled or dangerous.
  * Works with the keyboard too: arrows to move, Right/Left for submenus, Enter to choose, Esc to close, and the menu key / Shift+F10 on a focused element.
  */
-type Open = (e: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation?: () => void }, items: MenuItem[], onClose?: () => void) => void;
+/** `filterable`: a long list gets a "Type to filter" box (a folder list opened with a key, for example). */
+type Open = (e: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation?: () => void }, items: MenuItem[], onClose?: () => void, opts?: { filterable?: boolean }) => void;
 const Ctx = createContext<Open>(() => {});
 export const useContextMenu = () => useContext(Ctx);
 
-interface State { x: number; y: number; items: MenuItem[]; onClose?: () => void }
+interface State { x: number; y: number; items: MenuItem[]; onClose?: () => void; filter?: boolean }
 
 export function ContextMenuProvider({ children }: { children: React.ReactNode }) {
   const [s, setS] = useState<State | null>(null);
   const close = useCallback(() => setS((cur) => { cur?.onClose?.(); return null; }), []);
-  const open = useCallback<Open>((e, items, onClose) => {
+  const open = useCallback<Open>((e, items, onClose, opts) => {
     e.preventDefault(); e.stopPropagation?.();
-    setS((cur) => { cur?.onClose?.(); return items.length ? { x: e.clientX, y: e.clientY, items, onClose } : null; });
+    setS((cur) => { cur?.onClose?.(); return items.length ? { x: e.clientX, y: e.clientY, items, onClose, filter: !!opts?.filterable && items.length > 7 } : null; });
+  }, []);
+
+  // Shift+F10 opens the focused element's menu (Macs have no menu key, and not every browser does this itself)
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== "F10" || !e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = document.activeElement;
+      if (!(el instanceof HTMLElement) || el === document.body) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + Math.min(24, r.width / 2), clientY: r.top + Math.min(r.height, 32) }));
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
   }, []);
 
   useEffect(() => {
@@ -40,7 +55,7 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   return (
     <Ctx.Provider value={open}>
       {children}
-      {s && <div className="ctx" role="presentation"><Panel items={s.items} x={s.x} y={s.y} root close={close} /></div>}
+      {s && <div className="ctx" role="presentation"><Panel items={s.items} x={s.x} y={s.y} root close={close} filter={s.filter} /></div>}
     </Ctx.Provider>
   );
 }
@@ -65,7 +80,7 @@ function Panel({ items, x, y, root, close, onLeft, filter }: { items: MenuItem[]
   }, [root, x, y, items.length, q]);
   // once placed: a hidden panel cannot take the focus, and without it the keyboard could not use a menu opened from the keyboard
   const placed = !!pos;
-  useEffect(() => { if (root && placed) ref.current?.focus(); }, [root, placed]);
+  useEffect(() => { if (root && placed) (ref.current?.querySelector<HTMLElement>(".menu-filter") ?? ref.current)?.focus(); }, [root, placed]);
   // and on closing, the focus goes back to where it was, unless the chosen entry put it somewhere
   useEffect(() => {
     if (!root) return;

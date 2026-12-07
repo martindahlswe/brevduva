@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Icon } from "./icons.tsx";
+import { isTyping } from "./ui.tsx";
 
 const TIPS: { token: string; text: string }[] = [
   { token: "from:", text: "sender, e.g. from:anna" },
@@ -32,7 +33,7 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (e.key === "/" && !/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && !t.isContentEditable) { e.preventDefault(); ref.current?.focus(); }
+      if (e.key === "/" && !isTyping(t)) { e.preventDefault(); ref.current?.focus(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

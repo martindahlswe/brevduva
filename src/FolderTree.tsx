@@ -14,6 +14,9 @@ const byName = (a: Node, b: Node) => a.name.localeCompare(b.name, undefined, { n
 // other people's folders ("Shared with you") come last
 const rank = (n: Node) => { if (isShared(n.folder)) return 200; const i = SPECIAL_ORDER.indexOf(n.folder?.specialUse ?? ""); return i < 0 ? 99 : i; };
 
+/** The "g then …" shortcut of each special folder, shown in its menu. */
+const GO_HINT: Record<string, string> = { "\\Inbox": "g i", "\\Sent": "g s", "\\Drafts": "g d", "\\Archive": "g a", "\\Trash": "g t", "\\Junk": "g j" };
+
 /** Folder paths ("Clients/Acme", "INBOX.Projects.X") -> tree. Missing intermediate folders become plain containers. */
 export function buildTree(folders: Folder[]): Node[] {
   const roots: Node[] = [];
@@ -66,12 +69,14 @@ const inside = (path: string, root: string, delim: string) => path === root || (
 
 /** Memo: the props are stable (App keeps the same folder list and callbacks), so typing or opening a dialog does not redraw the tree. */
 export const FolderTree = memo(FolderTreeView);
-function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canShare, heading, headingTitle }: {
+function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canShare, heading, headingTitle, onAccountSettings }: {
   folders: Folder[]; accountId: string; activeId: string | null; onSelect: (id: string) => void; onMoved: () => void;
   /** The account's name above its folders, with the New folder button beside it. */
   heading?: string; headingTitle?: string;
   /** The mail server lets you share folders (IMAP ACL). */
   canShare?: boolean;
+  /** Opens this account's settings (from the right-click menu on its name). */
+  onAccountSettings?: () => void;
 }) {
   const [sharing, setSharing] = useState<Folder | null>(null);
   const storeKey = `ncmail.expanded.${accountId}`;
@@ -179,7 +184,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   const menuFor = (n: Node, f: Folder | undefined): MenuItem[] => {
     const items: MenuItem[] = [];
     if (f?.selectable) {
-      items.push({ label: "Open", icon: "folderOpen", onClick: () => onSelect(f.id) });
+      items.push({ label: "Open", icon: "folderOpen", hint: GO_HINT[f.specialUse ?? ""], onClick: () => onSelect(f.id) });
       items.push({ label: "Refresh", icon: "refresh", onClick: async () => { await api(`/folders/${f.id}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }, 800); } });
       if (f.unseen > 0) items.push({ label: `Mark all ${f.unseen.toLocaleString()} as read`, icon: "mailOpen", onClick: async () => {
         try { await bulk({ action: "read", scope: "folder", folderId: f.id }); toast({ kind: "success", message: `Marked everything in ${f.name} as read` }); onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }
@@ -261,7 +266,11 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     );
   };
 
-  const newFolderMenu: MenuItem[] = [{ label: "New folder…", icon: "plus", onClick: () => createFolder() }];
+  const newFolderMenu: MenuItem[] = [
+    { label: "New folder…", icon: "plus", onClick: () => createFolder() },
+    { label: "Refresh all folders", icon: "refresh", onClick: async () => { await api(`/accounts/${accountId}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }, 1500); } },
+    ...(onAccountSettings ? [{ divider: true, label: "" }, { label: "Account settings", icon: "settings" as const, onClick: onAccountSettings }] : []),
+  ];
   return <>
     {heading && (
       <div className="nav-heading-row" onContextMenu={(e) => ctx(e, newFolderMenu)}>

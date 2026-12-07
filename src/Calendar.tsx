@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
+import { EmptyState, IconButton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
+import { useContextMenu } from "./ContextMenu.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
 import { useNc } from "./nc.ts";
+import { useIntegrations } from "./integrations.ts";
 import "./calendar.css";
 
 /**
@@ -76,7 +78,7 @@ const STATUS_TEXT: Record<string, string> = { ACCEPTED: "Going", DECLINED: "Not 
 const VIEW_KEY = "ncmail.cal.view";
 const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return v === "day" || v === "month" || v === "agenda" ? v : "week"; };
 
-export function CalendarApp({ navOpen, onCloseNav, onManage, showDay }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null }) {
+export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null; onCompose?: (to: string, subject: string) => void }) {
   const toast = useToast();
   const dialog = useDialog();
   const [view, setViewState] = useState<View>(savedView);
@@ -155,13 +157,62 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay }: { navOpe
     } catch (err: any) { setSelected(e); toast({ kind: "error", message: err.message }); }
   };
   const calName = (id: string) => calendars?.find((c) => c.id === id);
+  /** New event (the button and "c"): the next whole hour today, or 9:00 on the day shown. */
+  const newEvent = () => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); };
+  const nc = useNc();
+  const ctx = useContextMenu();
+  const eventMenu = (e: CalEvent): MenuItem[] => {
+    const meeting = talkLinkIn(nc.baseUrl, e.location, e.description);
+    const others = [...new Set([e.organizer, ...e.attendees.map((a) => a.email)].filter(Boolean))];
+    return [
+      { label: "Open", icon: "folderOpen", onClick: () => setSelected(e) },
+      ...(meeting ? [{ label: "Join meeting", icon: "video" as const, onClick: () => openTalk(meeting, toast, e.title) }] : []),
+      ...(!e.readOnly ? [{ label: "Edit…", icon: "edit" as const, onClick: () => setEditor({ event: e }) }] : []),
+      ...(onCompose && others.length ? [{ label: "Email the attendees", icon: "mail" as const, onClick: () => onCompose(others.join(", "), e.title) }] : []),
+      ...(!e.readOnly ? [{ divider: true, label: "" }, { label: "Delete…", icon: "trash" as const, hint: "#", danger: true, onClick: () => remove(e) }] : []),
+    ];
+  };
+  /** Right-click: an event's actions, or a new event at the time (or on the day) clicked. Elsewhere the browser's own menu. */
+  const onMenu = (x: React.MouseEvent) => {
+    const t = x.target as HTMLElement;
+    const evEl = t.closest<HTMLElement>("[data-ev]");
+    if (evEl) { const ev = events.find((e) => e.id === evEl.dataset.ev); if (ev) ctx(x, eventMenu(ev)); return; }
+    const cell = t.closest<HTMLElement>("[data-day]");
+    if (!cell || t !== cell) return;
+    const d = parseDay(cell.dataset.day!);
+    const allDay = cell.dataset.allday !== undefined;
+    let start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9);
+    if (!allDay && cell.dataset.month === undefined) { const half = Math.floor(x.nativeEvent.offsetY / (HOUR / 2)); start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(half / 2), (half % 2) * 30); }
+    ctx(x, [
+      { label: allDay || cell.dataset.month !== undefined ? `New event on ${longDayFmt.format(d)}` : `New event at ${timeFmt.format(start)}`, icon: "plus", hint: "c", disabled: !writable.length, onClick: () => newAt(start, allDay) },
+      { label: "Go to today", icon: "calendar", hint: "t", onClick: () => setAnchor(sod(new Date())) },
+    ]);
+  };
+  // keys: t today, j/k and arrows to move, d/w/m/a for the view, c for a new event, # or Delete for the open event
+  const keyLive = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyLive.current = (e) => {
+    const el = e.target as HTMLElement | null;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+    if (isTyping(el)) return;
+    if (editor || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+    const views: Record<string, View> = { d: "day", w: "week", m: "month", a: "agenda" };
+    if (e.key === "t") setAnchor(sod(new Date()));
+    else if (e.key === "j" || e.key === "ArrowRight") step(1);
+    else if (e.key === "k" || e.key === "ArrowLeft") step(-1);
+    else if (views[e.key]) setView(views[e.key]!);
+    else if (e.key === "c") { if (writable.length) newEvent(); }
+    else if ((e.key === "#" || e.key === "Delete" || e.key === "Backspace") && selected && !selected.readOnly) remove(selected);
+    else return;
+    e.preventDefault();
+  };
+  useEffect(() => { const h = (e: KeyboardEvent) => keyLive.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
   const accounts = [...new Set((calendars ?? []).map((c) => c.account))];
 
   return (
     <>
       <nav className="nav cal-nav" aria-label="Calendars">
         {/* nothing to add to before a calendar is connected: the button waits until there is one */}
-        {(!calendars || calendars.length > 0) && <button className="btn primary new" disabled={!writable.length} onClick={() => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); }}>
+        {(!calendars || calendars.length > 0) && <button className="btn primary new" title="New event (c)" disabled={!writable.length} onClick={newEvent}>
           <Icon name="plus" size={16} /> New event
         </button>}
         <MiniMonth anchor={anchor} from={view === "day" || view === "week" ? from : anchor} to={view === "day" || view === "week" ? to : anchor} onPick={(d) => { setAnchor(d); onCloseNav(); }} />
@@ -184,7 +235,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay }: { navOpe
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">Calendars and contacts</span></button>
         </div>
       </nav>
-      <main className="cal-main" aria-label="Calendar">
+      <main className="cal-main" aria-label="Calendar" onContextMenu={onMenu}>
         <div className="cal-toolbar">
           <button className="btn sm" onClick={() => setAnchor(sod(new Date()))}>Today</button>
           <IconButton icon="left" label="Previous" onClick={() => step(-1)} />
@@ -297,7 +348,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
       <div className="tg-allday" style={cols}>
         <span className="tg-allday-label">All day</span>
         {days.map((d) => (
-          <div key={ymd(d)} className="tg-allday-cell" onDoubleClick={() => onNew(d, true)}>
+          <div key={ymd(d)} className="tg-allday-cell" data-day={ymd(d)} data-allday="" onDoubleClick={() => onNew(d, true)}>
             {allDay(d).map((e) => <EventChip key={e.id} e={e} selected={e.id === selectedId} onOpen={onOpen} />)}
           </div>
         ))}
@@ -306,7 +357,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
         <div className="tg-body" style={{ ...cols, height: 24 * HOUR }}>
           <div className="tg-hours">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR }}>{h ? `${pad(h)}:00` : ""}</span>)}</div>
           {days.map((d) => (
-            <div key={ymd(d)} className="tg-col" onClick={(ev) => {
+            <div key={ymd(d)} className="tg-col" data-day={ymd(d)} onClick={(ev) => {
               if (ev.target !== ev.currentTarget) return;
               const y = ev.nativeEvent.offsetY, half = Math.floor(y / (HOUR / 2));
               onNew(new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(half / 2), (half % 2) * 30));
@@ -314,7 +365,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
               {layoutDay(d, timed).map((s) => (
                 <button key={s.e.id} className={`tg-event${s.e.id === selectedId ? " sel" : ""}${s.e.status === "CANCELLED" ? " cancelled" : ""}`}
                   style={{ top: s.top, height: s.height, left: `calc(${(s.col / s.cols) * 100}% + 2px)`, width: `calc(${100 / s.cols}% - 4px)`, ["--ev" as any]: s.e.color || "var(--c-primary)" }}
-                  onClick={() => onOpen(s.e)}>
+                  data-ev={s.e.id} onClick={() => onOpen(s.e)}>
                   <b>{s.e.title}</b>
                   {s.height >= 36 && <span>{timeFmt.format(startOf(s.e))}–{timeFmt.format(endOf(s.e))}{s.e.location ? ` · ${s.e.location}` : ""}</span>}
                 </button>
@@ -329,7 +380,7 @@ function TimeGrid({ days, events, selectedId, onOpen, onNew }: { days: Date[]; e
 }
 function EventChip({ e, selected, onOpen, showTime }: { e: CalEvent; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean }) {
   return (
-    <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} onClick={(x) => { x.stopPropagation(); onOpen(e); }} title={e.title}>
+    <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} data-ev={e.id} onClick={(x) => { x.stopPropagation(); onOpen(e); }} title={e.title}>
       {showTime && !e.allDay && <span className="ev-time">{timeFmt.format(startOf(e))}</span>}
       <span className="ev-title">{e.title}</span>
     </button>
@@ -349,7 +400,7 @@ function MonthGrid({ anchor, from, events, onOpen, onNew, onDay }: { anchor: Dat
             .sort((a, b) => Number(b.allDay) - Number(a.allDay) || startOf(a).getTime() - startOf(b).getTime());
           const more = list.length - 3;
           return (
-            <div key={ymd(d)} className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
+            <div key={ymd(d)} data-day={ymd(d)} data-month="" className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
               <button className="mg-date" aria-label={longDayFmt.format(d)} onClick={() => onDay(d)}>{d.getDate()}</button>
               {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} onOpen={onOpen} showTime />)}
               {more > 0 && <button className="mg-more" onClick={() => onDay(d)}>{more + 1} more</button>}
@@ -373,7 +424,7 @@ function Agenda({ from, to, events, onOpen }: { from: Date; to: Date; events: Ca
         <section key={ymd(g.d)} className="agenda-day">
           <h2 className={sameDay(g.d, new Date()) ? "today" : ""}>{longDayFmt.format(g.d)}</h2>
           {g.list.map((e) => (
-            <button key={e.id} className="agenda-row" onClick={() => onOpen(e)}>
+            <button key={e.id} className="agenda-row" data-ev={e.id} onClick={() => onOpen(e)}>
               <span className="agenda-time">{e.allDay ? "All day" : `${timeFmt.format(startOf(e))}–${timeFmt.format(endOf(e))}`}</span>
               <span className="cal-swatch" style={{ background: e.color || "var(--c-primary)" }} />
               <span className="agenda-title">{e.title}{e.location && <span className="hint"> · {e.location}</span>}</span>
@@ -458,6 +509,22 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   useEffect(() => { title.current?.focus(); }, []);
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
 
+  // a Talk meeting: offered for new events and for your own (not for one you were only invited to)
+  const nc = useNc();
+  const ig = useIntegrations(true);
+  const meeting = talkLinkIn(nc.baseUrl, d.location, d.description);
+  const mayTalk = !!ig?.talk && (!event || event.myStatus == null);
+  const [talkBusy, setTalkBusy] = useState(false);
+  const addTalk = async () => {
+    setTalkBusy(true); setErr("");
+    try {
+      const r = await api<{ url: string }>("/nextcloud/talk/meeting", { method: "POST", body: JSON.stringify({ name: d.title.trim() || "Meeting" }) });
+      // the link goes in the location, or under the notes when there is a place already; either way "Join meeting" shows
+      setD((x) => (x.location.trim() ? { ...x, description: `${x.description.trim()}${x.description.trim() ? "\n\n" : ""}Talk meeting: ${r.url}` } : { ...x, location: r.url }));
+    } catch (e: any) { setErr(e.message); }
+    setTalkBusy(false);
+  };
+
   const save = async () => {
     setErr("");
     const start = d.allDay ? d.startDate : new Date(`${d.startDate}T${d.startTime}`).toISOString();
@@ -505,6 +572,13 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
             )}
           </div>
           <label className="field"><span className="field-label">Location</span><input value={d.location} onChange={(e) => set({ location: e.target.value })} /></label>
+          {meeting ? (
+            <div className="cal-talk"><Icon name="video" size={15} /><span>Nextcloud Talk meeting</span>
+              <button type="button" className="btn link" onClick={() => set({ location: d.location.replace(meeting, "").trim(), description: d.description.replace(`Talk meeting: ${meeting}`, "").trim() })}>Remove</button></div>
+          ) : mayTalk && (
+            <div className="cal-talk"><button type="button" className="btn sm" disabled={talkBusy} onClick={addTalk}><Icon name="video" size={15} /> {talkBusy ? "Making the meeting…" : "Add Talk meeting"}</button>
+              <span className="hint">A Nextcloud Talk conversation that guests can join from the link.</span></div>
+          )}
           <label className="field"><span className="field-label">Notes</span><textarea rows={4} value={d.description} onChange={(e) => set({ description: e.target.value })} /></label>
           {event?.recurring && (
             <fieldset className="cal-scope">

@@ -9,7 +9,7 @@ import {
 import { Avatar } from "./ThreadBits.tsx";
 import { Reader } from "./Reader.tsx";
 import { Icon, folderIcon, type IconName } from "./icons.tsx";
-import { IconButton, Menu, useToast, type MenuItem } from "./ui.tsx";
+import { IconButton, isTyping, Menu, useToast, type MenuItem } from "./ui.tsx";
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
@@ -50,7 +50,7 @@ function TriCheck({ state, onChange }: { state: "none" | "some" | "all"; onChang
 }
 
 interface Selection { key: string; messageId: string; threadId: string | null; item: MessageItem }
-const typing = (t: EventTarget | null) => { const el = t as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable); };
+const typing = isTyping;
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 /** A function that keeps one identity but always runs the latest `fn` (props for memoized children). */
 function useStableFn<A extends unknown[], R>(fn: (...a: A) => R) { const r = useRef(fn); r.current = fn; return useCallback((...a: A) => r.current(...a), []); }
@@ -561,17 +561,18 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     if (hasJunk && mayRemove) items.push({ label: inJunk ? "Not spam" : "Report spam", icon: "spam", hint: "!", onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
     if (items.length && !items[items.length - 1]!.divider) items.push({ divider: true, label: "" });
     const unread = rows.some((r) => !r.seen);
-    if (maySeen) items.push({ label: unread ? "Mark as read" : "Mark as unread", icon: unread ? "mailOpen" : "mail", hint: unread ? "" : "u", onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
+    if (maySeen) items.push({ label: unread ? "Mark as read" : "Mark as unread", icon: unread ? "mailOpen" : "mail", hint: unread ? "⇧I" : "u", onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
     const starred = rows.every((r) => r.flagged);
     if (mayFlag) items.push({ label: starred ? "Remove star" : "Star", icon: "star", hint: "s", onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
-    if (mayRemove) items.push({ label: "Snooze", icon: "clock", children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
+    if (mayRemove) items.push({ label: "Snooze", icon: "clock", hint: "b", children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
     if (!isUnified) {
       items.push({ divider: true, label: "" });
-      if (mayRemove) items.push({ label: "Move to", icon: "move", filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
+      if (mayRemove) items.push({ label: "Move to", icon: "move", hint: "v", filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
       items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
       if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
     }
-    if (one) items.push({ divider: true, label: "" }, { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
+    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${one.fromAddr}` })) });
+    if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
     return items;
   };
   const onRowContext = (e: React.MouseEvent, m: MessageItem, key: string) => {
@@ -631,7 +632,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const curIndex = selection ? items.findIndex((i) => keyOf(i) === selection.key) : -1;
   const kb = useRef<(e: KeyboardEvent) => void>(() => {});
   kb.current = (e) => {
-    if (typing(e.target) || document.querySelector(".modal-backdrop")) return;
+    if (typing(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return; // not while a dialog or a menu has the keys
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !(e.target as HTMLElement).closest?.(".reader-frame")) {
       if (document.activeElement === document.body || scroller.current?.contains(document.activeElement)) { e.preventDefault(); selectAllLoaded(); }
       return;
@@ -639,6 +640,16 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && !(e.target as HTMLElement).closest?.(".reader")) { e.preventDefault(); extendSelection(e.key === "ArrowDown" ? 1 : -1); return; }
     const row = selection ? items[curIndex] : undefined;
+    // checked messages come first, as in the bulk bar and the right-click menu; otherwise the open one
+    const sel = anyChecked ? selectedItems : row ? [row] : [];
+    const one = !anyChecked && row ? row : null;
+    /** Where a menu opened from the keyboard appears: under the open (or first checked) row, else at the top of the list. */
+    const at = () => {
+      const el = scroller.current?.querySelector<HTMLElement>(".msg-row.checked, button.msg.active") ?? scroller.current;
+      const r = el?.getBoundingClientRect();
+      return { clientX: (r?.left ?? 0) + 24, clientY: (r?.top ?? 0) + Math.min(r?.height ?? 0, 40), preventDefault() {} };
+    };
+    const canArchive = mayRemove && (isUnified || (archive && folder.id !== archive.id));
     const cmd = (name: string) => window.dispatchEvent(new CustomEvent("ncmail:cmd", { detail: name }));
     switch (e.key) {
       case "j": case "ArrowDown": if (!(e.key === "ArrowDown" && (e.target as HTMLElement).closest?.(".reader"))) { e.preventDefault(); openRowByKey(Math.min(items.length - 1, curIndex + 1)); } break;
@@ -646,11 +657,20 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       case "Enter": if (!selection && items.length) openRowByKey(0); break;
       case "Escape": if (anyChecked) clearSel(); else if (selection) setSelection(null); else if (search) search.onClear(); break;
       case "x": if (row) { e.preventDefault(); toggleRow(curIndex, false); } break;
-      case "e": if (row && mayRemove && archive && folder.id !== archive.id) { e.preventDefault(); runBulk("move", undefined, [row], { __archive: true }); } break;
-      case "#": case "Delete": if (row && mayRemove) { e.preventDefault(); if (inTrash) { setChecked(new Set([keyOf(row)])); setConfirmDelete(true); } else runBulk("delete", undefined, [row]); } break;
-      case "!": if (row && hasJunk) { e.preventDefault(); runBulk(inJunk ? "notspam" : "spam", undefined, [row]); } break;
-      case "s": if (row && mayFlag) { e.preventDefault(); runBulk(row.flagged ? "unstar" : "star", undefined, [row]); } break;
-      case "u": if (row && maySeen) { e.preventDefault(); runBulk("unread", undefined, [row]); setSelection(null); } break;
+      case "e": if (sel.length && canArchive) { e.preventDefault(); runBulk("move", undefined, sel, { __archive: true }); } break;
+      // "#", the Delete key, and the Mac's delete key (Backspace)
+      case "#": case "Delete": case "Backspace": if (sel.length && mayRemove) {
+        e.preventDefault();
+        if (anyChecked) askDelete();
+        else if (inTrash) { setChecked(new Set([keyOf(one!)])); setConfirmDelete(true); }
+        else runBulk("delete", undefined, sel);
+      } break;
+      case "!": if (sel.length && hasJunk && mayRemove) { e.preventDefault(); runBulk(inJunk ? "notspam" : "spam", undefined, sel); } break;
+      case "s": if (sel.length && mayFlag) { e.preventDefault(); runBulk(sel.every((r) => r.flagged) ? "unstar" : "star", undefined, sel); } break;
+      case "u": if (sel.length && maySeen) { e.preventDefault(); runBulk("unread", undefined, sel); if (one) setSelection(null); } break;
+      case "I": if (sel.length && maySeen) { e.preventDefault(); runBulk("read", undefined, sel); } break;
+      case "v": if (sel.length && mayRemove && !isUnified) { e.preventDefault(); ctxMenu(at(), folderItems((f) => runBulk("move", f, sel), true), undefined, { filterable: true }); } break;
+      case "b": if (sel.length && mayRemove) { e.preventDefault(); ctxMenu(at(), timeMenu((d) => runBulk("snooze", undefined, sel, { until: d.toISOString() }), () => setPickRows(sel))); } break;
       case "r": cmd("reply"); break;
       case "a": cmd("replyAll"); break;
       case "l": cmd("replyList"); break;
@@ -701,7 +721,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger disabled={bulkBusy} onClick={askDelete} />}
             {hasJunk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" disabled={bulkBusy} onClick={() => runBulk(inJunk ? "notspam" : "spam")} />}
             {(maySeen || mayFlag || mayRemove) && <span className="sep" />}
-            {maySeen && <IconButton icon="mailOpen" label="Mark as read" disabled={bulkBusy} onClick={() => runBulk("read")} />}
+            {maySeen && <IconButton icon="mailOpen" label="Mark as read" hint="⇧I" disabled={bulkBusy} onClick={() => runBulk("read")} />}
             {maySeen && <IconButton icon="mail" label="Mark as unread" hint="u" disabled={bulkBusy} onClick={() => runBulk("unread")} />}
             {mayFlag && <IconButton icon="star" label={selectedItems.length && selectedItems.every((r) => r.flagged) ? "Remove star" : "Star"} hint="s" disabled={bulkBusy}
               onClick={() => runBulk(selectedItems.length && selectedItems.every((r) => r.flagged) ? "unstar" : "star")} />}

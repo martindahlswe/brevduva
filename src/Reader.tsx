@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { load as cload, peek, patchCached } from "./cache.ts";
 import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
@@ -7,7 +7,7 @@ import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, fullDateFmt, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
-import { IconButton, Menu, useDialog, useMedia, useToast } from "./ui.tsx";
+import { IconButton, Menu, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
@@ -82,7 +82,8 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
           const ok = await dialog.confirm({ title: "Open this link?", message: a.getAttribute("data-ncmail-warn"), confirmLabel: "Open anyway", danger: true });
           if (ok) window.open(a.href, "_blank", "noopener,noreferrer");
         });
-        d?.addEventListener("keydown", (e) => window.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, bubbles: true })));
+        // the app's single-key shortcuts work from inside the message too; ⌘/Ctrl/Alt keys stay the browser's (⌘C copies, it does not write a message)
+        d?.addEventListener("keydown", (e) => { if (!e.metaKey && !e.ctrlKey && !e.altKey) window.dispatchEvent(new KeyboardEvent("keydown", { key: e.key, shiftKey: e.shiftKey, bubbles: true })); });
       }} />
   );
 }
@@ -216,6 +217,24 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const isDraft = folder.specialUse === "\\Drafts";
+  /** The right-click menu of a person in the header: the sender, or someone it went to. */
+  const personMenu = (p: { name: string; address: string }, sender = false): MenuItem[] => {
+    const who = p.name || p.address;
+    const copy = (text: string) => { navigator.clipboard.writeText(text); toast({ message: `Copied ${text}` }); };
+    const find = (q: string) => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: q }));
+    return [
+      { label: `Write to ${who}`, icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
+      ...(sender && !isDraft ? [{ label: "Reply", icon: "reply" as const, hint: "r", onClick: () => reply(false) }] : []),
+      { divider: true, label: "" },
+      { label: "Copy email address", icon: "copy", onClick: () => copy(p.address) },
+      ...(p.name ? [{ label: "Copy name and address", icon: "copy" as const, onClick: () => copy(fmtAddr(p)) }] : []),
+      { divider: true, label: "" },
+      { label: `Find messages from ${who}`, icon: "search", onClick: () => find(`from:${p.address}`) },
+      { label: `Find messages to ${who}`, icon: "search", onClick: () => find(`to:${p.address}`) },
+      ...(sender && nc.connected && known === false ? [{ label: "Add to contacts", icon: "user" as const, onClick: addContact }] : []),
+    ];
+  };
+  const people = (list: { name: string; address: string }[]) => list.map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{fmtAddr(a)}</span></Fragment>);
   // in a folder someone shared with you, only what the server allows
   const mayRemove = can(folder, "te"), mayFlag = can(folder, "w"), maySeen = can(folder, "s");
   const archive = sameAcct.find((f) => f.specialUse === "\\Archive");
@@ -338,16 +357,10 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           {standalone && <h2>{m.subject || "(no subject)"}</h2>}
           <div className="sender">
             {!inThread && <Avatar name={m.fromName} address={m.fromAddr} />}
-            <div className="sender-main" onContextMenu={(e) => ctxMenu(e, [
-              { label: `Write to ${m.fromName || m.fromAddr}`, icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: m.fromAddr }) },
-              ...(!isDraft ? [{ label: "Reply", icon: "reply" as const, onClick: () => reply(false) }] : []),
-              { label: "Copy email address", icon: "copy", onClick: () => { navigator.clipboard.writeText(m.fromAddr); toast({ message: `Copied ${m.fromAddr}` }); } },
-              { label: "Find messages from this sender", icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${m.fromAddr}` })) },
-              ...(nc.connected && known === false ? [{ label: "Add to contacts", icon: "user" as const, onClick: addContact }] : []),
-            ])} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
+            <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
               <div><span className="sender-name">{m.fromName || m.fromAddr}</span> <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
               <div className="sender-meta">
-                {fullDate(m.date)} · to {m.to.slice(0, 2).map((a) => a.name || a.address).join(", ")}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? ` · cc ${m.cc.length}` : ""}
+                {fullDate(m.date)} · to {m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{a.name || a.address}</span></Fragment>)}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? ` · cc ${m.cc.length}` : ""}
                 {" "}<button className="btn link" onClick={(e) => { e.stopPropagation(); setDetails(!details); }}>{details ? "Hide details" : "Details"}</button>
                 {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>Add to contacts</button></>}
                 {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>Unsubscribe</button></>}
@@ -356,8 +369,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
               {details && (
                 <div className="sender-meta" style={{ marginTop: 4 }}>
                   <div>From: {fmtAddr({ name: m.fromName, address: m.fromAddr })}</div>
-                  <div>To: {m.to.map(fmtAddr).join(", ")}</div>
-                  {m.cc.length > 0 && <div>Cc: {m.cc.map(fmtAddr).join(", ")}</div>}
+                  <div>To: {people(m.to)}</div>
+                  {m.cc.length > 0 && <div>Cc: {people(m.cc)}</div>}
                   {m.auth?.present && <div>Sender checks: SPF {m.auth.spf || "n/a"} · DKIM {m.auth.dkim || "n/a"} · DMARC {m.auth.dmarc || "n/a"}</div>}
                   {m.replyTo.length > 0 && <div>Reply-To: {m.replyTo.map(fmtAddr).join(", ")}</div>}
                 </div>

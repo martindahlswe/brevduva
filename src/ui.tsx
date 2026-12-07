@@ -204,3 +204,11 @@ export function useMedia(query: string) {
   }, [query]);
   return on;
 }
+
+/** True while keys go into a text field (an input you type in, a textarea, a select or the editor), where single-key shortcuts must not act. A checkbox or a button is not one. */
+export function isTyping(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  if (el.tagName === "INPUT") return !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test((el as HTMLInputElement).type);
+  return el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;
+}

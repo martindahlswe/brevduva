@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, avatarColor, initials } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
+import { EmptyState, IconButton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
+import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
 
 /**
@@ -100,7 +101,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
     catch (e: any) { toast({ kind: "error", message: e.message }); }
     loadBooks(); loadCards();
   };
-  const remove = async (c: Card) => {
+  const remove = async (c: { id: string; name: string }) => {
     if (!(await dialog.confirm({ title: `Delete ${c.name || "this contact"}?`, message: "The contact is deleted from the address book on the server, for every app that uses it.", confirmLabel: "Delete", danger: true }))) return;
     try {
       await api(`/addressbook/card?id=${encodeURIComponent(c.id)}`, { method: "DELETE" });
@@ -124,6 +125,55 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
     const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
     if (next) { openCard(next.id); list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(next.id)}"]`)?.focus(); }
   };
+
+  /** "Name" <address>, as the To field takes it. */
+  const writeTo = (name: string, email: string) => onCompose(name ? `"${name.replace(/"/g, "")}" <${email}>` : email);
+  const readOnly = (r: Row) => !!bookName(r.bookId)?.readOnly;
+  const edit = async (id: string) => {
+    try { const c = card?.id === id ? card : await api<Card>(`/addressbook/card?id=${encodeURIComponent(id)}`); if (!c.readOnly) setEditor({ card: c }); }
+    catch (e: any) { toast({ kind: "error", message: e.message }); }
+  };
+  const ctx = useContextMenu();
+  const rowMenu = (r: Row): MenuItem[] => {
+    const who = r.name || r.emails[0] || "this contact";
+    const email = r.emails[0];
+    return [
+      ...(email ? [
+        { label: `Write to ${who}`, icon: "compose" as const, hint: "Enter", onClick: () => writeTo(r.name, email) },
+        { label: `Find messages from ${who}`, icon: "search" as const, onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${email}` })) },
+        { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(email); toast({ message: `Copied ${email}` }); } },
+      ] : []),
+      ...(!readOnly(r) ? [
+        ...(email ? [{ divider: true, label: "" }] : []),
+        { label: "Edit…", icon: "edit" as const, hint: "e", onClick: () => edit(r.id) },
+        { label: "Delete…", icon: "trash" as const, danger: true, onClick: () => remove(r) },
+      ] : []),
+    ];
+  };
+  // keys: / to search, c for a new contact, e to edit, Enter to write, and up/down from anywhere outside a field
+  const search = useRef<HTMLInputElement>(null);
+  const keyLive = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyLive.current = (e) => {
+    const el = e.target as HTMLElement | null;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+    if (isTyping(el)) return;
+    if (editor || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+    const focusedRow = el?.closest<HTMLElement>(".con-row");
+    // Enter on the open contact writes to it; on another row it just opens that one (the button's own click)
+    const onRow = !el || el === document.body || (focusedRow ? focusedRow.dataset.id === selectedId : !!el.closest(".con-rows"));
+    const row = shown.find((r) => r.id === selectedId);
+    if (e.key === "/") search.current?.focus();
+    else if (e.key === "c") newContact();
+    else if (e.key === "e" && row && !readOnly(row)) edit(row.id);
+    else if (e.key === "Enter" && onRow && row?.emails[0]) writeTo(row.name, row.emails[0]);
+    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (!el || el === document.body)) {
+      const i = shown.findIndex((r) => r.id === selectedId);
+      const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+      if (next) { openCard(next.id); list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(next.id)}"]`)?.focus(); }
+    } else return;
+    e.preventDefault();
+  };
+  useEffect(() => { const h = (e: KeyboardEvent) => keyLive.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
 
   return (
     <>
@@ -166,7 +216,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
             <section className="con-list" aria-label="Contact list">
               <div className="con-search">
                 <Icon name="search" size={15} />
-                <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={bookFilter ? `Search ${bookName(bookFilter)?.name ?? ""}` : "Search contacts"} aria-label="Search contacts" />
+                <input ref={search} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={bookFilter ? `Search ${bookName(bookFilter)?.name ?? ""}` : "Search contacts"} aria-label="Search contacts" />
                 <IconButton icon="refresh" label="Refresh" onClick={() => loadCards(true)} />
               </div>
               {errors.length > 0 && <div className="note warning con-note" title={errors.map((e) => `${e.account}: ${e.error}`).join("\n")}>{errors.length === 1 ? `${errors[0]!.account} could not be reached: showing the contacts from the last time.` : "Some address books could not be reached: showing their contacts from the last time."}</div>}
@@ -175,7 +225,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
                   <div key={g.letter} role="group" aria-label={g.letter}>
                     <div className="con-letter" aria-hidden="true">{g.letter}</div>
                     {g.rows.map((r) => (
-                      <button key={r.id} data-id={r.id} role="option" aria-selected={r.id === selectedId} className={`con-row${r.id === selectedId ? " active" : ""}`} onClick={() => openCard(r.id)}>
+                      <button key={r.id} data-id={r.id} role="option" aria-selected={r.id === selectedId} className={`con-row${r.id === selectedId ? " active" : ""}`} onClick={() => openCard(r.id)} onContextMenu={(e) => ctx(e, rowMenu(r))}>
                         <span className="avatar sm" style={{ background: avatarColor(r.emails[0] || r.name) }} aria-hidden>{initials(r.name || r.emails[0] || "?")}</span>
                         <span className="con-row-text"><span className="con-row-name">{r.name || r.emails[0] || r.phones[0] || "No name"}</span>
                           <span className="con-row-sub">{r.org || (r.name ? r.emails[0] : "") || r.phones[0] || ""}</span></span>

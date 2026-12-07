@@ -351,10 +351,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     setBusy(false);
   };
 
-  // Ctrl/⌘+Enter sends, Esc closes (asking about the draft when something changed).
+  // Ctrl/⌘+Enter sends, Ctrl/⌘+S saves the draft, Esc closes (asking about the draft when something changed).
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); send(); }
+    // ⌘S / Ctrl+S saves the draft (instead of the browser saving the page)
+    else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow(); }
     // in Safari the editor marks every Esc as handled, though it does nothing with it
     else if (e.key === "Escape" && (!e.defaultPrevented || (e.target as Element | null)?.closest?.(".ProseMirror"))) close();
   };
@@ -475,7 +477,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             ]} />
           </div>
           <div className="row">
-            <button type="button" className="btn ghost" onClick={saveNow}>Save draft</button>
+            <button type="button" className="btn ghost" title="Save draft (⌘S / Ctrl+S)" onClick={saveNow}>Save draft</button>
             <button className="btn ghost icon danger" onClick={discard} title="Discard this message" aria-label="Discard"><Icon name="trash" size={16} /></button>
           </div>
         </div>

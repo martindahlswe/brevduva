@@ -10,7 +10,7 @@ import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon } from "./icons.tsx";
-import { IconButton, useToast } from "./ui.tsx";
+import { IconButton, isTyping, useToast } from "./ui.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
@@ -52,7 +52,7 @@ function usePreload() {
 const sameFolders = (a: Folder[], b: Folder[]) =>
   a.length === b.length && a.every((x, i) => { const y = b[i]!; return x.id === y.id && x.path === y.path && x.name === y.name && x.rights === y.rights && x.total === y.total && x.unseen === y.unseen && x.syncing === y.syncing && x.syncError === y.syncError && x.selectable === y.selectable; });
 
-const typing = (t: EventTarget | null) => { const el = t as HTMLElement | null; return !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable); };
+const typing = isTyping;
 const GO: Record<string, string> = { i: "\\Inbox", s: "\\Sent", d: "\\Drafts", a: "\\Archive", t: "\\Trash", j: "\\Junk" };
 
 /**
@@ -168,6 +168,7 @@ function MailApp() {
   const [views, setViews] = useState(!!desktop);
   useEffect(() => { authCheck().then((m) => setViews(!!desktop || !!m?.desktop)); }, []);
   const shown: Mode = views ? mode : "mail";
+  const shownRef = useRef(shown); shownRef.current = shown;
   // changes made offline that the server would not take: said once
   const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
     for (const f of list) toast({ kind: "error", ttl: 15000, message: `A change made offline could not be made on the mail server (${f.action}): ${f.error}` });
@@ -371,9 +372,10 @@ function MailApp() {
   const account = accounts.find((a) => a.id === accountId);
 
   // "Find messages from this sender" and similar ask the search box to run a query
-  useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch]);
+  useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); setMode("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch, setMode]);
   const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
+  const openAccountSettings = useCallback(() => { const id = live.current.accountId; if (id) setSettingsPage({ kind: "account", id, tab: "account" }); setView("settings"); }, []);
   // a message read or marked unread here: the folder's count changes at once (the server's next event confirms it)
   const adjustUnseen = useCallback((id: string, delta: number) => {
     const fix = (list: Folder[]) => (list.some((f) => f.id === id) ? list.map((f) => (f.id === id ? { ...f, unseen: Math.max(0, f.unseen + delta) } : f)) : list);
@@ -408,22 +410,26 @@ function MailApp() {
   const goTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector(".modal-backdrop")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
       if (goPending.current) {
+        if (e.key === "Shift") return;
         goPending.current = false; clearTimeout(goTimer.current);
+        // the key after "g" belongs to it alone: "g a" goes to Archive, it does not also reply to all (this runs first, in the capture phase)
+        e.preventDefault(); e.stopImmediatePropagation();
         const su = GO[e.key.toLowerCase()];
         const f = su && live.current.accountId ? folderBySpecial(su) : undefined;
-        if (f) { e.preventDefault(); openFolder(f.id); }
+        if (f) { setMode("mail"); openFolder(f.id); } // from Calendar or Contacts too: back to Mail, in that folder
         return;
       }
       if (e.key === "g") { goPending.current = true; goTimer.current = setTimeout(() => { goPending.current = false; }, 1200); }
-      else if (e.key === "c") { e.preventDefault(); setCompose({ accountId: live.current.accountId ?? undefined }); }
+      // "c" creates what the view holds: a message here, an event or a contact in those views (they handle it themselves)
+      else if (e.key === "c" && shownRef.current === "mail") { e.preventDefault(); setCompose({ accountId: live.current.accountId ?? undefined }); }
       else if (e.key === "?") { e.preventDefault(); setHelp(true); }
       else if (e.key === "z") { if (runLastUndo()) e.preventDefault(); }
     };
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [openFolder]);
+    window.addEventListener("keydown", h, true);
+    return () => window.removeEventListener("keydown", h, true);
+  }, [openFolder, setMode]);
   const foldersRef = useRef(folders); foldersRef.current = folders;
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
 
@@ -454,7 +460,7 @@ function MailApp() {
       {shown === "calendar" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <CalendarApp showDay={calendarDay} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
+            <CalendarApp showDay={calendarDay} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
         </div>
       ) : shown === "contacts" ? (
@@ -484,7 +490,7 @@ function MailApp() {
           )}
           <div className="nav-scroll">
             {accountId && <FolderTree folders={folders} accountId={accountId} activeId={folderId} onSelect={openFolder} onMoved={loadFolders} canShare={accounts.find((x) => x.id === accountId)?.supportsAcl}
-              heading={account ? account.name || account.email : undefined} headingTitle={account?.email} />}
+              heading={account ? account.name || account.email : undefined} headingTitle={account?.email} onAccountSettings={openAccountSettings} />}
                         {labels.length > 0 && <div className="nav-heading">Labels</div>}
             {labels.map((l) => <button key={l.slug} className="nav-item" onContextMenu={(e) => ctxMenu(e, [{ label: "Show messages", icon: "search", onClick: () => { runSearch(`label:${l.slug}`); setView("mail"); } }, { label: "Edit labels…", icon: "tag", onClick: () => { setSettingsPage({ kind: "account", id: accountId!, tab: "labels" }); setView("settings"); } }])} onClick={() => { runSearch(`label:${l.slug}`); setView("mail"); setNavOpen(false); }}><span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span></button>)}
             {saved.length > 0 && <div className="nav-heading">Saved searches</div>}
@@ -526,7 +532,7 @@ function MailApp() {
       )}
       {compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} /></Suspense>}
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
-      {help && <Help onClose={() => setHelp(false)} />}
+      {help && <Help views={views} onClose={() => setHelp(false)} />}
     </div>
   );
 }
