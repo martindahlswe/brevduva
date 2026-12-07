@@ -71,7 +71,10 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     // Contacts shows New contact, or (since NCMail 0.8.5) offers to connect an address book while none is connected
     await win.getByRole("button", { name: "New contact" }).or(win.getByRole("button", { name: "Connect an address book" })).first().waitFor({ timeout: 10_000 });
     // the computer's certificates were handed to the service (an empty file where the system keeps none)
-    assert.ok(existsSync(join(root, "Brevduva (development)", "trusted-certs.pem")));
+    // (reading them can take a while, PowerShell on Windows in particular: wait as long as the app's own 30 s limit)
+    const certs = join(root, "Brevduva (development)", "trusted-certs.pem");
+    for (let t = Date.now(); !existsSync(certs) && Date.now() - t < 30_000;) await new Promise((r) => setTimeout(r, 250));
+    assert.ok(existsSync(certs), "the certificates file was not written");
     ok = true;
   } finally {
     if (!ok) printLogs(logs);
