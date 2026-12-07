@@ -63,6 +63,7 @@
 @media (max-width: 820px) {
   .con-split { grid-template-columns: 1fr; }
   .con-split:has(.con-card) .con-list { display: none; }
+  .con-split:not(:has(.con-card, .con-detail-loading)) .con-detail { display: none; }
   .con-card { padding: 18px; }
   .con-back { display: inline-flex; justify-self: start; }
   .con-address-grid { margin: 0; grid-template-columns: 1fr 1fr; }
