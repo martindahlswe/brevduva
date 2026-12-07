@@ -7,6 +7,27 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-07
+
+Built on [NCMail 0.9.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.0).
+
+### Added
+- **Right-click menus in Calendar and Contacts:** open, join, edit, email the attendees or delete an event, make a new
+  event at the time you click, and write to, find messages from, copy, edit or delete a contact.
+- **Talk meetings for events:** "Add Talk meeting" in the event editor makes a Nextcloud Talk conversation and puts its
+  link in the event.
+- **More shortcuts:** `Shift+I` marks as read, `v` opens Move to, `b` Snooze and `⌘S` / `Ctrl+S` saves the draft;
+  Calendar and Contacts have their own keys. **Shift+F10** opens the right-click menu of whatever has the focus.
+- More right-click menus on people and messages: "Find messages from…", "Find messages to…" and "Copy name and address".
+
+### Changed
+- The keyboard shortcuts list is grouped by where the keys work and shows ⌘ or Ctrl for your system.
+
+### Fixed
+- ⌘C (and ⌘A, ⌘F, ⌘R) in a message opened a new message, a reply or a forward instead of copying or selecting.
+- Message keys now act on the checked messages, and work right after clicking a checkbox.
+- The Mac's delete key did nothing in the message list.
+
 ## [0.8.5] - 2026-12-06
 
 Built on [NCMail 0.8.5](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.5).
@@ -136,6 +157,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.9.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.0
 [0.8.5]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.5
 [0.8.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.4
 [0.8.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.3
