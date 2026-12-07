@@ -7,6 +7,21 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-07
+
+Built on [NCMail 0.9.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.3).
+
+### Changed
+- **Contacts in the macOS look** matches Mail there: Mac font sizes, rounded rows with a solid accent-coloured
+  selection, hairline dividers, a quiet "Choose a contact" hint, a Mac-style contact card, and smaller address book
+  checkboxes that line up with "All contacts".
+
+### Fixed
+- In the native Mac window, the contact list and card showed the translucent window behind them, with white or black
+  bands across the list. Now only the sidebar is translucent, as in Mail and Calendar.
+- Contacts in a narrow window: with no contact chosen, the list has the whole height instead of sharing it with
+  "Choose a contact".
+
 ## [0.9.2] - 2026-12-07
 
 Built on [NCMail 0.9.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.2).
@@ -196,6 +211,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.9.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.3
 [0.9.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.2
 [0.9.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.1
 [0.9.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.0
