@@ -7,6 +7,21 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-07
+
+Built on [NCMail 0.9.1](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.1).
+
+### Added
+- **Update notices in the window:** a new version that is ready shows "Restart now" in the window itself, and one that
+  this copy cannot install (a .deb, or an app outside the Applications folder) shows Download and Release notes. Later
+  puts the notice away until there is news. The first start after an update says what changed.
+- **Talk meeting options:** choose who can join a new meeting, ask for a generated password, and keep guests in the lobby
+  until it starts. The conversation is made when you save the event, and removing a meeting asks whether to delete it.
+
+### Changed
+- System notifications about updates are shown only while the Brevduva window is not in front.
+- Check for Updates brings the window forward with its notice instead of opening a dialog when it finds a new version.
+
 ## [0.9.0] - 2026-12-07
 
 Built on [NCMail 0.9.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.0).
@@ -157,6 +172,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.9.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.1
 [0.9.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.0
 [0.8.5]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.5
 [0.8.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.8.4

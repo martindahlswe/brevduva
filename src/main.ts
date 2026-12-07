@@ -9,6 +9,10 @@ import { linuxAccent, watchLinuxAccent } from "./linuxlook.ts";
 import { LEGACY_NAME, legacyKeyDone, legacyKeyPending, moveLegacyData, readLegacyKey } from "./migrate.ts";
 import { detectTalkApps, openTalk, talkUrl, type TalkApp } from "./talk.ts";
 import { createUpdater, type Updater } from "./updater.ts";
+import { changelogSection, changesUrl, highlights, justUpdated, manualDownload, noticeFor, noticeKey, previousVersion, type Notice } from "./notice.ts";
+
+/** This version's section of CHANGELOG.md, put in by scripts/build.mjs: the lines shown after updating to it. */
+declare const BREVDUVA_CHANGES: string;
 
 /**
  * Brevduva: NCMail on the desktop. Everything runs on this computer and only for this user:
@@ -44,7 +48,7 @@ const pgLog = logger("postgres.log");
 const apiLog = logger("service.log");
 
 // ---- settings kept between starts ----
-type Config = { port?: number; bounds?: { x?: number; y?: number; width: number; height: number; maximized?: boolean }; talkApp?: TalkApp; nativeLook?: boolean; autoUpdate?: boolean };
+type Config = { port?: number; bounds?: { x?: number; y?: number; width: number; height: number; maximized?: boolean }; talkApp?: TalkApp; nativeLook?: boolean; autoUpdate?: boolean; lastVersion?: string };
 const CONFIG = join(DATA, "config.json");
 const config: Config = (() => { try { return JSON.parse(readFileSync(CONFIG, "utf8")); } catch { return {}; } })();
 const saveConfig = () => { try { writeFileSync(CONFIG, JSON.stringify(config, null, 2)); } catch (e) { log(`could not save settings: ${e}`); } };
@@ -146,7 +150,19 @@ async function start() {
   log(`starting ${APP_NAME} ${app.getVersion()} (${process.platform}-${process.arch})`);
   if (moveError) throw moveError;
   if (moved) log(moved);
-  updater = createUpdater({ log, auto: () => config.autoUpdate !== false, changed: buildMenu });
+  // the first start after an update says so once, with a few lines of what changed
+  const previous = previousVersion(config);
+  if (justUpdated(previous, app.getVersion())) {
+    updated = { version: app.getVersion(), highlights: highlights(changelogSection(BREVDUVA_CHANGES, app.getVersion()) || BREVDUVA_CHANGES) };
+    log(`updated from ${previous === "0.0.0" ? "an earlier version" : previous} to ${app.getVersion()}`);
+  }
+  if (config.lastVersion !== app.getVersion()) { config.lastVersion = app.getVersion(); saveConfig(); }
+  updater = createUpdater({
+    log, auto: () => config.autoUpdate !== false,
+    changed: () => { buildMenu(); pushNotice(); },
+    focused: () => !!win && win.isVisible() && win.isFocused(),
+    reveal: () => { const n = currentNotice(true); if (n) dismissed.delete(noticeKey(n)); pushNotice(); showWindow(); },
+  });
   buildMenu();
   createWindow();
   await win!.loadURL(splash("Starting Mail…"));
@@ -427,6 +443,35 @@ function watchMail() {
   };
   follow();
 }
+
+// ---- the update notice inside the window (notice.ts says which, noticeview.ts draws it from the preload script) ----
+let updated: { version: string; highlights: string[] } | null = null;
+const dismissed = new Set<string>(); // put off with Later or Close: hidden until the notice changes
+/** The notice to show now; with `all`, also one that was put off. */
+function currentNotice(all = false): Notice | null {
+  return noticeFor(updater?.state() ?? { kind: "idle" }, { current: app.getVersion(), updated, dismissed: all ? new Set() : dismissed });
+}
+const onPage = (wc: WebContents | undefined) => !!origin && !!win && wc === win.webContents && wc.getURL().startsWith(`${origin}/`);
+function pushNotice() { if (win && onPage(win.webContents)) win.webContents.send("brevduva:notice", currentNotice()); }
+// (the preload script runs only in the main frame; the frame's address is checked as for the other requests from the page)
+const fromApp = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => onPage(e.sender) && !!e.senderFrame?.url.startsWith(`${origin}/`);
+ipcMain.handle("brevduva:notice", (e) => (fromApp(e) ? currentNotice() : null));
+ipcMain.on("brevduva:notice-action", (e, a: { action?: unknown; kind?: unknown; version?: unknown } | null) => {
+  if (!fromApp(e)) return;
+  const n = currentNotice();
+  // only for the notice that is showing (a click on one that has just changed does nothing)
+  if (!n || a?.kind !== n.kind || a?.version !== n.version) return;
+  const s = updater?.state();
+  switch (a.action) {
+    case "download": if (s?.kind === "available") void shell.openExternal(manualDownload(s.release, process.platform, process.arch)); break;
+    case "notes": if (s?.kind === "available") void shell.openExternal(s.release.html_url); break;
+    case "changes": void shell.openExternal(changesUrl(n.version)); break;
+    case "restart": if (s?.kind === "ready") updater?.restartNow(); break;
+    case "later": case "close": dismissed.add(noticeKey(n)); if (n.kind === "updated") updated = null; break;
+    default: return;
+  }
+  pushNotice();
+});
 
 // ---- menu ----
 let updater: Updater | null = null;

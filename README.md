@@ -35,9 +35,10 @@ right-click > Open the first time.
 
 Brevduva updates itself from the latest release here: it checks a minute after it starts and every six hours, downloads
 the package for your system, checks it against the SHA-256 GitHub reports for it, and installs it when you quit (or
-choose Restart Now). On macOS keep the app in a folder you can write to, such as Applications. The .deb package (and a
-copy run straight from the disk image) only tells you about the new version. Switch the checks off with **Check for
-Updates Automatically** in the Brevduva menu (Help on Windows and Linux).
+choose **Restart now** in the notice at the bottom of the window). On macOS keep the app in a folder you can write to,
+such as Applications. The .deb package (and a copy run straight from the disk image) only tells you about the new
+version, with a Download button. After an update the window says once what changed. Switch the checks off with **Check
+for Updates Automatically** in the Brevduva menu (Help on Windows and Linux).
 
 ## Private by design
 
@@ -76,6 +77,7 @@ desktop differs are marked by the desktop token (`ncmail/apps/api/src/desktop.ts
 | `src/linuxlook.ts` | the KDE and GNOME accent colours |
 | `src/migrate.ts` | moves data over from the app's earlier name, NCMail Desktop |
 | `src/update.ts`, `src/updater.ts` | updates from the latest GitHub release |
+| `src/notice.ts`, `src/noticeview.ts` | the update notice in the window, drawn from `src/preload.ts` |
 | `scripts/build.mjs` | bundles the window scripts and the service; `--stage` prepares packaging |
 | `electron-builder.config.cjs` | the packages for each system |
 
