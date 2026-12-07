@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron as electron } from "playwright-core";
@@ -23,6 +23,10 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
   });
   await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
   const root = mkdtempSync(join(tmpdir(), "brevduva-app-"));
+  // an older version ran here before: this start is the first after an update
+  mkdirSync(join(root, "Brevduva (development)"), { recursive: true });
+  writeFileSync(join(root, "Brevduva (development)", "config.json"), JSON.stringify({ lastVersion: "0.0.1" }));
+  const version = JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")).version as string;
   const app = await electron.launch({
     args: [...(process.platform === "linux" ? ["--no-sandbox"] : []), "."], // CI runners do not allow Chromium's sandbox
     env: { ...process.env, BREVDUVA_DATA_ROOT: root, BREVDUVA_UPDATE_API: `http://127.0.0.1:${(github.address() as { port: number }).port}`, BREVDUVA_UPDATE_DELAY: "1500" },
@@ -51,6 +55,22 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     // a development build cannot install it, so it offers the release page
     assert.ok(labels.includes("Download Brevduva 99.0.0…"), labels.join(" | "));
     assert.ok(labels.includes("Check for Updates Automatically"));
+
+    // the window says so too, in a notice of Brevduva's own over the page; Later puts it away until something changes
+    const notice = win.getByRole("region", { name: "Brevduva update" });
+    await notice.getByRole("heading", { name: "Brevduva 99.0.0 is available." }).waitFor({ timeout: 10_000 });
+    await notice.locator("p").getByText(`You have ${version}.`, { exact: true }).waitFor();
+    for (const name of ["Download", "Release notes", "Later", "Close"]) await notice.getByRole("button", { name, exact: true }).waitFor();
+    await notice.getByRole("button", { name: "Later" }).click();
+    // behind it, the first start after the update says what changed (from this version's CHANGELOG section)
+    await notice.getByRole("heading", { name: `Updated to ${version}` }).waitFor({ timeout: 10_000 });
+    assert.ok(await notice.getByRole("listitem").count() >= 1);
+    await notice.getByRole("button", { name: "All changes" }).waitFor();
+    // Escape in the notice closes it, and it stays closed
+    await notice.getByRole("button", { name: "Close" }).focus();
+    await win.keyboard.press("Escape");
+    await notice.waitFor({ state: "detached", timeout: 10_000 });
+    assert.match(readFileSync(join(root, "Brevduva (development)", "config.json"), "utf8"), new RegExp(`"lastVersion": "${version.replace(/\./g, "\\.")}"`));
 
     // Settings where the system has them, with Cmd+, / Ctrl+,
     const settings = await app.evaluate(({ Menu }) => { const i = Menu.getApplicationMenu()?.getMenuItemById("settings"); return i && { label: i.label, accelerator: i.accelerator }; });

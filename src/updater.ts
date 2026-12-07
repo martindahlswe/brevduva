@@ -1,5 +1,7 @@
 // The app's side of updating (src/update.ts does the work): when to check, what to tell the user, and installing the
-// downloaded version when the app quits or the user chooses to restart.
+// downloaded version when the app quits or the user chooses to restart. The user is told through a notice inside the
+// window (src/notice.ts, drawn by src/noticeview.ts), which follows the state here; a system notification is added only
+// while the window is not in front, and dialogs only answer Check for Updates when there is nothing new or it failed.
 import { app, dialog, Notification, shell } from "electron";
 import { checkLatest, detectInstall, download, install, type Install, type Release } from "./update.ts";
 
@@ -20,7 +22,13 @@ export interface Updater {
   restartNow(): void;
 }
 
-export function createUpdater(o: { log: (s: string) => void; auto: () => boolean; changed: () => void }): Updater {
+export function createUpdater(o: {
+  log: (s: string) => void; auto: () => boolean; changed: () => void;
+  /** Whether the window is in front: then the notice inside it is enough, and no system notification is shown. */
+  focused: () => boolean;
+  /** Check for Updates found something: bring the window forward with its notice (shown again if it was put off). */
+  reveal: () => void;
+}): Updater {
   // Development builds update nothing, but can be pointed at a test server to try the checking (test/app.test.ts)
   const api = app.isPackaged ? undefined : process.env.BREVDUVA_UPDATE_API;
   const inst: Install = detectInstall({ platform: process.platform, execPath: process.execPath, packaged: app.isPackaged, appImage: process.env.APPIMAGE });
@@ -31,7 +39,7 @@ export function createUpdater(o: { log: (s: string) => void; auto: () => boolean
 
   async function check(manual: boolean) {
     if (state.kind === "busy") return;
-    if (state.kind === "ready") { if (manual) await offerRestart(state.version); return; }
+    if (state.kind === "ready") { if (manual) o.reveal(); return; }
     if (!app.isPackaged && !api) {
       if (manual) await dialog.showMessageBox({ type: "info", message: "Development builds do not update.", detail: "Build from the latest source instead, or set BREVDUVA_UPDATE_API to try the checking." });
       return;
@@ -47,8 +55,7 @@ export function createUpdater(o: { log: (s: string) => void; auto: () => boolean
       }
       if (!r.asset) {
         set({ kind: "available", version: r.version, release: r.release });
-        const why = inst.kind === "manual" ? ` This copy cannot update itself: ${inst.why}.` : "";
-        if (manual) await offerDownload(r.version, r.release, why);
+        if (manual) o.reveal();
         else notify(`Brevduva ${r.version} is available`, "Click to download it.", () => shell.openExternal(r.release.html_url));
         return;
       }
@@ -56,7 +63,7 @@ export function createUpdater(o: { log: (s: string) => void; auto: () => boolean
       const file = await download(r.asset);
       o.log(`update: downloaded and checked ${file}`);
       set({ kind: "ready", version: r.version, file });
-      if (manual) await offerRestart(r.version);
+      if (manual) o.reveal();
       else notify(`Brevduva ${r.version} is ready`, "It is installed when you quit. Click to restart now.", () => restartNow());
     } catch (e) {
       o.log(`update check failed: ${e instanceof Error ? e.message : e}`);
@@ -65,16 +72,8 @@ export function createUpdater(o: { log: (s: string) => void; auto: () => boolean
     }
   }
 
-  async function offerRestart(version: string) {
-    const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Restart Now", "Later"], defaultId: 0, cancelId: 1, message: `Brevduva ${version} is ready to install.`, detail: "Restart now, or it is installed the next time you quit." });
-    if (response === 0) restartNow();
-  }
-  async function offerDownload(version: string, release: Release, why: string) {
-    const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Download", "Later"], defaultId: 0, cancelId: 1, message: `Brevduva ${version} is available.`, detail: `You have version ${app.getVersion()}.${why}` });
-    if (response === 0) await shell.openExternal(release.html_url);
-  }
   function notify(title: string, body: string, click: () => void) {
-    if (!Notification.isSupported()) return;
+    if (o.focused() || !Notification.isSupported()) return;
     const n = new Notification({ title, body });
     n.on("click", click);
     n.show();
