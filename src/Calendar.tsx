@@ -6,6 +6,7 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
 import { useNc } from "./nc.ts";
 import { useIntegrations } from "./integrations.ts";
+import { CopyPassword, MeetingOptions, newPassword, passwordIn, talkToken, useMeetingInfo, withLink, withoutLink, withoutPassword, withPassword, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
 
 /**
@@ -141,12 +142,20 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose 
       if (!c) return;
       scope = c as "series" | "occurrence";
     } else if (!(await dialog.confirm({ title: `Delete "${e.title}"?`, message: "It is deleted from the calendar on the server, for every app that shows it.", confirmLabel: "Delete", danger: true }))) return;
+    // its Talk meeting, when you may delete that: asked about once the event is gone (not for one occurrence of a series still using it)
+    const meeting = scope === "series" && e.myStatus == null ? talkLinkIn(nc.baseUrl, e.location, e.description) : null;
+    const token = meeting && talkToken(meeting);
+    const room = token ? api<{ canDelete: boolean }>(`/nextcloud/talk/meeting/${token}`).catch(() => null) : null;
     try {
       await api(`/calendar/event?id=${encodeURIComponent(e.id)}&scope=${scope}`, { method: "DELETE" });
       setSelected(null);
       toast({ kind: "success", message: "Event deleted" });
       loadEvents();
-    } catch (err: any) { toast({ kind: "error", message: err.message }); }
+    } catch (err: any) { toast({ kind: "error", message: err.message }); return; }
+    if (token && (await room)?.canDelete) {
+      const c = await dialog.choose({ title: "Delete the Talk conversation too?", message: "Its chat and files go for everyone in it. Keep it to go on using it.", choices: [{ value: "keep", label: "Keep it" }, { value: "delete", label: "Delete conversation", danger: true }] });
+      if (c === "delete") await api(`/nextcloud/talk/meeting/${token}`, { method: "DELETE" }).then(() => toast({ kind: "success", message: "Talk conversation deleted" }), (err: any) => toast({ kind: "error", message: err.message }));
+    }
   };
   const answer = async (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => {
     setSelected({ ...e, myStatus: a });
@@ -442,6 +451,9 @@ const ANSWERS: { value: "ACCEPTED" | "TENTATIVE" | "DECLINED"; label: string }[]
 function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
   const toast = useToast();
   const meeting = talkLinkIn(useNc().baseUrl, e.location, e.description); // a Talk meeting on the user's own Nextcloud
+  const ig = useIntegrations(true);
+  const info = useMeetingInfo(meeting && e.status !== "CANCELLED" ? talkToken(meeting) : null, !!ig?.talk); // nothing shown when Talk cannot say
+  const password = meeting ? passwordIn(e.description) : null;
   return (
     <aside className="cal-panel" aria-label="Event">
       <div className="cal-panel-head">
@@ -456,6 +468,8 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }:
         <div className="cal-fact"><Icon name="clock" size={15} /><span>{whenText(e)}{e.recurring && <><br /><span className="hint">{REPEAT_TEXT[e.repeat] ?? "Repeats"}</span></>}</span></div>
         <div className="cal-fact"><Icon name="calendar" size={15} /><span>{calendar?.name ?? "Calendar"}{calendar && <span className="hint"> · {calendar.account}</span>}</span></div>
         {e.location && <div className="cal-fact"><Icon name="pin" size={15} /><span>{meeting && e.location.trim() === meeting ? "Nextcloud Talk meeting" : e.location}</span></div>}
+        {info?.lobby && <div className="cal-fact"><Icon name="clock" size={15} /><span className="hint">Guests wait in the lobby until it starts</span></div>}
+        {password && <div className="cal-fact cal-pw"><Icon name="lock" size={15} /><span>Password <code>{password}</code></span><CopyPassword password={password} /></div>}
         {e.status === "CANCELLED" && <div className="note warning">This event was cancelled.</div>}
         {e.myStatus && !e.readOnly && e.status !== "CANCELLED" && (
           <div className="cal-answer">
@@ -509,20 +523,29 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   useEffect(() => { title.current?.focus(); }, []);
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
 
-  // a Talk meeting: offered for new events and for your own (not for one you were only invited to)
+  // a Talk meeting: offered for new events and for your own (not for one you were only invited to). A new one is made only when
+  // the event is saved, so Cancel leaves nothing behind in Talk.
   const nc = useNc();
+  const dialog = useDialog();
   const ig = useIntegrations(true);
+  const topts = ig?.talkOptions ?? null;
   const meeting = talkLinkIn(nc.baseUrl, d.location, d.description);
   const mayTalk = !!ig?.talk && (!event || event.myStatus == null);
-  const [talkBusy, setTalkBusy] = useState(false);
-  const addTalk = async () => {
-    setTalkBusy(true); setErr("");
-    try {
-      const r = await api<{ url: string }>("/nextcloud/talk/meeting", { method: "POST", body: JSON.stringify({ name: d.title.trim() || "Meeting" }) });
-      // the link goes in the location, or under the notes when there is a place already; either way "Join meeting" shows
-      setD((x) => (x.location.trim() ? { ...x, description: `${x.description.trim()}${x.description.trim() ? "\n\n" : ""}Talk meeting: ${r.url}` } : { ...x, location: r.url }));
-    } catch (e: any) { setErr(e.message); }
-    setTalkBusy(false);
+  const info = useMeetingInfo(meeting && talkToken(meeting), !!ig?.talk);
+  const [plan, setPlan] = useState<MeetingOpts | null>(null); // a new meeting, made on Save
+  const [edit, setEdit] = useState<MeetingOpts | null>(null); // changes to the meeting there is, when you moderate it
+  useEffect(() => { setEdit(info?.canModerate ? { public: info.public, password: undefined, inNotes: true, lobby: info.lobby } : null); }, [info]);
+  const [dropRoom, setDropRoom] = useState<string | null>(null); // a conversation to delete once the event is saved without it
+  const addTalk = () => setPlan({ public: true, password: topts?.forcePasswords ? newPassword() : null, inNotes: true, lobby: false });
+  const removeTalk = async () => {
+    if (!meeting) return;
+    const [location, description] = withoutLink(d.location, d.description, meeting);
+    if (info?.canDelete) {
+      const c = await dialog.choose({ title: "Delete the Talk conversation too?", message: "Its chat and files go for everyone in it. Keep it to go on using it outside this event.", choices: [{ value: "keep", label: "Keep it" }, { value: "delete", label: "Delete conversation", danger: true }] });
+      if (!c) return;
+      setDropRoom(c === "delete" ? info.token : null);
+    }
+    set({ location, description });
   };
 
   const save = async () => {
@@ -530,16 +553,49 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     const start = d.allDay ? d.startDate : new Date(`${d.startDate}T${d.startTime}`).toISOString();
     const end = d.allDay ? ymd(addDays(parseDay(d.endDate < d.startDate ? d.startDate : d.endDate), 1)) : new Date(`${d.endDate}T${d.endTime}`).toISOString();
     if (!d.allDay && new Date(end) <= new Date(start)) { setErr("The event ends before it starts."); return; }
-    const body: Record<string, unknown> = { title: d.title.trim() || "New event", allDay: d.allDay, start, end, location: d.location, description: d.description };
+    const name = d.title.trim() || "New event";
+    const body: Record<string, unknown> = { title: name, allDay: d.allDay, start, end, location: d.location, description: d.description };
     if (d.repeat !== "custom" && (!event || !event.recurring || scope === "series")) body.repeat = d.repeat;
+    const unix = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
+    const startUnix = d.allDay ? undefined : unix(start), endUnix = d.allDay ? undefined : unix(end);
     setBusy(true);
+    let made: string | null = null;
     try {
+      if (plan) {
+        const when = d.allDay ? longDayFmt.format(parseDay(d.startDate)) : `${longDayFmt.format(new Date(start))}, ${hm(new Date(start))}–${hm(new Date(end))}`;
+        const r = await api<{ token: string; url: string }>("/nextcloud/talk/meeting", { method: "POST", body: JSON.stringify({
+          name, public: plan.public, password: plan.public ? plan.password ?? "" : "", lobby: plan.lobby && !d.allDay, start: startUnix, end: endUnix, description: `${name}: ${when}`,
+        }) });
+        made = r.token;
+        let [location, description] = withLink(d.location, d.description, r.url);
+        if (plan.public && plan.password && plan.inNotes) description = withPassword(description, plan.password);
+        Object.assign(body, { location, description });
+      } else if (meeting && info?.canModerate && edit) {
+        // the meeting follows the event: its name, and the lobby opening at the (new) start
+        const patch: Record<string, unknown> = {};
+        if (event && name !== event.title) patch.name = name;
+        if (edit.public !== info.public) patch.public = edit.public;
+        if (edit.public && typeof edit.password === "string") patch.password = edit.password;
+        if (edit.public && edit.password === null && info.hasPassword) patch.password = "";
+        if (edit.lobby !== info.lobby) patch.lobby = edit.lobby;
+        if (edit.lobby && startUnix && startUnix !== info.lobbyTimer) patch.start = startUnix;
+        if (Object.keys(patch).length) await api(`/nextcloud/talk/meeting/${info.token}`, { method: "PATCH", body: JSON.stringify(patch) });
+        // an old password in the notes no longer opens the meeting
+        if (!edit.public || edit.password === null || (typeof edit.password === "string" && !edit.inNotes)) body.description = withoutPassword(d.description);
+        else if (typeof edit.password === "string") body.description = withPassword(d.description, edit.password);
+      }
       const r = event
         ? await api<{ queued?: boolean }>(`/calendar/event?id=${encodeURIComponent(event.id)}`, { method: "PATCH", body: JSON.stringify({ ...body, scope: event.recurring ? scope : "series", occurrenceStart: event.start }) })
         : await api<{ queued?: boolean }>("/calendar/events", { method: "POST", body: JSON.stringify({ ...body, calendarId: d.calendarId }) });
+      made = null;
+      if (dropRoom) await api(`/nextcloud/talk/meeting/${dropRoom}`, { method: "DELETE" }).catch((e: any) => toast({ kind: "error", message: `The Talk conversation is still there: ${e.message}` }));
       toast({ kind: "success", message: r.queued ? "Saved here; it goes to the calendar server when it can be reached" : event ? "Event saved" : "Event added" });
       onSaved();
-    } catch (e: any) { setErr(e.message); }
+    } catch (e: any) {
+      // the event was not saved: the meeting made for it goes again
+      if (made) await api(`/nextcloud/talk/meeting/${made}`, { method: "DELETE" }).catch(() => {});
+      setErr(e.message);
+    }
     setBusy(false);
   };
 
@@ -573,11 +629,21 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
           </div>
           <label className="field"><span className="field-label">Location</span><input value={d.location} onChange={(e) => set({ location: e.target.value })} /></label>
           {meeting ? (
-            <div className="cal-talk"><Icon name="video" size={15} /><span>Nextcloud Talk meeting</span>
-              <button type="button" className="btn link" onClick={() => set({ location: d.location.replace(meeting, "").trim(), description: d.description.replace(`Talk meeting: ${meeting}`, "").trim() })}>Remove</button></div>
+            <div className="cal-talk-box">
+              <div className="cal-talk"><Icon name="video" size={15} /><span>Nextcloud Talk meeting</span>
+                {info && !info.canModerate && <><span className="hint">Managed in Talk</span><button type="button" className="btn link" onClick={() => openTalk(meeting, toast, d.title)}>Open in Talk</button></>}
+                <button type="button" className="btn link" aria-label="Remove the meeting" onClick={removeTalk}>Remove</button></div>
+              {edit && info && <MeetingOptions value={edit} onChange={setEdit} options={topts} startTime={d.allDay ? null : d.startTime} hasPassword={info.hasPassword} />}
+            </div>
+          ) : plan ? (
+            <div className="cal-talk-box">
+              <div className="cal-talk"><Icon name="video" size={15} /><span>New Nextcloud Talk meeting</span><span className="hint">Made when you save</span>
+                <button type="button" className="btn link" onClick={() => setPlan(null)}>Don't add</button></div>
+              <MeetingOptions value={plan} onChange={setPlan} options={topts} startTime={d.allDay ? null : d.startTime} />
+            </div>
           ) : mayTalk && (
-            <div className="cal-talk"><button type="button" className="btn sm" disabled={talkBusy} onClick={addTalk}><Icon name="video" size={15} /> {talkBusy ? "Making the meeting…" : "Add Talk meeting"}</button>
-              <span className="hint">A Nextcloud Talk conversation that guests can join from the link.</span></div>
+            <div className="cal-talk"><button type="button" className="btn sm" onClick={addTalk}><Icon name="video" size={15} /> Add Talk meeting</button>
+              <span className="hint">A Nextcloud Talk conversation for the meeting, made when you save.</span></div>
           )}
           <label className="field"><span className="field-label">Notes</span><textarea rows={4} value={d.description} onChange={(e) => set({ description: e.target.value })} /></label>
           {event?.recurring && (

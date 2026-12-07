@@ -114,6 +114,14 @@
 .cal-scope legend { padding: 0 4px; }
 .cal-talk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: -4px; }
 .cal-talk .btn .icon { margin-right: 2px; }
+.cal-talk-box { display: flex; flex-direction: column; gap: 10px; margin-top: -4px; padding: 10px 12px; border: 1px solid var(--c-border); border-radius: 8px; }
+.cal-talk-box .cal-talk { margin-top: 0; }
+.talk-opts { display: flex; flex-direction: column; gap: 10px; }
+.talk-opts fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.talk-pw { display: flex; flex-direction: column; gap: 6px; }
+.talk-pw-value input { font-family: var(--font-mono, ui-monospace, monospace); width: 15em; }
+.cal-pw { align-items: center; }
+.cal-pw code { font-size: 13px; user-select: all; }
 
 @media (max-width: 900px) {
   .cal-panel { position: fixed; z-index: 70; right: 0; top: var(--header-h); bottom: 0; width: min(380px, 100%); box-shadow: var(--shadow-lg); }
