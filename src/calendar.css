@@ -28,7 +28,6 @@
 .cal-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--c-border); }
 .cal-title { margin: 0 6px; font-size: 18px; font-weight: 650; letter-spacing: -.01em; }
 .cal-spacer { flex: 1; }
-.cal-loading { font-size: 12.5px; }
 .cal-note { margin: 8px 16px 0; }
 .cal-empty { flex: 1; display: grid; place-items: center; padding: 24px; }
 .cal-empty .card { max-width: 520px; }
@@ -53,7 +52,14 @@
 .tg-event:hover { background: color-mix(in srgb, var(--ev) 26%, var(--c-bg)); }
 .tg-event.sel { box-shadow: 0 0 0 2px var(--ev); z-index: 2; }
 .tg-event b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tg-event span { color: color-mix(in srgb, var(--c-text) 75%, var(--c-bg)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the time stays readable on the tinted chip in dark themes too, and is never cut off: it wraps instead */
+.tg-event span { color: color-mix(in srgb, var(--c-text) 88%, var(--c-bg)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-event .tg-when { white-space: normal; text-overflow: clip; font-variant-numeric: tabular-nums; }
+.tg-event b { display: flex; align-items: center; gap: 4px; }
+.tg-event .tg-title { flex: 1; min-width: 0; color: inherit; }
+.tg-event.maybe, .ev-chip.maybe { outline: 1.5px dashed var(--ev); outline-offset: -1.5px; border-left-color: transparent; background: color-mix(in srgb, var(--ev) 9%, var(--c-bg)); }
+.ev-talk { flex: none; margin-left: auto; color: var(--ev, var(--c-primary)); }
+.tg-event b .ev-talk { margin-left: auto; }
 .tg-event.cancelled b { text-decoration: line-through; }
 .tg-now { position: absolute; left: 0; right: 0; height: 2px; background: var(--c-danger); pointer-events: none; z-index: 3; }
 .tg-now::before { content: ""; position: absolute; left: -5px; top: -4px; width: 10px; height: 10px; border-radius: 50%; background: var(--c-danger); }
@@ -65,7 +71,7 @@
 .ev-chip.allday::before { display: none; }
 .ev-chip:hover { background: color-mix(in srgb, var(--ev) 26%, var(--c-bg)); }
 .ev-chip.sel { box-shadow: 0 0 0 2px var(--ev); }
-.ev-time { color: var(--c-muted); font-variant-numeric: tabular-nums; flex: none; }
+.ev-time { color: color-mix(in srgb, var(--c-text) 80%, var(--c-bg)); font-variant-numeric: tabular-nums; flex: none; }
 .ev-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* month */
@@ -99,13 +105,14 @@
 .cal-fact { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; }
 .cal-fact .icon { color: var(--c-muted); margin-top: 2px; flex: none; }
 .cal-desc { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; padding-top: 10px; border-top: 1px solid var(--c-border); }
-.cal-people { display: grid; gap: 6px; padding-top: 10px; border-top: 1px solid var(--c-border); }
+.cal-people { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--c-border); }
 .cal-person { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .cal-person > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cal-panel-foot { display: flex; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--c-border); }
 
 /* the editor */
 .cal-editor { width: min(560px, 100%); }
+.cal-editor .modal-foot .row { flex: none; flex-wrap: nowrap; }
 .cal-form { gap: 12px; }
 .cal-when { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cal-dt { display: flex; gap: 6px; }
@@ -114,13 +121,32 @@
 .cal-scope legend { padding: 0 4px; }
 .cal-talk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: -4px; }
 .cal-talk .btn .icon { margin-right: 2px; }
-.cal-talk-box { display: flex; flex-direction: column; gap: 10px; margin-top: -4px; padding: 10px 12px; border: 1px solid var(--c-border); border-radius: 8px; }
-.cal-talk-box .cal-talk { margin-top: 0; }
-.talk-opts { display: flex; flex-direction: column; gap: 10px; }
+.cal-talk { margin-top: 2px; }
+.cal-talk-note { margin-top: -6px; }
+/* the meeting, where the place would be */
+.talk-card { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--c-border); border-radius: var(--r); background: var(--c-surface); }
+.talk-card > .icon { color: var(--c-primary); flex: none; }
+.talk-card-text { flex: 1; min-width: 10em; display: grid; gap: 1px; }
+.talk-card-text .hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.talk-card-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.talk-card-actions .btn .icon, .talk-pw-row .btn .icon { margin-right: 2px; }
+/* who can join, the password and the lobby: plain fields like the rest of the form, no box */
+.talk-opts { display: flex; flex-direction: column; gap: 12px; }
 .talk-opts fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.talk-opts legend { padding: 0; margin-bottom: 6px; }
 .talk-pw { display: flex; flex-direction: column; gap: 6px; }
-.talk-pw-value input { font-family: var(--font-mono, ui-monospace, monospace); width: 15em; }
+.talk-pw-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.talk-pw-row > .icon { color: var(--c-muted); flex: none; }
+.talk-pw-state { flex: 1; min-width: 8em; }
+.talk-pw-row .talk-pw-value { flex: 1; min-width: 12em; font-family: var(--font-mono, ui-monospace, monospace); }
+.talk-lobby .hint { display: block; margin-top: 2px; }
+.talk-skel { min-height: 150px; }
+.talk-skel .skeleton { height: auto; margin: 0; background: none; animation: none; }
 .cal-pw { align-items: center; }
+.cal-pw > span { flex: 1; }
+/* the panel's sections (Talk meeting, people): a rule above and a small heading */
+.cal-sec { display: grid; gap: 10px; padding-top: 12px; border-top: 1px solid var(--c-border); }
+.cal-sec-head { font-size: 12px; font-weight: 650; color: var(--c-muted); }
 .cal-pw code { font-size: 13px; user-select: all; }
 
 @media (max-width: 900px) {

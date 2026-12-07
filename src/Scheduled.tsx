@@ -21,7 +21,7 @@ export function Scheduled({ items, onChange, onClose }: { items: ScheduledItem[]
   };
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-label="Scheduled messages" style={{ width: "min(620px, 100%)" }}>
+      <div className="modal md" role="dialog" aria-label="Scheduled messages">
         <div className="modal-head"><b>Scheduled messages</b><span style={{ flex: 1 }} /><button className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body" style={{ gap: 0 }}>
           {items.length === 0 && <p className="hint">Nothing is scheduled.</p>}

@@ -11,6 +11,7 @@ const TIPS: { token: string; text: string }[] = [
   { token: "before:", text: "e.g. before:2026-01-31" },
   { token: "after:", text: "e.g. after:2026-01-01" },
   { token: "in:", text: "folder, e.g. in:sent or in:clients" },
+  { token: "label:", text: "messages with a label, e.g. label:work" },
   { token: '"..."', text: "exact phrase;  -word excludes" },
 ];
 
@@ -55,10 +56,10 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
       <input ref={ref} type="search" aria-label="Search mail" placeholder="Search mail" value={value} spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Escape") { now(""); ref.current?.blur(); } }} />
-      {value && <button className="search-clear" aria-label="Clear search" onMouseDown={(e) => e.preventDefault()} onClick={() => now("")}><Icon name="x" size={14} /></button>}
+      {value && <button className="search-clear" aria-label="Clear search" title="Clear search (Esc)" onMouseDown={(e) => e.preventDefault()} onClick={() => now("")}><Icon name="x" size={14} /></button>}
       {focused && (!value || value.endsWith(" ")) && (
         <div className="search-tips" role="group" aria-label="Search operators">
-          <div className="hint" style={{ padding: "2px 12px 6px" }}>Search narrows with operators. Click one to add it:</div>
+          <div className="hint search-tips-intro">Search narrows with operators. Click one to add it:</div>
           {TIPS.map((t) => (
             <button key={t.token} className="tip" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(t.token)}>
               <code>{t.token}</code><span className="hint">{t.text}</span>

@@ -6,6 +6,9 @@
 
 /* ---- 1. Fallbacks for when no Nextcloud theme is loaded ---- */
 :root {
+  /* the browser's own parts (open dropdown lists, date pickers, scrollbars) follow the system's light or dark mode, as the
+     colours below do; a chosen theme sets its own (themes.css), and Nextcloud's theme sets it from its variant (theme.ts) */
+  color-scheme: light dark;
   --color-primary-element: #0b6bcb;
   --color-primary-element-text: #ffffff;
   --color-main-background: #ffffff;
@@ -43,6 +46,8 @@
   --c-warning: var(--color-warning);
   --c-border: color-mix(in srgb, var(--c-text) 11%, var(--c-bg));
   --c-border-strong: color-mix(in srgb, var(--c-text) 24%, var(--c-bg));
+  /* the edge of a field and an off switch: at least 3:1 against the page, so they can be seen (WCAG 1.4.11) */
+  --c-field-border: color-mix(in srgb, var(--c-text) 48%, var(--c-bg));
   --c-surface: color-mix(in srgb, var(--c-text) 3%, var(--c-bg));
   --c-hover: color-mix(in srgb, var(--c-text) 6%, var(--c-bg));
   --c-press: color-mix(in srgb, var(--c-text) 10%, var(--c-bg));
@@ -52,8 +57,12 @@
   --shadow-sm: 0 1px 2px rgb(0 0 0 / .06), 0 0 0 1px var(--c-border);
   --shadow-md: 0 6px 20px rgb(0 0 0 / .12), 0 0 0 1px var(--c-border);
   --shadow-lg: 0 16px 48px rgb(0 0 0 / .22), 0 0 0 1px var(--c-border);
-  --ring: 0 0 0 3px color-mix(in srgb, var(--c-primary) 35%, transparent);
+  /* the keyboard focus: a solid 2px ring in the accent colour, taken a little towards the text colour so it stays at least
+     3:1 against the page even with a light accent */
+  --c-focus: color-mix(in srgb, var(--c-primary) 80%, var(--c-text));
+  --ring: 0 0 0 2px var(--c-focus);
   --font: var(--font-face);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --header-h: 54px;
   --nav-w: 264px;
   --list-w: clamp(340px, 30vw, 440px);
@@ -82,7 +91,9 @@ a { color: var(--c-primary); }
 ::selection { background: color-mix(in srgb, var(--c-primary) 28%, transparent); }
 .hint { color: var(--c-muted); }
 .icon { flex-shrink: 0; }
-:focus-visible { outline: none; box-shadow: var(--ring); }
+:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 1px; }
+/* rows inside a scrolling list or menu: the ring inside the row, where the list's edge cannot cut it off */
+:is(.msg-row .msg, .menu-item, .nc-item, .tip, .suggest button, .snav-item):focus-visible { outline-offset: -2px; }
 button { font: inherit; color: inherit; }
 ::-webkit-scrollbar { width: 11px; height: 11px; }
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--c-text) 18%, transparent); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
@@ -103,32 +114,38 @@ code { font-size: 12.5px; padding: 1px 5px; border-radius: 4px; background: var(
 .btn.ghost { border-color: transparent; background: transparent; }
 .btn.ghost:hover:not(:disabled) { background: var(--c-hover); }
 .btn.ghost.danger { border-color: transparent; }
+/* the button that removes or deletes in a question (dialog.confirm with danger): filled red. The page colour as its text is
+   white in light themes and dark in dark ones, where the red is light; the selector outweighs the themes' button rules. */
+html:root .btn.danger.danger-fill { background: var(--c-danger); border-color: var(--c-danger); color: var(--c-bg); box-shadow: none; filter: none; }
+html:root .btn.danger.danger-fill:is(:hover, :active):not(:disabled) { background: color-mix(in srgb, var(--c-danger) 86%, var(--c-text)); }
 .btn.sm { height: 30px; padding: 0 10px; font-size: 13px; }
-.btn.icon { width: 30px; padding: 0; }
-.btn.icon.sm { width: 28px; height: 28px; }
+.btn.icon { width: auto; aspect-ratio: 1; padding: 0; } /* square at every height a theme gives buttons */
+.btn.icon.sm { height: 28px; }
 .btn.on { color: var(--c-primary); background: var(--c-accent-soft); }
 .btn.link { height: auto; padding: 0 2px; border: 0; background: none; color: var(--c-primary); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
 .btn.link:hover:not(:disabled) { background: none; text-decoration-thickness: 2px; }
 .btn.wide { width: 100%; justify-content: flex-start; }
 
-input, select, textarea { font: inherit; color: inherit; background: var(--c-bg); border: 1px solid var(--c-border-strong); border-radius: var(--r); transition: border-color .12s, box-shadow .12s; }
+input, select, textarea { font: inherit; color: inherit; background: var(--c-bg); border: 1px solid var(--c-field-border); border-radius: var(--r); transition: border-color .12s, box-shadow .12s; }
 input, select { height: 34px; padding: 0 11px; min-width: 0; }
 select { padding-right: 28px; }
 textarea { padding: 9px 11px; resize: vertical; }
-input:hover, select:hover, textarea:hover { border-color: color-mix(in srgb, var(--c-text) 38%, var(--c-bg)); }
+input:hover, select:hover, textarea:hover { border-color: color-mix(in srgb, var(--c-text) 66%, var(--c-bg)); }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--c-primary); box-shadow: var(--ring); }
 input::placeholder, textarea::placeholder { color: var(--c-muted); opacity: .8; }
 input[type="checkbox"], input[type="radio"] { height: auto; accent-color: var(--c-primary); }
 input[type="checkbox"] { width: 16px; height: 16px; padding: 0; }
-/* Dropdowns draw their own arrow, so they look the same in every theme and browser (the list that opens still follows the
-   theme's light or dark mode). The selector outweighs the themes' field rules, which reset the background. */
+/* Dropdowns draw their own arrow, so they look the same in every theme and browser (the list that opens follows the
+   theme's light or dark mode through color-scheme). The arrow is two gradients in the muted text colour, so it follows the
+   theme and the coloured sidebars. The selector outweighs the themes' field rules, which reset the background. */
 html:root select:not([multiple]):not([size]) { -webkit-appearance: none; appearance: none; padding-right: 30px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a909a' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat; background-position: right 10px center; background-size: 12px; }
+  background-image: linear-gradient(45deg, transparent 50%, var(--c-muted) 50%), linear-gradient(135deg, var(--c-muted) 50%, transparent 50%);
+  background-repeat: no-repeat; background-position: calc(100% - 16px) calc(50% + 1px), calc(100% - 11px) calc(50% + 1px); background-size: 5px 5px; }
 /* Settings are switched on and off: switches in the theme's accent colour instead of the browser's small checkboxes. */
 html:root .settings-panel input[type="checkbox"] { -webkit-appearance: none; appearance: none; flex: none; width: 34px; height: 20px; margin: 0; padding: 0; border: 0; border-radius: 10px; cursor: pointer;
-  background: radial-gradient(circle at 10px 50%, #fff 0 7px, transparent 7.5px), var(--c-border-strong); box-shadow: none; }
-html:root .settings-panel input[type="checkbox"]:checked { background: radial-gradient(circle at 24px 50%, #fff 0 7px, transparent 7.5px), var(--c-primary); }
+  background: radial-gradient(circle at 10px 50%, #fff 0 7px, transparent 7.5px), var(--c-field-border); box-shadow: none; }
+/* on: the knob in the colour used for text on the accent, so it stands out in every theme (white on a light accent did not) */
+html:root .settings-panel input[type="checkbox"]:checked { background: radial-gradient(circle at 24px 50%, var(--c-primary-text) 0 7px, transparent 7.5px), var(--c-primary); }
 html:root .settings-panel input[type="checkbox"]:focus-visible { outline: none; box-shadow: var(--ring); }
 html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
 .settings-panel .check-row input[type="checkbox"] { margin-top: 1px; }
@@ -146,10 +163,11 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .note.warning { background: color-mix(in srgb, var(--c-warning) 10%, var(--c-bg)); border-color: color-mix(in srgb, var(--c-warning) 40%, var(--c-bg)); }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 550; padding: 2px 9px; border-radius: 999px; background: var(--c-hover); color: var(--c-muted); white-space: nowrap; }
-.chip.on { background: var(--c-accent-soft); color: var(--c-primary); }
-.chip.ok { background: color-mix(in srgb, var(--c-success) 14%, var(--c-bg)); color: var(--c-success); }
-.chip.bad { background: color-mix(in srgb, var(--c-danger) 12%, var(--c-bg)); color: var(--c-danger); }
-.chip.warn { background: color-mix(in srgb, var(--c-warning) 16%, var(--c-bg)); color: var(--c-warning); }
+/* the label of a coloured chip is that colour taken towards the text colour, so it reads at 4.5:1 on its tint in every theme */
+.chip.on { background: var(--c-accent-soft); color: color-mix(in srgb, var(--c-primary) 65%, var(--c-text)); }
+.chip.ok { background: color-mix(in srgb, var(--c-success) 14%, var(--c-bg)); color: color-mix(in srgb, var(--c-success) 55%, var(--c-text)); }
+.chip.bad { background: color-mix(in srgb, var(--c-danger) 12%, var(--c-bg)); color: color-mix(in srgb, var(--c-danger) 55%, var(--c-text)); }
+.chip.warn { background: color-mix(in srgb, var(--c-warning) 16%, var(--c-bg)); color: color-mix(in srgb, var(--c-warning) 55%, var(--c-text)); }
 .badge { font-size: 11.5px; font-weight: 650; min-width: 20px; padding: 1px 7px; border-radius: 999px; background: var(--c-primary); color: var(--c-primary-text); text-align: center; }
 .badge.quiet { background: var(--c-press); color: var(--c-muted); }
 .progress { height: 6px; border-radius: 999px; background: var(--c-press); overflow: hidden; }
@@ -173,17 +191,24 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 /* at the bottom of the composer there is no room below: open upwards */
 .modal-foot .menu-pop { top: auto; bottom: calc(100% + 6px); }
 .menu-item { display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 10px 0 4px; border: 0; border-radius: var(--r-sm); background: none; text-align: left; cursor: pointer; font-size: 13.5px; }
-.menu-item:hover:not(:disabled) { background: var(--c-hover); }
+/* one highlight for the entry under the mouse and the one reached with the arrow keys */
+.menu-item:is(:hover, .hi):not(:disabled) { background: var(--c-accent-soft); }
 .menu-item.danger { color: var(--c-danger); }
 .menu-item:disabled { opacity: .45; }
 .menu-check { width: 18px; display: inline-flex; justify-content: center; color: var(--c-primary); }
 .menu-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu-sep { height: 1px; margin: 4px 6px; background: var(--c-border); }
-.toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 200; display: grid; gap: 8px; width: min(520px, calc(100vw - 24px)); }
+.toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 200; display: flex; flex-direction: column; width: min(520px, calc(100vw - 24px)); }
+/* two live regions: news (polite) and errors (announced at once) */
+.toasts > div { display: grid; gap: 8px; }
+.toasts > div:not(:empty) + div:not(:empty) { margin-top: 8px; }
 .toast { display: flex; align-items: center; gap: 10px; padding: 9px 8px 9px 14px; border-radius: var(--r-lg); background: var(--c-text); color: var(--c-bg); box-shadow: var(--shadow-lg); animation: rise .18s ease-out; }
 .toast .btn { color: inherit; }
 .toast .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--c-bg) 18%, transparent); }
-.toast.error { background: color-mix(in srgb, var(--c-danger) 88%, black); color: #fff; }
+/* errors and successes on a deep shade of their colour with white text: readable in light and dark themes alike */
+.toast.error { background: color-mix(in srgb, var(--c-danger) 55%, black); color: #fff; }
+.toast.success { background: color-mix(in srgb, var(--c-success) 50%, black); color: #fff; }
+.toast:is(.error, .success) .btn:hover:not(:disabled) { background: rgb(255 255 255 / .16); }
 .toast-msg { flex: 1; }
 .toast-action { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
@@ -259,7 +284,7 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .msg-check { position: absolute; left: 37px; top: 50%; margin-top: 2px; width: 24px; height: 24px; z-index: 3; display: grid; place-items: center; border-radius: 7px; cursor: pointer; background: var(--c-bg); box-shadow: var(--shadow-sm); opacity: 0; }
 /* the whole badge is the checkbox (a 24px target); the box and its tick are drawn on the badge */
 .msg-check input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.msg-check::after { content: ""; width: 12px; height: 12px; border: 1.5px solid var(--c-border-strong); border-radius: 3px; box-sizing: border-box; }
+.msg-check::after { content: ""; width: 12px; height: 12px; border: 1.5px solid var(--c-field-border); border-radius: 3px; box-sizing: border-box; }
 .msg-check:has(input:checked) { background: var(--c-primary); box-shadow: 0 0 0 2px var(--c-bg); }
 .msg-check:has(input:checked)::after { width: 6px; height: 10px; margin-top: -2px; border: solid var(--c-primary-text); border-width: 0 2px 2px 0; border-radius: 0; transform: rotate(45deg); }
 .msg-check:has(input:focus-visible) { box-shadow: var(--ring); opacity: 1; }
@@ -278,7 +303,7 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .empty { display: grid; place-items: center; gap: 10px; text-align: center; padding: 56px 24px; color: var(--c-muted); }
 .empty .icon { color: color-mix(in srgb, var(--c-text) 28%, var(--c-bg)); }
 .empty h3 { color: var(--c-text); }
-.skeleton { height: 58px; margin: 6px 14px; border-radius: var(--r); background: linear-gradient(90deg, var(--c-hover), var(--c-surface), var(--c-hover)); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+.skeleton-row { height: 58px; margin: 6px 14px; border-radius: var(--r); background: linear-gradient(90deg, var(--c-hover), var(--c-surface), var(--c-hover)); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 /* avatar */
@@ -379,8 +404,6 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .empty-state.small .empty-text { margin: 0; }
 .skeleton { display: grid; gap: 10px; padding: 6px 0; }
 .skeleton span { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--c-hover) 0%, var(--c-press) 50%, var(--c-hover) 100%); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
-@keyframes shimmer { to { background-position: -200% 0; } }
-@media (prefers-reduced-motion: reduce) { .skeleton span { animation: none; } }
 /* the round "New message" button: phones only, over the list */
 .fab { display: none; }
 @media (max-width: 820px) {
@@ -395,23 +418,30 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .split-btn { display: inline-flex; align-items: stretch; }
 .split-btn > .btn { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .split-btn > .menu { display: flex; }
-html:root .split-btn > .menu > .btn { background: var(--c-primary); color: var(--c-primary-text); height: auto; min-width: 30px; padding: 0 7px; border-top-left-radius: 0; border-bottom-left-radius: 0; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 35%, transparent); }
+html:root .split-btn > .menu > .btn { background: var(--c-primary); color: var(--c-primary-text); height: auto; min-width: 30px; padding: 0 7px; aspect-ratio: auto; border-top-left-radius: 0; border-bottom-left-radius: 0; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 35%, transparent); }
+/* its hover like Send's, whatever a theme does to icon buttons */
+html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { background: color-mix(in srgb, var(--c-primary) 88%, black); filter: none; }
 .foot-sep { width: 1px; height: 20px; margin: 0 4px; background: var(--c-border); }
 /* in-app confirm and prompt dialogs: above every other window */
 .modal-backdrop.dialog-layer { z-index: 120; }
 .modal.dialog { width: min(440px, 100%); }
+.modal.dialog.wide { width: min(600px, 100%); } /* three buttons in one row */
+/* dialog widths: small (a question, a short form), medium (a list), large (a wide table or columns) */
+.modal.sm { width: min(440px, 100%); } .modal.md { width: min(620px, 100%); } .modal.lg { width: min(920px, 100%); }
 .modal.dialog .modal-body { padding: 18px 20px 14px; gap: 10px; }
-.dialog-title { font-size: 15px; }
+.dialog-title { font-size: 15px; font-weight: 650; }
+/* more than one way on: Cancel stands apart on the left, the choices on the right */
+.dialog-foot .dialog-cancel-apart { margin-right: auto; }
 .dialog-message { color: var(--c-muted); line-height: 1.45; white-space: pre-line; }
-.dialog-foot { justify-content: flex-end; }
+.dialog-foot { justify-content: flex-end; flex-wrap: wrap; }
 .from-row, .rcpt-row { display: grid; grid-template-columns: 56px 1fr; align-items: center; gap: 8px; }
 .from-row > .hint, .rcpt-row > .hint { font-size: 13px; }
 .rcpt-row.top { align-items: start; } .rcpt-row.top > .hint { padding-top: 8px; }
-.rcpt { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 36px; padding: 3px 6px; border: 1px solid var(--c-border-strong); border-radius: var(--r); background: var(--c-bg); cursor: text; }
+.rcpt { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 36px; padding: 3px 6px; border: 1px solid var(--c-field-border); border-radius: var(--r); background: var(--c-bg); cursor: text; }
 .rcpt:focus-within { border-color: var(--c-primary); box-shadow: var(--ring); }
 .rcpt.drop { border-color: var(--c-primary); border-style: dashed; background: color-mix(in srgb, var(--c-primary) 6%, var(--c-bg)); }
 .rcpt-chip[draggable="true"] { cursor: grab; }
-.rcpt-chip:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 1px; }
+.rcpt-chip:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 1px; }
 .rcpt input { flex: 1 1 120px; height: 28px; border: 0; padding: 0 4px; box-shadow: none !important; min-width: 80px; }
 .rcpt-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 26px; padding: 0 4px 0 10px; border-radius: 999px; background: var(--c-accent-soft); border: 1px solid var(--c-accent-border); font-size: 13px; }
 .rcpt-chip.invalid { background: color-mix(in srgb, var(--c-danger) 10%, var(--c-bg)); border-color: color-mix(in srgb, var(--c-danger) 45%, var(--c-bg)); }
@@ -428,10 +458,9 @@ html:root .split-btn > .menu > .btn { background: var(--c-primary); color: var(-
 .att .att-bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--c-primary); transition: width .15s; }
 .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drop-overlay { position: absolute; inset: 0; z-index: 10; display: grid; place-items: center; gap: 8px; border: 2px dashed var(--c-primary); border-radius: var(--r-lg); background: color-mix(in srgb, var(--c-bg) 88%, var(--c-primary)); color: var(--c-primary); font-weight: 650; pointer-events: none; }
-.sec-opts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 
 /* editor */
-.editor { border: 1px solid var(--c-border-strong); border-radius: var(--r); overflow: hidden; background: var(--c-bg); }
+.editor { border: 1px solid var(--c-field-border); border-radius: var(--r); overflow: hidden; background: var(--c-bg); }
 .editor:focus-within { border-color: var(--c-primary); box-shadow: var(--ring); }
 .toolbar-rt { display: flex; flex-wrap: wrap; align-items: center; gap: 1px; padding: 4px 6px; border-bottom: 1px solid var(--c-border); background: var(--c-surface); }
 .tb { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 28px; padding: 0 7px; border: 0; border-radius: var(--r-sm); background: none; color: var(--c-text); font-size: 13px; cursor: pointer; }
@@ -459,7 +488,38 @@ html:root .split-btn > .menu > .btn { background: var(--c-primary); color: var(-
 .settings { flex: 1; display: flex; min-width: 0; min-height: 0; }
 .settings-nav { width: 268px; flex-shrink: 0; border-right: 1px solid var(--c-border); background: var(--c-surface); padding: 20px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .settings-nav h2 { padding: 0 12px 4px; }
-.settings-subhead { margin: 8px 0 -4px; font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-muted); }
+/* ---- 10a. Settings pages: shared pieces (settingsKit.tsx) ----
+   One heading style below a card's title, one way to mark a field optional, one colour input, the provider buttons and
+   theme tiles, and small layout helpers that replace one-off inline styles. */
+.settings-subhead { margin: 4px 0 0; font-size: 13.5px; font-weight: 650; letter-spacing: 0; text-transform: none; color: var(--c-text); }
+.settings-subhead .hint { font-weight: 400; }
+.field-optional { font-weight: 400; color: var(--c-muted); }
+.color-input { flex: none; width: 32px; height: 26px; padding: 0 2px; border: 1px solid var(--c-border-strong); border-radius: 6px; background: none; cursor: pointer; }
+.color-input:disabled { cursor: default; opacity: .6; }
+.save-bar .btn { flex: none; }
+.settings-panel .save-bar { margin-top: 4px; }
+.icon-label { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hint.sm { font-size: 12.5px; }
+.hint.bullets { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.btn.link.inline { padding: 0; height: auto; }
+.row.bottom { align-items: flex-end; }
+.row.spread { justify-content: space-between; align-items: flex-start; }
+.grow { flex: 1 1 0; min-width: 0; }
+.row > input.grow { min-width: 140px; }
+.shrink { min-width: 0; }
+.full { flex-basis: 100%; }
+.span-all { grid-column: 1 / -1; }
+.w-narrow { max-width: 220px; } .w-medium { max-width: 320px; } .w-auto { justify-self: start; max-width: 100%; }
+.list-row.inline { display: flex; gap: 10px; align-items: center; }
+.dav-row .check-row { align-items: center; }
+pre.source.card { overflow: auto; }
+/* theme tiles: one picture, or for a theme that follows the system's light or dark mode, the light one with the dark one
+   over its lower right half */
+.theme-preview { position: relative; }
+.tp-face { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.tp-face.tp-dark { clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+.theme-group > .settings-subhead { margin: 0 0 6px; font-size: 12.5px; }
+/* ---- end of 10a ---- */
 /* the menu: a section's heading stands out (an icon, the full text colour, a line between sections); its pages sit under it,
    quieter, on a guide line; an open account's pages on a second one */
 .snav-section + .snav-section { margin-top: 8px; border-top: 1px solid var(--c-border); }
@@ -558,7 +618,7 @@ details > summary::before { content: "▸ "; } details[open] > summary::before {
 .settings-modal .settings-panel { padding-top: 24px; }
 .settings-close { position: absolute; top: 12px; right: 12px; z-index: 5; }
 @media (max-width: 820px) { .settings-modal { height: 100%; } .settings-close { top: 8px; right: 8px; } }
-.resizer { flex: 0 0 0; width: 0; position: relative; z-index: 8; cursor: col-resize; outline: none; }
+.resizer { flex: 0 0 0; width: 0; position: relative; z-index: 8; cursor: col-resize; outline-offset: -1px; }
 .resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; width: 7px; transition: background .12s; }
 .resizer:hover::before, .resizer:focus-visible::before, body.resizing .resizer::before { background: color-mix(in srgb, var(--c-primary) 55%, transparent); }
 body.resizing { user-select: none; cursor: col-resize; }
@@ -588,23 +648,40 @@ body.resizing iframe { pointer-events: none; }
 .attachments .att-chip a:hover { background: var(--c-hover); }
 .hdr-table { border-collapse: collapse; width: 100%; font-size: 13px; }
 .hdr-table th { text-align: left; vertical-align: top; padding: 4px 16px 4px 0; color: var(--c-muted); white-space: nowrap; font-weight: 600; width: 1%; }
-.hdr-table td { padding: 4px 0; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.hdr-table td { padding: 4px 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12.5px; }
 .hdr-table tr { border-bottom: 1px solid var(--c-border); }
-.source { margin: 0; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.source { margin: 0; font: 12px/1.45 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .preview { width: min(1100px, 100%); height: calc(100vh - 32px); display: flex; flex-direction: column; background: var(--c-bg); border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-lg); }
 .preview-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 16px; border-bottom: 1px solid var(--c-border); }
 .preview-body { flex: 1; min-height: 0; display: grid; place-items: center; background: var(--c-surface); overflow: auto; }
 .preview-body img { max-width: 100%; max-height: 100%; object-fit: contain; }
 .preview-body video, .preview-body audio { max-width: 100%; }
 .preview-body iframe { width: 100%; height: 100%; border: 0; background: #fff; }
-.label-chip { display: inline-block; margin-right: 4px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 650; line-height: 18px; color: #fff; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; flex-shrink: 0; }
+.label-chip { display: inline-block; margin-right: 4px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 650; line-height: 18px; background: var(--c-press); color: var(--c-text); white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; flex-shrink: 0; }
+/* (a label's own colour and its readable text come inline, from labels.ts; this is for a label that is not known) */
+.reader-labels { margin-top: 4px; }
+.reader-details { margin-top: 4px; }
+.reader-loading { padding: 24px; }
+.reader-empty .empty-state { border: 0; background: none; }
+.reader-empty .empty-state .icon { color: inherit; }
+.list-empty { padding: 40px 16px; }
+.collapsed-date { flex-shrink: 0; display: inline-flex; gap: 6px; align-items: center; }
+.search-index { margin-left: 8px; }
+.search-text-opt { align-items: center; }
+.search-text-opt input { margin-top: 0; }
+.search-tips-intro { padding: 2px 12px 6px; }
+.nav-name.dim { opacity: .7; }
+.compose-status { margin-left: auto; margin-right: 8px; font-size: 12.5px; }
+.compose-replyto { grid-column: 2; font-size: 12px; }
+.compose-note { font-size: 12.5px; }
+/* secondary text in a menu entry, such as when "Tomorrow morning" is: plain text, not a key */
+.menu-detail { color: var(--c-muted); font-size: 12px; white-space: nowrap; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; margin: 0 3px; }
 .nav-x { opacity: 0; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--c-muted); cursor: pointer; display: grid; place-items: center; }
-.nav-row:hover .nav-x { opacity: 1; } .nav-x:hover { background: var(--c-press); color: var(--c-danger); }
+.nav-row:hover .nav-x, .nav-x:focus-visible { opacity: 1; } .nav-x:hover { background: var(--c-press); color: var(--c-danger); }
 .warn-list { margin: 4px 0; padding-left: 18px; display: grid; gap: 2px; }
 .warn-list code { background: none; padding: 0; font-weight: 600; }
 .menu-filter { margin: 2px 2px 6px; height: 32px; position: sticky; top: 0; z-index: 1; }
-.menu-item.hi { background: var(--c-accent-soft); }
 /* items placed directly in the sidebar's column (All inboxes, Scheduled, labels) must not stretch to fill it */
 .nav-scroll > .nav-item { flex: none; }
 /* right-click menus */
@@ -635,7 +712,7 @@ body.resizing iframe { pointer-events: none; }
 .ProseMirror .html-sig:hover, .ProseMirror .html-sig.ProseMirror-selectednode { outline-color: var(--c-border, #c8ccd2); }
 .html-sig-frame { display: block; width: 100%; height: 40px; border: 0; background: transparent; color-scheme: light; }
 .html-sig-preview { padding: 10px; border: 1px solid var(--c-border, #d8dce1); background: #fff; }
-textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+textarea.code { font-family: var(--font-mono); font-size: 12px; }
 
 /* a folder that could not be updated, even after checking again: the text, and Try again at the end */
 .sync-warning { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
@@ -646,4 +723,3 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fon
 .mode-switch button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; font-size: 13px; }
 @media (max-width: 720px) { .mode-switch button { padding: 0 8px; } }
 .dav-row { display: flex; align-items: center; gap: 10px; min-height: 32px; }
-.dav-row input[type="color"] { width: 32px; height: 24px; padding: 0; border: 1px solid var(--c-border); border-radius: 6px; background: none; cursor: pointer; }

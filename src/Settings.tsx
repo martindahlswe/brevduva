@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -15,9 +15,10 @@ import { FilterSettings } from "./FilterSettings.tsx";
 import { useNc } from "./nc.ts";
 import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
-import { THEMES } from "./themes.ts";
+import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
+import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
 type PrefPage = "reading" | "writing" | "privacy" | "look";
@@ -27,7 +28,7 @@ const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
   { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what this browser keeps, and whose images load by themselves." },
-  { id: "look", label: "Appearance and keyboard", blurb: "Theme, list density and keyboard shortcuts." },
+  { id: "look", label: "Appearance and keyboard", blurb: "Theme, list density, dates and times, and keyboard shortcuts." },
 ];
 
 const TABS: { id: AccountTab; label: string; blurb: string }[] = [
@@ -43,16 +44,15 @@ const TABS: { id: AccountTab; label: string; blurb: string }[] = [
 function Notifications() {
   const [me, setMe] = useState<{ authRequired: boolean; desktop?: boolean } | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
-  const [err, setErr] = useState("");
+  const { run, note, setErr } = useRun();
   useEffect(() => {
     fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {});
-    api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch(() => {});
-  }, []);
+    api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
+  }, [setErr]);
   if (!(me?.authRequired || me?.desktop) || on === null) return null;
   const change = async (v: boolean) => {
-    setOn(v); setErr("");
-    try { await api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }); }
-    catch (e: any) { setOn(!v); setErr(e.message); }
+    setOn(v);
+    if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), "Saved"))) setOn(!v);
   };
   return (
     <section className="card">
@@ -65,7 +65,7 @@ function Notifications() {
           : <span><b>Notify me in Nextcloud about new mail</b>
               <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>}
       </label>
-      {err && <div className="note error">{err}</div>}
+      {note}
     </section>
   );
 }
@@ -74,14 +74,21 @@ function Notifications() {
 function Templates() {
   const dialog = useDialog();
   const [list, setList] = useState<{ id: string; name: string; subject: string }[] | null>(null);
-  const [err, setErr] = useState("");
+  const { run, busy, note, setErr } = useRun();
   const load = () => api<{ id: string; name: string; subject: string }[]>("/templates").then(setList).catch((e) => setErr(e.message));
-  useEffect(() => { load(); }, []);
-  const run = async (fn: () => Promise<unknown>) => { setErr(""); try { await fn(); load(); } catch (e: any) { setErr(e.message); } };
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const rename = async (t: { id: string; name: string }) => {
+    const name = await dialog.prompt({ title: "Rename template", label: "Name", initial: t.name, confirmLabel: "Rename" });
+    if (name && name !== t.name) await run(async () => { await api(`/templates/${t.id}`, { method: "PATCH", body: JSON.stringify({ name }) }); await load(); }, "Template renamed");
+  };
+  const remove = async (t: { id: string; name: string }) => {
+    if (await dialog.confirm({ title: `Remove the template “${t.name}”?`, message: "Messages you already sent with it are not changed.", confirmLabel: "Remove", danger: true }))
+      await run(async () => { await api(`/templates/${t.id}`, { method: "DELETE" }); await load(); }, "Template removed");
+  };
   return (
     <section className="card">
       <h3>Templates</h3>
-      <p className="hint" style={{ margin: 0 }}>Messages you send often. Insert one with <b>Templates</b> in the composer, where you can also save the message you are writing as a new one.</p>
+      <p className="hint">Messages you send often. Insert one with <b>Templates</b> in the composer, where you can also save the message you are writing as a new one.</p>
       {list && list.length === 0 && <EmptyState small icon="file" title="No templates yet" text="Write a message, then save it as a template from the composer." />}
       {list && list.length > 0 && (
         <div className="list">
@@ -90,15 +97,15 @@ function Templates() {
               <div className="list-row-main">
                 <div className="list-row-title"><b>{t.name}</b>{t.subject && <span className="hint"> {t.subject}</span>}</div>
                 <div className="row list-row-actions">
-                  <button className="btn sm" onClick={async () => { const name = await dialog.prompt({ title: "Rename template", label: "Name", initial: t.name, confirmLabel: "Rename" }); if (name && name !== t.name) run(() => api(`/templates/${t.id}`, { method: "PATCH", body: JSON.stringify({ name }) })); }}>Rename</button>
-                  <button className="btn sm danger" onClick={async () => { if (await dialog.confirm({ title: `Remove the template "${t.name}"?`, confirmLabel: "Remove", danger: true })) run(() => api(`/templates/${t.id}`, { method: "DELETE" })); }}>Remove</button>
+                  <button className="btn sm" disabled={busy} onClick={() => rename(t)}>Rename…</button>
+                  <button className="btn sm danger" disabled={busy} onClick={() => remove(t)}>Remove…</button>
                 </div>
               </div>
             </div>
           ))}
         </div>
       )}
-      {err && <div className="note error">{err}</div>}
+      {note}
     </section>
   );
 }
@@ -106,32 +113,30 @@ function Templates() {
 /** Read receipts: asked about in each message that requests one, or never sent. */
 function ReadReceipts() {
   const { readReceipts } = useReaderPrefs();
-  const [err, setErr] = useState("");
+  const { run, note } = useRun();
   if (!readReceipts) return null;
-  const change = (v: "ask" | "never") => { setErr(""); setReadReceipts(v).catch((e) => setErr(e.message)); };
   return (
-    <div className="field">
-      <span className="field-label">Read receipts</span>
-      <select aria-label="Read receipts" value={readReceipts} onChange={(e) => change(e.target.value as "ask" | "never")} style={{ maxWidth: 220 }}>
-        <option value="ask">Ask each time</option>
-        <option value="never">Never send</option>
-      </select>
-      <span className="field-hint">Some senders ask to be told when you have read their message. Mail never tells them without asking you first.</span>
-      {err && <div className="note error">{err}</div>}
-    </div>
+    <>
+      <Field label="Read receipts" hint="Some senders ask to be told when you have read their message. Mail never tells them without asking you first.">
+        <select className="w-narrow" value={readReceipts} onChange={(e) => run(() => setReadReceipts(e.target.value as "ask" | "never"), "Saved")}>
+          <option value="ask">Ask each time</option>
+          <option value="never">Never send</option>
+        </select>
+      </Field>
+      {note}
+    </>
   );
 }
 
-/** Senders whose remote images load without asking ("Always from ..." under a message), removable here. */
+/** Senders whose remote images load without asking ("Always from …" under a message), removable here. */
 function ImageSenders() {
   const { imageSenders } = useReaderPrefs();
-  const [err, setErr] = useState("");
+  const { run, busy, note } = useRun();
   if (!imageSenders) return null;
   return (
-    <div className="field">
-      <span className="field-label">Images that load automatically</span>
+    <Field group label="Images that load automatically" hint="Never in Junk, and never for a message that failed the sender checks.">
       {imageSenders.length === 0
-        ? <span className="field-hint">None yet. Under a message with blocked images, choose "Always from ..." to load them for that sender every time.</span>
+        ? <EmptyState small icon="image" title="No senders yet" text={<>Under a message with blocked images, choose <b>Always from …</b> to load them for that sender every time.</>} />
         : (
           <div className="list">
             {imageSenders.map((s) => (
@@ -139,21 +144,20 @@ function ImageSenders() {
                 <div className="list-row-main">
                   <div className="list-row-title">{s.startsWith("@") ? <>Everyone at <b>{s.slice(1)}</b></> : <b>{s}</b>}</div>
                   <div className="row list-row-actions">
-                    <button className="btn sm" onClick={() => { setErr(""); stopImagesFrom(s).catch((e) => setErr(e.message)); }}>Remove</button>
+                    <button className="btn sm" disabled={busy} onClick={() => run(() => stopImagesFrom(s), "Saved")}>Remove</button>
                   </div>
                 </div>
               </div>
             ))}
           </div>
         )}
-      <span className="field-hint">Never in Junk, and never for a message that failed the sender checks.</span>
-      {err && <div className="note error">{err}</div>}
-    </div>
+      {note}
+    </Field>
   );
 }
 
 function Reading() {
-  const [threads, setThreads] = usePref("threads");
+  const [threads, setThreads] = useSavedPref("threads");
   return (
     <div className="stack">
       <section className="card">
@@ -169,20 +173,18 @@ function Reading() {
 }
 
 function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p: SettingsPage) => void }) {
-  const [undoSend, setUndoSend] = usePref("undoSend");
-  const [readReceipt, setReadReceipt] = usePref("readReceipt");
+  const [undoSend, setUndoSend] = useSavedPref("undoSend");
+  const [readReceipt, setReadReceipt] = useSavedPref("readReceipt");
   return (
     <div className="stack">
       <section className="card">
         <h3>Sending</h3>
-        <div className="field">
-          <span className="field-label">Undo send</span>
-          <select aria-label="Undo send" value={undoSend} onChange={(e) => setUndoSend(Number(e.target.value))} style={{ maxWidth: 220 }}>
+        <Field label="Undo send" hint="After you press Send the message waits this long, so you can still take it back. It is kept safely on the server, so closing the tab does not lose it.">
+          <select className="w-narrow" value={undoSend} onChange={(e) => setUndoSend(Number(e.target.value))}>
             <option value={0}>Off: send immediately</option>
             <option value={5}>5 seconds</option><option value={10}>10 seconds</option><option value={20}>20 seconds</option><option value={30}>30 seconds</option>
           </select>
-          <span className="field-hint">After you press Send the message waits this long, so you can still take it back. It is kept safely on the server, so closing the tab does not lose it.</span>
-        </div>
+        </Field>
         <label className="check-row">
           <input type="checkbox" checked={readReceipt} onChange={(e) => setReadReceipt(e.target.checked)} />
           <span><b>Ask for a read receipt by default</b><span className="field-hint">New messages ask the recipient's mail program to confirm when the message is opened. You can change it per message under Options in the composer. Many people and programs never send one.</span></span>
@@ -192,7 +194,7 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
       {accounts.length > 0 && (
         <section className="card">
           <h3>Signatures</h3>
-          <p className="hint" style={{ margin: 0 }}>Each sender address has its own signature, set under the account's <b>Sender addresses</b>.</p>
+          <p className="hint">Each sender address has its own signature, set under the account's <b>Sender addresses</b>.</p>
           <div className="row">
             {accounts.map((a) => <button key={a.id} className="btn sm" onClick={() => onPage({ kind: "account", id: a.id, tab: "senders" })}>{a.name}: Sender addresses</button>)}
           </div>
@@ -203,7 +205,7 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
 }
 
 function Privacy() {
-  const [remember, setRemember] = usePref("persist");
+  const [remember, setRemember] = useSavedPref("persist");
   return (
     <div className="stack">
       <Notifications />
@@ -223,33 +225,47 @@ function Privacy() {
   );
 }
 
+function DateStyleField() {
+  const [style, setStyle] = useSavedPref("dateStyle");
+  const sample = new Date(2026, 11, 7, 14, 30);
+  const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(v === "24h" ? "en-GB" : v === "12h" ? "en-US" : [], { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
+  return (
+    <Field label="Dates and times" hint="Used everywhere: the message list, the reader, the calendar and contacts.">
+      <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
+        <option value="auto">As this browser shows them ({example("auto")})</option>
+        <option value="24h">24-hour clock, day first ({example("24h")})</option>
+        <option value="12h">12-hour clock, month first ({example("12h")})</option>
+      </select>
+    </Field>
+  );
+}
+
 function Look() {
-  const [density, setDensity] = usePref("density");
+  const [density, setDensity] = useSavedPref("density");
   const [themeId] = usePref("theme");
   return (
     <div className="stack">
       <section className="card">
         <h3>Theme</h3>
         <ThemePicker />
-        <p className="hint" style={{ margin: 0 }}>
+        <p className="hint">
           {themeId !== "auto"
             ? <>The theme is kept in this browser. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.</>
             : theme.enabled
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
         </p>
-        <div className="field">
-          <span className="field-label">List density</span>
-          <div className="seg" role="group" aria-label="List density" style={{ justifySelf: "start" }}>
-            <button className={density === "comfortable" ? "on" : ""} onClick={() => setDensity("comfortable")}>Comfortable</button>
-            <button className={density === "compact" ? "on" : ""} onClick={() => setDensity("compact")}>Compact</button>
+        <Field group label="List density" hint="Compact shows more messages at once and hides the sender pictures.">
+          <div className="seg w-auto">
+            <button className={density === "comfortable" ? "on" : ""} aria-pressed={density === "comfortable"} onClick={() => setDensity("comfortable")}>Comfortable</button>
+            <button className={density === "compact" ? "on" : ""} aria-pressed={density === "compact"} onClick={() => setDensity("compact")}>Compact</button>
           </div>
-          <span className="field-hint">Compact shows more messages at once and hides the sender pictures.</span>
-        </div>
+        </Field>
+        <DateStyleField />
       </section>
       <section className="card">
         <h3>Keyboard</h3>
-        <p className="hint" style={{ margin: 0 }}>Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>
+        <p className="hint">Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>
         <dl className="shortcuts">
           <dt><kbd>c</kbd></dt><dd>Write a message</dd>
           <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next / previous message</dd>
@@ -263,37 +279,36 @@ function Look() {
 }
 
 function RemoveAccount({ account, onRemoved }: { account: AccountSummary; onRemoved: () => void }) {
-  const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState("");
+  const dialog = useDialog();
+  const { run, busy, note } = useRun();
   const remove = async () => {
-    setBusy(true); setErr("");
-    try { await api(`/accounts/${account.id}`, { method: "DELETE" }); onRemoved(); }
-    catch (e: any) { setErr(e.message); setBusy(false); }
+    if (!(await dialog.confirm({
+      title: `Remove “${account.name}”?`,
+      message: "Its sender addresses and its local mail index are removed from this app. Mail on the server is not touched, and you can add the account again.",
+      confirmLabel: "Remove account", danger: true,
+    }))) return;
+    if (await run(() => api(`/accounts/${account.id}`, { method: "DELETE" }), `Removed ${account.name}`)) onRemoved();
   };
   return (
     <section className="card danger-zone">
       <h3>Remove account</h3>
-      <p className="hint" style={{ margin: 0 }}>Removes this account, its sender addresses and its local mail index from this app. Mail on the server is not touched.</p>
-      {confirming ? (
-        <div className="note error">
-          <b>Remove {account.name}?</b> This cannot be undone here, but you can add the account again.
-          <div className="row" style={{ marginTop: 8 }}>
-            <button className="btn danger" style={{ flex: "0 0 auto" }} disabled={busy} onClick={remove}>{busy ? "Removing…" : "Yes, remove"}</button>
-            <button className="btn" style={{ flex: "0 0 auto" }} disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
-          </div>
-        </div>
-      ) : <div><button className="btn danger" onClick={() => setConfirming(true)}>Remove account…</button></div>}
-      {err && <div className="note error">{err}</div>}
+      <p className="hint">Removes this account, its sender addresses and its local mail index from this app. Mail on the server is not touched.</p>
+      <div><button className="btn danger" disabled={busy} onClick={remove}>{busy ? "Removing…" : "Remove account…"}</button></div>
+      {note}
     </section>
   );
 }
 
-export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved }: {
+const samePage = (a: SettingsPage, b: SettingsPage) => JSON.stringify(a) === JSON.stringify(b);
+
+export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, onRemoved }: {
   accounts: AccountSummary[]; page: SettingsPage; onPage: (p: SettingsPage) => void;
   onChanged: () => void; onAdded: (a: AccountSummary) => void; onRemoved: () => void;
 }) {
   const ncState = useNc();
+  const dialog = useDialog();
+  // another page: unsaved edits on this one are asked about first
+  const onPage = async (p: SettingsPage) => { if (!samePage(p, page) && (await confirmDiscard(dialog))) setPage(p); };
   const account = page.kind === "account" ? accounts.find((a) => a.id === page.id) : undefined;
   const nav = (active: boolean, onClick: () => void, label: React.ReactNode, sub?: string, open = false) => (
     <button className={`snav-item${active ? " active" : ""}${open ? " open" : ""}`} aria-current={active ? "page" : undefined} onClick={onClick}>
@@ -357,7 +372,7 @@ export function Settings({ accounts, page, onPage, onChanged, onAdded, onRemoved
               </div>
             );
           })}
-          {nav(page.kind === "add", () => onPage({ kind: "add" }), <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><Icon name="plus" size={14} /> Add account</span>)}
+          {nav(page.kind === "add", () => onPage({ kind: "add" }), <span className="icon-label"><Icon name="plus" size={14} /> Add account</span>)}
         </>)}
       </nav>
       <section className="settings-panel">
@@ -375,31 +390,71 @@ const THEME_GROUPS: { label: string; ids: string[] }[] = [
   { label: "Match your desktop", ids: ["macos", "kde", "gnome"] },
   { label: "Colour", ids: ["denim", "sapphire", "quartz", "indigo", "onyx"] },
 ];
+// the dark look of the themes that follow the system's light or dark mode (themes.css, styles.css), for the dark half of their tile
+const DARK_SWATCH: Record<string, ThemeOption["swatch"]> = {
+  auto: { header: "#16181b", nav: "#1d1f23", bg: "#16181b", accent: "#5aa9f0" },
+  macos: { header: "#2b2a2f", nav: "#2b2a2f", bg: "#1e1e1e", accent: "#0a84ff" },
+  kde: { header: "#202326", nav: "#202326", bg: "#141618", accent: "#3daee9" },
+  gnome: { header: "#2e2e32", nav: "#2e2e32", bg: "#1d1d20", accent: "#3584e4" },
+};
+
+function Preview({ swatch, dark, className = "" }: { swatch: ThemeOption["swatch"]; dark: boolean; className?: string }) {
+  const line = dark ? "#ffffff33" : "#00000022";
+  return (
+    <span className={`tp-face ${className}`} style={{ background: swatch.bg }}>
+      <span className="tp-header" style={{ background: swatch.header }} />
+      <span className="tp-body">
+        <span className="tp-nav" style={{ background: swatch.nav }}><span style={{ background: swatch.accent }} /></span>
+        <span className="tp-main"><span style={{ background: line }} /><span style={{ background: line }} /><span className="tp-btn" style={{ background: swatch.accent }} /></span>
+      </span>
+    </span>
+  );
+}
 
 function ThemePicker() {
-  const [current, setTheme] = usePref("theme");
-  const tile = (t: (typeof THEMES)[number]) => (
-    <button key={t.id} role="radio" aria-checked={current === t.id} className={`theme-option${current === t.id ? " on" : ""}`} onClick={() => setTheme(t.id)}>
-      <span className="theme-preview" aria-hidden="true" style={{ background: t.swatch.bg }}>
-        <span className="tp-header" style={{ background: t.swatch.header }} />
-        <span className="tp-body">
-          <span className="tp-nav" style={{ background: t.swatch.nav }}><span style={{ background: t.swatch.accent }} /></span>
-          <span className="tp-main"><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span style={{ background: t.dark ? "#ffffff33" : "#00000022" }} /><span className="tp-btn" style={{ background: t.swatch.accent }} /></span>
-        </span>
-      </span>
-      <span className="theme-name">{t.label}</span>
-    </button>
-  );
+  const [current, setTheme] = useSavedPref("theme");
   const grouped = new Set(THEME_GROUPS.flatMap((g) => g.ids));
+  const sections = [
+    ...THEME_GROUPS.map((g) => ({ label: g.label, items: THEMES.filter((t) => g.ids.includes(t.id)) })),
+    { label: "", items: THEMES.filter((t) => !grouped.has(t.id)) },
+  ].filter((s) => s.items.length);
+  // one radio group: Tab reaches the chosen tile, the arrow keys move along all of them (and choose, as radios do)
+  const order = sections.flatMap((s) => s.items);
+  const focusable = order.some((t) => t.id === current) ? current : order[0]?.id;
+  const tiles = useRef(new Map<string, HTMLButtonElement>());
+  const onKey = (e: React.KeyboardEvent, i: number) => {
+    const to = e.key === "ArrowRight" || e.key === "ArrowDown" ? (i + 1) % order.length
+      : e.key === "ArrowLeft" || e.key === "ArrowUp" ? (i - 1 + order.length) % order.length
+      : e.key === "Home" ? 0 : e.key === "End" ? order.length - 1 : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    const t = order[to]!;
+    setTheme(t.id);
+    tiles.current.get(t.id)?.focus();
+  };
+  const tile = (t: ThemeOption) => {
+    const split = t.followsSystem && DARK_SWATCH[t.id];
+    return (
+      <button key={t.id} ref={(el) => { if (el) tiles.current.set(t.id, el); else tiles.current.delete(t.id); }}
+        role="radio" aria-checked={current === t.id} tabIndex={t.id === focusable ? 0 : -1}
+        className={`theme-option${current === t.id ? " on" : ""}`} onClick={() => setTheme(t.id)} onKeyDown={(e) => onKey(e, order.indexOf(t))}
+        title={split ? `${t.label}: light or dark as your system is set` : undefined}>
+        <span className="theme-preview" aria-hidden="true">
+          <Preview swatch={t.swatch} dark={t.dark} />
+          {split && <Preview swatch={split} dark className="tp-dark" />}
+        </span>
+        <span className="theme-name">{t.label}</span>
+      </button>
+    );
+  };
   return (
     <div className="theme-groups" role="radiogroup" aria-label="Theme">
-      {THEME_GROUPS.map((g) => (
-        <div key={g.label} className="theme-group">
-          <div className="theme-group-label">{g.label}</div>
-          <div className="theme-grid">{THEMES.filter((t) => g.ids.includes(t.id)).map(tile)}</div>
+      {sections.map((s) => (
+        <div key={s.label} className="theme-group">
+          {s.label && <h4 className="settings-subhead">{s.label}</h4>}
+          <div className="theme-grid">{s.items.map(tile)}</div>
         </div>
       ))}
-      {THEMES.some((t) => !grouped.has(t.id)) && <div className="theme-grid">{THEMES.filter((t) => !grouped.has(t.id)).map(tile)}</div>}
     </div>
   );
 }
@@ -407,28 +462,31 @@ function ThemePicker() {
 /** Desktop app: where Nextcloud Talk conversations (meetings, chats a mail was shared to) open (desktop/src/talk.ts). */
 function TalkAppSetting() {
   const [s, setS] = useState<{ hubbub: boolean; talk: string | null; choice: "hubbub" | "talk" | "web" | null } | null>(null);
-  useEffect(() => { desktop?.talkApps?.().then(setS).catch(() => {}); }, []);
-  if (!s) return null;
-  const pick = async (v: string) => { const c = v === "ask" ? null : (v as "hubbub" | "talk" | "web"); await desktop?.setTalkApp?.(c); setS({ ...s, choice: c }); };
+  const { run, note, setErr } = useRun();
+  useEffect(() => { desktop?.talkApps?.().then(setS).catch((e) => setErr(e.message)); }, [setErr]);
+  if (!s) return note;
+  const pick = (v: string) => run(async () => { const c = v === "ask" ? null : (v as "hubbub" | "talk" | "web"); await desktop?.setTalkApp?.(c); setS({ ...s, choice: c }); }, "Saved");
   const both = s.hubbub && s.talk;
   const found = [s.hubbub && "Hubbub", s.talk && "Nextcloud Talk"].filter(Boolean).join(" or ");
   return (
     <section className="card">
       <h3>Nextcloud Talk</h3>
-      <p className="hint" style={{ margin: 0 }}>
+      <p className="hint">
         Meetings (Join meeting) and chats a mail was shared to open {found ? <>in {found}, found on this computer</> : <>in Talk on the web: neither Hubbub nor Nextcloud Talk was found on this computer</>}.
         {s.talk && <> Nextcloud Talk cannot be opened at a conversation by other apps: it starts, and the conversation's link is copied.</>}
       </p>
       {(both || s.choice) && (
-        <label className="field" style={{ maxWidth: 320 }}><span className="field-label">Open conversations in</span>
-          <select value={s.choice ?? "ask"} onChange={(e) => pick(e.target.value)}>
+        <Field label="Open conversations in">
+          <select className="w-narrow" value={s.choice ?? "ask"} onChange={(e) => pick(e.target.value)}>
             {both && <option value="ask">Ask each time</option>}
             {!both && <option value="ask">Automatically</option>}
             {s.hubbub && <option value="hubbub">Hubbub</option>}
             {s.talk && <option value="talk">Nextcloud Talk</option>}
             <option value="web">Web browser</option>
-          </select></label>
+          </select>
+        </Field>
       )}
+      {note}
     </section>
   );
 }

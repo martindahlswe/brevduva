@@ -8,15 +8,19 @@ import "./themes.css";
  * Mail always looked: Nextcloud's theme inside Nextcloud, otherwise the system's light or dark mode. The choice is kept in
  * this browser (like the list density) so it applies before the first paint.
  */
-export interface ThemeOption { id: ThemeId; label: string; dark: boolean; swatch: { header: string; nav: string; bg: string; accent: string } }
+/**
+ * `dark`: always dark. `followsSystem`: light or dark as the system is set (Automatic and the desktop looks), so a preview
+ * should show both; `swatch` is then its light look.
+ */
+export interface ThemeOption { id: ThemeId; label: string; dark: boolean; followsSystem?: true; swatch: { header: string; nav: string; bg: string; accent: string } }
 
 export const THEMES: ThemeOption[] = [
-  { id: "auto", label: "Automatic", dark: false, swatch: { header: "#ffffff", nav: "#f6f7f8", bg: "#ffffff", accent: "#0b6bcb" } },
+  { id: "auto", label: "Automatic", dark: false, followsSystem: true, swatch: { header: "#ffffff", nav: "#f6f7f8", bg: "#ffffff", accent: "#0b6bcb" } },
   { id: "light", label: "Light", dark: false, swatch: { header: "#ffffff", nav: "#f8f8f9", bg: "#ffffff", accent: "#0b6bcb" } },
   { id: "dark", label: "Dark", dark: true, swatch: { header: "#16181b", nav: "#1d1f23", bg: "#16181b", accent: "#5aa9f0" } },
-  { id: "macos", label: "macOS", dark: false, swatch: { header: "#ebeaf0", nav: "#e3e2e8", bg: "#ffffff", accent: "#007aff" } },
-  { id: "kde", label: "KDE", dark: false, swatch: { header: "#eff0f1", nav: "#eff0f1", bg: "#ffffff", accent: "#3daee9" } },
-  { id: "gnome", label: "GNOME", dark: false, swatch: { header: "#ebebed", nav: "#ebebed", bg: "#ffffff", accent: "#3584e4" } },
+  { id: "macos", label: "macOS", dark: false, followsSystem: true, swatch: { header: "#ebeaf0", nav: "#e3e2e8", bg: "#ffffff", accent: "#007aff" } },
+  { id: "kde", label: "KDE", dark: false, followsSystem: true, swatch: { header: "#eff0f1", nav: "#eff0f1", bg: "#ffffff", accent: "#3daee9" } },
+  { id: "gnome", label: "GNOME", dark: false, followsSystem: true, swatch: { header: "#ebebed", nav: "#ebebed", bg: "#ffffff", accent: "#3584e4" } },
   { id: "denim", label: "Denim", dark: false, swatch: { header: "#192a4d", nav: "#1e325c", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "sapphire", label: "Sapphire", dark: false, swatch: { header: "#1542a2", nav: "#174ab5", bg: "#ffffff", accent: "#1c58d9" } },
   { id: "quartz", label: "Quartz", dark: false, swatch: { header: "#e8e9ed", nav: "#f4f4f6", bg: "#ffffff", accent: "#1c58d9" } },
@@ -25,6 +29,29 @@ export const THEMES: ThemeOption[] = [
 ];
 
 const known = new Set(THEMES.map((t) => t.id));
+
+/** Relative luminance (WCAG) of a colour the browser understands, or null if it can't be read. */
+function luminance(color: string): number | null {
+  const probe = document.createElement("span");
+  probe.style.color = color;
+  if (!probe.style.color) return null;
+  document.documentElement.appendChild(probe);
+  const rgb = getComputedStyle(probe).color.match(/[\d.]+/g)?.slice(0, 3).map(Number);
+  probe.remove();
+  if (!rgb || rgb.length < 3) return null;
+  const [r, g, b] = rgb.map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+/**
+ * Text on the system's accent colour: white or near-black, whichever stands out more against it (a yellow, orange or
+ * light green accent gets dark text, a blue or purple one white). Null if the colour can't be read.
+ */
+export function textOn(accent: string): string | null {
+  const l = luminance(accent);
+  if (l == null) return null;
+  const white = 1.05 / (l + 0.05), dark = (l + 0.05) / (0.0137 + 0.05); // #1d1d1f
+  return white >= dark ? "#ffffff" : "#1d1d1f";
+}
 
 /** Puts the chosen theme on the page now and whenever it changes (also from another tab). */
 export function installTheme() {
@@ -46,7 +73,14 @@ export function installTheme() {
   const native = desktop?.native;
   if (native) {
     if (native.chrome) document.documentElement.classList.add("native-chrome");
-    const accent = (c: string | null) => { if (c) document.documentElement.style.setProperty("--system-accent", c); };
+    // and the text that goes on it (themes.css: --system-accent-text), worked out from its lightness
+    const accent = (c: string | null) => {
+      if (!c) return;
+      const style = document.documentElement.style;
+      style.setProperty("--system-accent", c);
+      const text = textOn(c);
+      if (text) style.setProperty("--system-accent-text", text); else style.removeProperty("--system-accent-text");
+    };
     accent(native.accent);
     desktop?.onAccent?.(accent);
   }

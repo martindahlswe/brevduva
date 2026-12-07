@@ -12,6 +12,17 @@ export function setDark(dark: boolean) {
   if ((localStorage.getItem(DARK) === "1") === dark) return;
   localStorage.setItem(DARK, dark ? "1" : "0");
   if (linkEl && theme.cssUrl) linkEl.href = cssHref(theme.cssUrl);
+  colorScheme();
+}
+
+/**
+ * The browser's own parts (open dropdown lists, date pickers, scrollbars) light or dark as Nextcloud's theme is, while it
+ * applies; otherwise the page's own rule (light or dark as the system is, or the chosen theme's) holds.
+ */
+function colorScheme() {
+  const style = document.documentElement.style;
+  if (linkEl && ncThemeOn) style.colorScheme = localStorage.getItem(DARK) === "1" ? "dark" : "light";
+  else style.removeProperty("color-scheme");
 }
 
 function attach(info: ThemeInfo) {
@@ -21,6 +32,7 @@ function attach(info: ThemeInfo) {
   link.href = cssHref(info.cssUrl!);
   link.disabled = !ncThemeOn;
   document.head.appendChild(link);
+  colorScheme();
 }
 
 let ncThemeOn = true;
@@ -28,6 +40,7 @@ let ncThemeOn = true;
 export function setNextcloudThemeOn(on: boolean) {
   ncThemeOn = on;
   if (linkEl) linkEl.disabled = !on;
+  colorScheme();
 }
 
 /**

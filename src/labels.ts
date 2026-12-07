@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { api } from "./api.ts";
 
 export interface Label { slug: string; name: string; color: string }
@@ -30,3 +30,16 @@ export function useLabels(accountId: string | null | undefined): { labels: Label
   }, [accountId]);
   return { labels: (accountId && labels.get(accountId)) || NONE, saved: (accountId && saved.get(accountId)) || NONE };
 }
+
+/** Dark or light text on a label's colour, whichever has more contrast (the colour is the person's free choice). */
+export function textOn(color: string): string {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim());
+  if (!m) return "#fff";
+  const hex = m[1]!.length === 3 ? m[1]!.split("").map((c) => c + c).join("") : m[1]!;
+  const lin = (i: number) => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const lum = 0.2126 * lin(0) + 0.7152 * lin(2) + 0.0722 * lin(4);
+  const dark = 0.0103; // #1a1a1a
+  return 1.05 / (lum + 0.05) >= (lum + 0.05) / (dark + 0.05) ? "#fff" : "#1a1a1a";
+}
+/** A label chip's colours: its own colour with readable text; an unknown label keeps the theme's neutral chip (styles.css). */
+export const labelChipStyle = (l: Label | undefined): CSSProperties | undefined => (l?.color ? { background: l.color, color: textOn(l.color) } : undefined);

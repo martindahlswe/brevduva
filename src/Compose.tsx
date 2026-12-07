@@ -6,13 +6,15 @@ import { api, attachmentRef, htmlToPlain, parseRecipients, textToHtml, uploadFil
 import { RichEditor, sigBlock, type EditorHandle, type EditorValue } from "./RichEditor.tsx";
 import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.tsx";
 import { Icon } from "./icons.tsx";
-import { IconButton, useDialog } from "./ui.tsx";
+import { IconButton, useDialog, useToast } from "./ui.tsx";
+import { settingsPath, withMod } from "./wording.ts";
 import { useNc } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
 import { Menu } from "./ui.tsx";
 import { getPref } from "./prefs.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
+import { fmtTime } from "./format.ts";
 
 export interface ComposeInit {
   accountId?: string; identityId?: string; to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
@@ -66,6 +68,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     senders.find((s) => s.account.id === (init.accountId ?? accounts[0]?.id) && s.identity.isDefault) ??
     senders[0];
   const dialog = useDialog();
+  const toast = useToast();
+  const fileInput = useRef<HTMLInputElement>(null);
   const [identityId, setIdentityId] = useState(initial?.identity.id ?? "");
   const sender = senders.find((s) => s.identity.id === identityId);
   const [to, setTo] = useState(init.to ?? "");
@@ -92,7 +96,6 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const [atts, setAtts] = useState<Att[]>(() => (init.attachments ?? []).map((a) => ({ key: `a${++attSeq}`, id: a.id, filename: a.filename, size: a.size, progress: 1 })));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const [confirm, setConfirm] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [status, setStatus] = useState(init.draftUid ? "Editing saved draft" : "");
   const nc = useNc();
@@ -132,6 +135,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const edited = useRef(false);
   // The version the person chose to keep (a reopened draft, or the last "Save draft"); "Discard" on closing goes back to it.
   type Kept = { uid: number; account: string; l: typeof latest.current };
+  const asking = useRef(false); // a question is open (closing or deleting): Esc and the buttons do not ask twice
   const kept = useRef<Kept | null>(init.draftUid && initial ? { uid: init.draftUid, account: initial.account.id, l: latest.current } : null);
   const postDraft = (l: typeof latest.current, replacesUid?: number) => api<{ uid: number | null }>(`/accounts/${l.sender!.account.id}/drafts`, {
     method: "POST",
@@ -153,7 +157,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         const r = await postDraft(l, draftUid.current);
         draftUid.current = r.uid ?? undefined;
         draftAccount.current = l.sender.account.id;
-        setStatus(`Draft saved ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
+        setStatus(`Draft saved ${fmtTime(new Date())}`);
         onChanged(); refresh();
       } catch (e: any) {
         dirty.current = true;
@@ -162,7 +166,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     });
     return chain.current;
   };
-  const touch = () => { dirty.current = true; edited.current = true; setConfirm(null); clearTimeout(timer.current); timer.current = setTimeout(saveDraft, 4000); };
+  const touch = () => { dirty.current = true; edited.current = true; clearTimeout(timer.current); timer.current = setTimeout(saveDraft, 4000); };
   useEffect(() => () => clearTimeout(timer.current), []);
 
   // Address fields: a chip can be moved between them from its menu, or dragged (Cc and Bcc show up while a chip is dragged).
@@ -216,9 +220,21 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     const r = await postDraft(k.l, draftAccount.current === k.account ? draftUid.current : undefined);
     draftUid.current = r.uid ?? undefined; draftAccount.current = k.account; onChanged(); refresh(500);
   };
-  const discard = async () => { clearTimeout(timer.current); dirty.current = false; atts.forEach((a) => a.abort?.()); await deleteServerDraft(); onClose(); };
+  // The trash button deletes the draft for good (a reopened one too), so it asks first, unless there is nothing to lose.
+  // (Not the same as "Discard changes" on closing, which goes back to the saved version.)
+  const discard = async () => {
+    const saved = !!kept.current || !!draftUid.current;
+    if (saved || hasContent()) {
+      if (asking.current) return;
+      asking.current = true;
+      const ok = await dialog.confirm(saved
+        ? { title: "Delete this draft?", message: "It is deleted from Drafts, with your changes. This cannot be undone.", confirmLabel: "Delete draft", danger: true }
+        : { title: "Delete this message?", message: "What you wrote is not kept.", confirmLabel: "Delete", danger: true }).finally(() => { asking.current = false; });
+      if (!ok) return;
+    }
+    clearTimeout(timer.current); dirty.current = false; atts.forEach((a) => a.abort?.()); await deleteServerDraft(); onClose();
+  };
   // Esc, the X or a click outside: asks whether to keep the changes; untouched messages just close.
-  const asking = useRef(false);
   const close = async () => {
     if (asking.current) return;
     clearTimeout(timer.current);
@@ -285,6 +301,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     try {
       await api("/templates", { method: "POST", body: JSON.stringify({ name, subject, html: tpl }) });
       loadTemplates();
+      toast({ kind: "success", message: `Saved template “${name}”` });
     } catch (e: any) { setErr(e.message); }
   };
   // a file of the kept version stays uploaded, so that version can still be saved again
@@ -304,8 +321,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const encOk = (p: "pgp" | "smime") => (caps?.recipients.length ?? 0) > 0 && missing(p).length === 0;
   const feasible = (p: "pgp" | "smime", c: SecurityChoice) => (!c.sign || signOk(p)) && (!c.encrypt || encOk(p));
   const secProblem = !wants || !caps ? null
-    : sec.sign && !signOk(sec.protocol) ? `You have no ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${caps.from}. Add one under Settings > (account) > Encryption, or switch the type.`
-    : sec.encrypt && !encOk(sec.protocol) ? (caps.recipients.length === 0 ? "Add a recipient to encrypt." : `No ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${missing(sec.protocol).join(", ")}. Add theirs under Settings > (account) > Encryption, or switch the type.`)
+    : sec.sign && !signOk(sec.protocol) ? `You have no ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${caps.from}. Add one under ${settingsPath(sender?.account.name, "Encryption")}, or switch the type.`
+    : sec.encrypt && !encOk(sec.protocol) ? (caps.recipients.length === 0 ? "Add a recipient to encrypt." : `No ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${missing(sec.protocol).join(", ")}. Add theirs under ${settingsPath(sender?.account.name, "Encryption")}, or switch the type.`)
     : null;
   const toggle = (what: "sign" | "encrypt") => {
     const next = { ...sec, [what]: !sec[what] };
@@ -320,15 +337,16 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const send = async (force = false, sendAt?: Date) => {
     if (!canSend) return;
     if (invalid.length) { setErr(`"${invalid[0]!.raw}" is not a valid address. Fix or remove it before sending.`); return; }
-    if (!force) {
-      if (!subject.trim()) { setConfirm("This message has no subject."); return; }
+    if (!force && !subject.trim()) {
+      const ok = await dialog.confirm({ title: "Send without a subject?", message: "This message has no subject.", confirmLabel: "Send anyway", cancelLabel: "Go back" });
+      if (!ok) return;
     }
     const { html, text } = flushBody();
     if (!atts.some((a) => a.id) && mentionsAttachment(writtenText(html))) {
       const ok = await dialog.confirm({ title: "Send without an attachment?", message: "You mention an attachment, but nothing is attached.", confirmLabel: "Send anyway", cancelLabel: "Go back" });
       if (!ok) return;
     }
-    setBusy(true); setErr(""); setConfirm(null); clearTimeout(timer.current);
+    setBusy(true); setErr(""); clearTimeout(timer.current);
     try {
       await chain.current; // let an in-flight draft save finish first so we know its UID
       const draft = draftAccount.current === sender!.account.id ? draftUid.current : undefined;
@@ -373,7 +391,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />Drop files to attach, or drop pictures on the text to put them in it</div>}
         <div className="modal-head">
           <b>{subject.trim() || "New message"}</b>
-          <span className="hint" style={{ marginLeft: "auto", marginRight: 8, fontSize: 12.5 }}>{status}</span>
+          <span className="hint compose-status">{status}</span>
           <IconButton icon="x" label="Close" hint="Esc" onClick={close} />
         </div>
         <div className="modal-body">
@@ -388,7 +406,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
                 ))}
               </select>
             ) : <span>{sender ? `${sender.identity.name} <${sender.identity.email}>` : "No sender address configured"}</span>}
-            {sender?.identity.replyTo && <span className="hint" style={{ gridColumn: 2, fontSize: 12 }} title="Set under Settings > Sender addresses">Replies go to {sender.identity.replyTo}</span>}
+            {sender?.identity.replyTo && <span className="hint compose-replyto" title={`Set under ${settingsPath(sender.account.name, "Sender addresses")}`}>Replies go to {sender.identity.replyTo}</span>}
           </div>
           <div className="rcpt-row">
             <span className="hint">To</span>
@@ -430,39 +448,29 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               </div>
               {secProblem && <div className="note warning">{secProblem}</div>}
               {wants && !secProblem && caps && (
-                <div className="hint" style={{ fontSize: 12.5 }}>
+                <div className="hint compose-note">
                   {sec.sign && <>Signed as {caps.from} ({PNAME[sec.protocol]}). </>}{sec.encrypt && <>Encrypted for {caps.recipients.map((r) => r.email).join(", ")} and you. {caps.drafts?.[sec.protocol] ? "Drafts are saved encrypted to your own key." : "Drafts are saved on your mail server without encryption."}</>}
                 </div>
               )}
             </div>
           )}
-          {readReceipt && <div className="hint" style={{ fontSize: 12.5 }}>A read receipt is requested. The recipient's mail program may ask them first, or not send one.</div>}
-          {confirm && (
-            <div className="note warning">
-              {confirm} Send anyway?
-              <div className="row" style={{ marginTop: 8 }}>
-                <button className="btn primary sm" onClick={() => send(true)}>Send anyway</button>
-                <button className="btn sm" onClick={() => setConfirm(null)}>Go back</button>
-              </div>
-            </div>
-          )}
+          {readReceipt && <div className="hint compose-note">A read receipt is requested. The recipient's mail program may ask them first, or not send one.</div>}
           {err && <div className="note error">{err}</div>}
         </div>
         <div className="modal-foot">
           <div className="row">
             {/* Send, with sending later on its arrow */}
             <div className="split-btn">
-              <button className="btn primary" disabled={!canSend} onClick={() => send()} title="Send (Ctrl/⌘+Enter)">
+              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={`Send (${withMod("Enter")})`}>
                 <Icon name="send" size={15} />{busy ? "Sending…" : uploading ? "Uploading…" : "Send"}
               </button>
               <Menu icon="chevronDown" iconOnly variant="primary" label="Send later" disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
             </div>
             <span className="foot-sep" />
             {/* attaching | how the message is written and protected: icons, each named in its tooltip */}
-            <label className="btn ghost icon" style={{ cursor: "pointer" }} title="Attach files (or drop them here)">
-              <Icon name="paperclip" size={16} /><span className="sr-only">Attach</span><input type="file" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
-            </label>
-            {nc.connected && <button type="button" className="btn ghost icon" title="Attach a file from your Nextcloud" aria-label="From Nextcloud" onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
+            <button type="button" className="btn ghost icon" title="Attach files (or drop them here)" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="paperclip" size={16} /></button>
+            <input ref={fileInput} type="file" multiple hidden tabIndex={-1} onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
+            {nc.connected && <button type="button" className="btn ghost icon" title="Attach from Nextcloud…" aria-label="Attach from Nextcloud…" onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
             <Menu icon="file" iconOnly label="Templates" title="Templates: insert one, or save this message as one" filterable items={[
               ...(templates ?? []).map((t) => ({ label: t.name, onClick: () => applyTemplate(t) })),
               ...(templates && templates.length === 0 ? [{ label: "No templates yet", disabled: true }] : []),
@@ -472,13 +480,13 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             <button type="button" className={`btn ghost${wants ? " on" : " icon"}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title="Sign or encrypt this message" aria-label={wants ? undefined : "Security"}>
               <Icon name={sec.encrypt ? "lock" : "shield"} size={16} />{wants && <> {[sec.sign && "Signed", sec.encrypt && "Encrypted"].filter(Boolean).join(" + ")}</>}
             </button>
-            <Menu icon="more" iconOnly label="Options" title="More options" align="right" items={[
+            <Menu icon="more" iconOnly label="More" align="right" items={[
               { label: "Ask for a read receipt", checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
             ]} />
           </div>
           <div className="row">
-            <button type="button" className="btn ghost" title="Save draft (⌘S / Ctrl+S)" onClick={saveNow}>Save draft</button>
-            <button className="btn ghost icon danger" onClick={discard} title="Discard this message" aria-label="Discard"><Icon name="trash" size={16} /></button>
+            <button type="button" className="btn ghost" title={`Save draft (${withMod("S")})`} onClick={saveNow}>Save draft</button>
+            <button type="button" className="btn ghost icon danger" onClick={discard} title="Delete draft…" aria-label="Delete draft…"><Icon name="trash" size={16} /></button>
           </div>
         </div>
       </div>

@@ -4,6 +4,7 @@ import { refreshNc, useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { useDialog, useToast } from "./ui.tsx";
 import { desktop } from "./embed.ts";
+import { Field, useRun } from "./settingsKit.tsx";
 
 function SignedIn() {
   const [me, setMe] = useState<{ authRequired: boolean; user: string | null } | null>(null);
@@ -12,8 +13,8 @@ function SignedIn() {
   return (
     <section className="card">
       <h3>Signed in</h3>
-      <p className="hint" style={{ margin: 0 }}>Signed in as <b>{me.user}</b>. The mail accounts you add belong to this user and are not visible to anyone else.</p>
-      <p className="hint" style={{ margin: 0 }}>Mail signs out when you sign out of Nextcloud.</p>
+      <p className="hint">Signed in as <b>{me.user}</b>. The mail accounts you add belong to this user and are not visible to anyone else.</p>
+      <p className="hint">Mail signs out when you sign out of Nextcloud.</p>
     </section>
   );
 }
@@ -24,7 +25,8 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
   const toast = useToast();
   const dialog = useDialog();
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [waiting, setWaiting] = useState(false);
-  const [manual, setManual] = useState(false), [user, setUser] = useState(""), [pw, setPw] = useState("");
+  const [user, setUser] = useState(""), [pw, setPw] = useState("");
+  const off = useRun();
   const timer = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   useEffect(() => () => clearInterval(timer.current), []);
 
@@ -51,24 +53,24 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
   };
   const disconnect = async () => {
     if (!(await dialog.confirm({ title: "Disconnect from Nextcloud?", message: "Attaching from Files, saving to Files, and your Nextcloud calendars and contacts stop until you connect again. Mail takes its app password back.", confirmLabel: "Disconnect", danger: true }))) return;
-    await api("/nextcloud", { method: "DELETE" }); await refreshNc();
+    await off.run(async () => { await api("/nextcloud", { method: "DELETE" }); await refreshNc(); }, "Disconnected from Nextcloud");
   };
   const revoked = nc.connected && nc.valid === false;
 
   const signIn = (label: string) => (
     <>
-      <div className="row"><button className="btn primary" disabled={busy || waiting} onClick={connect}><Icon name="cloud" size={15} /> {waiting ? "Waiting for you to approve in Nextcloud…" : label}</button></div>
-      {waiting && <p className="hint" style={{ margin: 0 }}>{desktop
+      <div className="row"><button className="btn primary" disabled={busy || waiting} onClick={connect}><Icon name="cloud" size={16} /> {waiting ? "Waiting for you to approve in Nextcloud…" : label}</button></div>
+      {waiting && <p className="hint">{desktop
         ? <>Nextcloud opened in your web browser. Sign in there if asked and choose <b>Grant access</b>, then come back here.</>
         : <>A Nextcloud tab opened. Sign in there if asked and choose <b>Grant access</b>. If no tab opened, allow pop-ups for this site and try again.</>}</p>}
-      <div><button className="btn link" onClick={() => setManual(!manual)}>{manual ? "Hide" : "Or enter an app password yourself"}</button></div>
-      {manual && (
+      <details className="manual">
+        <summary><Icon name="chevronRight" size={14} />Or enter an app password yourself</summary>
         <form className="form-grid g2" onSubmit={(e) => { e.preventDefault(); withPassword(); }}>
-          <label className="field"><span className="field-label">User name</span><input value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" /></label>
-          <label className="field"><span className="field-label">App password</span><input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" /></label>
+          <Field label="User name"><input value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" /></Field>
+          <Field label="App password"><input type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" /></Field>
           <div><button className="btn" disabled={busy || !user || !pw}>Connect</button></div>
         </form>
-      )}
+      </details>
     </>
   );
 
@@ -77,8 +79,8 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
       <SignedIn />
       {desktop && <NextcloudAddress />}
       {nc.available && <section className="card">
-        <h3>Connection {nc.connected && (revoked ? <span className="chip warn" style={{ marginLeft: 8 }}>Needs reconnecting</span> : <span className="chip ok" style={{ marginLeft: 8 }}>Connected as {nc.user}</span>)}</h3>
-        <p className="hint" style={{ margin: 0 }}>
+        <h3 className="icon-label">Connection {nc.connected && (revoked ? <span className="chip warn">Needs reconnecting</span> : <span className="chip ok">Connected as {nc.user}</span>)}</h3>
+        <p className="hint">
           Nextcloud gives Mail an app password, not your own, and you can revoke it any time under Nextcloud settings → Security.
         </p>
         {revoked && (
@@ -87,19 +89,20 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
         {nc.connected ? (
           <>
             {revoked && signIn("Reconnect to Nextcloud")}
-            <div className="row"><button className="btn danger" onClick={disconnect}>Disconnect</button></div>
+            <div className="row"><button className="btn danger" disabled={off.busy} onClick={disconnect}>Disconnect…</button></div>
           </>
         ) : signIn("Connect to Nextcloud")}
-        {err && <div className="note error">{err}</div>}
+        {err && <div className="note error" role="alert">{err}</div>}
+        {off.note}
       </section>}
       {nc.available && <section className="card">
         <h3>Used for</h3>
         <dl className="used-for">
-          <dt><Icon name="paperclip" size={15} /> Files</dt><dd>Attach a file from Nextcloud, or save an attachment to it.</dd>
-          <dt><Icon name="calendar" size={15} /> Calendars and contacts</dt>
+          <dt><Icon name="paperclip" size={16} /> Files</dt><dd>Attach a file from Nextcloud, or save an attachment to it.</dd>
+          <dt><Icon name="calendar" size={16} /> Calendars and contacts</dt>
           <dd>Your Nextcloud calendars next to your mail and for invitations, and your contacts as recipient suggestions (and "Add to contacts").{" "}
-            <button className="btn link" style={{ padding: 0, height: "auto" }} onClick={onCalendars}>Choose calendars and address books</button></dd>
-          <dt><Icon name="video" size={15} /> Talk</dt><dd>Join meeting links in mail and invitations.</dd>
+            <button className="btn link inline" onClick={onCalendars}>Choose calendars and address books</button></dd>
+          <dt><Icon name="video" size={16} /> Talk</dt><dd>Join meeting links in mail and invitations.</dd>
         </dl>
       </section>}
       {talk}
@@ -133,7 +136,7 @@ function NextcloudAddress() {
   };
   const form = (
     <form className="row" onSubmit={(e) => { e.preventDefault(); save(); }}>
-      <input style={{ flex: 1, minWidth: 220 }} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://cloud.example.com" aria-label="Nextcloud address" autoFocus={editing} spellCheck={false} autoCapitalize="off" />
+      <input className="grow" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://cloud.example.com" aria-label="Nextcloud address" autoFocus={editing} spellCheck={false} autoCapitalize="off" />
       <button className="btn primary" disabled={busy || !url.trim()}>{busy ? "Checking…" : "Continue"}</button>
       {editing && <button type="button" className="btn" onClick={() => { setEditing(false); setErr(""); }}>Cancel</button>}
     </form>
@@ -143,15 +146,15 @@ function NextcloudAddress() {
       <h3>Your Nextcloud</h3>
       {nc.available && !editing ? (
         <>
-          <p className="hint" style={{ margin: 0 }}>Mail uses the Nextcloud at <b>{nc.baseUrl}</b>.</p>
+          <p className="hint">Mail uses the Nextcloud at <b>{nc.baseUrl}</b>.</p>
           <div className="row">
             <button className="btn" disabled={busy} onClick={() => { setUrl(nc.baseUrl); setEditing(true); }}>Change address</button>
-            <button className="btn danger" disabled={busy} onClick={remove}>Remove</button>
+            <button className="btn danger" disabled={busy} onClick={remove}>{nc.connected ? "Remove…" : "Remove"}</button>
           </div>
         </>
       ) : (
         <>
-          <p className="hint" style={{ margin: 0 }}>
+          <p className="hint">
             Optional. With a Nextcloud you can attach files from it, save attachments to it, get recipient suggestions from your
             Nextcloud contacts, and have calendar invitations added to your Nextcloud calendar. Enter the address you open Nextcloud at.
           </p>

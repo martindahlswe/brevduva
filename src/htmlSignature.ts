@@ -69,7 +69,7 @@ export const HtmlSignature = Node.create({
     const dom = document.createElement("div");
     dom.className = "html-sig";
     dom.contentEditable = "false";
-    dom.title = "Your signature. Change it in Settings > Sender addresses.";
+    dom.title = "Your signature. Change it in Settings › Sender addresses.";
     dom.append(signatureFrame(node.attrs.html as string));
     return { dom };
   },

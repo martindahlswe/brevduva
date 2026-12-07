@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api } from "./api.ts";
-import { useToast } from "./ui.tsx";
+import { useDialog } from "./ui.tsx";
+import { Field, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
 
 interface State { linked: boolean; isDefault: boolean; collectionId: string | null; legacy: boolean; baseUrl: string; username: string; calendarName: string; autoImport: boolean }
 interface Cal { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string }
@@ -14,12 +15,14 @@ interface Cal { id: string; name: string; color: string; enabled: boolean; readO
  */
 export function InvitationSettings({ accounts, version }: { accounts: AccountSummary[]; version: number }) {
   const [cals, setCals] = useState<Cal[] | null>(null);
-  useEffect(() => { api<Cal[]>("/calendar/calendars").then((l) => setCals(l.filter((c) => !c.readOnly))).catch(() => setCals([])); }, [version]);
+  const [err, setErr] = useState("");
+  useEffect(() => { api<Cal[]>("/calendar/calendars").then((l) => { setErr(""); setCals(l.filter((c) => !c.readOnly)); }).catch((e) => { setErr(e.message); setCals([]); }); }, [version]);
+  if (err) return <section className="card"><h3>Invitations</h3><div className="note error" role="alert">{err}</div></section>;
   if (!accounts.length || !cals?.length) return null; // nothing to choose from yet: the page says to connect a calendar
   return (
     <section className="card">
       <h3>Invitations</h3>
-      <p className="hint" style={{ margin: 0 }}>
+      <p className="hint">
         When an email with a calendar invitation arrives (in any folder but Sent, Drafts, Junk and Trash), it is added to a calendar
         as a <b>tentative</b> entry, with your answer left open. Invitations as .ics files, older .vcs files and Outlook's winmail.dat
         are all read. If the calendar cannot be reached, it is tried again later. Answer it in the calendar (Going, Maybe or Not
@@ -32,43 +35,45 @@ export function InvitationSettings({ accounts, version }: { accounts: AccountSum
 }
 
 function AccountInvitations({ account, cals, version }: { account: AccountSummary; cals: Cal[]; version: number }) {
-  const toast = useToast();
+  const dialog = useDialog();
   const [s, setS] = useState<State | null>(null);
   const [cal, setCal] = useState("");
   const [auto, setAuto] = useState(true);
-  const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const [stored, setStored] = useState({ cal: "", auto: true }); // what the server has, to tell edits apart
+  const { run, busy, note, setErr } = useRun();
   const load = async () => {
     const x = await api<State>(`/accounts/${account.id}/calendar`);
-    setS(x); setAuto(x.autoImport);
-    setCal(x.collectionId ?? cals.find((c) => x.isDefault && c.name === x.calendarName)?.id ?? cals[0]?.id ?? "");
+    const c = x.collectionId ?? cals.find((k) => x.isDefault && k.name === x.calendarName)?.id ?? cals[0]?.id ?? "";
+    setS(x); setAuto(x.autoImport); setCal(c); setStored({ cal: c, auto: x.autoImport });
   };
-  useEffect(() => { load().catch((e) => setErr(e.message)); }, [account.id, version]);
+  useEffect(() => { load().catch((e) => setErr(e.message)); }, [account.id, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = !!s && (cal !== stored.cal || auto !== stored.auto);
+  useUnsaved(dirty, `the invitations for ${account.name}`, "You changed where its invitations go but haven't saved it.");
 
-  const save = async () => {
-    setBusy(true); setErr("");
-    try {
-      await api(`/accounts/${account.id}/calendar/collection`, { method: "PUT", body: JSON.stringify({ collectionId: cal, autoImport: auto }) });
-      toast({ kind: "success", message: `Invitations to ${account.name} go to this calendar` });
-      await load();
-    } catch (e: any) { setErr(e.message); }
-    setBusy(false);
+  const save = () => run(async () => {
+    await api(`/accounts/${account.id}/calendar/collection`, { method: "PUT", body: JSON.stringify({ collectionId: cal, autoImport: auto }) });
+    await load();
+  }, `Invitations to ${account.name} go to this calendar`);
+  const stop = async () => {
+    if (await dialog.confirm({ title: `Stop adding invitations to ${account.name}?`, message: "New invitations are no longer added to a calendar. Entries already added stay, and you can still add one yourself from the message.", confirmLabel: "Stop adding", danger: true }))
+      await run(async () => { await api(`/accounts/${account.id}/calendar`, { method: "DELETE" }); await load(); }, "Invitations are no longer added");
   };
-  const stop = async () => { setBusy(true); await api(`/accounts/${account.id}/calendar`, { method: "DELETE" }).catch(() => {}); await load(); setBusy(false); };
-  if (!s) return err ? <div className="note error">{err}</div> : null;
-  const changed = !s.linked || s.isDefault || s.legacy || cal !== s.collectionId || auto !== s.autoImport;
+  if (!s) return note;
+  // not chosen here yet (the default calendar, or a link from before): one click makes the choice
+  const unchosen = !s.linked || s.isDefault || s.legacy;
 
   return (
     <div className="invite-account">
-      <div className="nav-heading" style={{ margin: "6px 0 0" }}>
-        {account.name} <span className="hint" style={{ textTransform: "none", fontWeight: 400 }}>{account.email}</span>
-        {s.linked && s.autoImport && <span className="chip ok" style={{ marginLeft: 8 }}>On</span>}
-      </div>
+      <h4 className="settings-subhead icon-label">
+        {account.name} <span className="hint">{account.email}</span>
+        {s.linked && s.autoImport && <span className="chip ok">On</span>}
+      </h4>
       <div className="form-grid g1">
-        <label className="field"><span className="field-label">Add invitations to</span>
+        <Field label="Add invitations to" hint="Read-only calendars are not listed.">
           <select aria-label={`Calendar for invitations to ${account.name}`} value={cal} onChange={(e) => setCal(e.target.value)}>
             {cals.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.account})</option>)}
           </select>
-          <span className="field-hint">Read-only calendars are not listed.</span></label>
+        </Field>
         <label className="check-row"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
           <span><b>Add new invitations automatically</b><span className="field-hint">Invitations that arrive from now on (sent in the last two weeks). You can still add one yourself from the message.</span></span></label>
       </div>
@@ -84,11 +89,15 @@ function AccountInvitations({ account, cals, version }: { account: AccountSummar
           here. That keeps working; choose a calendar above to switch.
         </div>
       )}
-      {err && <div className="note error">{err}</div>}
-      <div className="row">
-        <button className="btn primary" disabled={busy || !cal || !changed} onClick={save}>{s.linked && !s.legacy && !s.isDefault ? "Save changes" : "Use this calendar"}</button>
-        {s.linked && s.autoImport && <button className="btn danger" disabled={busy} onClick={stop}>Stop adding invitations</button>}
-      </div>
+      {note}
+      {dirty ? (
+        <SaveBar busy={busy} canSave={!!cal} onDiscard={() => { setCal(stored.cal); setAuto(stored.auto); setErr(""); }} onSave={save} />
+      ) : (unchosen || (s.linked && s.autoImport)) && (
+        <div className="row">
+          {unchosen && <button className="btn primary" disabled={busy || !cal} onClick={save}>Use this calendar</button>}
+          {s.linked && s.autoImport && <button className="btn danger" disabled={busy} onClick={stop}>Stop adding invitations…</button>}
+        </div>
+      )}
     </div>
   );
 }

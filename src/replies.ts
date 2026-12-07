@@ -1,6 +1,7 @@
 import type { AccountSummary } from "@ncmail/shared";
 import { escapeHtml, messageAttachment, textToHtml, type MessageFull, type MessageItem } from "./api.ts";
 import type { ComposeInit } from "./Compose.tsx";
+import { fmtDateTime } from "./format.ts";
 
 /** What the composer starts with when replying to or forwarding a message (used by the reader and the list's right-click menu). */
 const original = (m: MessageFull) => m.html ?? textToHtml(m.text);
@@ -31,7 +32,7 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
   return {
     accountId, identityId: identity?.id, to: targets.join(", "), cc: [...new Set(others)].join(", "),
     subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
-    html: `<p></p><p>On ${escapeHtml(new Date(m.date).toLocaleString())}, ${escapeHtml(m.fromName || m.fromAddr)} wrote:</p><blockquote>${original(m)}</blockquote>`,
+    html: `<p></p><p>On ${escapeHtml(fmtDateTime(new Date(m.date)))}, ${escapeHtml(m.fromName || m.fromAddr)} wrote:</p><blockquote>${original(m)}</blockquote>`,
     inReplyTo: m.messageId ?? undefined, references: [...m.references, ...(m.messageId ? [m.messageId] : [])],
     // an encrypted conversation stays encrypted
     security: m.security?.encryption?.status === "decrypted" ? { sign: false, encrypt: true, protocol: m.security.encryption.protocol } : undefined,
@@ -41,7 +42,7 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
 export const forwardInit = (m: MessageFull, accounts: AccountSummary[], accountId: string): ComposeInit => ({
   accountId, identityId: senderFor(m, accounts, accountId).identity?.id,
   subject: /^fwd?:/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
-  html: `<p></p><p>---------- Forwarded message ----------<br>From: ${escapeHtml(`${m.fromName} <${m.fromAddr}>`)}<br>Date: ${escapeHtml(new Date(m.date).toLocaleString())}<br>Subject: ${escapeHtml(m.subject)}</p>${original(m)}`,
+  html: `<p></p><p>---------- Forwarded message ----------<br>From: ${escapeHtml(`${m.fromName} <${m.fromAddr}>`)}<br>Date: ${escapeHtml(fmtDateTime(new Date(m.date)))}<br>Subject: ${escapeHtml(m.subject)}</p>${original(m)}`,
 });
 
 /** Reply to the mailing list a message came through (its List-Post address), with the usual subject and quote. */

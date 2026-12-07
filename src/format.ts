@@ -1,0 +1,69 @@
+import { getPref, onPrefChange } from "./prefs.ts";
+
+/**
+ * Every date and time the app shows goes through here, so one screen never mixes 12- and 24-hour times or
+ * "7 December" with "December 7". The "dateStyle" setting picks the convention: "auto" follows this browser,
+ * "24h" is day-month with a 24-hour clock, "12h" is month-day with a 12-hour clock.
+ */
+export type DateStyle = "auto" | "24h" | "12h";
+const LOCALE: Record<DateStyle, string | undefined> = { auto: undefined, "24h": "en-GB", "12h": "en-US" };
+
+let cache = new Map<string, Intl.DateTimeFormat>();
+onPrefChange(() => { cache = new Map(); });
+
+/** The locale the formatters use (undefined: the browser's own). */
+export const locale = (): string | undefined => LOCALE[(getPref("dateStyle") as DateStyle) ?? "auto"] ?? undefined;
+
+function dtf(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const style = getPref("dateStyle") as DateStyle;
+  const key = style + JSON.stringify(opts);
+  let f = cache.get(key);
+  if (!f) {
+    const o = { ...opts };
+    if (o.hour !== undefined || o.timeStyle !== undefined) {
+      if (style === "24h") o.hourCycle = "h23";
+      else if (style === "12h") o.hourCycle = "h12";
+    }
+    f = new Intl.DateTimeFormat(LOCALE[style] ?? [], o);
+    cache.set(key, f);
+  }
+  return f;
+}
+
+const TIME: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
+/** "14:00" or "2:00 PM". */
+export const fmtTime = (d: Date) => dtf(TIME).format(d);
+/** "14:00–15:30" or "2:00 – 3:30 PM". */
+export const fmtTimeRange = (a: Date, b: Date) => {
+  const f = dtf(TIME);
+  try { return f.formatRange(a, b); } catch { return `${f.format(a)}–${f.format(b)}`; }
+};
+/** An hour on the calendar's time axis: "08:00" or "8 AM". */
+export const fmtHour = (h: number) => dtf(uses12h() ? { hour: "numeric" } : TIME).format(new Date(2000, 0, 1, h));
+/** Whether the chosen convention uses a 12-hour clock. */
+export const uses12h = () => dtf(TIME).resolvedOptions().hour12 === true;
+/** "Monday 7 December 2026" or "Monday, December 7, 2026". */
+export const fmtLongDay = (d: Date) => dtf({ weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(d);
+/** "December 2026". */
+export const fmtMonth = (d: Date) => dtf({ month: "long", year: "numeric" }).format(d);
+/** "7 Dec" or "Dec 7". */
+export const fmtShortDate = (d: Date) => dtf({ day: "numeric", month: "short" }).format(d);
+/** "7 Dec 2026" or "Dec 7, 2026". */
+export const fmtMediumDate = (d: Date) => dtf({ day: "numeric", month: "short", year: "numeric" }).format(d);
+/** "7 December 2026" or "December 7, 2026"; without a year, "7 December". */
+export const fmtLongDate = (d: Date, year = true) => dtf(year ? { day: "numeric", month: "long", year: "numeric" } : { day: "numeric", month: "long" }).format(d);
+/** "Mon". */
+export const fmtWeekday = (d: Date) => dtf({ weekday: "short" }).format(d);
+/** "Mon 7" (column heads). */
+export const fmtDayShort = (d: Date) => dtf({ weekday: "short", day: "numeric" }).format(d);
+/** "Monday 7 December 2026" (dateStyle full). */
+export const fmtFullDate = (d: Date) => dtf({ dateStyle: "full" }).format(d);
+/** "7 Dec 2026, 14:00" or "Dec 7, 2026, 2:00 PM". */
+export const fmtDateTime = (d: Date) => dtf({ day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
+/** "7–13 December 2026", "30 Nov – 6 Dec 2026" or the month-first forms. */
+export const fmtDayRange = (a: Date, b: Date) => {
+  const f = dtf({ day: "numeric", month: "long", year: "numeric" });
+  try { return f.formatRange(a, b); } catch { return `${f.format(a)} – ${f.format(b)}`; }
+};
+/** Any other shape, through the same convention. */
+export const fmtWith = (d: Date, opts: Intl.DateTimeFormatOptions) => dtf(opts).format(d);

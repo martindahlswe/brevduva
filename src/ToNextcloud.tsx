@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type MessageFull } from "./api.ts";
-import { Icon } from "./icons.tsx";
+import { IconButton } from "./ui.tsx";
 import type { ToKind } from "./integrations.ts";
 
 const TITLE: Record<ToKind, string> = { task: "Create a task", event: "Create an event", talk: "Share to Talk" };
@@ -59,8 +59,8 @@ export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; 
 
   return (
     <div className="modal-backdrop" style={{ zIndex: 130 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="modal" role="dialog" aria-label={TITLE[kind]} style={{ width: "min(460px, 100%)" }} onSubmit={(e) => { e.preventDefault(); if (ok && !busy) submit(); }}>
-        <div className="modal-head"><b>{TITLE[kind]}</b><span style={{ flex: 1 }} /><button type="button" className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
+      <form className="modal md" role="dialog" aria-label={TITLE[kind]} onSubmit={(e) => { e.preventDefault(); if (ok && !busy) submit(); }}>
+        <div className="modal-head"><b>{TITLE[kind]}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
         <div className="modal-body">
           {targets === null ? <span className="hint">Loading…</span> : targets.length === 0 && !err ? (
             <span className="hint">{kind === "talk" ? "You are not in any conversation you can write to." : kind === "task" ? "You have no task lists in Nextcloud." : "You have no calendars in Nextcloud."}</span>

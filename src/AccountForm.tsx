@@ -3,6 +3,7 @@ import type { AccountSummary, ServerConfig, TestResult } from "@ncmail/shared";
 import { presets } from "@ncmail/shared/src/presets.ts";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
+import { Field, SECURITY_OPTIONS, SaveBar, useSaved, useUnsaved } from "./settingsKit.tsx";
 
 interface MailServer { host: string; port: number; security: ServerConfig["security"] }
 interface MailPresets {
@@ -13,34 +14,24 @@ interface MailPresets {
 const blank = (port: number, security: ServerConfig["security"]): ServerConfig => ({ host: "", port, security, username: "", password: "" });
 const fromSummary = (s: AccountSummary["imap"]): ServerConfig => ({ ...s, password: "" });
 
-export function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      {children}
-      {hint && <span className="field-hint">{hint}</span>}
-    </label>
-  );
-}
-
 function ServerFields({ title, help, v, set, keepPassword }: { title: string; help: string; v: ServerConfig; set: (s: ServerConfig) => void; keepPassword?: boolean }) {
   const f = (k: keyof ServerConfig) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     set({ ...v, [k]: k === "port" ? Number(e.target.value) : e.target.value });
   return (
     <section className="card">
       <h3>{title}</h3>
-      <p className="hint" style={{ margin: 0 }}>{help}</p>
+      <p className="hint">{help}</p>
       <div className="form-grid g3 servers">
         <Field label="Server"><input aria-label={`${title} server`} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
         <Field label="Port"><input aria-label={`${title} port`} type="number" value={v.port} onChange={f("port")} /></Field>
         <Field label="Security">
           <select aria-label={`${title} security`} value={v.security} onChange={f("security")}>
-            <option value="tls">SSL/TLS</option><option value="starttls">STARTTLS</option><option value="none">None (not recommended)</option>
+            {SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
           </select>
         </Field>
       </div>
       <div className="form-grid g2">
-        <Field label="Username"><input aria-label={`${title} username`} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
+        <Field label="User name"><input aria-label={`${title} user name`} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
         <Field label="Password" hint={keepPassword ? "Leave blank to keep the current password" : undefined}>
           <input aria-label={`${title} password`} type="password" autoComplete="new-password" value={v.password} onChange={f("password")} />
         </Field>
@@ -68,7 +59,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   const [result, setResult] = useState<TestResult | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const saved = useSaved();
   // adding: the servers are looked up from the address; entering them by hand is folded away until needed
   const [manual, setManual] = useState(false);
 
@@ -82,7 +73,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       setPid(p.suggested ?? (!p.allowCustom ? p.servers[0]?.id ?? "" : ""));
       if (p.user.email) setEmail((e) => e || p.user.email);
       if (p.user.name) setSenderName((n) => n || p.user.name);
-    }).catch(() => {});
+    }).catch((e) => setErr(e.message));
   }, [mode]);
   const chosen = pre?.servers.find((x) => x.id === pid);
   const loginFor = (c: MailPresets["servers"][number], mail: string) => (c.username === "uid" ? pre!.user.uid : c.username === "local" ? mail.split("@")[0]! : mail);
@@ -138,7 +129,11 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
     if (!account) return;
     setLabel(account.name); setEmail(account.email); setImap(fromSummary(account.imap)); setSmtp(fromSummary(account.smtp)); setResult(null); setErr("");
   };
-  const run = async (fn: () => Promise<void>) => { setBusy(true); setErr(""); setSaved(false); try { await fn(); } catch (e: any) { setErr(e.message); } setBusy(false); };
+  const run = async (fn: () => Promise<void>) => { setBusy(true); setErr(""); try { await fn(); } catch (e: any) { setErr(e.message); } setBusy(false); };
+  // leaving with edits asks first (Settings > confirmDiscard)
+  useUnsaved(mode === "add" ? !!imap.password : dirty,
+    mode === "add" ? "the new account" : mode === "details" ? "the account details" : "the server settings",
+    mode === "add" ? "You started adding an account but haven't added it." : "You changed them but haven't saved them.");
 
   const test = () => run(async () => setResult(await api<TestResult>("/accounts/test", { method: "POST", body: JSON.stringify({ accountId: account?.id, imap, smtp }) })));
   const save = () => run(async () => {
@@ -155,7 +150,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         name: label, email,
         imap: showServers ? imap : fromSummary(account!.imap), smtp: showServers ? smtp : fromSummary(account!.smtp),
       }) });
-      setSaved(true); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
+      saved(mode === "servers" ? "Server settings saved" : "Account details saved"); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
       onDone(a);
     }
   });
@@ -165,13 +160,12 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       onChange={(e) => { setImap({ ...imap, password: e.target.value }); setSmtp({ ...smtp, password: e.target.value }); }} />
   );
   const providerPick = mode === "add" && !chosen && (
-    <div className="field">
-      <span className="field-label">Start from a provider</span>
+    <Field label="Start from a provider">
       <select aria-label="Provider preset" onChange={(e) => preset(e.target.value)} defaultValue="">
         <option value="" disabled>Choose a provider to fill in the servers…</option>
         {Object.keys(presets).map((k) => <option key={k}>{k}</option>)}
       </select>
-    </div>
+    </Field>
   );
   const servers = showServers && !chosen && (
     <>
@@ -192,17 +186,16 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   if (mode === "add") return (
     <div className="stack">
       {!!pre?.servers.length && (
-        <div className="field">
-          <span className="field-label">Mail servers</span>
+        <Field label="Mail servers">
           <select aria-label="Mail servers" value={pid} onChange={(e) => setPid(e.target.value)}>
             {pre.allowCustom && <option value="">Other (enter the servers myself)</option>}
             {pre.servers.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
-        </div>
+        </Field>
       )}
       <section className="card">
         <h3>{chosen ? chosen.name : "Your account"}</h3>
-        {chosen && <p className="hint" style={{ margin: 0 }}>The mail servers are set up for you. Sign in as <b>{imap.username || "…"}</b>.</p>}
+        {chosen && <p className="hint">The mail servers are set up for you. Sign in as <b>{imap.username || "…"}</b>.</p>}
         <Field label="Email address" hint="Becomes your first sender address.">
           <input aria-label="Email address" type="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={autofill} />
         </Field>
@@ -227,8 +220,8 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
           <summary><Icon name="chevronRight" size={14} />Set up servers manually</summary>
           {manual && (
             <div className="stack">
-              <div className="row" style={{ alignItems: "flex-end" }}>
-                <div style={{ flex: 1 }}>{providerPick}</div>
+              <div className="row bottom">
+                <div className="grow">{providerPick}</div>
                 <button className="btn" type="button" disabled={lookup?.state === "busy" || !email.includes("@")} onClick={() => lookUp(email, true)}>Look up the servers</button>
               </div>
               {servers}
@@ -237,9 +230,9 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
           )}
         </details>
       )}
-      <div className="row" style={{ justifyContent: "flex-start", alignItems: "center" }}>
-        <button className="btn primary" style={{ flex: "0 0 auto" }} disabled={busy || !canAdd} onClick={save}>{busy ? "Connecting…" : "Add account"}</button>
-        {onCancel && <button className="btn" style={{ flex: "0 0 auto" }} disabled={busy} onClick={onCancel}>Cancel</button>}
+      <div className="row">
+        <button className="btn primary" disabled={busy || !canAdd} onClick={save}>{busy ? "Connecting…" : "Add account"}</button>
+        {onCancel && <button className="btn" disabled={busy} onClick={onCancel}>Cancel</button>}
         {!canAdd && email.includes("@") && !imap.host && lookup?.state !== "busy" && <span className="hint">Enter the servers under Set up servers manually.</span>}
       </div>
       {results}
@@ -268,22 +261,16 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
           You changed the IMAP server or login. This account's local mail index will be rebuilt from the new mailbox. Mail on the servers is not touched.
         </div>
       )}
-      {/* nothing to save, nothing shown (but testing the servers); changes bring up a bar to save or undo them */}
+      {/* nothing to save, nothing shown (but testing the servers); changes bring up the bar to save or discard them */}
       {dirty ? (
-        <div className="save-bar" role="group" aria-label="Unsaved changes">
-          <Icon name="info" size={15} />
-          <span className="save-bar-text">{showServers && connChanged && !tested ? "Test the new connection settings, then save." : "You have unsaved changes."}</span>
-          <button className="btn sm ghost" disabled={busy} onClick={reset}>Reset</button>
-          {showServers && <button className="btn sm" disabled={busy} onClick={test}>{busy ? "Working…" : "Test connection"}</button>}
-          <button className="btn sm primary" disabled={busy || !canSave} onClick={save}>Save changes</button>
+        <SaveBar busy={busy} canSave={canSave} onDiscard={reset} onSave={save}
+          text={showServers && connChanged && !tested ? "Test the new connection settings, then save" : "You have unsaved changes"}>
+          {showServers && <button type="button" className="btn" disabled={busy} onClick={test}>Test connection</button>}
+        </SaveBar>
+      ) : showServers && (
+        <div className="row">
+          <button className="btn" disabled={busy} onClick={test}>{busy ? "Working…" : "Test connection"}</button>
         </div>
-      ) : (
-        (showServers || saved) && (
-          <div className="row" style={{ justifyContent: "flex-start", alignItems: "center" }}>
-            {showServers && <button className="btn" style={{ flex: "0 0 auto" }} disabled={busy} onClick={test}>{busy ? "Working…" : "Test connection"}</button>}
-            {saved && <span className="hint" style={{ flex: "0 0 auto" }}>✓ Saved</span>}
-          </div>
-        )
       )}
       {results}
       {err && <div className="note error">{err}</div>}

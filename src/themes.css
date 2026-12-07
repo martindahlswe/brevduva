@@ -74,12 +74,11 @@
 
 /* ---- the picker in Settings ---- */
 .theme-groups { display: grid; gap: 14px; }
-.theme-group-label { font-size: 12px; font-weight: 600; color: var(--c-muted); margin-bottom: 6px; }
 .theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }
 .theme-option { display: grid; gap: 6px; padding: 6px; border: 0; border-radius: var(--r); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; box-shadow: 0 0 0 1px var(--c-border); }
 .theme-option:hover { box-shadow: 0 0 0 1px var(--c-border-strong); }
 .theme-option.on { box-shadow: 0 0 0 2px var(--c-primary); }
-.theme-option:focus-visible { outline: none; box-shadow: var(--ring), 0 0 0 2px var(--c-primary); }
+.theme-option:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 3px; }
 .theme-preview { display: flex; flex-direction: column; height: 62px; border-radius: var(--r-sm); overflow: hidden; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); }
 .tp-header { height: 10px; flex: none; }
 .tp-body { flex: 1; display: flex; min-height: 0; }
@@ -103,7 +102,8 @@
 :root[data-ncmail-theme="macos"] {
   color-scheme: light;
   --font-face: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "Segoe UI", sans-serif;
-  --color-primary-element: var(--system-accent, #007aff); --color-primary-element-text: #ffffff;
+  /* text on the accent: white on the default blue; with the system's accent, what themes.ts works out from its lightness */
+  --color-primary-element: var(--system-accent, #007aff); --color-primary-element-text: var(--system-accent-text, #ffffff);
   --color-main-background: #ffffff; --color-main-text: #1d1d1f; --color-text-maxcontrast: #6e6e73;
   --color-error: #d70015; --color-success: #248a3d; --color-warning: #a05a00;
   --mac-sidebar: rgb(235 234 240 / .96); --mac-hairline: rgb(0 0 0 / .12); --mac-field: rgb(0 0 0 / .05); --mac-select: rgb(0 0 0 / .08);
@@ -153,30 +153,38 @@
 :root[data-ncmail-theme="macos"] .msg-row:hover .msg { background: transparent; }
 :root[data-ncmail-theme="macos"] .msg-row .msg.active::before { display: none; }
 :root[data-ncmail-theme="macos"] .msg-row .msg.active { background: var(--c-primary); }
-:root[data-ncmail-theme="macos"] .msg-row .msg.active, :root[data-ncmail-theme="macos"] .msg-row .msg.active :is(.msg-from, .msg-subject, .msg-date, .count, .folder-chip) { color: #ffffff; }
-:root[data-ncmail-theme="macos"] .msg-row .msg.active :is(.count, .folder-chip) { background: rgb(255 255 255 / .22); }
-:root[data-ncmail-theme="macos"] .msg-row .msg.active.unseen::after { background: #ffffff; }
+:root[data-ncmail-theme="macos"] .msg-row .msg.active, :root[data-ncmail-theme="macos"] .msg-row .msg.active :is(.msg-from, .msg-subject, .msg-date, .count, .folder-chip, .icon, .star-on) { color: var(--c-primary-text); }
+:root[data-ncmail-theme="macos"] .msg-row .msg.active :is(.count, .folder-chip) { background: color-mix(in srgb, var(--c-primary-text) 22%, transparent); }
+:root[data-ncmail-theme="macos"] .msg-row .msg.active.unseen::after { background: var(--c-primary-text); }
 :root[data-ncmail-theme="macos"] .msg-row.checked .msg { background: var(--mac-select); }
 :root[data-ncmail-theme="macos"] .msg.unseen .msg-from, :root[data-ncmail-theme="macos"] .msg.unseen .msg-subject { font-weight: 600; }
 
 /* controls */
 :root[data-ncmail-theme="macos"] .btn { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; font-size: 13px; font-weight: 400; background: var(--mac-button); box-shadow: var(--mac-button-ring); }
 :root[data-ncmail-theme="macos"] .btn:hover:not(:disabled) { background: var(--mac-button); filter: brightness(.97); }
-:root[data-ncmail-theme="macos"] .btn.primary { background: var(--c-primary); color: #ffffff; box-shadow: inset 0 .5px 0 rgb(255 255 255 / .25), 0 .5px 1px rgb(0 0 0 / .2); }
+:root[data-ncmail-theme="macos"] .btn.primary { background: var(--c-primary); color: var(--c-primary-text); box-shadow: inset 0 .5px 0 rgb(255 255 255 / .25), 0 .5px 1px rgb(0 0 0 / .2); }
 :root[data-ncmail-theme="macos"] .btn.primary:hover:not(:disabled) { background: var(--c-primary); filter: brightness(1.06); }
 :root[data-ncmail-theme="macos"] .btn.danger { color: var(--c-danger); }
 :root[data-ncmail-theme="macos"] .btn.ghost, :root[data-ncmail-theme="macos"] .btn.icon { background: transparent; box-shadow: none; }
 :root[data-ncmail-theme="macos"] .btn.ghost:hover:not(:disabled), :root[data-ncmail-theme="macos"] .btn.icon:hover:not(:disabled) { background: var(--mac-field); filter: none; }
 :root[data-ncmail-theme="macos"] .btn.sm { height: 24px; font-size: 12px; }
 :root[data-ncmail-theme="macos"] .btn.link { box-shadow: none; background: none; height: auto; text-decoration: none; }
-:root[data-ncmail-theme="macos"] :is(input, select, textarea) { border: 0; border-radius: 6px; box-shadow: 0 0 0 .5px var(--mac-hairline), inset 0 .5px 1px rgb(0 0 0 / .06); }
+:root[data-ncmail-theme="macos"] :is(input, select, textarea) { border: 0; border-radius: 6px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-field-border) 80%, transparent), inset 0 .5px 1px rgb(0 0 0 / .06); }
 :root[data-ncmail-theme="macos"] :is(input, select) { height: 26px; }
-:root[data-ncmail-theme="macos"] :is(input, select, textarea):focus { box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--c-primary) 45%, transparent); }
+:root[data-ncmail-theme="macos"] :is(input, select, textarea):focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-focus) 85%, transparent); }
 :root[data-ncmail-theme="macos"] input:is([type="checkbox"], [type="radio"]) { box-shadow: none; }
 :root[data-ncmail-theme="macos"] .search input { height: 28px; border-radius: 7px; background: var(--mac-field); box-shadow: none; }
 :root[data-ncmail-theme="macos"] .seg { padding: 2px; border-radius: 7px; background: var(--mac-field); }
 :root[data-ncmail-theme="macos"] .seg button { height: 22px; border-radius: 5px; font-size: 12px; font-weight: 400; color: var(--c-text); }
 :root[data-ncmail-theme="macos"] .seg button.on { background: var(--mac-button); font-weight: 500; box-shadow: 0 .5px 1.5px rgb(0 0 0 / .2); }
+
+/* menus and right-click menus: the entry under the pointer (or reached with the arrow keys) filled with the accent */
+:root[data-ncmail-theme="macos"] :is(.menu-pop, .ctx-panel) { padding: 5px; border-radius: 8px; box-shadow: 0 0 0 .5px var(--mac-hairline), 0 8px 26px rgb(0 0 0 / .2); }
+:root[data-ncmail-theme="macos"] .menu-item { height: 24px; border-radius: 5px; font-size: 13px; }
+:root[data-ncmail-theme="macos"] .menu-item:is(:hover, .hi):not(:disabled) { background: var(--c-primary); color: var(--c-primary-text); }
+:root[data-ncmail-theme="macos"] .menu-item:is(:hover, .hi):not(:disabled) :is(.menu-check, .menu-detail, kbd, .icon) { color: inherit; }
+:root[data-ncmail-theme="macos"] .menu-item:is(:hover, .hi):not(:disabled) kbd { background: transparent; border-color: color-mix(in srgb, var(--c-primary-text) 45%, transparent); }
+:root[data-ncmail-theme="macos"] .menu-sep { margin: 4px 8px; background: var(--mac-hairline); }
 
 /* sheets and the settings window: grouped rows on a grey ground, as in System Settings */
 :root[data-ncmail-theme="macos"] .modal { border-radius: 12px; box-shadow: 0 0 0 .5px var(--mac-hairline), 0 22px 70px rgb(0 0 0 / .3); }
@@ -210,11 +218,14 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="kde"] {
   color-scheme: light;
   --font-face: "Noto Sans", "Oxygen", "Ubuntu", "Segoe UI", system-ui, sans-serif;
-  --color-primary-element: var(--system-accent, #3daee9); --color-primary-element-text: #ffffff;
-  --color-main-background: #ffffff; --color-main-text: #232629; --color-text-maxcontrast: #707d8a;
-  --color-error: #da4453; --color-success: #27ae60; --color-warning: #c27c0e;
+  /* text on the accent: dark on Breeze blue (white is 2.5:1 there); with the system's accent, worked out from its lightness */
+  --color-primary-element: var(--system-accent, #3daee9); --color-primary-element-text: var(--system-accent-text, #232629);
+  --color-main-background: #ffffff; --color-main-text: #232629; --color-text-maxcontrast: #66717d;
+  /* Breeze's negative, positive and neutral, darkened to read as text on white */
+  --color-error: #c4303f; --color-success: #1e8449; --color-warning: #a8650a;
   --kde-window: #eff0f1; --kde-button: #fcfcfc;
   --kde-frame: color-mix(in srgb, var(--c-text) 22%, var(--kde-window));
+  --kde-field-frame: color-mix(in srgb, var(--c-text) 46%, var(--c-bg)); /* a field's frame, at 3:1 against the page */
   --kde-line: color-mix(in srgb, var(--c-text) 14%, var(--kde-window));
   --r-sm: 3px; --r: 5px; --r-lg: 8px;
   --header-h: 46px;
@@ -223,7 +234,7 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
   :root[data-ncmail-theme="kde"] {
     color-scheme: dark;
     --color-main-background: #141618; --color-main-text: #fcfcfc; --color-text-maxcontrast: #a1a9b1;
-    --color-error: #da4453; --color-success: #27ae60; --color-warning: #f67400;
+    --color-error: #ed5565; --color-success: #27ae60; --color-warning: #f67400;
     --kde-window: #202326; --kde-button: #292c30;
   }
 }
@@ -259,18 +270,23 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="kde"] .btn { height: 32px; padding: 0 12px; border: 1px solid var(--kde-frame); border-radius: 5px; background: var(--kde-button); font-weight: 400; box-shadow: 0 1px 1px rgb(0 0 0 / .06); }
 :root[data-ncmail-theme="kde"] .btn:hover:not(:disabled) { background: var(--kde-button); border-color: var(--c-primary); }
 :root[data-ncmail-theme="kde"] .btn:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 25%, var(--kde-button)); }
-:root[data-ncmail-theme="kde"] .btn:focus-visible { outline: none; border-color: var(--c-primary); box-shadow: 0 0 0 1px var(--c-primary); }
-:root[data-ncmail-theme="kde"] .btn.primary { background: color-mix(in srgb, var(--c-primary) 22%, var(--kde-button)); border-color: var(--c-primary); color: var(--c-text); }
-:root[data-ncmail-theme="kde"] .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 32%, var(--kde-button)); }
+:root[data-ncmail-theme="kde"] .btn:focus-visible { outline: none; border-color: var(--c-focus); box-shadow: 0 0 0 1px var(--c-focus); }
+/* the default button: filled with the accent, as in the other themes, with the dark text that reads on it */
+:root[data-ncmail-theme="kde"] .btn.primary { background: var(--c-primary); border-color: color-mix(in srgb, var(--c-primary) 80%, var(--c-text)); color: var(--c-primary-text); }
+:root[data-ncmail-theme="kde"] .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 85%, #ffffff); border-color: color-mix(in srgb, var(--c-primary) 80%, var(--c-text)); }
+:root[data-ncmail-theme="kde"] .btn.primary:active:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 85%, var(--c-text)); }
+/* Send's arrow: the same fill as Send, a line between the two halves */
+html:root[data-ncmail-theme="kde"] .split-btn > .menu > .btn { border-color: color-mix(in srgb, var(--c-primary) 80%, var(--c-text)); border-left-width: 0; box-shadow: inset 1px 0 0 color-mix(in srgb, var(--c-primary-text) 30%, transparent); }
+html:root[data-ncmail-theme="kde"] .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { background: color-mix(in srgb, var(--c-primary) 85%, #ffffff); }
 :root[data-ncmail-theme="kde"] .btn.danger { color: var(--c-danger); }
 :root[data-ncmail-theme="kde"] .btn.ghost, :root[data-ncmail-theme="kde"] .btn.icon { background: transparent; border-color: transparent; box-shadow: none; }
 :root[data-ncmail-theme="kde"] .btn.ghost:hover:not(:disabled), :root[data-ncmail-theme="kde"] .btn.icon:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 12%, transparent); border-color: color-mix(in srgb, var(--c-primary) 60%, transparent); }
 :root[data-ncmail-theme="kde"] .btn.sm { height: 26px; }
 :root[data-ncmail-theme="kde"] .btn.link { border: 0; box-shadow: none; background: none; height: auto; }
-:root[data-ncmail-theme="kde"] :is(input, select, textarea) { border: 1px solid var(--kde-frame); border-radius: 3px; background: var(--c-bg); box-shadow: none; }
+:root[data-ncmail-theme="kde"] :is(input, select, textarea) { border: 1px solid var(--kde-field-frame); border-radius: 3px; background: var(--c-bg); box-shadow: none; }
 :root[data-ncmail-theme="kde"] :is(input, select) { height: 30px; }
-:root[data-ncmail-theme="kde"] :is(input, select, textarea):hover { border-color: color-mix(in srgb, var(--c-primary) 70%, var(--kde-frame)); }
-:root[data-ncmail-theme="kde"] :is(input, select, textarea):focus { outline: none; border-color: var(--c-primary); box-shadow: 0 0 0 1px var(--c-primary); }
+:root[data-ncmail-theme="kde"] :is(input, select, textarea):hover { border-color: color-mix(in srgb, var(--c-focus) 80%, var(--kde-field-frame)); }
+:root[data-ncmail-theme="kde"] :is(input, select, textarea):focus { outline: none; border-color: var(--c-focus); box-shadow: 0 0 0 1px var(--c-focus); }
 :root[data-ncmail-theme="kde"] input:is([type="checkbox"], [type="radio"]) { height: auto; box-shadow: none; accent-color: var(--c-primary); }
 :root[data-ncmail-theme="kde"] .search input { height: 30px; background: var(--c-bg); }
 /* tab bars: flat, the current tab underlined in the accent colour */
@@ -278,6 +294,12 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="kde"] .seg button { height: 30px; border-radius: 0; font-weight: 400; color: var(--c-muted); box-shadow: inset 0 -1px 0 var(--kde-line); }
 :root[data-ncmail-theme="kde"] .seg button:hover { color: var(--c-text); background: color-mix(in srgb, var(--c-primary) 10%, transparent); }
 :root[data-ncmail-theme="kde"] .seg button.on { background: transparent; color: var(--c-text); box-shadow: inset 0 -3px 0 var(--c-primary); }
+
+/* menus and right-click menus: the entry under the pointer tinted with the accent and outlined in it, like a selected row */
+:root[data-ncmail-theme="kde"] :is(.menu-pop, .ctx-panel) { padding: 4px; border-radius: 5px; box-shadow: 0 0 0 1px var(--kde-frame), 0 6px 20px rgb(0 0 0 / .2); }
+:root[data-ncmail-theme="kde"] .menu-item { height: 30px; border-radius: 3px; border: 1px solid transparent; }
+:root[data-ncmail-theme="kde"] .menu-item:is(:hover, .hi):not(:disabled) { background: color-mix(in srgb, var(--c-primary) 18%, transparent); border-color: color-mix(in srgb, var(--c-primary) 70%, transparent); }
+:root[data-ncmail-theme="kde"] .menu-sep { margin: 3px 4px; background: var(--kde-line); }
 
 /* dialogs and settings: the window colour behind framed groups */
 :root[data-ncmail-theme="kde"] .modal { border-radius: 8px; border: 1px solid var(--kde-frame); box-shadow: 0 10px 40px rgb(0 0 0 / .3); }
@@ -300,7 +322,8 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="gnome"] {
   color-scheme: light;
   --font-face: "Adwaita Sans", "Cantarell", "Inter", "Noto Sans", system-ui, sans-serif;
-  --color-primary-element: var(--system-accent, #3584e4); --color-primary-element-text: #ffffff;
+  /* text on the accent: white on Adwaita blue; with the system's accent, what themes.ts works out from its lightness */
+  --color-primary-element: var(--system-accent, #3584e4); --color-primary-element-text: var(--system-accent-text, #ffffff);
   --color-main-background: #ffffff; --color-main-text: #313134; --color-text-maxcontrast: #6e6e73;
   --color-error: #c01c28; --color-success: #1b8553; --color-warning: #9c6e03;
   --gn-window: #fafafb; --gn-sidebar: #ebebed;
@@ -354,9 +377,10 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="gnome"] .btn { height: 34px; padding: 0 14px; border: 0; border-radius: 6px; background: var(--gn-fill); font-weight: 700; box-shadow: none; }
 :root[data-ncmail-theme="gnome"] .btn:hover:not(:disabled) { background: var(--gn-fill-hover); }
 :root[data-ncmail-theme="gnome"] .btn:active:not(:disabled) { background: rgb(from var(--c-text) r g b / .2); }
-:root[data-ncmail-theme="gnome"] .btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--c-primary) 50%, transparent); outline-offset: -2px; }
-:root[data-ncmail-theme="gnome"] .btn.primary { background: var(--c-primary); color: #ffffff; }
-:root[data-ncmail-theme="gnome"] .btn.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--c-primary) 90%, #ffffff); }
+:root[data-ncmail-theme="gnome"] .btn:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 1px; }
+:root[data-ncmail-theme="gnome"] .btn.primary { background: var(--c-primary); color: var(--c-primary-text); }
+/* hover darkens the fill only (towards white made white text unreadable) */
+:root[data-ncmail-theme="gnome"] .btn.primary:hover:not(:disabled) { background: var(--c-primary); box-shadow: inset 0 0 0 100px rgb(0 0 6 / .1); }
 :root[data-ncmail-theme="gnome"] .btn.danger { color: var(--c-danger); background: color-mix(in srgb, var(--c-danger) 12%, transparent); }
 :root[data-ncmail-theme="gnome"] .btn.ghost, :root[data-ncmail-theme="gnome"] .btn.icon { background: transparent; }
 :root[data-ncmail-theme="gnome"] .btn.ghost:hover:not(:disabled), :root[data-ncmail-theme="gnome"] .btn.icon:hover:not(:disabled) { background: rgb(from var(--c-text) r g b / .07); }
@@ -364,7 +388,7 @@ html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
 :root[data-ncmail-theme="gnome"] .btn.link { background: none; height: auto; font-weight: 400; }
 :root[data-ncmail-theme="gnome"] :is(input, select, textarea) { border: 0; border-radius: 6px; background: var(--gn-fill); box-shadow: none; }
 :root[data-ncmail-theme="gnome"] :is(input, select) { height: 34px; }
-:root[data-ncmail-theme="gnome"] :is(input, select, textarea):focus { outline: 2px solid color-mix(in srgb, var(--c-primary) 50%, transparent); outline-offset: -2px; box-shadow: none; }
+:root[data-ncmail-theme="gnome"] :is(input, select, textarea):focus { outline: 2px solid var(--c-focus); outline-offset: -2px; box-shadow: none; }
 :root[data-ncmail-theme="gnome"] input:is([type="checkbox"], [type="radio"]) { height: auto; background: none; accent-color: var(--c-primary); }
 :root[data-ncmail-theme="gnome"] .search input { height: 34px; background: var(--gn-fill); }
 /* view switchers: flat toggles, the current one filled */
@@ -395,3 +419,5 @@ html.native-chrome[data-ncmail-theme="gnome"] .header :is(button, input, select,
   :root[data-ncmail-theme="macos"] .header, :root[data-ncmail-theme="gnome"] .header { background: var(--c-bg); }
   :root[data-ncmail-theme="macos"] .header::after, :root[data-ncmail-theme="gnome"] .header::after { left: 0; }
 }
+/* the recipient field is the frame; the text box inside it has none of its own */
+:root[data-ncmail-theme="kde"] .rcpt input { border: 0; }

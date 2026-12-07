@@ -69,7 +69,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
   const remove = (i: number) => emit(chips.filter((_, j) => j !== i));
   const accepts = () => !!dragged && dragged.field !== field;
   const menuFor = (c: typeof chips[number], i: number) => [
-    { label: "Copy address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(c.address); toast({ message: `Copied ${c.address}` }); } },
+    { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(c.address); toast({ message: `Copied ${c.address}` }); } },
     ...(moveTo ?? []).map((m) => ({ label: `Move to ${m.label}`, icon: "move" as const, onClick: () => { m.add(c.raw); remove(i); } })),
     { label: "Remove", icon: "x" as const, danger: true, onClick: () => remove(i) },
   ];

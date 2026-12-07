@@ -15,7 +15,7 @@ export function PickTime({ title, onPick, onClose }: { title: string; onPick: (d
   const ok = !isNaN(+d) && +d > Date.now();
   return (
     <div className="modal-backdrop" style={{ zIndex: 130 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="modal" role="dialog" aria-label={title} style={{ width: "min(380px, 100%)" }} onSubmit={(e) => { e.preventDefault(); if (ok) onPick(d); }}>
+      <form className="modal sm" role="dialog" aria-label={title} onSubmit={(e) => { e.preventDefault(); if (ok) onPick(d); }}>
         <div className="modal-head"><b>{title}</b><span style={{ flex: 1 }} /><button type="button" className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body">
           <input type="datetime-local" aria-label="Date and time" value={v} min={local(new Date())} onChange={(e) => setV(e.target.value)} autoFocus />

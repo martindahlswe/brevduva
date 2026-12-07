@@ -4,10 +4,10 @@ import { load as cload, peek, patchCached } from "./cache.ts";
 import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { useIntegrations, type ToKind } from "./integrations.ts";
-import { api, can, folderPath, fullDateFmt, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
+import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
-import { IconButton, Menu, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
+import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
@@ -15,12 +15,15 @@ import { analyzeLinks } from "./linkCheck.ts";
 import { isKnownContact, ncBaseUrl, setKnownContact, useNc } from "./nc.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu } from "./schedule.tsx";
-import { refreshLabels, useLabels } from "./labels.ts";
+import { labelChipStyle, refreshLabels, useLabels } from "./labels.ts";
+import { noLabelsYet, settingsPath } from "./wording.ts";
 import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
 import { recolor, themedCss, useLook, type Look } from "./messageLook.ts";
 import { isTalkLink, openTalk } from "./talk.ts";
 import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
+import { fmtDateTime } from "./format.ts";
+import { usePref } from "./prefs.ts";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
@@ -101,7 +104,7 @@ interface Common {
   onBack: () => void;
 }
 
-const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fullDateFmt.format(d); };
+const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fmtDateTime(d); };
 
 /** One message: collapsed summary row, or expanded with toolbar, body and attachments. */
 function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, ...c }: Common & {
@@ -125,7 +128,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const [pickSnooze, setPickSnooze] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const [savePick, setSavePick] = useState<null | { idx: string; label: string }>(null);
-  const [confirmDel, setConfirmDel] = useState(false);
+  const toolbar = useRef<HTMLDivElement>(null);
   const [known, setKnown] = useState<boolean | null>(null);
   const prefs = useReaderPrefs();
   const [receiptDone, setReceiptDone] = useState(false);
@@ -144,7 +147,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       if (!live) return;
       setM(x);
       if (!x.seen && can(folder, "s")) api(`/messages/${x.id}`, { method: "PATCH", body: JSON.stringify({ seen: true }) })
-        .then(() => { setSeen(true); c.onChanged(x.id, { seen: true }); c.onUnseen?.(folder.id, -1); patchCached<MessageFull>(path, (v) => ({ ...v, seen: true })); }).catch(() => {});
+        .then(() => { setSeen(true); setM((v) => (v && v.id === x.id ? { ...v, seen: true } : v)); c.onChanged(x.id, { seen: true }); c.onUnseen?.(folder.id, -1); patchCached<MessageFull>(path, (v) => ({ ...v, seen: true })); }).catch(() => {});
     }).catch((e) => live && setErr(e.message));
     return () => { live = false; };
   }, [item.id, expanded]);
@@ -167,12 +170,13 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const sameAcct = useMemo(() => (expanded ? sortFolders(c.folders.filter((f) => f.selectable && f.accountId === folder.accountId)) : []), [expanded, c.folders, folder.accountId]);
 
   // keyboard shortcuts r / a / l / f act on the message you are reading
-  const compose = useRef<{ reply: () => void; replyAll: () => void; replyList: () => void; forward: () => void }>({ reply() {}, replyAll() {}, replyList() {}, forward() {} });
+  // (and u / Shift I / s mark and star it here, so this toolbar shows the change)
+  const compose = useRef<Record<string, () => void>>({});
   useEffect(() => {
     if (!primary) return;
     const h = (e: Event) => {
       const name = (e as CustomEvent<string>).detail;
-      if (name === "reply") compose.current.reply(); else if (name === "replyAll") compose.current.replyAll(); else if (name === "replyList") compose.current.replyList(); else if (name === "forward") compose.current.forward();
+      compose.current[name]?.();
     };
     window.addEventListener("ncmail:cmd", h);
     return () => window.removeEventListener("ncmail:cmd", h);
@@ -184,13 +188,13 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {inThread && <span className="gutter"><Avatar name={item.fromName} address={item.fromAddr} small /></span>}
         <span className="card-main collapsed-main">
           <span className="msg-from">{item.fromName || item.fromAddr}</span>
-          <span className="hint" style={{ flexShrink: 0, display: "inline-flex", gap: 6, alignItems: "center" }}>{item.hasAttachments && <Icon name="paperclip" size={13} />}{fullDate(item.date)}</span>
+          <span className="hint collapsed-date">{item.hasAttachments && <Icon name="paperclip" size={13} />}{fullDate(item.date)}</span>
         </span>
       </button>
     );
   }
   if (err) return <div className="note error" style={{ margin: 12 }}>{err}</div>;
-  if (!m) return <div className="reader-empty hint">Loading…</div>;
+  if (!m) return <div className="reader-loading"><Skeleton label="Loading the message" lines={4} /></div>;
 
   // Optimistic: the button reacts at once; if the server refuses, it goes back.
   const patch = async (p: Patch) => {
@@ -200,11 +204,11 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     if (delta) c.onUnseen?.(folder.id, delta);
     patchCached<MessageFull>(`/messages/${m.id}`, (v) => ({ ...v, ...p }));
     try { await api(`/messages/${m.id}`, { method: "PATCH", body: JSON.stringify(p) }); }
-    catch {
+    catch (e: any) {
       setM(before); setSeen(before.seen); c.onChanged(m.id, { seen: before.seen, flagged: before.flagged });
       if (delta) c.onUnseen?.(folder.id, -delta);
       patchCached<MessageFull>(`/messages/${m.id}`, () => before);
-      toast({ message: "Could not update the message", kind: "error" });
+      toast({ message: `Could not update the message: ${e.message}`, kind: "error" });
     }
   };
   const saveToNc = async (folderPath: string) => {
@@ -241,7 +245,17 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const junk = sameAcct.find((f) => f.specialUse === "\\Junk");
   const inJunk = folder.specialUse === "\\Junk";
   const inTrash = folder.specialUse === "\\Trash";
-  const run =async (action: BulkAction, target?: Folder) => { try { await c.act(action, [m.id], target); c.onRemoved(m.id); } catch { /* toast already shown */ } };
+  const run = async (action: BulkAction, target?: Folder) => { try { await c.act(action, [m.id], target); c.onRemoved(m.id); } catch { /* toast already shown */ } };
+  // in Trash, deleting is for good: asked the same way as everywhere else
+  const del = async () => {
+    if (inTrash && !(await dialog.confirm({ title: "Delete this message forever?", message: "This cannot be undone.", confirmLabel: "Delete forever", danger: true }))) return;
+    run("delete");
+  };
+  const snoozeItems = timeMenu((d) => snooze(d), () => setPickSnooze(true));
+  /** Snooze from the phone's More menu: the same choices as the toolbar's, opened under the toolbar. */
+  const snoozeMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, snoozeItems); };
+  const toggleSeen = () => patch({ seen: !seen });
+  const readItem = seen ? { label: "Mark as unread", icon: "mail" as const, hint: "u" } : { label: "Mark as read", icon: "mailOpen" as const, hint: "Shift I" };
   const snooze = async (d: Date) => { try { await c.act("snooze", [m.id], undefined, { until: d.toISOString() }); c.onRemoved(m.id); } catch { /* toast already shown */ } };
   const toggleLabel = async (slug: string) => {
     const has = (m.labels ?? []).includes(slug);
@@ -274,11 +288,12 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const forward = () => c.onCompose(forwardInit(m, c.accounts, folder.accountId));
   const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId));
   const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, m));
-  compose.current = { reply: () => !isDraft && reply(false), replyAll: () => !isDraft && reply(true), replyList: () => !isDraft && replyList(), forward: () => !isDraft && forward() };
+  compose.current = { reply: () => !isDraft && reply(false), replyAll: () => !isDraft && reply(true), replyList: () => !isDraft && replyList(), forward: () => !isDraft && forward(),
+    unread: () => maySeen && seen && patch({ seen: false }), read: () => maySeen && !seen && patch({ seen: true }), star: () => mayFlag && patch({ flagged: !m.flagged }) };
 
   const fromDomain = m.fromAddr.split("@")[1]?.toLowerCase() ?? "";
   const alwaysImages = async (sender: string) => {
-    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: `Images from ${sender.startsWith("@") ? `everyone at ${sender.slice(1)}` : sender} will load automatically. You can change this in Settings.` }); }
+    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: `Images from ${sender.startsWith("@") ? `everyone at ${sender.slice(1)}` : sender} will load automatically. You can change this in ${settingsPath("Notifications and privacy")}.` }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   // a read receipt is sent or declined once; either way it is not asked again
@@ -295,7 +310,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     <article className={`thread-card${standalone ? " standalone" : ""}${inThread ? " in-thread" : ""}`}>
       {inThread && <div className="gutter"><Avatar name={m.fromName} address={m.fromAddr} small /></div>}
       <div className="card-main">
-        <div className="reader-toolbar" role="toolbar" aria-label="Message actions">
+        <div className="reader-toolbar" role="toolbar" aria-label="Message actions" ref={toolbar}>
           <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
           {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
             <>
@@ -309,29 +324,30 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           {/* the same order as the selection toolbar and the right-click menu: remove | mark | file */}
           <span className="sep" />
           {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label="Archive" hint="e" onClick={() => run("move", archive)} />}
-          {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger onClick={() => (inTrash ? setConfirmDel(true) : run("delete"))} />}
+          {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger onClick={del} />}
           {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" onClick={() => run(inJunk ? "notspam" : "spam")} />}
           {!narrow && <>
             <span className="sep" />
-            {maySeen && <IconButton icon="mail" label="Mark as unread" hint="u" onClick={() => patch({ seen: false })} />}
+            {maySeen && <IconButton icon={readItem.icon} label={readItem.label} hint={readItem.hint} onClick={toggleSeen} />}
             {mayFlag && <IconButton icon="star" label={m.flagged ? "Remove star" : "Star"} hint="s" active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
-            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" items={timeMenu(snooze, () => setPickSnooze(true))} />}
+            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title="Snooze (b)" items={snoozeItems} />}
           </>}
           <span className="sep" />
-          {mayRemove && <Menu icon="move" label="Move to" iconOnly={narrow} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
+          {mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" iconOnly={narrow} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
           {!narrow && <Menu icon="copy" iconOnly label="Copy to" filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
-          {mayFlag && <Menu icon="tag" iconOnly label="Labels" items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: "No labels yet: add some in Settings", disabled: true, onClick: () => {} }]} />}
+          {mayFlag && <Menu icon="tag" iconOnly label="Labels" items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
           <span style={{ flex: 1 }} />
           <Menu icon="more" iconOnly label="More" align="right" items={[
+            // phones: what the toolbar has no room for, in the same order (spam | read, star, snooze)
             ...(narrow ? [
-              ...(maySeen ? [{ label: "Mark as unread", icon: "mail" as const, hint: "u", onClick: () => patch({ seen: false }) }] : []),
+              ...(junk && mayRemove ? [{ label: inJunk ? "Not spam" : "Report spam", icon: "spam" as const, hint: "!", onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
+              ...(maySeen ? [{ ...readItem, onClick: toggleSeen }] : []),
               ...(mayFlag ? [{ label: m.flagged ? "Remove star" : "Star", icon: "star" as const, hint: "s", onClick: () => patch({ flagged: !m.flagged }) }] : []),
-              ...(mayRemove ? [{ label: "Snooze…", icon: "clock" as const, onClick: () => setPickSnooze(true) }] : []),
-              ...(junk && mayRemove ? [{ label: inJunk ? "Not spam" : "Report spam", icon: "spam" as const, hint: "!", onClick: () => run(inJunk ? "notspam" : "spam") }] : []),
+              ...(mayRemove ? [{ label: "Snooze", icon: "clock" as const, hint: "b", onClick: snoozeMenu }] : []),
               { label: "", divider: true },
             ] : []),
             ...(!isDraft ? [
-              ...(m.listPost ? [{ label: "Reply to list", icon: "thread" as const, hint: "l", onClick: replyList }] : []),
+              ...(m.listPost && narrow ? [{ label: "Reply to list", icon: "thread" as const, hint: "l", onClick: replyList }] : []),
               { label: "Forward as attachment", icon: "forward" as const, onClick: forwardAsAttachment },
               { label: "", divider: true },
             ] : []),
@@ -344,15 +360,6 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },
           ]} />
         </div>
-        {confirmDel && (
-          <div className="note error" role="alertdialog" aria-label="Delete forever">
-            <b>Delete this message forever?</b> It cannot be undone.
-            <div className="row" style={{ marginTop: 8 }}>
-              <button className="btn danger" autoFocus onClick={() => { setConfirmDel(false); run("delete"); }}>Delete forever</button>
-              <button className="btn" onClick={() => setConfirmDel(false)}>Cancel</button>
-            </div>
-          </div>
-        )}
         <div className="reader-head">
           {standalone && <h2>{m.subject || "(no subject)"}</h2>}
           <div className="sender">
@@ -365,9 +372,9 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                 {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>Add to contacts</button></>}
                 {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>Unsubscribe</button></>}
               </div>
-              {(m.labels ?? []).length > 0 && <div style={{ marginTop: 4 }}>{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={{ background: l?.color ?? "#64748b" }}>{l?.name ?? slug}</span>; })}</div>}
+              {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}</div>}
               {details && (
-                <div className="sender-meta" style={{ marginTop: 4 }}>
+                <div className="sender-meta reader-details">
                   <div>From: {fmtAddr({ name: m.fromName, address: m.fromAddr })}</div>
                   <div>To: {people(m.to)}</div>
                   {m.cc.length > 0 && <div>Cc: {people(m.cc)}</div>}
@@ -408,7 +415,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {pickSnooze && <PickTime title="Snooze until" onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
         {showSource && <SourceModal messageId={m.id} onClose={() => setShowSource(false)} />}
         {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: "Open chat", run: () => openTalk(open, toast) } } : {}) }); }} />}
-        {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> Save to Nextcloud</button> : undefined} />}
+        {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> Save to Nextcloud…</button> : undefined} />}
         {savePick && <NcFilePicker mode="folder" title={`Save ${savePick.label} to Nextcloud`} onPick={(p) => saveToNc(p[0]!)} onClose={() => setSavePick(null)} />}
         {m.attachments.length > 0 && (
           <div className="attachments">
@@ -417,15 +424,15 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                 ...(canPreview(a.contentType) ? [{ label: "Preview", icon: "search" as const, onClick: () => setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)) }] : []),
                 { label: "Download", icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/attachments/${a.idx}`; } },
                 ...(nc.connected ? [{ label: "Save to Nextcloud…", icon: "cloud" as const, onClick: () => setSavePick({ idx: String(a.idx), label: a.filename }) }] : []),
-                { label: "Copy file name", icon: "copy", onClick: () => { navigator.clipboard.writeText(a.filename); toast({ message: "Copied" }); } },
+                { label: "Copy file name", icon: "copy", onClick: () => { navigator.clipboard.writeText(a.filename); toast({ message: `Copied ${a.filename}` }); } },
               ])}>
                 {canPreview(a.contentType)
                   ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title="Preview" onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>
                   : <a href={`/api/messages/${m.id}/attachments/${a.idx}`}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>}
-                {nc.connected && <button className="btn icon sm ghost" title="Save to Nextcloud" aria-label={`Save ${a.filename} to Nextcloud`} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })}><Icon name="cloud" size={14} /></button>}
+                {nc.connected && <IconButton icon="cloud" size={14} label={`Save ${a.filename} to Nextcloud…`} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })} />}
               </span>
             ))}
-            {nc.connected && m.attachments.length > 1 && <button className="btn sm ghost" onClick={() => setSavePick({ idx: "all", label: "all attachments" })}><Icon name="cloud" size={14} /> Save all to Nextcloud</button>}
+            {nc.connected && m.attachments.length > 1 && <button className="btn sm ghost" onClick={() => setSavePick({ idx: "all", label: "all attachments" })}><Icon name="cloud" size={14} /> Save all to Nextcloud…</button>}
           </div>
         )}
       </div>
@@ -472,7 +479,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   }, [threadId, folder.id]);
 
   if (err) return <div className="reader-empty"><div className="note error">{err}</div></div>;
-  if (!items) return <div className="reader-empty hint">Loading…</div>;
+  if (!items) return <div className="reader-loading"><Skeleton label="Loading the conversation" lines={4} /></div>;
   const last = items[items.length - 1]!;
   const people = new Set(items.map((m) => (m.fromAddr || m.fromName).toLowerCase())).size;
   const primaryId = [...items].reverse().find((m) => open.has(m.id))?.id;
@@ -527,6 +534,7 @@ export const Reader = memo(ReaderImpl);
 function ReaderImpl({ selection, folder, onEmpty, ...c }: Common & {
   selection: { messageId: string; threadId: string | null; item: MessageItem }; folder: Folder; onEmpty: () => void;
 }) {
+  usePref("dateStyle"); // dates follow the setting
   if (selection.threadId) return <ThreadView threadId={selection.threadId} folder={folder} onEmpty={onEmpty} {...c} />;
   return (
     <div className="reader">

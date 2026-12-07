@@ -2,6 +2,8 @@ import { useState } from "react";
 import { api, type MessageFull, type SignatureStatus } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { useToast } from "./ui.tsx";
+import { peek } from "./cache.ts";
+import { settingsPath } from "./wording.ts";
 
 const proto = (p: "pgp" | "smime") => (p === "pgp" ? "PGP" : "S/MIME");
 
@@ -41,7 +43,7 @@ export function SecurityBanner({ message, accountId }: { message: MessageFull; a
             <b>{!decrypted ? (enc.status === "no-key" ? "This message is encrypted and you cannot open it" : "This message could not be decrypted")
               : unverified ? `Encrypted (${proto(enc.protocol)}), but not verified: it is not signed by the sender`
               : `Encrypted (${proto(enc.protocol)}): only you and the other recipients can read this`}</b>
-            {(!decrypted || unverified) && <div className="hint">{enc.message}{enc.status === "no-key" ? " Add the matching private key under Settings > (account) > Encryption." : ""}</div>}
+            {(!decrypted || unverified) && <div className="hint">{enc.message}{enc.status === "no-key" ? ` Add the matching private key under ${settingsPath(peek<{ id: string; name: string }[]>("/accounts")?.find((a) => a.id === accountId)?.name, "Encryption")}.` : ""}</div>}
           </div>
         </div>
       )}

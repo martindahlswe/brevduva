@@ -23,7 +23,7 @@ export function NcFilePicker({ mode, title, onPick, onClose }: { mode: "files" |
   const crumbs = path.split("/").filter(Boolean);
   return (
     <div className="modal-backdrop" style={{ zIndex: 120 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-label={title} style={{ width: "min(620px, 100%)", maxHeight: "min(640px, calc(100vh - 32px))" }}>
+      <div className="modal md" role="dialog" aria-label={title} style={{ maxHeight: "min(640px, calc(100vh - 32px))" }}>
         <div className="modal-head"><b>{title}</b><span style={{ flex: 1 }} /><button className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
         <div className="nc-crumbs">
           <button className="btn link" onClick={() => setPath("/")}><Icon name="cloud" size={14} /> Files</button>

@@ -1,3 +1,4 @@
+import { fmtDateTime } from "./format.ts";
 /** Message documents outside the reader: which attachments can be previewed, the policy for a message body, printing. */
 
 export const canPreview = (type: string) =>
@@ -14,7 +15,7 @@ export function printMessage(m: { subject: string; fromName: string; fromAddr: s
   const doc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${mailCsp(allowImages)}"><title>${esc(m.subject || "Message")}</title>
 <style>body{font:13px/1.5 system-ui,sans-serif;color:#000;margin:24px}h1{font-size:18px;margin:0 0 10px}table{border-collapse:collapse;margin-bottom:14px;border-bottom:1px solid #999;width:100%}th{text-align:left;color:#555;font-weight:600;padding:2px 12px 2px 0;white-space:nowrap;vertical-align:top;width:1%}td{padding:2px 0}img{max-width:100%}</style>
 <h1>${esc(m.subject || "(no subject)")}</h1>
-<table><tr><th>From</th><td>${esc(m.fromName ? `${m.fromName} <${m.fromAddr}>` : m.fromAddr)}</td></tr><tr><th>Date</th><td>${esc(new Date(m.date).toLocaleString())}</td></tr><tr><th>To</th><td>${who(m.to)}</td></tr>${m.cc.length ? `<tr><th>Cc</th><td>${who(m.cc)}</td></tr>` : ""}</table>${body}`;
+<table><tr><th>From</th><td>${esc(m.fromName ? `${m.fromName} <${m.fromAddr}>` : m.fromAddr)}</td></tr><tr><th>Date</th><td>${esc(fmtDateTime(new Date(m.date)))}</td></tr><tr><th>To</th><td>${who(m.to)}</td></tr>${m.cc.length ? `<tr><th>Cc</th><td>${who(m.cc)}</td></tr>` : ""}</table>${body}`;
   const f = document.createElement("iframe");
   f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
   f.setAttribute("sandbox", "allow-same-origin allow-modals"); // no scripts from the message can run

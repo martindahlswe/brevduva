@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, avatarColor, initials } from "./api.ts";
 import { Icon } from "./icons.tsx";
-import { EmptyState, IconButton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
+import { EmptyState, IconButton, Skeleton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
+import { fmtLongDate } from "./format.ts";
 
 /**
  * Contacts: the people in the address books connected under Settings > Calendars and contacts (Nextcloud or any CardDAV
@@ -25,19 +27,18 @@ type Fields = Omit<Card, "id" | "bookId" | "readOnly" | "etag" | "uid" | "photo"
 const TYPE_TEXT: Record<string, string> = { home: "Home", work: "Work", mobile: "Mobile", other: "Other", fax: "Fax", pager: "Pager", main: "Main", iphone: "iPhone" };
 const typeText = (t: string) => TYPE_TEXT[t] ?? (t ? t[0]!.toUpperCase() + t.slice(1) : "");
 const EMAIL_TYPES = ["", "home", "work", "other"], PHONE_TYPES = ["", "mobile", "home", "work", "main", "fax", "other"], PLACE_TYPES = ["", "home", "work", "other"];
-const bdayFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "long", year: "numeric" });
-const bdayNoYearFmt = new Intl.DateTimeFormat([], { day: "numeric", month: "long" });
 function birthdayText(b: string): string {
-  if (/^--\d{2}-\d{2}$/.test(b)) return bdayNoYearFmt.format(new Date(2000, Number(b.slice(2, 4)) - 1, Number(b.slice(5, 7))));
+  if (/^--\d{2}-\d{2}$/.test(b)) return fmtLongDate(new Date(2000, Number(b.slice(2, 4)) - 1, Number(b.slice(5, 7))), false);
   const m = b.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return m ? bdayFmt.format(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : b;
+  return m ? fmtLongDate(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : b;
 }
 /** The letter a contact is filed under (accents folded, so Ö is not after Z on its own unless the language says so). */
 const letterOf = (name: string) => { const c = name.trim().charAt(0).toLocaleUpperCase(); return /\p{L}/u.test(c) ? c : "#"; };
 const collator = new Intl.Collator([], { sensitivity: "base", numeric: true });
 const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(u) ? `https://${u}` : null);
 
-export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; onCompose: (to: string) => void }) {
+/** `tools`: the place in the app's header for this view's search and Refresh (the same place in every view). */
+export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; onCompose: (to: string) => void; tools?: HTMLElement | null }) {
   const toast = useToast();
   const dialog = useDialog();
   const [books, setBooks] = useState<Book[] | null>(null);
@@ -139,13 +140,13 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
     const email = r.emails[0];
     return [
       ...(email ? [
-        { label: `Write to ${who}`, icon: "compose" as const, hint: "Enter", onClick: () => writeTo(r.name, email) },
+        { label: `Write to ${who}`, icon: "mail" as const, hint: "Enter", onClick: () => writeTo(r.name, email) },
         { label: `Find messages from ${who}`, icon: "search" as const, onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${email}` })) },
         { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(email); toast({ message: `Copied ${email}` }); } },
       ] : []),
       ...(!readOnly(r) ? [
         ...(email ? [{ divider: true, label: "" }] : []),
-        { label: "Edit…", icon: "edit" as const, hint: "e", onClick: () => edit(r.id) },
+        { label: "Edit", icon: "edit" as const, hint: "e", onClick: () => edit(r.id) },
         { label: "Delete…", icon: "trash" as const, danger: true, onClick: () => remove(r) },
       ] : []),
     ];
@@ -178,7 +179,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
   return (
     <>
       <nav className="nav con-nav" aria-label="Address books">
-        {(!books || books.length > 0) && <button className="btn primary new" disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> New contact</button>}
+        <button className="btn primary new" title={books && !writable.length ? (books.length ? "None of your address books can be written to" : "Connect an address book first") : "New contact (c)"} disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> New contact</button>
         <div className="nav-scroll">
           <button className={`nav-item${bookFilter === null ? " active" : ""}`} onClick={() => { setBookFilter(null); onCloseNav(); }}>
             <Icon name="users" size={16} /><span className="nav-name">All contacts</span><span className="nav-count">{rows.length.toLocaleString()}</span>
@@ -214,11 +215,6 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
         ) : (
           <div className="con-split">
             <section className="con-list" aria-label="Contact list">
-              <div className="con-search">
-                <Icon name="search" size={15} />
-                <input ref={search} type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={bookFilter ? `Search ${bookName(bookFilter)?.name ?? ""}` : "Search contacts"} aria-label="Search contacts" />
-                <IconButton icon="refresh" label="Refresh" onClick={() => loadCards(true)} />
-              </div>
               {errors.length > 0 && <div className="note warning con-note" title={errors.map((e) => `${e.account}: ${e.error}`).join("\n")}>{errors.length === 1 ? `${errors[0]!.account} could not be reached: showing the contacts from the last time.` : "Some address books could not be reached: showing their contacts from the last time."}</div>}
               <div className="con-rows" ref={list} role="listbox" aria-label="Contacts" tabIndex={-1} onKeyDown={onListKey}>
                 {groups.map((g) => (
@@ -233,17 +229,29 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose }: { navO
                     ))}
                   </div>
                 ))}
-                {!shown.length && <p className="hint con-empty">{loading ? "Loading…" : q ? "Nobody matches." : "No contacts here yet."}</p>}
+                {!shown.length && (loading && !rows.length ? <div className="con-loading" aria-label="Loading contacts">{[0, 1, 2, 3].map((i) => <div key={i} className="skeleton" />)}</div>
+                  : <EmptyState small icon={q ? "search" : "users"} title={q ? "Nobody matches" : "No contacts here yet"} />)}
               </div>
             </section>
             <section className="con-detail" aria-label="Contact">
               {card && card.id === selectedId ? (
                 <Detail card={card} book={bookName(card.bookId)} onBack={() => openCard(null)} onCompose={onCompose} onEdit={() => setEditor({ card })} onDelete={() => remove(card)} />
-              ) : <div className="con-placeholder hint">{selectedId ? "Loading…" : shown.length ? "Choose a contact." : ""}</div>}
+              ) : <div className="con-placeholder">{selectedId ? <div className="con-detail-loading"><Skeleton label="Loading the contact" /></div>
+                : shown.length ? <EmptyState icon="user" title="Choose a contact" /> : null}</div>}
             </section>
           </div>
         )}
       </main>
+      {tools && createPortal(
+        <>
+          <div className="search view-search">
+            <Icon name="search" size={16} className="search-icon" />
+            <input ref={search} type="search" value={q} spellCheck={false} onChange={(e) => setQ(e.target.value)} placeholder={bookFilter ? `Search ${bookName(bookFilter)?.name ?? "contacts"}` : "Search contacts"} aria-label="Search contacts"
+              onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setQ(""); e.currentTarget.blur(); } }} />
+            {q && <button className="search-clear" aria-label="Clear search" onMouseDown={(e) => e.preventDefault()} onClick={() => setQ("")}><Icon name="x" size={14} /></button>}
+          </div>
+          <IconButton icon="refresh" label="Refresh" className={loading ? "spin" : ""} disabled={loading} onClick={() => loadCards(true)} />
+        </>, tools)}
       {editor && (
         <ContactEditor card={editor.card} init={editor.init} books={writable} defaultBook={bookFilter && writable.some((b) => b.id === bookFilter) ? bookFilter : undefined}
           onClose={() => setEditor(null)}
@@ -268,9 +276,9 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete }: { card: Car
         </div>
       </header>
       <div className="con-actions">
-        {card.emails[0] && <button className="btn primary" onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="compose" size={15} /> Write email</button>}
-        {!card.readOnly && <button className="btn" onClick={onEdit}><Icon name="edit" size={15} /> Edit</button>}
-        {!card.readOnly && <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> Delete</button>}
+        {card.emails[0] && <button className="btn primary con-write" title="Write to them (Enter)" onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>Write to {card.name || card.emails[0].value}</span></button>}
+        {!card.readOnly && <button className="btn" title="Edit (e)" onClick={onEdit}><Icon name="edit" size={15} /> Edit</button>}
+        {!card.readOnly && <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> Delete…</button>}
       </div>
       <dl className="con-fields">
         {card.emails.map((e, i) => <Field key={`e${i}`} icon="mail" label={typeText(e.type) || "Email"}><a href={`mailto:${e.value}`} onClick={(x) => { x.preventDefault(); onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${e.value}>` : e.value); }}>{e.value}</a></Field>)}
@@ -300,13 +308,28 @@ function fieldsOf(c?: Card, init?: Partial<Fields>): Fields {
 
 export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved }: { card?: Card; init?: Partial<Fields>; books: Book[]; defaultBook?: string; onClose: () => void; onSaved: (id: string) => void }) {
   const toast = useToast();
+  const dialog = useDialog();
   const [f, setF] = useState<Fields>(() => fieldsOf(card, init));
+  const [start] = useState(() => JSON.stringify(f));
   const [bookId, setBookId] = useState(defaultBook ?? books.find((b) => b.nextcloud)?.id ?? books[0]?.id ?? "");
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const set = (p: Partial<Fields>) => setF((x) => ({ ...x, ...p }));
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => { first.current?.focus(); }, []);
-  useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); onClose(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
+  // Esc, the backdrop and Close ask first when something was changed, like the composer does
+  const changed = JSON.stringify(f) !== start;
+  const asking = useRef(false);
+  const close = async () => {
+    if (!changed) { onClose(); return; }
+    if (asking.current) return;
+    asking.current = true;
+    const c = await dialog.choose({ title: card ? "Save your changes to this contact?" : "Save this contact?", message: card ? "If you discard them, the contact stays as it was." : "If you discard it, nothing is added.",
+      choices: [{ value: "save", label: "Save" }, { value: "discard", label: card ? "Discard changes" : "Discard" }] }).finally(() => { asking.current = false; });
+    if (c === "save") save();
+    else if (c === "discard") onClose();
+  };
+  const closeLive = useRef(close); closeLive.current = close;
+  useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); closeLive.current(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
 
   const save = async () => {
     setErr("");
@@ -326,7 +349,7 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
     setBusy(false);
   };
 
-  const list = <K extends "emails" | "phones" | "urls">(key: K, label: string, types: string[], input: string, placeholder: string) => (
+  const list = <K extends "emails" | "phones" | "urls">(key: K, label: string, one: string, types: string[], input: string, placeholder: string) => (
     <fieldset className="con-list-field">
       <legend className="field-label">{label}</legend>
       {f[key].map((x, i) => (
@@ -336,17 +359,17 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
             {x.type && !types.includes(x.type) && <option value="custom">{typeText(x.type)}</option>}
           </select>
           <input type={input} aria-label={`${label} ${i + 1}`} value={x.value} placeholder={placeholder} onChange={(e) => set({ [key]: f[key].map((y, j) => (j === i ? { ...y, value: e.target.value } : y)) } as any)} />
-          <IconButton icon="x" label={`Remove ${label.toLowerCase()} ${i + 1}`} onClick={() => set({ [key]: f[key].filter((_, j) => j !== i) } as any)} />
+          <IconButton icon="x" label={`Remove ${one} ${i + 1}`} onClick={() => set({ [key]: f[key].filter((_, j) => j !== i) } as any)} />
         </div>
       ))}
-      <button type="button" className="btn sm ghost con-add" onClick={() => set({ [key]: [...f[key], { type: "", value: "" }] } as any)}><Icon name="plus" size={13} /> Add {label.toLowerCase().replace(/s$/, "")}</button>
+      <button type="button" className="btn sm ghost con-add" onClick={() => set({ [key]: [...f[key], { type: "", value: "" }] } as any)}><Icon name="plus" size={13} /> Add {one}</button>
     </fieldset>
   );
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
       <form className="modal con-editor" role="dialog" aria-label={card ? "Edit contact" : "New contact"} onSubmit={(e) => { e.preventDefault(); save(); }}>
-        <div className="modal-head"><b>{card ? "Edit contact" : "New contact"}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" onClick={onClose} /></div>
+        <div className="modal-head"><b>{card ? "Edit contact" : "New contact"}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={close} /></div>
         <div className="modal-body con-form">
           <div className="form-grid g2">
             <label className="field"><span className="field-label">First name</span><input ref={first} value={f.given} onChange={(e) => set({ given: e.target.value })} autoComplete="off" /></label>
@@ -354,8 +377,8 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
             <label className="field"><span className="field-label">Company</span><input value={f.org} onChange={(e) => set({ org: e.target.value })} autoComplete="off" /></label>
             <label className="field"><span className="field-label">Job title</span><input value={f.title} onChange={(e) => set({ title: e.target.value })} autoComplete="off" /></label>
           </div>
-          {list("emails", "Emails", EMAIL_TYPES, "email", "name@example.com")}
-          {list("phones", "Phones", PHONE_TYPES, "tel", "+46 70 123 45 67")}
+          {list("emails", "Emails", "email", EMAIL_TYPES, "email", "name@example.com")}
+          {list("phones", "Phones", "phone", PHONE_TYPES, "tel", "+46 70 123 45 67")}
           <fieldset className="con-list-field">
             <legend className="field-label">Addresses</legend>
             {f.addresses.map((a, i) => {
@@ -378,7 +401,7 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
             })}
             <button type="button" className="btn sm ghost con-add" onClick={() => set({ addresses: [...f.addresses, emptyAddress()] })}><Icon name="plus" size={13} /> Add address</button>
           </fieldset>
-          {list("urls", "Websites", PLACE_TYPES, "text", "https://example.com")}
+          {list("urls", "Websites", "website", PLACE_TYPES, "text", "https://example.com")}
           <div className="form-grid g2">
             <label className="field"><span className="field-label">Birthday</span>
               {/^--/.test(f.birthday) ? <span className="con-dt"><input value={birthdayText(f.birthday)} readOnly aria-label="Birthday (no year)" /><IconButton icon="x" label="Remove birthday" onClick={() => set({ birthday: "" })} /></span>

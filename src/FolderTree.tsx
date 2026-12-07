@@ -1,5 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { api, bulk, can, isShared, undoMove, type Folder } from "./api.ts";
+import { api, bulk, can, folderPath, isShared, undoMove, type Folder } from "./api.ts";
+import { settingsPath } from "./wording.ts";
 import { ShareFolder } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { prefetch, openingListPath } from "./cache.ts";
@@ -87,9 +88,12 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   const toast = useToast();
   const dialog = useDialog();
   const ctx = useContextMenu();
-  const moved = (n: number, name: string, token: string | null) => {
-    toast({ message: `Moved ${n === 1 ? "1 message" : `${n} messages`} to ${name}`, action: token ? { label: "Undo", run: () => undoMove(token).then(() => { window.dispatchEvent(new Event("ncmail:bulkmoved")); onMoved(); }).catch((e) => toast({ message: e.message, kind: "error" })) } : undefined });
+  const msgs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "message" : "messages"}`;
+  /** Said as the message list says it: "Archived 3 messages", "Moved 1 message to Clients/Acme", with Undo. */
+  const moved = (n: number, to: Folder, token: string | null, what = to.specialUse === "\\Archive" ? `Archived ${msgs(n)}` : `Moved ${msgs(n)} to ${to.specialUse === "\\Inbox" ? "Inbox" : folderPath(to)}`) => {
+    toast({ message: what, action: token ? { label: "Undo", run: () => undoMove(token).then(() => { window.dispatchEvent(new Event("ncmail:bulkmoved")); onMoved(); }).catch((e) => toast({ message: e.message, kind: "error" })) } : undefined });
   };
+  const filtersPage = settingsPath(heading, "Filters and vacation");
 
   const toggle = (key: string) => setOpen((cur) => {
     const next = new Set(cur);
@@ -147,9 +151,9 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
         return next;
       });
       const filters = r.filtersUpdated ? ` ${r.filtersUpdated === 1 ? "1 filter now files" : `${r.filtersUpdated} filters now file`} into the new name.` : "";
-      const left = r.filtersNotUpdated ? ` ${r.filtersNotUpdated === 1 ? "1 filter still files" : `${r.filtersNotUpdated} filters still file`} into the old name, because the new folder path is too long for a filter: change ${r.filtersNotUpdated === 1 ? "it" : "them"} in Settings, Filters.` : "";
+      const left = r.filtersNotUpdated ? ` ${r.filtersNotUpdated === 1 ? "1 filter still files" : `${r.filtersNotUpdated} filters still file`} into the old name, because the new folder path is too long for a filter: change ${r.filtersNotUpdated === 1 ? "it" : "them"} in ${filtersPage}.` : "";
       const later = r.filtersPending ? " Your filters that file into it are being updated to the new name." : "";
-      const failed = r.filtersFailed ? " Your filters could not be updated to the new name: check them under Settings > Filters and vacation." : "";
+      const failed = r.filtersFailed ? ` Your filters could not be updated to the new name: check them in ${filtersPage}.` : "";
       const note = !!(left || failed);
       toast({ kind: note ? "info" : "success", message: `Renamed to ${name}.${filters}${later}${left}${failed}`, ttl: note ? 12000 : undefined });
       changed();
@@ -163,14 +167,14 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     const parts = [below.length ? `its ${below.length === 1 ? "subfolder" : `${below.length} subfolders`}` : "", count ? `${count === 1 ? "1 message" : `${count.toLocaleString()} messages`}` : ""].filter(Boolean);
     const what = parts.length ? `${f.name}, with ${parts.join(" and ")},` : f.name;
     const ok = await dialog.confirm(permanent
-      ? { title: `Delete ${f.name} permanently?`, message: `${what} is deleted from your mail server forever. This cannot be undone.`, confirmLabel: "Delete permanently", danger: true }
-      : { title: `Delete ${f.name}?`, message: `${what} is moved to Trash, where you can delete it permanently.`, confirmLabel: "Move to Trash", danger: true });
+      ? { title: `Delete ${f.name} forever?`, message: `${what} is deleted from your mail server. This cannot be undone.`, confirmLabel: "Delete forever", danger: true }
+      : { title: `Delete ${f.name}?`, message: `${what} is moved to Trash, where you can delete it forever.`, confirmLabel: "Move to Trash", danger: true });
     if (!ok) return;
     try {
       const r = await api<{ movedToTrash: boolean; filtersStillUsing: number }>(`/folders/${f.id}${permanent ? "?permanent=1" : ""}`, { method: "DELETE" });
       const gone = !r.movedToTrash && activeId && (activeId === f.id || below.some((x) => x.id === activeId));
       if (gone) { const inbox = folders.find(isInbox); if (inbox) onSelect(inbox.id); }
-      const filters = r.filtersStillUsing ? ` ${r.filtersStillUsing === 1 ? "A filter still files" : `${r.filtersStillUsing} filters still file`} mail into it and would create it again: change ${r.filtersStillUsing === 1 ? "it" : "them"} in Settings, Filters.` : "";
+      const filters = r.filtersStillUsing ? ` ${r.filtersStillUsing === 1 ? "A filter still files" : `${r.filtersStillUsing} filters still file`} mail into it and would create it again: change ${r.filtersStillUsing === 1 ? "it" : "them"} in ${filtersPage}.` : "";
       // Undo puts it back where it was, under its old name
       const cut = f.path.lastIndexOf(delim);
       const parent = cut < 0 ? null : folders.find((x) => x.path === f.path.slice(0, cut));
@@ -191,13 +195,18 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
         catch (e: any) { toast({ kind: "error", message: e.message }); } } });
       if ((f.specialUse === "\\Trash" || f.specialUse === "\\Junk") && f.total > 0) {
         const trash = f.specialUse === "\\Trash";
-        items.push({ divider: true, label: "" }, { label: trash ? `Empty Trash (${f.total.toLocaleString()})…` : `Delete all junk (${f.total.toLocaleString()})…`, icon: "trash", danger: true, onClick: async () => {
+        // emptying Trash deletes forever; junk goes to Trash, with Undo like any other move there
+        items.push({ divider: true, label: "" }, { label: trash ? `Empty Trash (${f.total.toLocaleString()})…` : `Move all junk to Trash (${f.total.toLocaleString()})…`, icon: "trash", danger: true, onClick: async () => {
           const ok = await dialog.confirm(trash
-            ? { title: `Empty ${f.name}?`, message: `All ${f.total.toLocaleString()} messages in it are deleted forever. This cannot be undone.`, confirmLabel: "Empty Trash", danger: true }
-            : { title: "Delete all junk?", message: `All ${f.total.toLocaleString()} messages in ${f.name} are moved to Trash.`, confirmLabel: "Move to Trash", danger: true });
+            ? { title: `Empty ${f.name}?`, message: `All ${msgs(f.total)} in it are deleted forever. This cannot be undone.`, confirmLabel: "Empty Trash", danger: true }
+            : { title: "Move all junk to Trash?", message: `All ${msgs(f.total)} in ${f.name} are moved to Trash.`, confirmLabel: "Move to Trash", danger: true });
           if (!ok) return;
-          try { await bulk({ action: "delete", scope: "folder", folderId: f.id }); toast({ kind: "success", message: trash ? "Trash emptied" : "Junk moved to Trash" }); onMoved(); window.dispatchEvent(new Event("ncmail:bulkmoved")); }
-          catch (e: any) { toast({ kind: "error", message: e.message }); } } });
+          try {
+            const r = await bulk({ action: "delete", scope: "folder", folderId: f.id });
+            if (trash) toast({ kind: "success", message: `Emptied Trash: deleted ${msgs(r.affected)} forever` });
+            else moved(r.affected, f, r.undo, `Moved ${msgs(r.affected)} to Trash`);
+            onMoved(); window.dispatchEvent(new Event("ncmail:bulkmoved"));
+          } catch (e: any) { toast({ kind: "error", message: e.message }); } } });
       }
     }
     // making, renaming and deleting folders, where the server allows it
@@ -208,7 +217,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
         const trash = folders.find((x) => x.specialUse === "\\Trash" && own(x));
         const permanent = !own(f) || !trash || inside(f.path, trash.path, trash.delimiter || f.delimiter || "/");
         manage.push({ label: "Rename…", icon: "edit", onClick: () => renameFolder(f) },
-          { label: permanent ? "Delete permanently…" : "Delete folder…", icon: "trash", danger: true, onClick: () => deleteFolder(f, permanent) });
+          { label: permanent ? "Delete forever…" : "Delete folder…", icon: "trash", danger: true, onClick: () => deleteFolder(f, permanent) });
       }
       if (manage.length) { if (items.length) items.push({ divider: true, label: "" }); items.push(...manage); }
     }
@@ -247,16 +256,16 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
               const bulk = e.dataTransfer.getData("text/ncmail-bulk");
               if (bulk && selectable && can(f, "i") && f!.id !== activeId) {
                 const r = await bulkMove({ ...JSON.parse(bulk), action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
-                if (r) { moved(r.affected, f!.name, r.undo); window.dispatchEvent(new Event("ncmail:bulkmoved")); onMoved(); }
+                if (r) { moved(r.affected, f!, r.undo); window.dispatchEvent(new Event("ncmail:bulkmoved")); onMoved(); }
                 return;
               }
               const id = e.dataTransfer.getData("text/ncmail-message");
               if (!id || !selectable || !can(f, "i") || f!.id === activeId) return;
               const r = await bulkMove({ messageIds: [id], action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
-              if (r) { moved(1, f!.name, r.undo); window.dispatchEvent(new CustomEvent("ncmail:moved", { detail: id })); onMoved(); }
+              if (r) { moved(1, f!, r.undo); window.dispatchEvent(new CustomEvent("ncmail:moved", { detail: id })); onMoved(); }
             }}>
             <Icon name={isShared(f) && !selectable ? "user" : !f?.specialUse && n.name === "Snoozed" ? "clock" : folderIcon(f?.specialUse ?? null)} size={16} />
-            <span className="nav-name" style={{ opacity: selectable ? 1 : 0.7 }}>{f?.specialUse === "\\Inbox" ? "Inbox" : rootLabel(f, selectable) ?? n.name}</span>
+            <span className={`nav-name${selectable ? "" : " dim"}`}>{f?.specialUse === "\\Inbox" ? "Inbox" : rootLabel(f, selectable) ?? n.name}</span>
             {own > 0 && <span className={`nav-count`}>{own.toLocaleString()}</span>}
             {hidden > 0 && <span className="nav-count" title="Unread in subfolders">({hidden.toLocaleString()})</span>}
           </button>

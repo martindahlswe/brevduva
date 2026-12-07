@@ -22,7 +22,7 @@ export function SourceModal({ messageId, onClose }: { messageId: string; onClose
   useEffect(() => { api<any>(`/messages/${messageId}/source`).then(setD).catch((e) => setErr(e.message)); }, [messageId]);
   return (
     <div className="modal-backdrop" style={{ zIndex: 120 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-label="Message source" style={{ width: "min(920px, 100%)", height: "min(700px, calc(100vh - 32px))" }}>
+      <div className="modal lg" role="dialog" aria-label="Message source" style={{ height: "min(700px, calc(100vh - 32px))" }}>
         <div className="modal-head">
           <b>Message source</b>
           <div className="seg" style={{ marginLeft: 12 }}><button className={tab === "headers" ? "on" : ""} onClick={() => setTab("headers")}>Headers</button><button className={tab === "source" ? "on" : ""} onClick={() => setTab("source")}>Full source</button></div>
