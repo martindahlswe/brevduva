@@ -3,6 +3,7 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { useToast } from "./ui.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
+import { meetingIn, openMeeting, placeWithout } from "./meetingLink.ts";
 import { useNc } from "./nc.ts";
 import { fmtFullDate, fmtWith } from "./format.ts";
 
@@ -39,6 +40,8 @@ export function InviteBanner({ messageId }: { messageId: string }) {
   if (!inv) return null;
   const cancelled = inv.method === "CANCEL" || inv.status === "CANCELLED";
   const meeting = cancelled ? null : talkLinkIn(nc.baseUrl, inv.location, inv.description); // a Talk meeting on the user's own Nextcloud
+  const online = cancelled || meeting ? null : meetingIn(inv.location, inv.description); // or a Teams or Google Meet one
+  const place = meeting && inv.location.trim() === meeting ? "Talk meeting" : online ? [placeWithout(inv.location, online), online.short].filter(Boolean).join(" · ") : inv.location;
   const add = async () => {
     setBusy(true);
     try { await api(`/messages/${messageId}/invite/add`, { method: "POST" }); toast({ kind: "success", message: "Added to your calendar as tentative." }); await load(); }
@@ -59,7 +62,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
       <Icon name="calendar" size={18} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <b>{cancelled ? "Cancelled: " : "Invitation: "}{inv.summary || "(no title)"}</b>
-        <div className="hint">{when(inv)}{inv.location ? ` · ${meeting && inv.location.trim() === meeting ? "Talk meeting" : inv.location}` : ""}{inv.organizer ? ` · from ${inv.organizer.name || inv.organizer.email}` : ""}{inv.attendees > 1 ? ` · ${inv.attendees} people` : ""}</div>
+        <div className="hint">{when(inv)}{place ? ` · ${place}` : ""}{inv.organizer ? ` · from ${inv.organizer.name || inv.organizer.email}` : ""}{inv.attendees > 1 ? ` · ${inv.attendees} people` : ""}</div>
         <div className="hint" style={{ marginTop: 2 }}>
           {inv.imported ? (inv.imported === "cancelled" ? "Marked as cancelled in your calendar."
             : inv.answer === "accepted" ? "You are going. It is in your calendar."
@@ -71,6 +74,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
         </div>
       </div>
       {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting, toast, inv.summary)}><Icon name="video" size={14} /> Join meeting</button>}
+      {online && <button className="btn sm primary" title={online.url} onClick={() => openMeeting(online.url)}><Icon name="video" size={14} /> Join meeting</button>}
       {canAnswer && (
         <div className="seg" role="group" aria-label="Your answer">
           {ANSWERS.map((a) => <button key={a.value} className={inv.answer === a.value ? "on" : ""} aria-pressed={inv.answer === a.value} disabled={busy} onClick={() => answer(a.value)}>{a.label}</button>)}

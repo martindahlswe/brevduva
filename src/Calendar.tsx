@@ -5,6 +5,7 @@ import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
+import { meetingIn, notesWithout, openMeeting, placeWithout, type OnlineMeeting } from "./meetingLink.ts";
 import { useNc } from "./nc.ts";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
@@ -174,10 +175,13 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   const ctx = useContextMenu();
   const eventMenu = (e: CalEvent): MenuItem[] => {
     const meeting = talkLinkIn(nc.baseUrl, e.location, e.description);
+    const online = meeting ? null : meetingIn(e.location, e.description); // Talk first, when an event has both
+    const live = e.status !== "CANCELLED";
     const others = [...new Set([e.organizer, ...e.attendees.map((a) => a.email)].filter(Boolean))];
     return [
       { label: "Open", icon: "calendar", hint: "Enter", onClick: () => setSelected(e) },
-      ...(meeting ? [{ label: "Join meeting", icon: "video" as const, onClick: () => openTalk(meeting, toast, e.title) }] : []),
+      ...(meeting && live ? [{ label: "Join meeting", icon: "video" as const, onClick: () => openTalk(meeting, toast, e.title) }] : []),
+      ...(online && live ? [{ label: "Join meeting", icon: "video" as const, onClick: () => openMeeting(online.url) }] : []),
       ...(!e.readOnly ? [{ label: "Edit", icon: "edit" as const, hint: "e", onClick: () => setEditor({ event: e }) }] : []),
       ...(onCompose && others.length ? [{ label: "Email the attendees", icon: "mail" as const, onClick: () => onCompose(others.join(", "), e.title) }] : []),
       ...(!e.readOnly ? [{ divider: true, label: "" }, { label: "Delete…", icon: "trash" as const, hint: "Delete", danger: true, onClick: () => remove(e) }] : []),
@@ -206,13 +210,21 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return null;
     return events.filter((e) => {
-      const url = talkLinkIn(nc.baseUrl, e.location, e.description);
-      const hay = `${e.title} ${placeOnly(e.location, url)} ${notesOnly(e.description, url)}`.toLowerCase();
+      const url = talkLinkIn(nc.baseUrl, e.location, e.description), online = url ? null : meetingIn(e.location, e.description);
+      const hay = `${e.title} ${placeWithout(placeOnly(e.location, url), online)} ${notesWithout(notesOnly(e.description, url), online)}`.toLowerCase();
       return words.every((w) => hay.includes(w));
     });
   }, [q, events, nc.baseUrl]);
-  /** The events with a Talk meeting on the user's Nextcloud (a camera on their chips). */
-  const talkIds = useMemo(() => new Set(events.filter((e) => talkLinkIn(nc.baseUrl, e.location, e.description)).map((e) => e.id)), [events, nc.baseUrl]);
+  /** The events with an online meeting (a camera on their chips, saying which), and their place without it. */
+  const meetIds = useMemo(() => {
+    const out: Meetings = new Map();
+    for (const e of events) {
+      if (talkLinkIn(nc.baseUrl, e.location, e.description)) { out.set(e.id, { title: "Talk meeting", place: "" }); continue; }
+      const m = meetingIn(e.location, e.description);
+      if (m) out.set(e.id, { title: m.short, place: placeWithout(e.location, m) });
+    }
+    return out;
+  }, [events, nc.baseUrl]);
   const refresh = () => { loadCalendars(); loadEvents(true); };
 
   // keys: t today, j/k and arrows to move, d/w/m/a for the view, c for a new event, / to search, e to edit and # or Delete for the open event
@@ -288,13 +300,13 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
               action={<button className="btn primary" onClick={onManage}><Icon name="plus" size={15} /> Connect a calendar</button>} />
           </div>
         ) : found ? (
-          <Agenda from={from} to={to} events={found} talk={talkIds} onOpen={setSelected} empty={`No events match “${q.trim()}” in ${titleOf(view, anchor)}`} />
+          <Agenda from={from} to={to} events={found} meet={meetIds} onOpen={setSelected} empty={`No events match “${q.trim()}” in ${titleOf(view, anchor)}`} />
         ) : view === "month" ? (
-          <MonthGrid anchor={anchor} from={from} events={events} talk={talkIds} onOpen={setSelected} onNew={(d) => newAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9))} onDay={(d) => { setAnchor(d); setView("day"); }} />
+          <MonthGrid anchor={anchor} from={from} events={events} meet={meetIds} onOpen={setSelected} onNew={(d) => newAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9))} onDay={(d) => { setAnchor(d); setView("day"); }} />
         ) : view === "agenda" ? (
-          <Agenda from={from} to={to} events={events} talk={talkIds} onOpen={setSelected} />
+          <Agenda from={from} to={to} events={events} meet={meetIds} onOpen={setSelected} />
         ) : (
-          <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, i) => addDays(from, i))} events={events} talk={talkIds} selectedId={selected?.id} onOpen={setSelected} onNew={newAt} />
+          <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, i) => addDays(from, i))} events={events} meet={meetIds} selectedId={selected?.id} onOpen={setSelected} onNew={newAt} />
         )}
       </main>
       {tools && createPortal(
@@ -372,7 +384,13 @@ function layoutDay(day: Date, events: CalEvent[]): Seg[] {
 }
 /** You answered maybe: a dashed outline, and "Maybe" with the time. */
 const isMaybe = (e: CalEvent) => e.myStatus === "TENTATIVE";
-function TimeGrid({ days, events, talk, selectedId, onOpen, onNew }: { days: Date[]; events: CalEvent[]; talk: Set<string>; selectedId?: string; onOpen: (e: CalEvent) => void; onNew: (d: Date, allDay?: boolean) => void }) {
+/** Events with an online meeting: what the camera on them says, and the place to show (without the meeting). */
+type Meetings = Map<string, { title: string; place: string }>;
+const placeOf = (e: CalEvent, meet: Meetings) => meet.get(e.id)?.place ?? e.location;
+function MeetIcon({ m, size }: { m?: { title: string }; size: number }) {
+  return m ? <Icon name="video" size={size} className="ev-talk" title={m.title} /> : null;
+}
+function TimeGrid({ days, events, meet, selectedId, onOpen, onNew }: { days: Date[]; events: CalEvent[]; meet: Meetings; selectedId?: string; onOpen: (e: CalEvent) => void; onNew: (d: Date, allDay?: boolean) => void }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60_000); return () => clearInterval(t); }, []);
@@ -391,7 +409,7 @@ function TimeGrid({ days, events, talk, selectedId, onOpen, onNew }: { days: Dat
         <span className="tg-allday-label">All day</span>
         {days.map((d) => (
           <div key={ymd(d)} className="tg-allday-cell" data-day={ymd(d)} data-allday="" onDoubleClick={() => onNew(d, true)}>
-            {allDay(d).map((e) => <EventChip key={e.id} e={e} talk={talk.has(e.id)} selected={e.id === selectedId} onOpen={onOpen} />)}
+            {allDay(d).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} selected={e.id === selectedId} onOpen={onOpen} />)}
           </div>
         ))}
       </div>
@@ -408,9 +426,9 @@ function TimeGrid({ days, events, talk, selectedId, onOpen, onNew }: { days: Dat
                 <button key={s.e.id} className={`tg-event${s.e.id === selectedId ? " sel" : ""}${s.e.status === "CANCELLED" ? " cancelled" : ""}${isMaybe(s.e) ? " maybe" : ""}`}
                   style={{ top: s.top, height: s.height, left: `calc(${(s.col / s.cols) * 100}% + 2px)`, width: `calc(${100 / s.cols}% - 4px)`, ["--ev" as any]: s.e.color || "var(--c-primary)" }}
                   data-ev={s.e.id} onClick={() => onOpen(s.e)}>
-                  <b><span className="tg-title">{s.e.title}</span>{talk.has(s.e.id) && <Icon name="video" size={13} className="ev-talk" title="Talk meeting" />}</b>
+                  <b><span className="tg-title">{s.e.title}</span><MeetIcon m={meet.get(s.e.id)} size={13} /></b>
                   {s.height >= 36 && <span className="tg-when">{fmtTimeRange(startOf(s.e), endOf(s.e))}{isMaybe(s.e) ? " · Maybe" : ""}</span>}
-                  {s.height >= 72 && !talk.has(s.e.id) && s.e.location && <span>{s.e.location}</span>}
+                  {s.height >= 72 && placeOf(s.e, meet) && <span>{placeOf(s.e, meet)}</span>}
                 </button>
               ))}
               {sameDay(d, now) && <div className="tg-now" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }} />}
@@ -421,19 +439,19 @@ function TimeGrid({ days, events, talk, selectedId, onOpen, onNew }: { days: Dat
     </div>
   );
 }
-function EventChip({ e, talk, selected, onOpen, showTime }: { e: CalEvent; talk?: boolean; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean }) {
+function EventChip({ e, meet, selected, onOpen, showTime }: { e: CalEvent; meet?: { title: string }; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean }) {
   return (
     <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}${isMaybe(e) ? " maybe" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} data-ev={e.id} onClick={(x) => { x.stopPropagation(); onOpen(e); }}
       title={e.allDay ? e.title : `${e.title}, ${fmtTimeRange(startOf(e), endOf(e))}${isMaybe(e) ? " · Maybe" : ""}`}>
       {showTime && !e.allDay && <span className="ev-time">{fmtTime(startOf(e))}</span>}
       <span className="ev-title">{e.title}</span>
-      {talk && <Icon name="video" size={12} className="ev-talk" title="Talk meeting" />}
+      <MeetIcon m={meet} size={12} />
     </button>
   );
 }
 
 // ---- month ----
-function MonthGrid({ anchor, from, events, talk, onOpen, onNew, onDay }: { anchor: Date; from: Date; events: CalEvent[]; talk: Set<string>; onOpen: (e: CalEvent) => void; onNew: (d: Date) => void; onDay: (d: Date) => void }) {
+function MonthGrid({ anchor, from, events, meet, onOpen, onNew, onDay }: { anchor: Date; from: Date; events: CalEvent[]; meet: Meetings; onOpen: (e: CalEvent) => void; onNew: (d: Date) => void; onDay: (d: Date) => void }) {
   const today = sod(new Date());
   const days = Array.from({ length: 42 }, (_, i) => addDays(from, i));
   return (
@@ -447,7 +465,7 @@ function MonthGrid({ anchor, from, events, talk, onOpen, onNew, onDay }: { ancho
           return (
             <div key={ymd(d)} data-day={ymd(d)} data-month="" className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
               <button className="mg-date" aria-label={fmtLongDay(d)} onClick={() => onDay(d)}>{d.getDate()}</button>
-              {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} talk={talk.has(e.id)} onOpen={onOpen} showTime />)}
+              {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} onOpen={onOpen} showTime />)}
               {more > 0 && <button className="mg-more" onClick={() => onDay(d)}>{more + 1} more</button>}
             </div>
           );
@@ -458,7 +476,7 @@ function MonthGrid({ anchor, from, events, talk, onOpen, onNew, onDay }: { ancho
 }
 
 // ---- agenda ----
-function Agenda({ from, to, events, talk, onOpen, empty = "Nothing in the next 30 days." }: { from: Date; to: Date; events: CalEvent[]; talk: Set<string>; onOpen: (e: CalEvent) => void; empty?: string }) {
+function Agenda({ from, to, events, meet, onOpen, empty = "Nothing in the next 30 days." }: { from: Date; to: Date; events: CalEvent[]; meet: Meetings; onOpen: (e: CalEvent) => void; empty?: string }) {
   const days: Date[] = [];
   for (let d = from; d < to; d = addDays(d, 1)) days.push(d);
   const groups = days.map((d) => ({ d, list: events.filter((e) => startOf(e) < addDays(d, 1) && (endOf(e) > d || sameDay(startOf(e), d))) })).filter((g) => g.list.length);
@@ -472,8 +490,8 @@ function Agenda({ from, to, events, talk, onOpen, empty = "Nothing in the next 3
             <button key={e.id} className="agenda-row" data-ev={e.id} onClick={() => onOpen(e)}>
               <span className="agenda-time">{e.allDay ? "All day" : fmtTimeRange(startOf(e), endOf(e))}</span>
               <span className="cal-swatch" style={{ background: e.color || "var(--c-primary)" }} />
-              <span className="agenda-title">{e.title}{isMaybe(e) && <span className="hint"> · Maybe</span>}{!talk.has(e.id) && e.location && <span className="hint"> · {e.location}</span>}</span>
-              {talk.has(e.id) && <Icon name="video" size={13} className="ev-talk" title="Talk meeting" />}
+              <span className="agenda-title">{e.title}{isMaybe(e) && <span className="hint"> · Maybe</span>}{placeOf(e, meet) && <span className="hint"> · {placeOf(e, meet)}</span>}</span>
+              <MeetIcon m={meet.get(e.id)} size={13} />
               {e.recurring && <Icon name="refresh" size={13} />}
             </button>
           ))}
@@ -492,9 +510,13 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }:
   const ig = useIntegrations(true);
   const info = useMeetingInfo(live && talkToken(live), !!ig?.talk); // nothing shown when Talk cannot say
   const password = meeting ? passwordIn(e.description) : null;
-  // the meeting's link and password show as the meeting, never as raw lines in the place or the notes
-  const place = placeOnly(e.location, meeting).trim();
-  const notes = notesOnly(e.description, meeting);
+  // a Teams or Google Meet meeting, when there is no Talk one
+  const online = meeting ? null : meetingIn(e.location, e.description);
+  const liveOnline = online && e.status !== "CANCELLED" ? online : null;
+  // the meeting's link and password show as the meeting, never as raw lines in the place or the notes; nor does the
+  // standard text of a Teams or Meet invitation (its details are in the meeting's section)
+  const place = placeWithout(placeOnly(e.location, meeting), online).trim();
+  const notes = notesWithout(notesOnly(e.description, meeting), online);
   const s = startOf(e), en = endOf(e);
   const lobbyAt = info?.lobby ? (info.lobbyTimer ? new Date(info.lobbyTimer * 1000) : e.allDay ? null : s) : null;
   // the people: you when you organize it (you were not invited), names where the event has them, counted as shown
@@ -529,6 +551,7 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }:
             {info && <div className="cal-fact"><Icon name="users" size={15} /><span>{info.public ? "Anyone with the link can join" : "Only people added in Talk can join"}</span></div>}
           </section>
         )}
+        {liveOnline && <OnlineMeetingSection m={liveOnline} />}
         {e.myStatus && !e.readOnly && e.status !== "CANCELLED" && (
           <div className="cal-answer">
             <span className="field-label">Your answer</span>
@@ -554,6 +577,27 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }:
         )}
       </div>
     </aside>
+  );
+}
+
+/**
+ * A Teams or Google Meet meeting in the event panel, laid out as a Talk meeting is: Join opens the link in the browser (which
+ * hands it to the service's app when that is installed), and the line under it says where it goes.
+ */
+function OnlineMeetingSection({ m }: { m: OnlineMeeting }) {
+  const copy = useCopy();
+  return (
+    <section className="cal-sec cal-talk-sec" aria-label={m.name}>
+      <div className="cal-sec-head">{m.name}</div>
+      <button className="btn primary cal-join" title={m.url} onClick={() => openMeeting(m.url)}><Icon name="video" size={16} /> Join meeting</button>
+      <div className="cal-fact cal-meet-link"><Icon name="link" size={15} /><span className="hint">{m.shown}</span></div>
+      {m.meetingId && <div className="cal-fact cal-pw"><Icon name="hash" size={15} /><span>Meeting ID <code>{m.meetingId}</code></span>
+        <IconButton icon="copy" label="Copy the meeting ID" onClick={() => { copy(m.meetingId!.replace(/\s+/g, ""), "the meeting ID"); }} /></div>}
+      {m.passcode && <div className="cal-fact cal-pw"><Icon name="lock" size={15} /><span>Passcode <code>{m.passcode}</code></span>
+        <IconButton icon="copy" label="Copy the passcode" onClick={() => { copy(m.passcode!, "the passcode"); }} /></div>}
+      {m.dialIn && <div className="cal-fact"><Icon name="phone" size={15} /><span>{m.dialIn.number}<br />
+        <span className="hint">{m.dialIn.label} {m.dialIn.code}</span></span></div>}
+    </section>
   );
 }
 
