@@ -78,7 +78,9 @@ const VIEW_KEY = "ncmail.cal.view";
 const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return v === "day" || v === "month" || v === "agenda" ? v : "week"; };
 
 /** `tools`: the place in the app's header for this view's search and Refresh (the same place in every view). */
-export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose, tools }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null; onCompose?: (to: string, subject: string) => void; tools?: HTMLElement | null }) {
+/** `ask`: open an event's panel, or New event (from a desktop app's menu bar); `onAsked` once done. */
+export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose, tools, ask, onAsked }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null; onCompose?: (to: string, subject: string) => void; tools?: HTMLElement | null;
+  ask?: { n: number; open?: CalEvent; create?: boolean } | null; onAsked?: () => void }) {
   const toast = useToast();
   const dialog = useDialog();
   const nc = useNc();
@@ -105,6 +107,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       const r = await api<{ events: CalEvent[]; errors: CalError[]; pending?: number; failed?: string[] }>(`/calendar/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}${refresh ? "&refresh=1" : ""}`);
       if (n !== seq.current) return;
       setEvents(r.events); setErrors(r.errors); setPending(r.pending ?? 0);
+      window.dispatchEvent(new Event("ncmail:calendar-loaded")); // (what a desktop app's menu bar shows may have changed)
       for (const f of r.failed ?? []) toast({ kind: "error", ttl: 15000, message: f });
       setSelected((s) => (s ? r.events.find((e) => e.id === s.id) ?? null : s));
     } catch (e: any) { if (n === seq.current) toast({ kind: "error", message: e.message }); }
@@ -173,6 +176,12 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   const calName = (id: string) => calendars?.find((c) => c.id === id);
   /** New event (the button and "c"): the next whole hour today, or 9:00 on the day shown. */
   const newEvent = () => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); };
+  // from a desktop app's menu bar: an event's panel (its day is shown through showDay), or New event once the calendars are known
+  useEffect(() => {
+    if (!ask) return;
+    if (ask.open) { setEditor(null); setSelected(ask.open); onAsked?.(); }
+    else if (ask.create && calendars !== null) { newEvent(); onAsked?.(); }
+  }, [ask?.n, calendars]); // eslint-disable-line react-hooks/exhaustive-deps
   const ctx = useContextMenu();
   const eventMenu = (e: CalEvent): MenuItem[] => {
     const meeting = talkLinkIn(nc.baseUrl, e.location, e.description);

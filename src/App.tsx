@@ -18,12 +18,17 @@ import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
 import { askParentToLink, authCheck, desktop, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
-import { loadNc, needsRelink, refreshNc } from "./nc.ts";
+import { loadNc, ncBaseUrl, needsRelink, refreshNc } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
 import { Help, Scheduled } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels, type Saved } from "./labels.ts";
 import { forgetUser } from "./cache.ts";
+import { useMenuBar, useMenuBarActions } from "./menuBar.ts";
+import { joinable } from "./menuBarState.ts";
+import { openTalk } from "./talk.ts";
+import { openMeeting } from "./meetingLink.ts";
+import type { CalEvent } from "./Calendar.tsx";
 
 // The rich-text editor (ProseMirror) is most of the bundle but is not needed to show the inbox, so these load on demand: when
 // someone shows they are about to use them (a pointer on or focus in "New message", Reply, Forward or "Account & settings", or the
@@ -316,6 +321,7 @@ function MailApp() {
       es.onmessage = (m) => {
         const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string };
         const cur = live.current;
+        window.dispatchEvent(new CustomEvent("ncmail:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
         if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
@@ -460,6 +466,37 @@ function MailApp() {
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
   }, [openFolder, setMode]);
+  // ---- a desktop app's menu-bar icon: what it shows, and what is picked there ----
+  const menuBar = useMenuBar(accounts, loaded, folders);
+  const [calendarAsk, setCalendarAsk] = useState<{ n: number; open?: CalEvent; create?: boolean } | null>(null);
+  const clearCalendarAsk = useCallback(() => setCalendarAsk(null), []);
+  useMenuBarActions(async (a) => {
+    if (a.kind === "compose") {
+      if (accountsRef.current.length) setCompose({ accountId: live.current.accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." });
+    } else if (a.kind === "inbox") {
+      if (!accountsRef.current.some((x) => x.id === a.accountId)) return;
+      const inbox = menuBar.inbox(a.accountId);
+      setMode("mail");
+      if (a.accountId === live.current.accountId) { const f = inbox ?? folderBySpecial("\\Inbox")?.id; if (f) openFolder(f); else setView("mail"); }
+      else { wantFolder.current = inbox; setAccountId(a.accountId); setView("mail"); runSearch(""); }
+    } else if (a.kind === "new-event") {
+      if (!views) return;
+      setMode("calendar"); setCalendarAsk({ n: Date.now(), create: true });
+    } else if (a.kind === "event" || a.kind === "join") {
+      const e = await menuBar.event(a.id);
+      if (!e) { toast({ kind: "error", message: "That event could not be found. It may have been moved or deleted." }); return; }
+      if (a.kind === "join") {
+        const j = joinable(e, ncBaseUrl());
+        if (!j) toast({ kind: "error", message: `“${e.title}” has no meeting link.` });
+        else if ("talk" in j) openTalk(j.talk, toast, e.title);
+        else openMeeting(j.url);
+        return;
+      }
+      if (!views) return;
+      const s = new Date(e.start), day = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}-${String(s.getDate()).padStart(2, "0")}`;
+      setCalendarDay(`${day}#${Date.now()}`); setMode("calendar"); setCalendarAsk({ n: Date.now(), open: e });
+    }
+  });
   const foldersRef = useRef(folders); foldersRef.current = folders;
   const accountsRef = useRef(accounts); accountsRef.current = accounts;
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
@@ -490,7 +527,7 @@ function MailApp() {
       {shown === "calendar" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <CalendarApp tools={viewTools} showDay={calendarDay} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
+            <CalendarApp tools={viewTools} showDay={calendarDay} ask={calendarAsk} onAsked={clearCalendarAsk} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
         </div>
       ) : shown === "contacts" ? (
