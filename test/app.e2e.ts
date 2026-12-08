@@ -95,6 +95,17 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     const certs = join(root, "Brevduva (development)", "trusted-certs.pem");
     for (let t = Date.now(); !existsSync(certs) && Date.now() - t < 30_000;) await new Promise((r) => setTimeout(r, 250));
     assert.ok(existsSync(certs), "the certificates file was not written");
+    // the app's own page opened from the page (a message in a window of its own) is a window of the app: the desktop
+    // bridge, the size asked for, a minimum size, and no update notice of its own
+    const opened = app.waitForEvent("window");
+    await win.evaluate(() => { window.open(`${location.origin}/`, "brevduva-test", "popup,width=700,height=600"); });
+    const second = await opened;
+    await second.waitForLoadState();
+    assert.equal(await second.evaluate(() => typeof (window as any).ncmailDesktop?.native), "object");
+    const sizes = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => ({ size: w.getSize(), min: w.getMinimumSize() })));
+    assert.ok(sizes.some((w) => w.size[0] === 700 && w.size[1] === 600 && w.min[0] === 480 && w.min[1] === 360), JSON.stringify(sizes));
+    await second.waitForTimeout(1500);
+    assert.equal(await second.getByRole("region", { name: "Brevduva update" }).count(), 0);
     ok = true;
   } finally {
     if (!ok) printLogs(logs);
