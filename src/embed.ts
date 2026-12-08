@@ -29,7 +29,9 @@ type DesktopBridge = {
   talkApps?: () => Promise<{ hubbub: boolean; talk: string | null; choice: "hubbub" | "talk" | "web" | null } | null>;
   setTalkApp?: (app: "hubbub" | "talk" | "web" | null) => Promise<void>;
   /** The window as it was opened: native chrome (the macOS theme on a Mac, the GNOME theme on Linux), the system accent colour, the platform. */
-  native?: { chrome: boolean; accent: string | null; platform: string };
+  native?: { chrome: boolean; accent: string | null; platform: string;
+    /** the desktop app's own name and icon (a data: URL), shown as the brand in its window's title bar */
+    appName?: string; appIcon?: string };
   setNativeLook?: (on: boolean) => void;
   onAccent?: (fn: (accent: string | null) => void) => void;
 };

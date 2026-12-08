@@ -97,7 +97,7 @@
 /* ---- the desktop app on Linux: the header is the GNOME window's title bar, with the window buttons drawn over its end ---- */
 html.native-chrome[data-ncmail-theme="gnome"] .header { -webkit-app-region: drag;
   padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 6px); }
-html.native-chrome[data-ncmail-theme="gnome"] .header :is(button, input, select, a, label, .seg, .search) { -webkit-app-region: no-drag; }
+html.native-chrome[data-ncmail-theme="gnome"] .header :is(button, input, select, a, label, .seg, .search, [data-ncmail-slot]) { -webkit-app-region: no-drag; }
 
 /* ---- narrow windows (styles.css, section 11): the sidebar slides in over the content, so the header has no sidebar part ---- */
 @media (max-width: 1100px) {

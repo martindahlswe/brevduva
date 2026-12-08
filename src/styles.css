@@ -772,3 +772,15 @@ html.native-chrome .compose-solo .modal-head :is(button, a, input, select, label
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor { flex: 1 1 0; display: flex; flex-direction: column; min-height: 150px; }
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor > :last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 :is(.float-frame.placed > .compose-win, .compose-solo) .editor-body { flex: 1; min-height: 90px; max-height: none; }
+
+/* ---- the desktop app on a Mac: the header is the window's title bar in every theme ----
+   The window has an inset title bar: its traffic lights (at about 20, 19) sit at the start of the header, then the app's
+   icon and name, then the view switch over the content. The header moves the window; what is in it stays clickable. */
+html.native-chrome[data-platform=darwin] { --header-h: 52px; }
+html.native-chrome[data-platform=darwin] .header { --header-h: 52px; --header-pl: 86px; padding-left: var(--header-pl); -webkit-app-region: drag; app-region: drag; }
+html.native-chrome[data-platform=darwin] .header :is(button, input, select, a, label, .seg, .search, [data-ncmail-slot]) { -webkit-app-region: no-drag; app-region: no-drag; }
+html.native-chrome[data-platform=darwin] .brand-icon { width: 22px; height: 22px; border-radius: 5px; }
+@media (max-width: 1100px) { html.native-chrome[data-platform=darwin] .brand { display: none; } }
+/* where the desktop app puts a control of its own (it fills it; the page never does): no room while it is empty */
+[data-ncmail-slot] { display: inline-flex; align-items: center; }
+[data-ncmail-slot]:empty { display: none; }

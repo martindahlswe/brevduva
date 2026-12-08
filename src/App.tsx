@@ -1,6 +1,6 @@
 import { usePendingChanges } from "./connection.ts";
 import { inFloat } from "./FloatWindow.tsx";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
@@ -111,11 +111,20 @@ export function App() {
   return <MailApp />;
 }
 
+/** The app's icon and name; in a desktop app that gives its own (its window's title bar), those. */
+function Brand({ name, style }: { name: string; style?: React.CSSProperties }) {
+  const own = desktop?.native;
+  return <div className="brand" style={style}><img className="brand-icon" src={own?.appIcon || "/brand/icon.svg"} alt="" /><span>{own?.appName || name}</span></div>;
+}
+/** An empty place a desktop app fills with a control of its own. React renders nothing into it, ever, so what the app puts
+ * there stays (memo: it is never rendered again). */
+const DesktopSlot = memo(function DesktopSlot({ name }: { name: string }) { return <span data-ncmail-slot={name} />; });
+
 /** What the app will look like, while Nextcloud vouches for the user (not announced to screen readers: the real one replaces it). */
 function Shell() {
   return (
     <div className={`app${inFrame ? " embedded" : ""}`} aria-hidden="true" inert>
-      <header className="header"><div className="brand"><img className="brand-icon" src="/brand/icon.svg" alt="" /><span>Mail</span></div></header>
+      <header className="header"><Brand name="Mail" /></header>
       <div className="layout">
         <nav className="nav"><span className="btn primary new"><Icon name="compose" size={16} /> New message</span></nav>
         <div className="mail">
@@ -131,7 +140,7 @@ function Notice({ title, text, action }: { title: string; text: string; action?:
   return (
     <div className="login">
       <div className="card login-card">
-        <div className="brand" style={{ minWidth: 0 }}><img className="brand-icon" src="/brand/icon.svg" alt="" /><span>Mail</span></div>
+        <Brand name="Mail" style={{ minWidth: 0 }} />
         <h2>{title}</h2>
         <p className="hint" style={{ margin: 0 }}>{text}</p>
         {action && <button className="btn primary" onClick={action.run}>{action.label}</button>}
@@ -464,10 +473,7 @@ function MailApp() {
       }}>Skip to messages</button>
       <header className="header">
         <IconButton icon="menu" label="Menu" className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
-        <div className="brand">
-          <img className="brand-icon" src="/brand/icon.svg" alt="" />
-          <span>{shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : "Mail"}</span>
-        </div>
+        <Brand name={shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : "Mail"} />
         {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
           <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
           <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> Calendar</button>
@@ -477,6 +483,7 @@ function MailApp() {
         {/* Every view puts its Refresh here, after the search (Calendar and Contacts their search too) */}
         <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />
         <div className="header-actions">
+          {desktop && <DesktopSlot name="header-end" />}
           <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
       </header>

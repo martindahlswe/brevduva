@@ -2,7 +2,7 @@
    macOS: the conventions of a native Mac app on ncmail's own layout. System font at Mac sizes, the system accent colour
    (the desktop app passes it in as --system-accent; blue elsewhere), light and dark as the system is set, inset rounded
    selections, Mac push buttons, fields and segmented controls. In the desktop app on a Mac (html.native-chrome) the window
-   also has the inset title bar: the traffic lights sit over a translucent sidebar, and the header is the unified toolbar.
+   also has a translucent sidebar under the traffic lights; the header is the title bar in every theme there (styles.css).
    ===================================================================================================== */
 :root[data-ncmail-theme="macos"] {
   color-scheme: light;
@@ -146,11 +146,7 @@ html.native-chrome[data-ncmail-theme="macos"], html.native-chrome[data-ncmail-th
 html.native-chrome[data-ncmail-theme="macos"] { --mac-sidebar: rgb(235 234 240 / .55); }
 @media (prefers-color-scheme: dark) { html.native-chrome[data-ncmail-theme="macos"] { --mac-sidebar: rgb(30 30 34 / .5); } }
 html.native-chrome[data-ncmail-theme="macos"] :is(.list-pane, .reader-pane, .content, .cal-main, .cal-panel, .con-main) { background: var(--c-bg); }
-html.native-chrome[data-ncmail-theme="macos"] .header { --header-pl: 86px; padding-left: var(--header-pl); -webkit-app-region: drag; }
-html.native-chrome[data-ncmail-theme="macos"] .header :is(button, input, select, a, label, .seg, .search) { -webkit-app-region: no-drag; }
-/* the traffic lights take the brand's place; its space stays, so the toolbar's controls start over the content */
-html.native-chrome[data-ncmail-theme="macos"] .brand { visibility: hidden; }
-@media (max-width: 1100px) { html.native-chrome[data-ncmail-theme="macos"] .brand { display: none; } }
+/* the header as the title bar, with the traffic lights at its start: in every theme on a Mac (styles.css) */
 
 /* ---- narrow windows (styles.css, section 11): the sidebar slides in over the content, so the header has no sidebar part ---- */
 @media (max-width: 1100px) {
