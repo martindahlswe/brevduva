@@ -7,6 +7,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Windows the app opens for its own pages, such as a message written in a window of its own, are full windows of the
+  app: a sensible minimum size, the Mac look's window buttons over the page when that look is on, and links to other
+  sites still open in the browser. They never show the update notice.
+
 ## [0.10.2] - 2026-12-08
 
 Built on [NCMail 0.10.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.2).
