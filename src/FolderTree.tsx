@@ -191,7 +191,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
       items.push({ label: "Open", icon: "folderOpen", hint: GO_HINT[f.specialUse ?? ""], onClick: () => onSelect(f.id) });
       items.push({ label: "Refresh", icon: "refresh", onClick: async () => { await api(`/folders/${f.id}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }, 800); } });
       if (f.unseen > 0) items.push({ label: `Mark all ${f.unseen.toLocaleString()} as read`, icon: "mailOpen", onClick: async () => {
-        try { await bulk({ action: "read", scope: "folder", folderId: f.id }); toast({ kind: "success", message: `Marked everything in ${f.name} as read` }); onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }
+        try { await bulk({ action: "read", scope: "folder", folderId: f.id, unreadOnly: true }); toast({ kind: "success", message: `Marked everything in ${f.name} as read` }); onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }
         catch (e: any) { toast({ kind: "error", message: e.message }); } } });
       if ((f.specialUse === "\\Trash" || f.specialUse === "\\Junk") && f.total > 0) {
         const trash = f.specialUse === "\\Trash";
