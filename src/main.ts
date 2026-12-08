@@ -13,6 +13,7 @@ import { changelogSection, changesUrl, highlights, justUpdated, manualDownload, 
 
 /** This version's section of CHANGELOG.md, put in by scripts/build.mjs: the lines shown after updating to it. */
 declare const BREVDUVA_CHANGES: string;
+declare const BREVDUVA_ICON: string;
 
 /**
  * Brevduva: NCMail on the desktop. Everything runs on this computer and only for this user:
@@ -239,12 +240,16 @@ async function startService(): Promise<void> {
 }
 
 // ---- the window ----
-// ---- the native look: with the macOS theme on a Mac an inset title bar with the traffic lights over a translucent
-// sidebar; with the GNOME theme on Linux the page's header is the title bar (a header bar), with the window buttons over
-// its end. (KDE windows keep the title bar KWin draws, which already is native.) ----
-let winNative = false; // how the open window was made (a title bar style cannot change on an open window)
+// ---- the window's title bar: on a Mac the page's header is the title bar in every theme (an inset title bar with the
+// traffic lights over it, the app's icon and name after them), and the macOS theme adds a translucent sidebar, which can
+// change on an open window. With the GNOME theme on Linux the page's header is the title bar (a header bar), with the
+// window buttons over its end. (KDE windows keep the title bar KWin draws, which already is native.) ----
+let winNative = false; // whether the open window was made with the page's header as its title bar (that cannot change on an open window)
 const nativePlatform = process.platform === "darwin" || process.platform === "linux";
-const wantNative = () => nativePlatform && !!config.nativeLook;
+/** The platform's own look (the macOS or GNOME theme) is on. */
+const wantLook = () => nativePlatform && !!config.nativeLook;
+/** The page's header is the title bar: always on a Mac, with the GNOME theme on Linux. */
+const wantNative = () => process.platform === "darwin" || wantLook();
 /** The system's accent colour as #rrggbb (macOS, Windows, KDE Plasma, GNOME), or null. */
 function accentColor(): string | null {
   if (process.platform === "linux") return linuxAccent();
@@ -269,12 +274,13 @@ const appWindowOptions = (): BrowserWindowConstructorOptions => ({
 ipcMain.on("ncmail:native-info", (e) => {
   const main = !!win && e.sender === win.webContents;
   const chrome = winNative && (main || (process.platform === "darwin" && appWindows.has(e.sender)));
-  e.returnValue = { chrome, accent: accentColor(), platform: process.platform };
+  e.returnValue = { chrome, accent: accentColor(), platform: process.platform, appName: APP_NAME, appIcon: BREVDUVA_ICON };
 });
 ipcMain.on("ncmail:set-native-look", (e, on: unknown) => {
   if (!win || e.sender !== win.webContents || !nativePlatform) return;
   config.nativeLook = !!on;
   saveConfig();
+  if (process.platform === "darwin") win.setVibrancy(wantLook() ? "sidebar" : null);
   if (wantNative() !== winNative) rebuildWindow().catch((err) => log(`could not rebuild the window: ${err}`));
 });
 // the accent colour changed in System Settings: the page follows at once
@@ -303,7 +309,7 @@ function createWindow() {
     title: APP_NAME,
     show: false,
     backgroundColor: "#00000000",
-    ...(winNative && process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 20, y: 19 }, vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const } : {}),
+    ...(winNative && process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 20, y: 19 }, visualEffectState: "followWindow" as const, ...(wantLook() ? { vibrancy: "sidebar" as const } : {}) } : {}),
     ...(winNative && process.platform === "linux" ? { titleBarStyle: "hidden" as const, titleBarOverlay: gnomeOverlay(), autoHideMenuBar: true } : {}),
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),

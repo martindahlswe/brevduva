@@ -40,12 +40,14 @@ const IDENTITY = [
   { file: "dav/vcard.ts", from: `"PRODID:-//NCMail//NCMail//EN"`, to: `"PRODID:-//Brevduva//Brevduva//EN"` },
 ];
 
+// The app's icon for the page's header (after the traffic lights), as a data: URL the page can show as it is
+const icon = `data:image/svg+xml;base64,${readFileSync(join(root, "build", "icon.svg")).toString("base64")}`;
 const electronCommon = { bundle: true, platform: "node", target: "node22", format: "cjs", external: ["electron"], sourcemap: "linked", logLevel: "warning" };
 // This version's section of CHANGELOG.md: the app shows a few lines of it once, on the first start after updating to it
 const changelog = readFileSync(join(root, "CHANGELOG.md"), "utf8").split("\n");
 const at = changelog.findIndex((l) => l.startsWith(`## [${pkg.version}]`));
 const changes = at < 0 ? "" : changelog.slice(at, changelog.findIndex((l, i) => i > at && l.startsWith("## ")) >>> 0).join("\n");
-await build({ ...electronCommon, entryPoints: [join(root, "src", "main.ts")], outfile: join(dist, "main.cjs"), external: ["electron", "pg-native"], define: { BREVDUVA_CHANGES: JSON.stringify(changes) } });
+await build({ ...electronCommon, entryPoints: [join(root, "src", "main.ts")], outfile: join(dist, "main.cjs"), external: ["electron", "pg-native"], define: { BREVDUVA_CHANGES: JSON.stringify(changes), BREVDUVA_ICON: JSON.stringify(icon) } });
 await build({ ...electronCommon, entryPoints: [join(root, "src", "preload.ts")], outfile: join(dist, "preload.cjs"), sourcemap: false });
 
 // The service: ESM (it awaits at the top level). Bundled CommonJS dependencies still expect require/__dirname, given here.

@@ -7,6 +7,13 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **The header is the window's title bar on a Mac in every theme**, with Brevduva's icon and name after the window
+  buttons. The macOS theme keeps its translucent sidebar, and switching to or from it no longer opens the window again.
+- **The update notice is a button in the header**, "Update to 0.12.0" (or "Restart to update", or "What's new" after
+  an update), which drops the notice down under it. Escape or a click elsewhere folds it away; Later or Close puts it
+  away as before.
+
 ## [0.11.0] - 2026-12-08
 
 Built on [NCMail 0.11.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.11.0).

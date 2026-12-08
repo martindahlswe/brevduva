@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { Notice } from "./notice.ts";
-import { showNotice, type NoticeAction } from "./noticeview.ts";
+import { HEADER_SLOT, showNotice, type NoticeAction } from "./noticeview.ts";
 
 /**
  * The one thing the page gets from the desktop app: requests to open something (a mailto: link, a message from a notification,
@@ -13,9 +13,11 @@ contextBridge.exposeInMainWorld("ncmailDesktop", {
   openTalk: (url: string) => ipcRenderer.invoke("ncmail:open-talk", url),
   talkApps: () => ipcRenderer.invoke("ncmail:talk-apps"),
   setTalkApp: (app: string | null) => ipcRenderer.invoke("ncmail:set-talk-app", app),
-  /** How this window was made (asked once, at load): native chrome, the system accent colour, the platform. */
+  /** How this window was made (asked once, at load): native chrome, the system accent colour, the platform, and the app's
+   *  name and icon (a data: URL) for the page's header. */
   native: ipcRenderer.sendSync("ncmail:native-info"),
-  /** The theme native to this system (macOS on a Mac, GNOME on Linux) was turned on or off: the window is made again with or without the native title bar. */
+  /** The theme native to this system (macOS on a Mac, GNOME on Linux) was turned on or off: a Mac window changes its sidebar
+   *  at once, a Linux window is made again with or without the header bar. */
   setNativeLook: (on: boolean) => ipcRenderer.send("ncmail:set-native-look", on),
   onAccent: (fn: (accent: string | null) => void) => { ipcRenderer.on("ncmail:accent", (_e, c) => fn(c)); },
 });
@@ -27,5 +29,17 @@ if (location.protocol === "http:") {
   const act = (action: NoticeAction) => { if (shown) ipcRenderer.send("brevduva:notice-action", { action, kind: shown.kind, version: shown.version }); };
   const draw = (n: Notice | null) => { shown = n; showNotice(document, n, act); };
   ipcRenderer.on("brevduva:notice", (_e, n: Notice | null) => { if (document.body) draw(n); else addEventListener("DOMContentLoaded", () => draw(n), { once: true }); });
-  addEventListener("DOMContentLoaded", () => { ipcRenderer.invoke("brevduva:notice").then((n: Notice | null) => draw(n)).catch(() => {}); }, { once: true });
+  addEventListener("DOMContentLoaded", () => {
+    ipcRenderer.invoke("brevduva:notice").then((n: Notice | null) => draw(n)).catch(() => {});
+    // the page draws its header (with Brevduva's place in it) after loading, and may draw it again: the notice follows it there
+    let queued = false;
+    new MutationObserver(() => {
+      if (queued || !shown) return;
+      const host = document.getElementById("brevduva-update-notice");
+      if (host?.parentElement?.matches(HEADER_SLOT)) return; // where it belongs (the common case: checked first, it is cheap)
+      if (host?.isConnected && !document.querySelector(HEADER_SLOT)) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; if (shown) draw(shown); });
+    }).observe(document.body, { childList: true, subtree: true });
+  }, { once: true });
 }
