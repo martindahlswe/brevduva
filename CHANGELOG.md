@@ -7,6 +7,22 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-08
+
+Built on [NCMail 0.10.1](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.1).
+
+### Changed
+- **Your own groups with anyone in them:** a new group is saved on the server at once, in an address book you can
+  write to, and it can hold anyone from that server's address books, read-only ones included, such as Nextcloud's
+  "Accounts" book of everyone on the server. **Add to group** and **New group…** work on read-only contacts too.
+  Nextcloud Contacts in the browser does not show these groups; Apple's Contacts does.
+- A group that names someone who can no longer be found says how many.
+- Contacts search ignores accents ("emile" finds Émile) and also filters a team's members.
+
+### Fixed
+- A new group disappeared when the app was reloaded before anyone was added to it.
+- After a search, the contacts list sometimes kept rows that no longer matched, or showed a contact twice.
+
 ## [0.10.0] - 2026-12-08
 
 Built on [NCMail 0.10.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.0).
@@ -227,6 +243,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.10.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.1
 [0.10.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.0
 [0.9.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.3
 [0.9.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.2
