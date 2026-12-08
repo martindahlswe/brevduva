@@ -1,4 +1,5 @@
 import { usePendingChanges } from "./connection.ts";
+import { inFloat } from "./FloatWindow.tsx";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@ncmail/shared";
 import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
@@ -7,6 +8,7 @@ import { setDark } from "./theme.ts";
 import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
+import { canPopOut, sentToast, useComposeWindows } from "./popout.ts";
 import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon } from "./icons.tsx";
@@ -409,16 +411,11 @@ function MailApp() {
   // ---- sent: with "undo send" the message waits in the outbox for a few seconds ----
   const onSent = (s: SentInfo) => {
     loadFolders();
-    if (!s.outboxId) { toast({ message: "Message sent", kind: "success", ttl: 3500 }); return; }
-    checkOutbox();
-    toast({
-      message: s.scheduledFor ? `Scheduled for ${s.scheduledFor}` : "Sending…", kind: "success", ttl: s.scheduledFor ? 8000 : Math.max(3, s.delay) * 1000,
-      action: { label: "Undo", run: async () => {
-        try { await api(`/outbox/${s.outboxId}/cancel`, { method: "POST" }); setCompose(s.snapshot); toast({ message: "Sending cancelled. Your message is open again.", ttl: 4000 }); }
-        catch { toast({ message: "Too late: the message was already sent.", kind: "error" }); }
-      } },
-    });
+    if (s.outboxId) checkOutbox();
+    sentToast(toast, s, setCompose);
   };
+  // the composer in a window of its own: sent from there, Undo is here (and opens the message here again)
+  useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); });
 
   // ---- keyboard shortcuts that work everywhere (list and message ones live in MailView / Reader) ----
   // leaving Settings with unsaved edits asks first (Esc, the backdrop, the close button)
@@ -433,7 +430,7 @@ function MailApp() {
   const goTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
       if (goPending.current) {
         if (e.key === "Shift") return;
         goPending.current = false; clearTimeout(goTimer.current);
@@ -556,7 +553,7 @@ function MailApp() {
           </div>
         </div>
       )}
-      {compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} /></Suspense>}
+      {compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} popOut={canPopOut} /></Suspense>}
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
       {help && <Help views={views} onClose={() => setHelp(false)} />}
     </div>

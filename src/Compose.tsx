@@ -15,6 +15,8 @@ import { Menu } from "./ui.tsx";
 import { getPref } from "./prefs.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
 import { fmtTime } from "./format.ts";
+import { FloatWindow, useNarrow } from "./FloatWindow.tsx";
+import { openWindow } from "./popout.ts";
 
 export interface ComposeInit {
   accountId?: string; identityId?: string; to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
@@ -31,6 +33,11 @@ export interface ComposeInit {
   ncFiles?: string[];
   /** Ask for a read receipt (when not given: the setting under Settings > Writing). */
   readReceipt?: boolean;
+  /** The body already ends with the sender's signature (carried over from another composer): none is added. */
+  signatureIn?: boolean;
+  /** Carried over from the composer in the app to a window of its own (popout.ts): whether the saved draft is one the
+   * person chose to keep (else closing with "Discard" deletes it, as before), and whether closing should ask. */
+  carried?: { kept: boolean; edited: boolean };
 }
 export interface Template { id: string; name: string; subject: string; html: string }
 /** The body without the signature block, so a template does not carry one sender's signature to another. */
@@ -60,8 +67,12 @@ const sigAsHtml = (i?: Identity) => !!(i?.signatureIsHtml && i.signatureHtml?.tr
 const refresh = (delay = 1500) => setTimeout(() => window.dispatchEvent(new Event("ncmail:refresh")), delay);
 const addrs = (s: string) => parseRecipients(s).map((r) => r.raw);
 
-export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChanged }: {
+export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChanged, popOut = false, solo = false }: {
   accounts: AccountSummary[]; init: ComposeInit; undoSeconds: number; onSent: (s: SentInfo) => void; onClose: () => void; onChanged: () => void;
+  /** offer "Open in a new window" */
+  popOut?: boolean;
+  /** the whole page is the composer (a window of its own, ComposeWindow.tsx) */
+  solo?: boolean;
 }) {
   // Every identity of every account is a possible sender; the account's default is preselected.
   const senders = accounts.flatMap((a) => a.identities.map((i) => ({ account: a, identity: i })));
@@ -84,7 +95,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const baseHtml = init.html ?? textToHtml(init.body ?? "");
   const sig = signatureOf(initial?.identity);
   const sigHtml = sigBlock(sig, sigAsHtml(initial?.identity));
-  const initialHtml = init.draftUid || !sig
+  const initialHtml = init.draftUid || init.signatureIn || !sig
     ? baseHtml
     : baseHtml.startsWith("<p></p>")
       ? "<p></p>" + sigHtml + baseHtml.slice("<p></p>".length)
@@ -99,7 +110,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [status, setStatus] = useState(init.draftUid ? "Editing saved draft" : "");
+  const [status, setStatus] = useState(init.draftUid && !init.carried ? "Editing saved draft" : "");
   const nc = useNc();
   const [picker, setPicker] = useState(false);
   const [pickSend, setPickSend] = useState(false);
@@ -134,19 +145,18 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const attRefs = (list: Att[]) => list.filter((a) => a.id).map((a) => attachmentRef({ id: a.id!, filename: a.filename }));
   const hasContent = () => { flushBody(); const l = latest.current; return !!(l.to || l.cc || l.bcc || l.subject || l.text.trim() || l.atts.length || /<img\b/i.test(l.html)); };
   // Changed since it was opened or last saved with "Save draft": closing then asks what to do.
-  const edited = useRef(false);
+  const edited = useRef(init.carried?.edited ?? false);
   // The version the person chose to keep (a reopened draft, or the last "Save draft"); "Discard" on closing goes back to it.
   type Kept = { uid: number; account: string; l: typeof latest.current };
   const asking = useRef(false); // a question is open (closing or deleting): Esc and the buttons do not ask twice
-  const kept = useRef<Kept | null>(init.draftUid && initial ? { uid: init.draftUid, account: initial.account.id, l: latest.current } : null);
-  const postDraft = (l: typeof latest.current, replacesUid?: number) => api<{ uid: number | null }>(`/accounts/${l.sender!.account.id}/drafts`, {
-    method: "POST",
-    body: JSON.stringify({
-      identityId: l.identityId, to: addrs(l.to), cc: addrs(l.cc), bcc: addrs(l.bcc), subject: l.subject, text: l.text, html: l.html,
-      inReplyTo: init.inReplyTo, references: init.references ?? [], attachments: attRefs(l.atts), replacesUid, readReceipt: l.readReceipt,
-      security: l.sec.encrypt ? { encrypt: true, protocol: l.sec.protocol } : undefined,
-    }),
+  const kept = useRef<Kept | null>(init.draftUid && initial && (init.carried?.kept ?? true) ? { uid: init.draftUid, account: initial.account.id, l: latest.current } : null);
+  const draftBody = (l: typeof latest.current, replacesUid?: number) => JSON.stringify({
+    identityId: l.identityId, to: addrs(l.to), cc: addrs(l.cc), bcc: addrs(l.bcc), subject: l.subject, text: l.text, html: l.html,
+    inReplyTo: init.inReplyTo, references: init.references ?? [], attachments: attRefs(l.atts), replacesUid, readReceipt: l.readReceipt,
+    security: l.sec.encrypt ? { encrypt: true, protocol: l.sec.protocol } : undefined,
   });
+  const postDraft = (l: typeof latest.current, replacesUid?: number) =>
+    api<{ uid: number | null }>(`/accounts/${l.sender!.account.id}/drafts`, { method: "POST", body: draftBody(l, replacesUid) });
 
   const saveDraft = () => {
     chain.current = chain.current.then(async () => {
@@ -371,9 +381,57 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     setBusy(false);
   };
 
+  // ---- "Open in a new window": the draft is saved, and the window goes on with it (popout.ts) ----
+  const narrow = useNarrow();
+  const popOutNow = async () => {
+    if (busy || asking.current) return;
+    if (atts.some((a) => !a.id)) { setErr("Wait until the attachments are uploaded, then open the message in a new window."); return; }
+    const r = document.querySelector(".compose-win")?.getBoundingClientRect();
+    const win = openWindow({ w: Math.max(480, r?.width ?? 760), h: Math.max(360, r?.height ?? 640) });
+    if (!win) { setErr("The browser did not open the window. Allow pop-ups for this site, or go on writing here."); return; }
+    clearTimeout(timer.current); setErr("");
+    if (hasContent()) {
+      dirty.current = true; await saveDraft();
+      if (dirty.current) { win.cancel(); return; } // not saved: the error is shown, and the message stays here
+    }
+    const l = latest.current;
+    const shown = win.show({
+      accountId: draftAccount.current ?? l.sender?.account.id, identityId: l.identityId, to: l.to, cc: l.cc, bcc: l.bcc, subject: l.subject,
+      html: l.html, signatureIn: true, inReplyTo: init.inReplyTo, references: init.references, note: init.note,
+      attachments: l.atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })),
+      draftUid: draftUid.current, security: l.sec, readReceipt: l.readReceipt,
+      carried: { kept: !!kept.current, edited: edited.current },
+    });
+    if (!shown) { win.cancel(); setErr("The message could not be handed over to a new window. Go on writing here."); return; }
+    onClose();
+  };
+
+  // ---- a window of its own: its title is the subject, and closing it keeps what was written as a draft ----
+  useEffect(() => { if (solo) document.title = subject.trim() || "New message"; }, [solo, subject]);
+  useEffect(() => {
+    if (!solo) return;
+    const unsaved = () => { flushBody(); return dirty.current && !!latest.current.sender && hasContent(); };
+    // saved on the way out, as the autosave would have a moment later (a request that outlives the page; up to 64 KB)
+    const save = () => {
+      if (!unsaved()) return;
+      const l = latest.current, body = draftBody(l, draftUid.current);
+      if (body.length > 63_000) return;
+      dirty.current = false;
+      fetch(`/api/accounts/${l.sender!.account.id}/drafts`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body }).catch(() => {});
+    };
+    // too large to save on the way out: a browser asks first (the desktop app's windows do not ask)
+    const ask = (e: BeforeUnloadEvent) => { if (!(window as any).ncmailDesktop && unsaved() && draftBody(latest.current, draftUid.current).length > 63_000) e.preventDefault(); };
+    window.addEventListener("pagehide", save);
+    window.addEventListener("beforeunload", ask);
+    return () => { window.removeEventListener("pagehide", save); window.removeEventListener("beforeunload", ask); };
+  }, [solo]);
+
   // Ctrl/⌘+Enter sends, Ctrl/⌘+S saves the draft, Esc closes (asking about the draft when something changed).
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
+    // the rest of the app stays usable while composing: its keys are its own, unless another dialog has them
+    const t = e.target as Element | null;
+    if (t && t !== document.body && !t.closest?.(".compose-win")) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); send(); }
     // ⌘S / Ctrl+S saves the draft (instead of the browser saving the page)
     else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow(); }
@@ -382,18 +440,20 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   };
   useEffect(() => { const h = (e: KeyboardEvent) => keys.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
 
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal" role="dialog" aria-label="New message"
-        onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
-        onDragLeave={(e) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); }}
-        onDrop={(e) => { if (e.dataTransfer.files.length && !e.defaultPrevented) { e.preventDefault(); attach(e.dataTransfer.files); } setDragging(false); }}>
+  const drops = {
+    onDragOver: (e: React.DragEvent<HTMLElement>) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } },
+    onDragLeave: (e: React.DragEvent<HTMLElement>) => { if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false); },
+    onDrop: (e: React.DragEvent<HTMLElement>) => { if (e.dataTransfer.files.length && !e.defaultPrevented) { e.preventDefault(); attach(e.dataTransfer.files); } setDragging(false); },
+  };
+  const content = (
+    <>
         {pickSend && <PickTime title="Send at" onPick={(d) => { setPickSend(false); send(false, d); }} onClose={() => setPickSend(false)} />}
         {picker && <NcFilePicker mode="files" title="Attach from Nextcloud" onPick={attachFromNc} onClose={() => setPicker(false)} />}
         {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />Drop files to attach, or drop pictures on the text to put them in it</div>}
         <div className="modal-head">
           <b>{subject.trim() || "New message"}</b>
           <span className="hint compose-status">{status}</span>
+          {popOut && !solo && !narrow && <IconButton icon="popOut" label="Open in a new window" onClick={popOutNow} disabled={busy} />}
           <IconButton icon="x" label="Close" hint="Esc" onClick={close} />
         </div>
         <div className="modal-body">
@@ -492,7 +552,11 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             <button type="button" className="btn ghost icon danger" onClick={discard} title="Delete draft…" aria-label="Delete draft…"><Icon name="trash" size={16} /></button>
           </div>
         </div>
-      </div>
-    </div>
+    </>
   );
+  return solo
+    // the whole window: in the desktop app on a Mac its header is where the window is dragged, beside the window buttons
+    ? <main className="modal compose-win compose-solo" aria-label="New message" {...drops}>{content}</main>
+    // a window of its own in the app: it moves and resizes, and the rest of the app stays usable while it is open
+    : <FloatWindow kind="compose" modal={false} width="min(760px, 100%)" label="New message" className="modal compose-win" {...drops}>{content}</FloatWindow>;
 }

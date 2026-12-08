@@ -7,6 +7,7 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
 import { meetingIn, notesWithout, openMeeting, placeWithout, type OnlineMeeting } from "./meetingLink.ts";
 import { useNc } from "./nc.ts";
+import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
@@ -233,7 +234,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     const el = e.target as HTMLElement | null;
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     if (isTyping(el)) return;
-    if (editor || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+    if (editor || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
     const views: Record<string, View> = { d: "day", w: "week", m: "month", a: "agenda" };
     if (e.key === "t") setAnchor(sod(new Date()));
     else if (e.key === "j" || e.key === "ArrowRight") step(1);
@@ -719,8 +720,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="modal cal-editor" role="dialog" aria-label={event ? "Edit event" : "New event"} onSubmit={(e) => { e.preventDefault(); save(); }}>
+    <FloatWindow kind="event" as="form" width="min(560px, 100%)" onBackdrop={onClose} className="modal cal-editor" label={event ? "Edit event" : "New event"} onSubmit={(e) => { e.preventDefault(); save(); }}>
         <div className="modal-head"><b>{event ? "Edit event" : "New event"}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
         <div className="modal-body cal-form">
           <label className="field"><span className="field-label">Title</span><input ref={title} value={d.title} onChange={(e) => set({ title: e.target.value })} placeholder="New event" /></label>
@@ -783,7 +783,6 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
         <div className="modal-foot"><span className="hint">{talkChanges ? "Changes to the meeting are made in Talk when you save." : event ? "" : "Saved to the calendar on the server."}</span>
           <div className="row"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button></div>
         </div>
-      </form>
-    </div>
+    </FloatWindow>
   );
 }

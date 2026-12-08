@@ -5,6 +5,7 @@ import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, Skeleton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
+import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { fmtLongDate } from "./format.ts";
 
 /**
@@ -358,7 +359,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     const el = e.target as HTMLElement | null;
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     if (isTyping(el)) return;
-    if (editor || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+    if (editor || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
     const focusedRow = el?.closest<HTMLElement>(".con-row");
     // Enter on the open contact writes to it; on another row it just opens that one (the button's own click)
     const onRow = !el || el === document.body || (focusedRow ? focusedRow.dataset.id === selectedId : !!el.closest(".con-rows"));
@@ -631,8 +632,7 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
   );
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <form className="modal con-editor" role="dialog" aria-label={card ? "Edit contact" : "New contact"} onSubmit={(e) => { e.preventDefault(); save(); }}>
+    <FloatWindow kind="contact" as="form" width="min(620px, 100%)" onBackdrop={close} className="modal con-editor" label={card ? "Edit contact" : "New contact"} onSubmit={(e) => { e.preventDefault(); save(); }}>
         <div className="modal-head"><b>{card ? "Edit contact" : "New contact"}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={close} /></div>
         <div className="modal-body con-form">
           <div className="form-grid g2">
@@ -684,8 +684,7 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
         <div className="modal-foot"><span className="hint">{card ? "Saved to the address book on the server." : `Saved to ${books.find((b) => b.id === bookId)?.name ?? "the address book"} on the server.`}</span>
           <div className="row"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button></div>
         </div>
-      </form>
-    </div>
+    </FloatWindow>
   );
 }
 

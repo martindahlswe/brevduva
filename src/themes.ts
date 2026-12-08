@@ -78,6 +78,7 @@ export function installTheme() {
   const native = desktop?.native;
   if (native) {
     if (native.chrome) document.documentElement.classList.add("native-chrome");
+    document.documentElement.dataset.platform = native.platform; // the window buttons are on the left only on a Mac
     // and the text that goes on it (themes/macos.css and the others: --system-accent-text), worked out from its lightness
     const accent = (c: string | null) => {
       if (!c) return;

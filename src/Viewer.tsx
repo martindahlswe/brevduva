@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, fmtSize } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { useToast } from "./ui.tsx";
+import { FloatWindow } from "./FloatWindow.tsx";
 
 function useEscape(onClose: () => void) {
   useEffect(() => {
@@ -59,8 +60,7 @@ export function AttachmentPreview({ messageId, items, start, onClose, extra }: {
   const url = `/api/messages/${messageId}/attachments/${a.idx}`;
   const t = a.contentType.split(";")[0]!.toLowerCase();
   return (
-    <div className="modal-backdrop" style={{ zIndex: 120, background: "rgb(8 10 14 / .78)" }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="preview" role="dialog" aria-label={`Preview ${a.filename}`}>
+    <FloatWindow kind="viewer" width="min(1100px, 100%)" onBackdrop={onClose} layerClassName="float-over" className="preview" label={`Preview ${a.filename}`}>
         <div className="preview-bar">
           <b className="att-name" style={{ flex: 1 }}>{a.filename}</b><span className="hint">{fmtSize(a.size)}{items.length > 1 ? ` · ${i + 1} of ${items.length}` : ""}</span>
           {items.length > 1 && <><button className="btn icon sm ghost" aria-label="Previous" disabled={i === 0} onClick={() => setI(i - 1)}><Icon name="chevronLeft" /></button><button className="btn icon sm ghost" aria-label="Next" disabled={i === items.length - 1} onClick={() => setI(i + 1)}><Icon name="chevronRight" /></button></>}
@@ -74,7 +74,6 @@ export function AttachmentPreview({ messageId, items, start, onClose, extra }: {
             : t.startsWith("audio/") ? <audio key={url} src={`${url}?inline=1`} controls />
             : <iframe key={url} src={`${url}?inline=1`} title={a.filename} />}
         </div>
-      </div>
-    </div>
+    </FloatWindow>
   );
 }

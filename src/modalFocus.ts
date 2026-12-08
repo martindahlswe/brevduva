@@ -5,11 +5,14 @@
  *   dialog already put it there;
  * - Tab and Shift+Tab stay inside the topmost dialog, and the page behind it is marked modal for screen readers;
  * - when it closes, focus goes back to where it was before (the button that opened it), if that is still on the page.
+ * A window that leaves the app usable (`.float-layer`, the composer) gets the first and the last, but no Tab trap and no
+ * aria-modal: Tab may leave it for the rest of the app.
  */
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
 const visible = (el: HTMLElement) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length) && getComputedStyle(el).visibility !== "hidden";
 const focusables = (root: HTMLElement) => Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => visible(el) && !el.closest("[inert]"));
+const LAYER = ".modal-backdrop, .float-layer";
 const dialogOf = (layer: Element) => layer.querySelector<HTMLElement>('[role="dialog"], [role="alertdialog"]');
 
 export function installModalFocus() {
@@ -19,13 +22,13 @@ export function installModalFocus() {
   const top = () => { const all = layers(); return all.length ? dialogOf(all[all.length - 1]!) : null; };
 
   // what had focus when the click or key press that opened a dialog happened (a dialog may move focus as it mounts)
-  const remember = () => { const a = document.activeElement as HTMLElement | null; if (a && a !== document.body && !a.closest(".modal-backdrop")) before = a; };
+  const remember = () => { const a = document.activeElement as HTMLElement | null; if (a && a !== document.body && !a.closest(LAYER)) before = a; };
   document.addEventListener("pointerdown", remember, true);
   document.addEventListener("keydown", remember, true);
 
   const opened = (layer: Element) => {
     const dialog = dialogOf(layer)!;
-    dialog.setAttribute("aria-modal", "true");
+    if (layer.matches(".modal-backdrop")) dialog.setAttribute("aria-modal", "true");
     const prev = before && document.contains(before) ? before : (document.activeElement as HTMLElement | null);
     returnTo.set(layer, prev && !layer.contains(prev) ? prev : null);
     // after the dialog's own effects ran, so a field it focuses itself keeps the focus
@@ -50,12 +53,12 @@ export function installModalFocus() {
     for (const r of records) {
       r.addedNodes.forEach((n) => {
         if (!(n instanceof HTMLElement)) return;
-        const found = n.matches(".modal-backdrop") ? [n] : Array.from(n.querySelectorAll(".modal-backdrop"));
+        const found = n.matches(LAYER) ? [n] : Array.from(n.querySelectorAll(LAYER));
         found.forEach((l) => { if (dialogOf(l)) opened(l); });
       });
       r.removedNodes.forEach((n) => {
         if (!(n instanceof HTMLElement)) return;
-        const found = n.matches(".modal-backdrop") ? [n] : Array.from(n.querySelectorAll(".modal-backdrop"));
+        const found = n.matches(LAYER) ? [n] : Array.from(n.querySelectorAll(LAYER));
         found.forEach((l) => { if (returnTo.has(l)) closed(l); });
       });
     }

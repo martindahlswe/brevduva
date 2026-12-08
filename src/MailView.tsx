@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { inFloat } from "./FloatWindow.tsx";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@ncmail/shared";
@@ -661,7 +662,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const curIndex = selection ? items.findIndex((i) => keyOf(i) === selection.key) : -1;
   const kb = useRef<(e: KeyboardEvent) => void>(() => {});
   kb.current = (e) => {
-    if (typing(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return; // not while a dialog or a menu has the keys
+    if (typing(e.target) || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return; // not while a dialog or a menu has the keys
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !(e.target as HTMLElement).closest?.(".reader-frame")) {
       if (document.activeElement === document.body || scroller.current?.contains(document.activeElement)) { e.preventDefault(); selectAllLoaded(); }
       return;
