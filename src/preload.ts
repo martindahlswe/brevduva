@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld("ncmailDesktop", {
    *  at once, a Linux window is made again with or without the header bar. */
   setNativeLook: (on: boolean) => ipcRenderer.send("ncmail:set-native-look", on),
   onAccent: (fn: (accent: string | null) => void) => { ipcRenderer.on("ncmail:accent", (_e, c) => fn(c)); },
+  /** What the menu bar (or tray) icon shows: each Inbox's unread count and the meetings from now to the end of tomorrow. */
+  setMenuBar: (state: unknown) => ipcRenderer.send("ncmail:menubar", state),
+  /** Something was picked in the icon's menu: open an event, join its meeting, open an Inbox, New Message, New Event. */
+  onMenuBarAction: (fn: (action: unknown) => void) => { ipcRenderer.on("ncmail:menubar-action", (_e, a) => fn(a)); },
 });
 
 // ---- the update notice, drawn by Brevduva itself over the page (noticeview.ts): nothing of it is given to the page ----

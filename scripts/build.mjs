@@ -48,6 +48,8 @@ const changelog = readFileSync(join(root, "CHANGELOG.md"), "utf8").split("\n");
 const at = changelog.findIndex((l) => l.startsWith(`## [${pkg.version}]`));
 const changes = at < 0 ? "" : changelog.slice(at, changelog.findIndex((l, i) => i > at && l.startsWith("## ")) >>> 0).join("\n");
 await build({ ...electronCommon, entryPoints: [join(root, "src", "main.ts")], outfile: join(dist, "main.cjs"), external: ["electron", "pg-native"], define: { BREVDUVA_CHANGES: JSON.stringify(changes), BREVDUVA_ICON: JSON.stringify(icon) } });
+// the menu bar and tray icons (made by scripts/tray-icons.cjs), next to main.cjs, which loads them from there
+cpSync(join(root, "build", "tray"), join(dist, "tray"), { recursive: true });
 await build({ ...electronCommon, entryPoints: [join(root, "src", "preload.ts")], outfile: join(dist, "preload.cjs"), sourcemap: false });
 
 // The service: ESM (it awaits at the top level). Bundled CommonJS dependencies still expect require/__dirname, given here.

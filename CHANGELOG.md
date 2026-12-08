@@ -7,6 +7,13 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **A menu bar icon on a Mac, a tray icon on Windows and Linux,** with your unread mail and your next meeting: "4 ·
+  Weekly standup in 12 min" next to the icon on a Mac, a count on the icon (and on the taskbar button on Windows)
+  elsewhere, with the countdown in its tooltip. Its menu has the next meeting with **Join Meeting**, the rest of today,
+  each account's unread mail, New Message and New Event. Turn it off with **Show in Menu Bar** (Brevduva menu) or
+  **Show in System Tray** (View menu).
+
 ### Changed
 - **The header is the window's title bar on a Mac in every theme**, with Brevduva's icon and name after the window
   buttons. The macOS theme keeps its translucent sidebar, and switching to or from it no longer opens the window again.
