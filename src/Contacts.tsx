@@ -12,20 +12,21 @@ import { fmtLongDate } from "./format.ts";
  * server). Cards are listed from the copy the service keeps (dav/addressbook.ts) and changes go straight to the server, so
  * they show in every other app that uses the same address book.
  *
- * Groups are listed under their address book. Most are Nextcloud Contacts' own (a name in each member's CATEGORIES, so a
- * change is made card by card); some are group cards made by Apple's Contacts; and the user's Nextcloud Teams are shown
- * read-only. A group with the same name in two address books is two groups: each book's cards are changed on its own server,
- * one of them may be read-only, and Apple's group cards only hold people of their own book.
+ * Groups are listed under their address book. Some are Nextcloud Contacts' own (a name in each member's CATEGORIES, so a
+ * change is made card by card, and only on cards that can be written). Groups made here are group cards (the format Apple's
+ * Contacts uses), kept in an address book that can be written: they exist while empty and may hold anyone in that server's
+ * address books, read-only ones too. The user's Nextcloud Teams are shown read-only. A group with the same name in two
+ * address books is two groups: each is changed in its own address book, and one of them may be read-only.
  */
 
-interface Book { id: string; name: string; account: string; nextcloud: boolean; enabled: boolean; readOnly: boolean; count: number; syncedAt: string | null }
+interface Book { id: string; name: string; accountId?: string; account: string; nextcloud: boolean; enabled: boolean; readOnly: boolean; count: number; syncedAt: string | null }
 interface Row { id: string; bookId: string; name: string; emails: string[]; phones: string[]; org: string; categories: string[] }
-/** A group card from Apple's Contacts, with the contacts of its address book that are in it. */
+/** A group card (made here or by Apple's Contacts), with the contacts it names that were found, and how many were not. */
 interface AppleGroup { id: string; bookId: string; name: string; members: string[]; missing: number }
 interface Team { id: string; name: string; description: string; members: { name: string; email: string; kind: string }[] }
 /** What the list is narrowed to: a group of one address book (a CATEGORIES name or an Apple group card), or a team. */
 type GroupRef = { kind: "category"; bookId: string; name: string } | { kind: "apple"; id: string } | { kind: "team"; id: string };
-interface Group { key: string; ref: GroupRef; bookId: string; name: string; members: Row[]; apple: boolean }
+interface Group { key: string; ref: GroupRef; bookId: string; name: string; members: Row[]; apple: boolean; missing: number }
 const groupKey = (g: GroupRef) => (g.kind === "category" ? `c\n${g.bookId}\n${g.name}` : `${g.kind}\n${g.id}`);
 const people = (n: number) => (n === 1 ? "1 contact" : `${n.toLocaleString()} contacts`);
 const cleanName = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
@@ -49,6 +50,8 @@ function birthdayText(b: string): string {
 }
 /** The letter a contact is filed under (accents folded, so Ö is not after Z on its own unless the language says so). */
 const letterOf = (name: string) => { const c = name.trim().charAt(0).toLocaleUpperCase(); return /\p{L}/u.test(c) ? c : "#"; };
+/** For searching: lower case without accents, so "emile" finds Émile. */
+const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const collator = new Intl.Collator([], { sensitivity: "base", numeric: true });
 const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(u) ? `https://${u}` : null);
 
@@ -66,8 +69,6 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const [card, setCard] = useState<Card | null>(null);
   const [editor, setEditor] = useState<{ card?: Card; init?: Partial<Fields> } | null>(null);
   const [appleGroups, setAppleGroups] = useState<AppleGroup[]>([]);
-  /** Groups made here that have no one in them yet: they exist only in this view until someone is added (as in Nextcloud Contacts). */
-  const [newGroups, setNewGroups] = useState<{ bookId: string; name: string }[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
   const [group, setGroup] = useState<GroupRef | null>(null);
   const [progress, setProgress] = useState<{ label: string; done: number; total: number } | null>(null);
@@ -109,36 +110,49 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     const add = (g: Group) => { const l = out.get(g.bookId) ?? []; l.push(g); out.set(g.bookId, l); };
     const cats = new Map<string, Row[]>();
     for (const r of rows) for (const c of r.categories) { const k = `${r.bookId}\n${c}`; const l = cats.get(k); if (l) l.push(r); else cats.set(k, [r]); }
-    for (const g of newGroups) if (!cats.has(`${g.bookId}\n${g.name}`)) cats.set(`${g.bookId}\n${g.name}`, []);
     for (const [k, members] of cats) {
       const [bookId, name] = k.split("\n") as [string, string];
       const ref: GroupRef = { kind: "category", bookId, name };
-      add({ key: groupKey(ref), ref, bookId, name, members, apple: false });
+      add({ key: groupKey(ref), ref, bookId, name, members, apple: false, missing: 0 });
     }
     const byId = new Map(rows.map((r) => [r.id, r]));
     for (const a of appleGroups) {
       const ref: GroupRef = { kind: "apple", id: a.id };
-      add({ key: groupKey(ref), ref, bookId: a.bookId, name: a.name, members: a.members.map((id) => byId.get(id)).filter((r): r is Row => !!r), apple: true });
+      const members = a.members.map((id) => byId.get(id)).filter((r): r is Row => !!r);
+      // a member in an address book that is switched off counts as not found too
+      add({ key: groupKey(ref), ref, bookId: a.bookId, name: a.name, members, apple: true, missing: a.missing + a.members.length - members.length });
     }
     for (const l of out.values()) l.sort((x, y) => collator.compare(x.name, y.name));
     return out;
-  }, [rows, appleGroups, newGroups]);
+  }, [rows, appleGroups]);
+  const allGroups = useMemo(() => [...groupsByBook.values()].flat(), [groupsByBook]);
   const current = group && group.kind !== "team" ? (groupsByBook.get(group.kind === "category" ? group.bookId : appleGroups.find((a) => a.id === group.id)?.bookId ?? "") ?? []).find((g) => g.key === groupKey(group)) ?? null : null;
   const team = group?.kind === "team" ? teams.find((t) => t.id === group.id) ?? null : null;
+  /** A team's members that match the search: the search box filters a team as it does a group. */
+  const teamShown = useMemo(() => {
+    const words = fold(q.trim()).split(/\s+/).filter(Boolean);
+    return (team?.members ?? []).filter((m) => { const hay = fold(`${m.name} ${m.email}`); return words.every((w) => hay.includes(w)); });
+  }, [team, q]);
 
   const shown = useMemo(() => {
     if (team) return [];
-    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const words = fold(q.trim()).split(/\s+/).filter(Boolean);
     const inGroup = current ? new Set(current.members.map((r) => r.id)) : null;
     return rows
-      .filter((r) => !bookFilter || r.bookId === bookFilter)
-      .filter((r) => !inGroup || inGroup.has(r.id))
-      .filter((r) => { const hay = `${r.name} ${r.org} ${r.emails.join(" ")} ${r.phones.join(" ")}`.toLowerCase(); return words.every((w) => hay.includes(w)); })
+      // a group card's members may be in other address books of its server: in a group, the group decides
+      .filter((r) => (inGroup ? inGroup.has(r.id) : !bookFilter || r.bookId === bookFilter))
+      .filter((r) => { const hay = fold(`${r.name} ${r.org} ${r.emails.join(" ")} ${r.phones.join(" ")}`); return words.every((w) => hay.includes(w)); })
       .sort((a, b) => collator.compare(a.name || a.emails[0] || "", b.name || b.emails[0] || ""));
   }, [rows, q, bookFilter, current, team]);
   const letters = useMemo(() => {
-    const out: { letter: string; rows: Row[] }[] = [];
-    for (const r of shown) { const l = letterOf(r.name || r.emails[0] || ""); if (out.at(-1)?.letter !== l) out.push({ letter: l, rows: [] }); out.at(-1)!.rows.push(r); }
+    // letters the sort counts as one (E and É) are one heading, so a heading never comes twice; keys are unique all the same,
+    // as a repeated key made React keep rows that were no longer in the list
+    const out: { key: string; letter: string; rows: Row[] }[] = [];
+    for (const r of shown) {
+      const l = letterOf(r.name || r.emails[0] || ""), last = out.at(-1);
+      if (last && collator.compare(last.letter, l) === 0) last.rows.push(r);
+      else out.push({ key: `${out.length}:${l}`, letter: l, rows: [r] });
+    }
     return out;
   }, [shown]);
 
@@ -194,18 +208,30 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const setAppleGroup = (id: string, body: { add?: string[]; remove?: string[]; name?: string }) => api(`/addressbook/group?id=${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
   const reload = async () => { await loadCards(); loadBooks(); if (selectedId) openCard(selectedId); };
 
-  const newGroup = async (preset?: string): Promise<Group | null> => {
-    if (!writable.length) { toast({ kind: "error", message: "None of your address books can be written to." }); return null; }
-    const bookId = preset ?? (current && canEdit(current.bookId) ? current.bookId : bookFilter && canEdit(bookFilter) ? bookFilter : writable.length === 1 ? writable[0]!.id
-      : await dialog.choose({ title: "New group in which address book?", choices: writable.map((b) => ({ value: b.id, label: `${b.name} (${b.account})` })) }));
-    if (!bookId) return null;
-    const typed = await dialog.prompt({ title: "New group", label: "Name", confirmLabel: "Create group", message: "The group is saved in the address book once someone is in it." });
+  /** Address books a new group with this contact in it can be kept in: those that can be written, on the contact's server. */
+  const groupHomes = (first?: Row) => writable.filter((b) => !first || b.accountId === bookName(first.bookId)?.accountId);
+  /**
+   * A new group: a group card in an address book that can be written (it is on the server at once, also while empty), which
+   * may hold anyone in that server's address books, read-only ones too. `first`: who is in it from the start.
+   */
+  const newGroup = async (preset?: string, first?: Row) => {
+    const homes = groupHomes(first);
+    if (!homes.length) { toast({ kind: "error", message: "None of your address books on this server can be written to, so a group cannot be kept there." }); return; }
+    const can = (id?: string | null) => (id && homes.some((b) => b.id === id) ? id : null);
+    const bookId = can(preset) ?? can(current?.bookId) ?? can(bookFilter) ?? can(first?.bookId) ?? (homes.length === 1 ? homes[0]!.id : null)
+      ?? await dialog.choose({ title: "Keep the new group in which address book?", choices: homes.map((b) => ({ value: b.id, label: `${b.name} (${b.account})` })) });
+    const b = homes.find((x) => x.id === bookId);
+    if (!b) return;
+    const typed = await dialog.prompt({ title: "New group", label: "Name", confirmLabel: "Create group",
+      message: `Kept in ${b.name} (${b.account}). It can hold anyone in ${b.account}'s address books, read-only ones too.` });
     const name = typed ? cleanName(typed) : "";
-    if (!name) return null;
-    const ref: GroupRef = { kind: "category", bookId, name };
-    if (!(groupsByBook.get(bookId) ?? []).some((g) => g.key === groupKey(ref))) setNewGroups((l) => [...l, { bookId, name }]);
-    showGroup(ref, bookId);
-    return { key: groupKey(ref), ref, bookId, name, members: [], apple: false };
+    if (!name) return;
+    try {
+      const r = await api<{ id: string }>("/addressbook/groups", { method: "POST", body: JSON.stringify({ bookId: b.id, name, members: first ? [first.id] : [] }) });
+      await reload();
+      showGroup({ kind: "apple", id: r.id }, b.id);
+      toast({ kind: "success", message: first ? `Group ${name} made, with ${first.name || "the contact"} in it` : `Group ${name} made` });
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const addTo = async (r: Row, g: Group) => {
     try {
@@ -217,8 +243,6 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const removeFrom = async (r: Row, g: Group, quiet = false) => {
     try {
       if (g.ref.kind === "apple") await setAppleGroup(g.ref.id, { remove: [r.id] }); else await setCategories(r, { remove: [g.name] });
-      // a group left empty stays in the list for now, as one made here does
-      if (g.ref.kind === "category" && g.members.length === 1) setNewGroups((l) => [...l, { bookId: g.bookId, name: g.name }]);
       await reload();
       if (!quiet) toast({ kind: "success", message: `Removed ${r.name || "the contact"} from ${g.name}`, action: { label: "Undo", run: () => { void addTo(r, g); } } });
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
@@ -234,7 +258,6 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
       return;
     }
     const to: GroupRef = { kind: "category", bookId: g.bookId, name };
-    setNewGroups((l) => [...l.filter((x) => !(x.bookId === g.bookId && x.name === g.name)), ...(g.members.length ? [] : [{ bookId: g.bookId, name }])]);
     setGroup(to);
     if (!g.members.length) return;
     const done = await runEach(`Renaming ${g.name}`, g.members, (r) => setCategories(r, { remove: [g.name], add: [name] }));
@@ -249,7 +272,6 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
       message: g.apple ? "The group card is deleted from the address book. The people in it stay in your contacts."
         : g.members.length ? `The group is taken off ${people(g.members.length)}. The contacts themselves stay.` : "No one is in it yet." }))) return;
     setGroup(null); setBookFilter(g.bookId);
-    setNewGroups((l) => l.filter((x) => !(x.bookId === g.bookId && x.name === g.name)));
     if (g.ref.kind === "apple") {
       try { await api(`/addressbook/card?id=${encodeURIComponent(g.ref.id)}`, { method: "DELETE" }); await reload(); toast({ kind: "success", message: `Group ${g.name} deleted` }); }
       catch (e: any) { toast({ kind: "error", message: e.message }); }
@@ -297,6 +319,21 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const ctx = useContextMenu();
+  /** Whether this contact can be put in or taken out of the group: a group card names anyone on its server; CATEGORIES are on the card. */
+  const canChange = (g: Group, r: Row) => canEdit(g.bookId) && (g.apple ? bookName(g.bookId)?.accountId === bookName(r.bookId)?.accountId : g.bookId === r.bookId && !readOnly(r));
+  const groupItems = (r: Row, after: boolean): MenuItem[] => {
+    const options = allGroups.filter((g) => canChange(g, r) && !g.members.some((m) => m.id === r.id)).sort((x, y) => collator.compare(x.name, y.name));
+    const inIt = current && current.members.some((m) => m.id === r.id) && canChange(current, r) ? current : null;
+    if (!options.length && !groupHomes(r).length && !inIt) return [];
+    return [
+      ...(after ? [{ divider: true, label: "" }] : []),
+      { label: "Add to group", icon: "tag" as const, filterable: true, children: [
+        ...options.map((g) => ({ label: g.name, detail: books && books.filter((b) => b.enabled).length > 1 ? bookName(g.bookId)?.name : undefined, icon: (g.apple ? "users" : "tag") as "users" | "tag", onClick: () => addTo(r, g) })),
+        ...(groupHomes(r).length ? [{ label: "New group…", icon: "plus" as const, onClick: () => { void newGroup(undefined, r); } }] : []),
+      ] },
+      ...(inIt ? [{ label: `Remove from ${inIt.name}`, icon: "x" as const, onClick: () => removeFrom(r, inIt) }] : []),
+    ];
+  };
   const rowMenu = (r: Row): MenuItem[] => {
     const who = r.name || r.emails[0] || "this contact";
     const email = r.emails[0];
@@ -306,13 +343,8 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
         { label: `Find messages from ${who}`, icon: "search" as const, onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${email}` })) },
         { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(email); toast({ message: `Copied ${email}` }); } },
       ] : []),
+      ...groupItems(r, !!email),
       ...(!readOnly(r) ? [
-        ...(email ? [{ divider: true, label: "" }] : []),
-        { label: "Add to group", icon: "tag" as const, filterable: true, children: [
-          ...(groupsByBook.get(r.bookId) ?? []).filter((g) => !g.members.some((m) => m.id === r.id)).map((g) => ({ label: g.name, icon: (g.apple ? "users" : "tag") as "users" | "tag", onClick: () => addTo(r, g) })),
-          { label: "New group…", icon: "plus" as const, onClick: async () => { const g = await newGroup(r.bookId); if (g) await addTo(r, g); } },
-        ] },
-        ...(current && current.bookId === r.bookId && current.members.some((m) => m.id === r.id) ? [{ label: `Remove from ${current.name}`, icon: "x" as const, onClick: () => removeFrom(r, current) }] : []),
         { divider: true, label: "" },
         { label: "Edit", icon: "edit" as const, hint: "e", onClick: () => edit(r.id) },
         { label: "Delete…", icon: "trash" as const, danger: true, onClick: () => remove(r) },
@@ -373,7 +405,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
                       {groupsByBook.get(b.id)!.map((g) => (
                         <button key={g.key} className={`nav-item con-group${current?.key === g.key ? " active" : ""}`} aria-current={current?.key === g.key || undefined}
                           onClick={() => showGroup(g.ref, g.bookId)} onContextMenu={(e) => ctx(e, groupMenu(g))}
-                          title={g.apple ? `${g.name}: a group card from Apple's Contacts` : g.name}>
+                          title={g.apple ? `${g.name}: a group card` : g.name}>
                           <Icon name={g.apple ? "users" : "tag"} size={14} /><span className="nav-name">{g.name}</span><span className="nav-count">{g.members.length.toLocaleString()}</span>
                         </button>
                       ))}
@@ -421,7 +453,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
                   </div>
                   <div className="hint con-group-sub">
                     {team ? `${team.members.length === 1 ? "1 member" : `${team.members.length} members`} · a Nextcloud team, managed in Nextcloud`
-                      : `${people(current!.members.length)} · ${bookName(current!.bookId)?.name ?? ""}${canEdit(current!.bookId) ? "" : " (read-only)"}${current!.apple ? " · made in Apple's Contacts" : ""}`}
+                      : `${people(current!.members.length)}${current!.missing ? ` · ${current!.missing} not found` : ""} · ${current!.apple ? "group card in " : ""}${bookName(current!.bookId)?.name ?? ""}${canEdit(current!.bookId) ? "" : " (read-only)"}`}
                   </div>
                   <div className="con-group-actions">
                     <button className="btn sm" disabled={team ? !team.members.some((m) => m.email) : !current!.members.some((r) => r.emails[0])}
@@ -432,19 +464,19 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
               {progress && <div className="con-progress" role="status"><span>{progress.label}: {progress.done} of {progress.total}</span><progress value={progress.done} max={progress.total} /></div>}
               {team ? (
                 <ul className="con-rows con-team" aria-label={`Members of ${team.name}`}>
-                  {team.members.map((m, i) => (
-                    <li key={i} className="con-row con-team-row">
+                  {teamShown.map((m) => (
+                    <li key={`${m.kind}\n${m.email}\n${m.name}`} className="con-row con-team-row">
                       <span className="avatar sm" style={{ background: avatarColor(m.email || m.name) }} aria-hidden>{initials(m.name || m.email || "?")}</span>
                       <span className="con-row-text"><span className="con-row-name">{m.name}</span>
                         <span className="con-row-sub">{m.email || (m.kind === "group" ? "A Nextcloud group" : m.kind === "team" ? "A team" : "No email address")}</span></span>
                     </li>
                   ))}
-                  {!team.members.length && <EmptyState small icon="users" title="No members" />}
+                  {!teamShown.length && <EmptyState small icon="users" title={team.members.length ? "No members match" : "No members"} />}
                 </ul>
               ) : (
               <div className="con-rows" ref={list} role="listbox" aria-label="Contacts" tabIndex={-1} onKeyDown={onListKey}>
                 {letters.map((g) => (
-                  <div key={g.letter} role="group" aria-label={g.letter}>
+                  <div key={g.key} role="group" aria-label={g.letter}>
                     <div className="con-letter" aria-hidden="true">{g.letter}</div>
                     {g.rows.map((r) => (
                       <button key={r.id} data-id={r.id} role="option" aria-selected={r.id === selectedId} className={`con-row${r.id === selectedId ? " active" : ""}`} onClick={() => openCard(r.id)} onContextMenu={(e) => ctx(e, rowMenu(r))}>
@@ -456,7 +488,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
                   </div>
                 ))}
                 {!shown.length && (loading && !rows.length ? <div className="con-loading" aria-label="Loading contacts">{[0, 1, 2, 3].map((i) => <div key={i} className="skeleton" />)}</div>
-                  : current && !q ? <EmptyState small icon="tag" title="No one in this group yet" text={canEdit(current.bookId) ? "Add people with Add to group in a contact's right-click menu, or in the contact's editor." : undefined} />
+                  : current && !q ? <EmptyState small icon="tag" title="No one in this group yet" text={canEdit(current.bookId) ? `Add people with Add to group in a contact's right-click menu${current.apple ? `, from any of ${bookName(current.bookId)?.account ?? "its server"}'s address books` : ", or in the contact's editor"}.` : undefined} />
                   : <EmptyState small icon={q ? "search" : "users"} title={q ? "Nobody matches" : "No contacts here yet"} />)}
               </div>
               )}
@@ -464,7 +496,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
             <section className="con-detail" aria-label="Contact">
               {card && card.id === selectedId ? (
                 <Detail card={card} book={bookName(card.bookId)} onBack={() => openCard(null)} onCompose={onCompose} onEdit={() => setEditor({ card })} onDelete={() => remove(card)}
-                  groups={(groupsByBook.get(card.bookId) ?? []).filter((g) => g.members.some((m) => m.id === card.id))} onGroup={(g) => showGroup(g.ref, g.bookId)} />
+                  groups={allGroups.filter((g) => g.members.some((m) => m.id === card.id))} onGroup={(g) => showGroup(g.ref, g.bookId)} />
               ) : <div className="con-placeholder">{selectedId ? <div className="con-detail-loading"><Skeleton label="Loading the contact" /></div>
                 : team ? <EmptyState icon="users" title={team.name} text={team.description || "Teams are made and changed in Nextcloud."} />
                 : shown.length ? <EmptyState icon="user" title="Choose a contact" /> : null}</div>}
