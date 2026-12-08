@@ -7,10 +7,26 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-08
+
+Built on [NCMail 0.11.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.11.0).
+
+### Added
+- **Compose in a window of its own:** "Open in a new window" in the composer's header carries on with the message in a
+  separate window of the app, which you can move anywhere on the screen and resize. Closing it keeps what was written
+  as a draft; "Sending…" with Undo shows in the main window.
+
 ### Changed
+- **The composer, the event and contact editors and the attachment viewer can be moved and resized** inside the
+  window: drag the header to move one, an edge or the corner grip to resize it. Each opens where you left it. The
+  composer opens at the bottom right and the rest of Mail stays usable while you write.
 - Windows the app opens for its own pages, such as a message written in a window of its own, are full windows of the
   app: a sensible minimum size, the Mac look's window buttons over the page when that look is on, and links to other
   sites still open in the browser. They never show the update notice.
+
+### Fixed
+- **Mark all as read** in a folder with more than 20,000 messages failed with "Too many messages at once"; it now
+  works however large the folder is.
 
 ## [0.10.2] - 2026-12-08
 
@@ -262,6 +278,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.11.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.0
 [0.10.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.2
 [0.10.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.1
 [0.10.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.0
