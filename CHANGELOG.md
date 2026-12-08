@@ -7,6 +7,20 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-08
+
+Built on [NCMail 0.10.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.2).
+
+### Added
+- **Teams and Google Meet meetings in Calendar** look and work like Talk meetings: the event shows a camera, and its
+  right-click menu and panel have **Join meeting**, which opens the link in the browser (and from there the Teams app,
+  when it is installed). The panel shows where the link goes, the Teams meeting ID and passcode with copy buttons, and
+  the first dial-in number. The invitation's standard text is left out of the notes, so only the organizer's own text
+  shows. Mail's invitation banner has **Join meeting** for them too.
+
+### Changed
+- A cancelled event no longer offers Join meeting in its right-click menu.
+
 ## [0.10.1] - 2026-12-08
 
 Built on [NCMail 0.10.1](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.1).
@@ -243,6 +257,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.10.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.2
 [0.10.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.1
 [0.10.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.0
 [0.9.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.9.3
