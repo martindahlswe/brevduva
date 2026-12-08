@@ -18,6 +18,8 @@ import { fmtTime } from "./format.ts";
 
 export interface ComposeInit {
   accountId?: string; identityId?: string; to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
+  /** A line about who it is addressed to, shown while writing ("2 members have no email address and were left out"). */
+  note?: string;
   /** Initial rich-text body (takes precedence over `body`). */
   html?: string;
   inReplyTo?: string; references?: string[]; attachments?: UploadedFile[];
@@ -454,6 +456,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               )}
             </div>
           )}
+          {init.note && <div className="hint compose-note" role="status">{init.note}</div>}
           {readReceipt && <div className="hint compose-note">A read receipt is requested. The recipient's mail program may ask them first, or not send one.</div>}
           {err && <div className="note error">{err}</div>}
         </div>

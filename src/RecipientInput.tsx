@@ -5,7 +5,8 @@ import { Icon } from "./icons.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { useToast } from "./ui.tsx";
 
-interface Suggestion { email: string; name: string; sentTo: number }
+interface Suggestion { email: string; name: string; sentTo: number; group?: { book: string; members: { name: string; email: string }[]; skipped: number } }
+interface GroupHit { name: string; book: string; members: { name: string; email: string }[]; skipped: number }
 
 /** The chip being dragged, if any: shared by every address field on the page, so a chip can go to another field or another open message. */
 interface Dragged { field: string; raw: string; remove: () => void }
@@ -60,8 +61,16 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
     if (q.length < 1) { setList([]); return; }
     const mine = ++seq.current;
     const t = setTimeout(() => {
-      api<Suggestion[]>(`/contacts?q=${encodeURIComponent(q)}${accountId ? `&accountId=${accountId}` : ""}`)
-        .then((r) => { if (mine === seq.current) { setList(r.filter((s) => !chips.some((c) => c.address.toLowerCase() === s.email))); setHi(0); } }).catch(() => {});
+      // people, and after them the contact groups whose name matches: picking a group adds everyone in it
+      Promise.all([
+        api<Suggestion[]>(`/contacts?q=${encodeURIComponent(q)}${accountId ? `&accountId=${accountId}` : ""}`),
+        api<GroupHit[]>(`/addressbook/groups?q=${encodeURIComponent(q)}`).catch(() => [] as GroupHit[]),
+      ]).then(([r, groups]) => {
+        if (mine !== seq.current) return;
+        const people = r.filter((s) => !chips.some((c) => c.address.toLowerCase() === s.email));
+        setList([...people, ...groups.slice(0, 4).map((g) => ({ email: `group:${g.book}:${g.name}`, name: g.name, sentTo: 0, group: { book: g.book, members: g.members, skipped: g.skipped } }))]);
+        setHi(0);
+      }).catch(() => {});
     }, 100);
     return () => clearTimeout(t);
   }, [text, accountId]);
@@ -74,7 +83,11 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
     { label: "Remove", icon: "x" as const, danger: true, onClick: () => remove(i) },
   ];
 
-  const pick = (s: Suggestion) => commit(s.name ? `${s.name.replace(/[<>,;]/g, "")} <${s.email}>` : s.email);
+  const pick = (s: Suggestion) => {
+    if (!s.group) { commit(s.name ? `${s.name.replace(/[<>,;]/g, "")} <${s.email}>` : s.email); return; }
+    commit(s.group.members.map((m) => (m.name ? `${m.name.replace(/[<>,;"]/g, "")} <${m.email}>` : m.email)).join(", "));
+    if (s.group.skipped) toast({ message: `${s.group.skipped === 1 ? "1 member" : `${s.group.skipped} members`} of ${s.name} ${s.group.skipped === 1 ? "has" : "have"} no email address and ${s.group.skipped === 1 ? "was" : "were"} left out.` });
+  };
 
   return (
     <div className={`rcpt${over > 0 ? " drop" : ""}`} onClick={() => input.current?.focus()}
@@ -138,8 +151,10 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
           {list.map((s, i) => (
             <button type="button" key={s.email} role="option" aria-selected={i === hi} className={i === hi ? "on" : ""}
               onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setHi(i)} onClick={() => pick(s)}>
-              <Avatar name={s.name} address={s.email} small />
-              <span className="who"><span>{s.name || s.email}</span>{s.name && <span>{s.email}</span>}</span>
+              {s.group ? <span className="suggest-group" aria-hidden><Icon name="users" size={15} /></span> : <Avatar name={s.name} address={s.email} small />}
+              {s.group
+                ? <span className="who"><span>{s.name}</span><span>Group{s.group.book ? ` in ${s.group.book}` : ""} · {s.group.members.length === 1 ? "1 person" : `${s.group.members.length} people`}</span></span>
+                : <span className="who"><span>{s.name || s.email}</span>{s.name && <span>{s.email}</span>}</span>}
             </button>
           ))}
         </div>

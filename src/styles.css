@@ -451,6 +451,7 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 .suggest { position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; width: min(440px, 100%); padding: 5px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); }
 .suggest button { display: flex; gap: 10px; align-items: center; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--r-sm); background: none; text-align: left; cursor: pointer; }
 .suggest button.on, .suggest button:hover { background: var(--c-hover); }
+.suggest-group { display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 50%; background: var(--c-accent-soft); color: var(--c-primary); }
 .suggest .who { min-width: 0; display: grid; } .suggest .who span:last-child { color: var(--c-muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; }
 .att-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .att { position: relative; display: inline-flex; align-items: center; gap: 8px; max-width: 280px; padding: 6px 6px 6px 10px; border: 1px solid var(--c-border-strong); border-radius: var(--r); background: var(--c-surface); font-size: 13px; overflow: hidden; }

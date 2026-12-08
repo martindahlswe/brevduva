@@ -493,7 +493,7 @@ function MailApp() {
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
             <ContactsApp tools={viewTools} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
-              onCompose={(to) => { if (accounts.length) setCompose({ to, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} />
+              onCompose={(to, note) => { if (accounts.length) setCompose({ to, note, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} />
           </Suspense>
           <div className="scrim" onClick={() => setNavOpen(false)} />
         </div>
