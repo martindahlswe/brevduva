@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, clipboard, Notification, dialog, ipcMain, nativeTheme, safeStorage, session, shell, systemPreferences, utilityProcess, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from "electron";
+import { app, BrowserWindow, Menu, clipboard, Notification, dialog, ipcMain, nativeTheme, safeStorage, session, shell, systemPreferences, utilityProcess, type BrowserWindowConstructorOptions, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from "electron";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -254,7 +254,23 @@ function accentColor(): string | null {
 const gnomeOverlay = () => nativeTheme.shouldUseDarkColors
   ? { color: "#1d1d20", symbolColor: "#ffffff", height: 47 }
   : { color: "#ffffff", symbolColor: "#313134", height: 47 };
-ipcMain.on("ncmail:native-info", (e) => { e.returnValue = { chrome: winNative && !!win && e.sender === win.webContents, accent: accentColor(), platform: process.platform }; });
+/** The app's own pages opened from the page, such as a message being written in a window of its own: the main window's preload
+ *  and sandbox, and on a Mac with the native look an inset title bar over the page's own header. They never draw the update
+ *  notice and cannot use the main window's requests (Talk, the look): those check for the main window. */
+const appWindows = new WeakSet<WebContents>();
+const appWindowOptions = (): BrowserWindowConstructorOptions => ({
+  minWidth: 480,
+  minHeight: 360,
+  autoHideMenuBar: true,
+  backgroundColor: nativeTheme.shouldUseDarkColors ? "#1e1e1e" : "#ffffff",
+  ...(winNative && process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } } : {}),
+  webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
+});
+ipcMain.on("ncmail:native-info", (e) => {
+  const main = !!win && e.sender === win.webContents;
+  const chrome = winNative && (main || (process.platform === "darwin" && appWindows.has(e.sender)));
+  e.returnValue = { chrome, accent: accentColor(), platform: process.platform };
+});
 ipcMain.on("ncmail:set-native-look", (e, on: unknown) => {
   if (!win || e.sender !== win.webContents || !nativePlatform) return;
   config.nativeLook = !!on;
@@ -364,10 +380,11 @@ function openOutside(url: string) {
 }
 app.on("web-contents-created", (_e, contents: WebContents) => {
   contents.setWindowOpenHandler(({ url }) => {
-    if (isApp(url)) return { action: "allow", overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+    if (isApp(url)) return { action: "allow", overrideBrowserWindowOptions: appWindowOptions() };
     openOutside(url);
     return { action: "deny" };
   });
+  contents.on("did-create-window", (w) => { appWindows.add(w.webContents); });
   contents.on("will-navigate", (e, url) => { if (!isApp(url) && !url.startsWith("data:")) { e.preventDefault(); openOutside(url); } });
   contents.on("will-attach-webview", (e) => e.preventDefault());
   contents.on("context-menu", (_e, p) => {
