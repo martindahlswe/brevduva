@@ -22,11 +22,13 @@ test("each update state has its notice, with the words and buttons asked for", (
   const ac = noticeContent(a);
   assert.equal(`${ac.title} ${ac.text}`, "Brevduva 1.2.0 is available. You have 1.1.0.");
   assert.deepEqual(ac.buttons.map((b) => b.label), ["Download", "Release notes", "Later"]);
+  assert.equal(ac.pill, "Update to 1.2.0"); // the button in the page's header
 
   const r = noticeFor(ready, { current: "1.1.0", updated: null, dismissed: none })!;
   const rc = noticeContent(r);
   assert.equal(`${rc.title} ${rc.text}`, "Brevduva 1.2.0 is ready. Restart to update, or it installs when you quit.");
   assert.deepEqual(rc.buttons.map((b) => b.label), ["Restart now", "Later"]);
+  assert.equal(rc.pill, "Restart to update");
 
   const u = noticeFor(idle, { current: "1.1.0", updated, dismissed: none })!;
   const uc = noticeContent(u);
@@ -34,6 +36,7 @@ test("each update state has its notice, with the words and buttons asked for", (
   assert.deepEqual(uc.list, ["Something new"]);
   assert.deepEqual(uc.buttons.map((b) => b.label), ["All changes"]);
   assert.equal(uc.dismiss, "close");
+  assert.equal(uc.pill, "What's new in 1.1.0");
 
   assert.equal(noticeFor(idle, { current: "1.1.0", updated: null, dismissed: none }), null);
   assert.equal(noticeFor({ kind: "busy", what: "Checking…" }, { current: "1.1.0", updated: null, dismissed: none }), null);

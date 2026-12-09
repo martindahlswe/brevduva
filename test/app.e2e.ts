@@ -56,22 +56,6 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     assert.ok(labels.includes("Download Brevduva 99.0.0…"), labels.join(" | "));
     assert.ok(labels.includes("Check for Updates Automatically"));
 
-    // the window says so too, in a notice of Brevduva's own over the page; Later puts it away until something changes
-    const notice = win.getByRole("region", { name: "Brevduva update" });
-    await notice.getByRole("heading", { name: "Brevduva 99.0.0 is available." }).waitFor({ timeout: 10_000 });
-    await notice.locator("p").getByText(`You have ${version}.`, { exact: true }).waitFor();
-    for (const name of ["Download", "Release notes", "Later", "Close"]) await notice.getByRole("button", { name, exact: true }).waitFor();
-    await notice.getByRole("button", { name: "Later" }).click();
-    // behind it, the first start after the update says what changed (from this version's CHANGELOG section)
-    await notice.getByRole("heading", { name: `Updated to ${version}` }).waitFor({ timeout: 10_000 });
-    assert.ok(await notice.getByRole("listitem").count() >= 1);
-    await notice.getByRole("button", { name: "All changes" }).waitFor();
-    // Escape in the notice closes it, and it stays closed
-    await notice.getByRole("button", { name: "Close" }).focus();
-    await win.keyboard.press("Escape");
-    await notice.waitFor({ state: "detached", timeout: 10_000 });
-    assert.match(readFileSync(join(root, "Brevduva (development)", "config.json"), "utf8"), new RegExp(`"lastVersion": "${version.replace(/\./g, "\\.")}"`));
-
     // Settings where the system has them, with Cmd+, / Ctrl+,
     const settings = await app.evaluate(({ Menu }) => { const i = Menu.getApplicationMenu()?.getMenuItemById("settings"); return i && { label: i.label, accelerator: i.accelerator }; });
     assert.deepEqual(settings, { label: process.platform === "darwin" ? "Settings…" : process.platform === "win32" ? "Settings" : "Preferences", accelerator: "CmdOrCtrl+," });
@@ -82,6 +66,34 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     await app.evaluate(({ Menu }) => Menu.getApplicationMenu()?.getMenuItemById("settings")?.click());
     await dialog.waitFor({ timeout: 10_000 });
     await win.getByRole("button", { name: "Close settings" }).click();
+    await dialog.waitFor({ state: "hidden", timeout: 10_000 });
+    // the window says so too (once the settings it opens with on a first start are closed), with a button of Brevduva's own in the page's header (NCMail 0.11.1 keeps a place for it):
+    // it drops the notice down; Later puts it away until something changes
+    const notice = win.getByRole("region", { name: "Brevduva update" });
+    const pill = win.getByRole("button", { name: "Update to 99.0.0" });
+    await pill.waitFor({ timeout: 10_000 });
+    assert.equal(await win.evaluate(() => document.getElementById("brevduva-update-notice")?.parentElement?.dataset.ncmailSlot), "header-end");
+    assert.equal(await notice.isVisible(), false);
+    await pill.click();
+    await notice.getByRole("heading", { name: "Brevduva 99.0.0 is available." }).waitFor({ timeout: 10_000 });
+    await notice.locator("p").getByText(`You have ${version}.`, { exact: true }).waitFor();
+    for (const name of ["Download", "Release notes", "Later", "Close"]) await notice.getByRole("button", { name, exact: true }).waitFor();
+    // Escape folds it away again, back to the button
+    await notice.getByRole("button", { name: "Release notes" }).focus();
+    await win.keyboard.press("Escape");
+    await notice.waitFor({ state: "hidden", timeout: 10_000 });
+    await pill.click();
+    await notice.getByRole("button", { name: "Later" }).click();
+    // behind it, the first start after the update says what changed (from this version's CHANGELOG section)
+    await win.getByRole("button", { name: `What's new in ${version}` }).click({ timeout: 10_000 });
+    await notice.getByRole("heading", { name: `Updated to ${version}` }).waitFor({ timeout: 10_000 });
+    assert.ok(await notice.getByRole("listitem").count() >= 1);
+    await notice.getByRole("button", { name: "All changes" }).waitFor();
+    // Close puts it away, and it stays away
+    await notice.getByRole("button", { name: "Close" }).click();
+    await win.locator("#brevduva-update-notice").waitFor({ state: "detached", timeout: 10_000 });
+    assert.match(readFileSync(join(root, "Brevduva (development)", "config.json"), "utf8"), new RegExp(`"lastVersion": "${version.replace(/\./g, "\\.")}"`));
+
     // the desktop app keeps the Mail, Calendar and Contacts switch (NCMail shows it only in a desktop app since 0.8.1)
     const views = win.getByRole("group", { name: "Mail, calendar or contacts" });
     for (const name of ["Mail", "Calendar", "Contacts"]) await views.getByRole("button", { name, exact: true }).waitFor({ timeout: 10_000 });
@@ -106,6 +118,16 @@ test("the app starts, shows the mail app and finds a newer release", { timeout: 
     assert.ok(sizes.some((w) => w.size[0] === 700 && w.size[1] === 600 && w.min[0] === 480 && w.min[1] === 360), JSON.stringify(sizes));
     await second.waitForTimeout(1500);
     assert.equal(await second.getByRole("region", { name: "Brevduva update" }).count(), 0);
+    // the page's header shows Brevduva's name (NCMail 0.11.1 takes it from the desktop app)
+    assert.equal((await win.evaluate(() => (window as any).ncmailDesktop.native)).appName, "Brevduva");
+    // the menu bar (or tray) icon: there from the start, with what the page tells it; a window of its own cannot change it
+    const said = () => readFileSync(join(logs, "desktop.log"), "utf8").split("\n").filter((l) => l.includes("menu bar:"));
+    assert.ok(said().length >= 1, "the menu bar icon was not drawn");
+    await second.evaluate(() => (window as any).ncmailDesktop.setMenuBar({ mail: [{ accountId: "x", name: "X", unread: 1 }], events: [] }));
+    await win.evaluate(() => (window as any).ncmailDesktop.setMenuBar({ mail: [], events: [{ id: "e", title: "T", start: new Date(Date.now() + 6e5).toISOString(), end: new Date(Date.now() + 9e5).toISOString(), joinable: false }] }));
+    for (let t = Date.now(); !said().some((l) => l.includes("1 meetings, 0 accounts")) && Date.now() - t < 10_000;) await new Promise((r) => setTimeout(r, 250));
+    assert.ok(said().some((l) => l.includes("1 meetings, 0 accounts from the page")), said().join("\n"));
+    assert.ok(!said().some((l) => l.includes("1 accounts")), "a window of its own changed the menu bar");
     ok = true;
   } finally {
     if (!ok) printLogs(logs);

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, clipboard, Notification, dialog, ipcMain, nativeTheme, safeStorage, session, shell, systemPreferences, utilityProcess, type BrowserWindowConstructorOptions, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from "electron";
+import { app, BrowserWindow, Menu, Tray, clipboard, nativeImage, Notification, dialog, ipcMain, nativeTheme, safeStorage, session, shell, systemPreferences, utilityProcess, type BrowserWindowConstructorOptions, type MenuItemConstructorOptions, type UtilityProcess, type WebContents } from "electron";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -9,10 +9,12 @@ import { linuxAccent, watchLinuxAccent } from "./linuxlook.ts";
 import { LEGACY_NAME, legacyKeyDone, legacyKeyPending, moveLegacyData, readLegacyKey } from "./migrate.ts";
 import { detectTalkApps, openTalk, talkUrl, type TalkApp } from "./talk.ts";
 import { createUpdater, type Updater } from "./updater.ts";
+import { countName, menuBarView, parseMenuBarState, type MenuBarAction, type MenuBarState } from "./menubar.ts";
 import { changelogSection, changesUrl, highlights, justUpdated, manualDownload, noticeFor, noticeKey, previousVersion, type Notice } from "./notice.ts";
 
 /** This version's section of CHANGELOG.md, put in by scripts/build.mjs: the lines shown after updating to it. */
 declare const BREVDUVA_CHANGES: string;
+declare const BREVDUVA_ICON: string;
 
 /**
  * Brevduva: NCMail on the desktop. Everything runs on this computer and only for this user:
@@ -48,7 +50,7 @@ const pgLog = logger("postgres.log");
 const apiLog = logger("service.log");
 
 // ---- settings kept between starts ----
-type Config = { port?: number; bounds?: { x?: number; y?: number; width: number; height: number; maximized?: boolean }; talkApp?: TalkApp; nativeLook?: boolean; autoUpdate?: boolean; lastVersion?: string };
+type Config = { port?: number; bounds?: { x?: number; y?: number; width: number; height: number; maximized?: boolean }; talkApp?: TalkApp; nativeLook?: boolean; autoUpdate?: boolean; menuBar?: boolean; lastVersion?: string };
 const CONFIG = join(DATA, "config.json");
 const config: Config = (() => { try { return JSON.parse(readFileSync(CONFIG, "utf8")); } catch { return {}; } })();
 const saveConfig = () => { try { writeFileSync(CONFIG, JSON.stringify(config, null, 2)); } catch (e) { log(`could not save settings: ${e}`); } };
@@ -159,7 +161,7 @@ async function start() {
   if (config.lastVersion !== app.getVersion()) { config.lastVersion = app.getVersion(); saveConfig(); }
   updater = createUpdater({
     log, auto: () => config.autoUpdate !== false,
-    changed: () => { buildMenu(); pushNotice(); },
+    changed: () => { buildMenu(); pushNotice(); refreshTray(); },
     focused: () => !!win && win.isVisible() && win.isFocused(),
     reveal: () => { const n = currentNotice(true); if (n) dismissed.delete(noticeKey(n)); pushNotice(); showWindow(); },
   });
@@ -188,6 +190,7 @@ async function start() {
   });
   await win!.loadURL(`${origin}/`);
   watchMail();
+  refreshTray();
 }
 
 async function startService(): Promise<void> {
@@ -239,12 +242,16 @@ async function startService(): Promise<void> {
 }
 
 // ---- the window ----
-// ---- the native look: with the macOS theme on a Mac an inset title bar with the traffic lights over a translucent
-// sidebar; with the GNOME theme on Linux the page's header is the title bar (a header bar), with the window buttons over
-// its end. (KDE windows keep the title bar KWin draws, which already is native.) ----
-let winNative = false; // how the open window was made (a title bar style cannot change on an open window)
+// ---- the window's title bar: on a Mac the page's header is the title bar in every theme (an inset title bar with the
+// traffic lights over it, the app's icon and name after them), and the macOS theme adds a translucent sidebar, which can
+// change on an open window. With the GNOME theme on Linux the page's header is the title bar (a header bar), with the
+// window buttons over its end. (KDE windows keep the title bar KWin draws, which already is native.) ----
+let winNative = false; // whether the open window was made with the page's header as its title bar (that cannot change on an open window)
 const nativePlatform = process.platform === "darwin" || process.platform === "linux";
-const wantNative = () => nativePlatform && !!config.nativeLook;
+/** The platform's own look (the macOS or GNOME theme) is on. */
+const wantLook = () => nativePlatform && !!config.nativeLook;
+/** The page's header is the title bar: always on a Mac, with the GNOME theme on Linux. */
+const wantNative = () => process.platform === "darwin" || wantLook();
 /** The system's accent colour as #rrggbb (macOS, Windows, KDE Plasma, GNOME), or null. */
 function accentColor(): string | null {
   if (process.platform === "linux") return linuxAccent();
@@ -269,12 +276,13 @@ const appWindowOptions = (): BrowserWindowConstructorOptions => ({
 ipcMain.on("ncmail:native-info", (e) => {
   const main = !!win && e.sender === win.webContents;
   const chrome = winNative && (main || (process.platform === "darwin" && appWindows.has(e.sender)));
-  e.returnValue = { chrome, accent: accentColor(), platform: process.platform };
+  e.returnValue = { chrome, accent: accentColor(), platform: process.platform, appName: APP_NAME, appIcon: BREVDUVA_ICON };
 });
 ipcMain.on("ncmail:set-native-look", (e, on: unknown) => {
   if (!win || e.sender !== win.webContents || !nativePlatform) return;
   config.nativeLook = !!on;
   saveConfig();
+  if (process.platform === "darwin") win.setVibrancy(wantLook() ? "sidebar" : null);
   if (wantNative() !== winNative) rebuildWindow().catch((err) => log(`could not rebuild the window: ${err}`));
 });
 // the accent colour changed in System Settings: the page follows at once
@@ -303,7 +311,7 @@ function createWindow() {
     title: APP_NAME,
     show: false,
     backgroundColor: "#00000000",
-    ...(winNative && process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 20, y: 19 }, vibrancy: "sidebar" as const, visualEffectState: "followWindow" as const } : {}),
+    ...(winNative && process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 20, y: 19 }, visualEffectState: "followWindow" as const, ...(wantLook() ? { vibrancy: "sidebar" as const } : {}) } : {}),
     ...(winNative && process.platform === "linux" ? { titleBarStyle: "hidden" as const, titleBarOverlay: gnomeOverlay(), autoHideMenuBar: true } : {}),
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
@@ -430,6 +438,7 @@ async function refresh() {
   if (!service || quitting) return;
   const { unread } = await service_<{ unread: number }>("/api/desktop/unread");
   app.setBadgeCount(unread);
+  if (unread !== totalUnread) { totalUnread = unread; refreshTray(); }
   const n = await service_<{ new: { id: string; subject: string; from: string; account: string }[]; done: string[] }>("/api/desktop/notifications", { method: "POST" });
   for (const id of n.done) { shown.get(id)?.close(); shown.delete(id); }
   if (n.new.length || n.done.length) log(`new mail: ${n.new.length} to announce, ${n.done.length} read since; ${unread} unread in the inboxes`);
@@ -490,6 +499,77 @@ ipcMain.on("brevduva:notice-action", (e, a: { action?: unknown; kind?: unknown; 
   pushNotice();
 });
 
+// ---- the menu bar icon (a Mac) or the tray icon (Windows, Linux): unread mail and the next meeting (menubar.ts says
+// what; the page sends what it knows with window.ncmailDesktop.setMenuBar, NCMail 0.11.2 and later) ----
+let tray: Tray | null = null;
+let trayState: MenuBarState | null = null;
+let totalUnread: number | undefined;
+let trayTimer: NodeJS.Timeout | null = null;
+let lastTrayLog = "";
+const TRAY = join(__dirname, "tray");
+const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+/** The tray's picture: on a Mac the template image (the count is written next to it), elsewhere the icon with the count on it. */
+function trayImage(unread: number) {
+  if (process.platform === "darwin") { const i = nativeImage.createFromPath(join(TRAY, "trayTemplate.png")); i.setTemplateImage(true); return i; }
+  const name = countName(unread);
+  const file = name ? `tray-${name}` : "tray";
+  // Linux trays take the picture at its size: the sharper one, which they scale to the panel
+  return nativeImage.createFromPath(join(TRAY, process.platform === "linux" ? `${file}@2x.png` : `${file}.png`));
+}
+ipcMain.on("ncmail:menubar", (e, state: unknown) => {
+  if (!fromApp(e)) return; // the main window's page only (not a message written in a window of its own)
+  const next = state === null ? null : parseMenuBarState(state);
+  if (JSON.stringify(next) === JSON.stringify(trayState)) return;
+  trayState = next;
+  refreshTray();
+});
+function trayAction(a: MenuBarAction) {
+  showWindow();
+  win?.webContents.send("ncmail:menubar-action", a);
+}
+/** Draws the icon and its menu as things are now, and again when they change by themselves (a countdown, a meeting starting). */
+function refreshTray() {
+  if (trayTimer) { clearTimeout(trayTimer); trayTimer = null; }
+  const mac = process.platform === "darwin";
+  if (config.menuBar === false || !origin || quitting) {
+    tray?.destroy();
+    tray = null;
+    if (process.platform === "win32") win?.setOverlayIcon(null, "");
+    return;
+  }
+  const v = menuBarView(trayState, Date.now(), clock, totalUnread);
+  // (counts only: the log keeps no meeting names or mail)
+  const said = `${v.unread} unread, ${trayState ? `${trayState.events.length} meetings, ${trayState.mail.length} accounts from the page` : "nothing from the page yet"}`;
+  if (said !== lastTrayLog) { lastTrayLog = said; log(`menu bar: ${said}`); }
+  if (!tray) {
+    tray = new Tray(trayImage(v.unread));
+    if (!mac) { tray.on("click", showWindow); tray.on("double-click", showWindow); }
+  }
+  if (mac) tray.setTitle(v.title ? ` ${v.title}` : "", { fontType: "monospacedDigit" });
+  else tray.setImage(trayImage(v.unread));
+  tray.setToolTip(v.tooltip);
+  if (process.platform === "win32") {
+    const name = countName(v.unread);
+    win?.setOverlayIcon(name ? nativeImage.createFromPath(join(TRAY, `overlay-${name}.png`)) : null, name ? `${v.unread} unread` : "");
+  }
+  // the page's lines once it has sent them (an older page sends none: then the icon has the count and the app's own items)
+  const lines: MenuItemConstructorOptions[] = trayState ? v.lines.map((l) => "separator" in l ? { type: "separator" as const }
+    : l.action ? { label: l.label, click: () => trayAction(l.action!) }
+    : { label: l.label, enabled: false }) : [];
+  const own: MenuItemConstructorOptions[] = [
+    { label: `Open ${APP_NAME}`, click: showWindow },
+    updateItems()[0]!,
+    { type: "separator" },
+    { label: `Quit ${APP_NAME}`, click: () => app.quit() },
+  ];
+  tray.setContextMenu(Menu.buildFromTemplate([...lines, ...(lines.length ? [{ type: "separator" as const }] : []), ...own]));
+  if (v.refreshAt !== null) trayTimer = setTimeout(refreshTray, Math.min(Math.max(v.refreshAt - Date.now(), 0) + 250, 6 * 3_600_000));
+}
+const menuBarItem = (): MenuItemConstructorOptions => ({
+  label: process.platform === "darwin" ? "Show in Menu Bar" : "Show in System Tray", type: "checkbox", checked: config.menuBar !== false,
+  click: (i) => { config.menuBar = i.checked; saveConfig(); refreshTray(); },
+});
+
 // ---- menu ----
 let updater: Updater | null = null;
 function updateItems(): MenuItemConstructorOptions[] {
@@ -511,6 +591,7 @@ function buildMenu() {
       { role: "about" }, { type: "separator" },
       settings, { type: "separator" },
       ...updateItems(), { type: "separator" },
+      menuBarItem(),
       { label: "Make Brevduva the Default Mail App", click: makeDefault },
       { type: "separator" }, { role: "services" }, { type: "separator" },
       { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { role: "quit" },
@@ -532,6 +613,7 @@ function buildMenu() {
       { id: "view-calendar", label: "Calendar", accelerator: "CmdOrCtrl+2", click: () => navigate({ view: "calendar" }) },
       { id: "view-contacts", label: "Contacts", accelerator: "CmdOrCtrl+3", click: () => navigate({ view: "contacts" }) },
       { type: "separator" },
+      ...(!mac ? [menuBarItem(), { type: "separator" }] as MenuItemConstructorOptions[] : []),
       { role: "reload" }, { role: "forceReload" }, { role: "toggleDevTools" }, { type: "separator" },
       { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" }, { type: "separator" }, { role: "togglefullscreen" },
     ] },
