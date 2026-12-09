@@ -321,11 +321,16 @@ fn node_binary() -> PathBuf {
 /// Starts legacy/backend.mjs and waits for its "ready" line. Returns the service's origin.
 async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
     let root = repo_root();
-    let script = root.join("src-tauri/legacy/dist/backend.mjs");
+    // A bundled app carries Node, the launcher, the service, the web build and PostgreSQL in its resources
+    // (src-tauri/stage.mjs); otherwise they come from the repository.
+    let bundled = app.path().resource_dir().ok().filter(|r| r.join("backend").join("backend.mjs").is_file());
+    let (node, script) = match &bundled {
+        Some(res) => (res.join("node").join(if cfg!(windows) { "node.exe" } else { "node" }), res.join("backend").join("backend.mjs")),
+        None => (node_binary(), root.join("src-tauri/legacy/dist/backend.mjs")),
+    };
     if !script.exists() {
         return Err(format!("{} is missing: run node src-tauri/legacy/build.mjs", script.display()));
     }
-    let node = node_binary();
     let data = data_dir(app);
     eprintln!("[spike] data folder: {}", data.display());
     #[cfg(unix)]
@@ -337,6 +342,12 @@ async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
     // unless asked not to (CREATE_NO_WINDOW). The service and PostgreSQL it starts share that hidden console.
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
+    if let Some(res) = &bundled {
+        cmd.env("BREVDUVA_PG_BIN", res.join("postgres").join("bin"))
+            .env("BREVDUVA_SERVICE", res.join("service").join("server.mjs"))
+            .env("BREVDUVA_WEB", res.join("web"))
+            .env("BREVDUVA_VERSION", app.package_info().version.to_string());
+    }
     let mut child = cmd
         .arg(&script)
         .env("BREVDUVA_DATA", &data)

@@ -88,10 +88,68 @@ pub fn picked(app: &AppHandle, id: &str) -> bool {
     true
 }
 
+/// The pictures Electron uses (build/tray), built into the binary so a bundled app doesn't need the repository.
+macro_rules! pictures {
+    ($($name:literal),* $(,)?) => {
+        fn picture(name: &str) -> Option<Image<'static>> {
+            let bytes: &'static [u8] = match name {
+                $($name => include_bytes!(concat!("../../build/tray/", $name)),)*
+                _ => return None,
+            };
+            Image::from_bytes(bytes).map_err(|e| eprintln!("[spike] tray picture {name}: {e}")).ok()
+        }
+    };
+}
+pictures!(
+    "overlay-1.png",
+    "overlay-1@2x.png",
+    "overlay-2.png",
+    "overlay-2@2x.png",
+    "overlay-3.png",
+    "overlay-3@2x.png",
+    "overlay-4.png",
+    "overlay-4@2x.png",
+    "overlay-5.png",
+    "overlay-5@2x.png",
+    "overlay-6.png",
+    "overlay-6@2x.png",
+    "overlay-7.png",
+    "overlay-7@2x.png",
+    "overlay-8.png",
+    "overlay-8@2x.png",
+    "overlay-9.png",
+    "overlay-9@2x.png",
+    "overlay-9plus.png",
+    "overlay-9plus@2x.png",
+    "tray-1.png",
+    "tray-1@2x.png",
+    "tray-2.png",
+    "tray-2@2x.png",
+    "tray-3.png",
+    "tray-3@2x.png",
+    "tray-4.png",
+    "tray-4@2x.png",
+    "tray-5.png",
+    "tray-5@2x.png",
+    "tray-6.png",
+    "tray-6@2x.png",
+    "tray-7.png",
+    "tray-7@2x.png",
+    "tray-8.png",
+    "tray-8@2x.png",
+    "tray-9.png",
+    "tray-9@2x.png",
+    "tray-9plus.png",
+    "tray-9plus@2x.png",
+    "tray.png",
+    "tray@2x.png",
+    "trayTemplate.png",
+    "trayTemplate@2x.png",
+);
+
 /// The icon's picture: on a Mac the template image (the count is written next to it), elsewhere the icon with the
-/// count on it. The pictures are the ones Electron uses, from build/tray.
+/// count on it.
 fn image(unread: u64) -> Option<Image<'static>> {
-    let dir = crate::repo_root().join("build/tray");
     let file = if cfg!(target_os = "macos") {
         "trayTemplate@2x.png".to_string()
     } else {
@@ -99,7 +157,7 @@ fn image(unread: u64) -> Option<Image<'static>> {
         let name = menubar::count_name(unread).map(|n| format!("tray-{n}")).unwrap_or_else(|| "tray".into());
         if cfg!(target_os = "linux") { format!("{name}@2x.png") } else { format!("{name}.png") }
     };
-    Image::from_path(dir.join(&file)).map_err(|e| eprintln!("[spike] tray picture {file}: {e}")).ok()
+    picture(&file)
 }
 
 /// Draws the icon and its menu as things are now, and sets a timer for when they change by themselves.
@@ -211,7 +269,7 @@ fn badge(app: &AppHandle, unread: u64) {
     #[cfg(target_os = "windows")]
     {
         let img = menubar::count_name(unread)
-            .and_then(|n| Image::from_path(crate::repo_root().join(format!("build/tray/overlay-{n}.png"))).ok());
+            .and_then(|n| picture(&format!("overlay-{n}.png")));
         let _ = w.set_overlay_icon(img);
     }
 }

@@ -37,7 +37,10 @@ const log = (who) => {
 };
 const say = log("backend");
 
+// Where the parts are. A bundled app says (BREVDUVA_PG_BIN, BREVDUVA_SERVICE, BREVDUVA_WEB, BREVDUVA_VERSION: the
+// app's resources); otherwise they're found in the repository, as built by scripts/build.mjs.
 function postgresBin() {
+  if (process.env.BREVDUVA_PG_BIN) return process.env.BREVDUVA_PG_BIN;
   const plat = process.platform === "win32" ? "windows" : process.platform;
   const pkg = `@embedded-postgres/${plat}-${process.arch}`;
   const require = createRequire(join(root, "package.json"));
@@ -133,14 +136,14 @@ try {
     API_PORT: String(port),
     SECRET_KEY: secretKey(),
     NCMAIL_DESKTOP_TOKEN: TOKEN,
-    NCMAIL_VERSION: JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version,
+    NCMAIL_VERSION: process.env.BREVDUVA_VERSION ?? JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version,
     NCMAIL_OFFLINE_DAYS: "30",
     NCMAIL_BODY_CACHE_DAYS: "0",
     NCMAIL_OFFLINE_CHANGES: "1",
     NCMAIL_UPLOAD_DIR: join(DATA, "uploads"),
-    WEB_DIST: join(root, "ui", "dist"),
+    WEB_DIST: process.env.BREVDUVA_WEB ?? join(root, "ui", "dist"),
   });
-  const entry = join(root, "dist", "service", "server.mjs");
+  const entry = process.env.BREVDUVA_SERVICE ?? join(root, "dist", "service", "server.mjs");
   if (!existsSync(entry)) throw new Error(`${entry} is missing: run node scripts/build.mjs first`);
   say(`starting the mail service on ${origin}`);
   service = fork(entry, [], { env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
