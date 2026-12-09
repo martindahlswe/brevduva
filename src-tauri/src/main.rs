@@ -140,22 +140,26 @@ fn bridge_ready(app: AppHandle, shared: State<'_, Shared>) {
     run_test_script(&app);
 }
 
-/// Development builds only: BREVDUVA_SPIKE_SCRIPT names a JavaScript file that runs in the main window each time its page
+/// Development builds only (and release builds with the `bench` feature, for timings): BREVDUVA_SPIKE_SCRIPT names a JavaScript file that runs in the main window each time its page
 /// says it is ready. It stands in for WebDriver, which WKWebView doesn't have, to drive the page in automated checks; it
 /// reports with `window.__TAURI_INTERNALS__.invoke("spike_log", { msg })`.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "bench"))]
 fn run_test_script(app: &AppHandle) {
     let Some(path) = std::env::var_os("BREVDUVA_SPIKE_SCRIPT") else { return };
     match std::fs::read_to_string(&path) {
         Ok(js) => {
             if let Some(w) = app.get_webview_window(MAIN) {
+                // in front: WebKit stops drawing a window that is covered, which stalls timings (a check started from a
+                // terminal opens the window behind the terminal)
+                let _ = w.unminimize();
+                let _ = w.set_focus();
                 let _ = w.eval(&js);
             }
         }
         Err(e) => eprintln!("[spike] could not read {}: {e}", PathBuf::from(path).display()),
     }
 }
-#[cfg(not(debug_assertions))]
+#[cfg(not(any(debug_assertions, feature = "bench")))]
 fn run_test_script(_app: &AppHandle) {}
 
 /// Development builds only: a menu item picked by a test script, through the same handler as a click.
@@ -182,10 +186,10 @@ fn spike_delivered() {
     }
 }
 
-/// What a test script reports (development builds only).
+/// What a test script reports (development builds, or the `bench` feature).
 #[tauri::command]
 fn spike_log(webview: tauri::WebviewWindow, msg: String) {
-    if cfg!(debug_assertions) {
+    if cfg!(any(debug_assertions, feature = "bench")) {
         eprintln!("[test {}] {msg}", webview.label());
     }
 }

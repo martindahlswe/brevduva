@@ -32,6 +32,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace"] }
 block2 = "0.6"
 
+[features]
+# the test hook (BREVDUVA_SPIKE_SCRIPT, spike_log) in a release build, to time the heavy screens without debug overhead
+bench = []
+
 [profile.release]
 lto = true
 codegen-units = 1

@@ -356,15 +356,16 @@ Rules:
 
 ## NCMail after the split
 
-Once Brevduva builds from its own `ui/` and no longer needs the service (release B), NCMail drops what was there only for
-the desktop, in an NCMail minor release:
+**Brevduva makes no further changes to NCMail** (decided 2026-12-09, after NCMail 0.11.4). Its last release with
+Brevduva's fixes is 0.11.4; from then on Brevduva only reads NCMail's code, and the decoupling happens entirely on
+Brevduva's side:
 
-- `apps/api/src/desktop.ts`, `desktopAllowed`, `NCMAIL_DESKTOP_TOKEN`, `/api/desktop/*`, `desktop.test.ts`
-- the `window.ncmailDesktop` bridge in `apps/web/src/embed.ts` and its uses (`Settings.tsx`, `Compose.tsx`, `App.tsx`,
-  `NextcloudSettings.tsx`, `talk.ts`, `popout.ts`, `Help.tsx`, `meetingLink.ts`, `Reader.tsx`)
-- desktop-only settings, such as `NCMAIL_OFFLINE_CHANGES` (keep it if webmail has a use for it)
-- the macOS/GNOME/KDE themes, unless they're wanted as webmail themes (your call)
-- the README's references to Brevduva as "NCMail on the desktop"
+- Bugs found in NCMail's code are fixed in Brevduva's own copy (`ui/`, and the Rust core in phase 2), not upstream.
+- What NCMail keeps for the desktop (`apps/api/src/desktop.ts`, `/api/desktop/*`, `NCMAIL_DESKTOP_TOKEN`, the
+  `window.ncmailDesktop` bridge in `embed.ts`, the macOS/GNOME/KDE themes, the README's mentions of Brevduva) stays
+  there. Whether NCMail ever removes it is up to NCMail, not part of this plan.
+- Until release B, Brevduva builds from the `ncmail` submodule pinned at 0.11.4 (or Brevduva's `ui/` fork once phase 0
+  step 4 is done).
 
 Brevduva removes the `ncmail` submodule, the `@ncmail/*` workspace packages, `pg`, `@embedded-postgres/*` (in 1.2),
 Electron and electron-builder.
@@ -412,6 +413,7 @@ The webview spike decides first: go, go with Linux later on Electron around the 
 3. **Version numbers:** 0.12 for the Tauri shell and 1.0 for the Rust service, or something else?
 4. **Linux webview:** is WebKitGTK acceptable, or should Linux get extra time (or a later release) if it can't reach
    parity?
-5. **macOS/GNOME/KDE themes in NCMail:** keep them in webmail, or move them to Brevduva only?
+5. ~~**macOS/GNOME/KDE themes in NCMail:** keep them in webmail, or move them to Brevduva only?~~ Settled: NCMail isn't
+   changed any more, so they stay there as they are, and Brevduva keeps its own copy in `ui/`.
 6. **Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names: during
    phase 1, or leave them alone?

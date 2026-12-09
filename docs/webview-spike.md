@@ -81,6 +81,20 @@ BREVDUVA_SPIKE_SCRIPT=checks/tray-and-accent.js cargo run
 cargo tauri build --debug --bundles app
 ```
 
+The heavy screens, in both shells (the data folder goes in the scratch directory of your choice):
+
+```bash
+node legacy/build.mjs && node legacy/dist/seed.mjs "/tmp/bench/seeded/Brevduva (development)"
+```
+
+```bash
+cargo build --release --features bench && node checks/bench-heavy.mjs /tmp/bench 3
+```
+
+```bash
+node checks/bench-heavy.mjs /tmp/bench 3 calendar-and-compose.js
+```
+
 ```bash
 open -n --env BREVDUVA_SPIKE_SCRIPT=$PWD/checks/notifications.js "target/debug/bundle/macos/Brevduva Spike.app"
 ```
@@ -107,7 +121,14 @@ point `BREVDUVA_SPIKE_DATA` at a **copy** of a data folder. Never point it at th
 | Accent colour | ✅ The page gets the system's accent (`#007aff` here) and applies it as `--system-accent` |
 | Menu bar icon | ✅ The page's own state arrives on load (NCMail 0.11.3 calls `setMenuBar`). With a meeting in 12 minutes the title is "Weekly standup in 12 min", and the menu matches the Electron tests line for line. Picking "Join Meeting" sends the page `{"kind":"join","id":"e1"}` |
 | Notifications | ✅ From the app bundle a banner appears, and clicking it brings the window up and sends the page `{"message":"spike-test-1"}`, as Electron's click does |
-| Memory | App process ~147 MB RSS (debug build, page loaded, no account). WebKit's helper processes are shared with other apps, so a fair comparison with Electron needs a measurement by process tree; not done yet |
+| Memory | ✅ Shell and webview together: **119 MB** median for Tauri against **419 MB** for Electron (three runs each, fresh data folder, same screen, measured as Activity Monitor does after 30 s). Both GPU processes vary by 100–250 MB between runs, so this is rough. The backend (Node and PostgreSQL) is the same in both and isn't counted |
+| App size | ✅ 8.2 MB for the spike's release bundle, against 405 MB for Brevduva 0.11.3 (which also carries PostgreSQL and the service) |
+| Start-up | ✅ Launch to the first rows of a 50,000-message Inbox: **1.1 s** with Tauri, **1.4 s** with Electron (three runs each, release build against Electron's development build). After the page starts loading, the rows show in ~100 ms in WKWebView against ~200 ms in Chromium |
+| Mail list, 50,000 messages | ✅ Both draw at the display's 100 frames a second with a median frame of 10 ms, in steady scrolling (120 px a frame) and in fast scrolling (1,500 px a frame, loading pages as it goes, down to row ~17,000). Jumping to the end of the loaded rows draws in 30 ms (Tauri) and 20–60 ms (Electron). Electron's fast scroll stalled twice (one frame of 29 s, one of 4.7 s); see 13 |
+| Reader, 478 KB HTML newsletter | ✅ Loaded and drawn ~100–165 ms after the click in both (one Tauri run 19 ms, the body already parsed), and its 400 stories scroll at 10 ms a frame with no slow frames in either |
+| Calendar, 303 events this week (2,703 in all) | ✅ The same in both (three runs each): the week view draws its 300 events ~390 ms after clicking Calendar, the month view in ~90 ms, the day view in 13–22 ms, and the week's hours scroll at 10 ms a frame |
+| Composer | ✅ The editor is ready ~340 ms after New message in both (it loads on demand). Typing 300 characters: 10 ms median per keystroke in both, with a worst keystroke of ~33 ms in WebKit against ~15 ms in Chromium. Pasting 140 KB of HTML: ~68 ms against ~53 ms. Three dropped 2 MB files: shown and uploaded in ~10 ms on an empty message in both, but see 14 for a long message |
+| IME (Japanese, Chinese, dead keys) | ⏳ Needs a person typing; not checked |
 
 Things learnt while building it:
 
@@ -151,10 +172,28 @@ Things learnt while building it:
     (`bundle.macOS.signingIdentity: "-"`) is enough for a local build. Releases are signed and notarised anyway. Once
     refused, turning notifications on in System Settings takes effect only when the app restarts.
 
+13. **The heavy-screen numbers come from a seeded data folder, not a mail server.** `legacy/seed.mjs` fills a data folder
+    with 50,000 messages and a 478 KB newsletter through NCMail's own schema and encryption, read only; the account
+    points at a closed port. `checks/bench-heavy.mjs` runs `checks/heavy-screens.js` in both shells on fresh copies of
+    it: in Tauri through the test hook (release build with `--features bench`), in Electron over the DevTools protocol.
+    Electron's two long stalls in the fast scroll weren't looked into: they may be Chromium pausing frames while its
+    window was covered, rather than the list itself. Worth a rerun with the window kept in front before quoting them.
+
+14. **WebKit is slow to lay out a very long message in the composer.** After three 140 KB tables were pasted in, adding
+    the attachment row for a dropped file took ~790 ms in WebKit against ~20 ms in Chromium (in every run). On an
+    empty message the same drop takes 11 ms against 5 ms, and the upload itself is 10–20 ms in both, proxy included
+    (`checks/upload-probe.js`). Rare in real mail, but worth a look in phase 1 (for example `content-visibility` on
+    the editor, or putting the attachment list where it doesn't move the editor).
+15. **Timings need the window in front.** WebKit and Chromium both stop drawing a covered window. Before the spike
+    brought its window to the front in checks, two Tauri runs never finished, one waited 168 s, and a first big paste
+    once measured 900 ms; none of that came back once the window was in front. Electron's long stalls in finding 13
+    are most likely the same thing.
+
 ## Not checked yet (needed before the go/no-go)
 
-- [ ] The heavy screens with real data: a mail list with 50,000 messages, a heavy HTML newsletter, the calendar week
-      view, the composer (typing, IME, paste, drag-and-drop of attachments)
+- [x] The mail list with 50,000 messages and a heavy HTML newsletter (seeded, see 13)
+- [x] The calendar's week, month and day views with many events, and the composer: typing, paste, dropped files
+- [ ] Typing with an input method (IME), by hand
 - [ ] Every theme in light and dark, side by side with the Electron baselines (the macOS theme and its sidebar work)
 - [ ] The keyboard shortcuts themselves (Cmd+1/2/3, Cmd+N, Cmd+,): the menu items reach the page, but a keystroke
       hasn't been sent
@@ -166,4 +205,4 @@ Things learnt while building it:
 - [ ] Notifications from real new mail, and withdrawn once read
 - [ ] **Windows (WebView2) and Linux (WebKitGTK on GNOME and KDE)**: the spike builds there unchanged, apart from the
       macOS-only window options
-- [ ] Cold start and scrolling frame times next to Electron
+- [x] Cold start and scrolling frame times next to Electron (macOS)
