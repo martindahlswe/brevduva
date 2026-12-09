@@ -56,6 +56,8 @@ struct Shared {
     tray: tray::Tray,
     /// Where the main window is, written to config.json when it closes (note_bounds).
     bounds: Mutex<Option<Value>>,
+    /// The page's windows by the name it gave them (window.open's target) → their labels.
+    named: Mutex<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Default)]
@@ -552,47 +554,107 @@ fn is_own(app: &AppHandle, url: &Url) -> bool {
     own.as_deref().is_some_and(|o| url.as_str() == o || url.as_str().starts_with(&format!("{o}/")))
 }
 
-/// `window.open` from the page. The app's own address gets a window of its own, made with the opener's webview settings
-/// (same WKWebView configuration on macOS, WebView2 environment on Windows, related view on Linux), so it shares
-/// localStorage and BroadcastChannel with the main window: popout.ts hands the message over through them. Anything
-/// else opens in the browser.
-fn open_window(app: &AppHandle, url: Url, features: tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<tauri::Wry> {
-    use tauri::webview::NewWindowResponse;
-    if !is_own(app, &url) {
-        if matches!(url.scheme(), "http" | "https") {
-            let _ = open::that_detached(url.as_str());
-        }
-        return NewWindowResponse::Deny;
-    }
+/// A window for one of the app's own pages (the composer, Settings), asked for by the page's `window.open` (bridge.js
+/// open_app_window). It is a window of Tauri's own, with its own webview and its own channel to the app, so what its page
+/// asks (dragging by its header, closing, the app's commands) is about it, not the main window. (Making it from the
+/// opener's webview settings, as WebKit's own window.open does, shared the main window's channel too: a drag in the
+/// composer moved the main window.) Same site, same storage: it shares localStorage and BroadcastChannel with the main
+/// window, which popout.ts hands the message over through.
+fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f64)>) -> tauri::Result<tauri::WebviewWindow> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let label = format!("window-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let handle = app.clone();
+    let (width, height) = size.unwrap_or((760.0, 640.0));
     // as src/main.ts's appWindowOptions(): small minimum size, and on a Mac the traffic lights over the page's own header
-    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External("about:blank".parse().unwrap()))
-        .window_features(features)
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(APP_NAME)
+        .inner_size(width.max(480.0), height.max(360.0))
         .min_inner_size(480.0, 360.0)
         .initialization_script(bridge_script())
         .on_navigation(move |u| allow_navigation(&handle, u))
+        .on_new_window({
+            let app = app.clone();
+            move |url, features| open_window(&app, url, features)
+        })
         .on_download({
             let app = app.clone();
             move |webview, event| on_download(&app, &webview, event)
         })
         .on_document_title_changed(|w, title| {
-            let _ = w.set_title(&title);
+            let _ = w.set_title(if title.trim().is_empty() { APP_NAME } else { title.as_str() });
         });
+    // the checks' script runs in these windows too (it tells them apart by their address)
+    if cfg!(any(debug_assertions, feature = "bench")) {
+        if let Some(js) = std::env::var_os("BREVDUVA_SPIKE_SCRIPT").and_then(|p| std::fs::read_to_string(p).ok()) {
+            builder = builder.initialization_script(js);
+        }
+    }
+    // in the middle of the main window, as a browser puts a popup
+    if let Some(main) = app.get_webview_window(MAIN) {
+        if let (Ok(pos), Ok(inner), Ok(scale)) = (main.outer_position(), main.inner_size(), main.scale_factor()) {
+            let (mx, my) = (pos.x as f64 / scale, pos.y as f64 / scale);
+            let (mw, mh) = (inner.width as f64 / scale, inner.height as f64 / scale);
+            builder = builder.position(mx + ((mw - width) / 2.0).max(0.0), my + ((mh - height) / 2.0).max(0.0));
+        }
+    }
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(18.0, 27.0));
-    match builder.build() {
-        Ok(window) => NewWindowResponse::Create { window },
-        Err(e) => {
-            eprintln!("[spike] could not open a window for {url}: {e}");
-            NewWindowResponse::Deny
-        }
+    let window = builder.build()?;
+    if !name.is_empty() {
+        app.state::<Shared>().named.lock().unwrap().insert(name.to_string(), label);
     }
+    Ok(window)
+}
+
+/// The page's `window.open` for one of the app's own pages (bridge.js): a window of its own, or the open one of that
+/// name brought to the front.
+#[tauri::command]
+fn open_app_window(app: AppHandle, url: String, name: String, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
+    let url = Url::parse(&url).map_err(|e| e.to_string())?;
+    if !is_own(&app, &url) {
+        return Err("not one of the app's pages".into());
+    }
+    let open = app.state::<Shared>().named.lock().unwrap().get(&name).cloned();
+    if let Some(w) = open.and_then(|label| app.get_webview_window(&label)) {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    build_app_window(&app, url, &name, width.zip(height)).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Closes the window the page opened with that name (popout.ts cancel()).
+#[tauri::command]
+fn close_app_window(app: AppHandle, name: String) {
+    let label = app.state::<Shared>().named.lock().unwrap().get(&name).cloned();
+    if let Some(w) = label.and_then(|l| app.get_webview_window(&l)) {
+        let _ = w.close();
+    }
+}
+
+/// The page closes its own window (`window.close()` in the composer and Settings, bridge.js): WebKit only lets a page
+/// close a window that a script opened, which these no longer are.
+#[tauri::command]
+fn close_window(window: tauri::WebviewWindow) {
+    if window.label() != MAIN {
+        let _ = window.close();
+    }
+}
+
+/// `window.open` that reached the webview itself (bridge.js sends the app's own pages to open_app_window): the app's own
+/// address still gets a proper window of its own, anything else opens in the browser.
+fn open_window(app: &AppHandle, url: Url, _features: tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    if is_own(app, &url) {
+        if let Err(e) = build_app_window(app, url.clone(), "", None) {
+            eprintln!("[spike] could not open a window for {url}: {e}");
+        }
+    } else if matches!(url.scheme(), "http" | "https") {
+        let _ = open::that_detached(url.as_str());
+    }
+    tauri::webview::NewWindowResponse::Deny
 }
 
 /// Saving an attachment or a whole message (the page's links answered with Content-Disposition: attachment): ask where,
@@ -810,9 +872,8 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// The page may open a window without a click just before (WebKit allows window.open only then; Chromium, and so
-/// Electron, always): the composer and Settings open as windows of their own when the app asks for them, from the menu
-/// or a mailto: link too (popout.ts ownWindows). What may open stays as before: open_window gives the app's own address a
-/// window and sends anything else to the browser.
+/// Electron, always). The app's own pages no longer reach WebKit's window.open (bridge.js sends them to open_app_window);
+/// this is for the rest, such as a link the page opens in the browser after a moment: open_window sends it there.
 #[allow(unused_variables)]
 fn let_page_open_windows(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "macos")]
@@ -1000,11 +1061,22 @@ fn main() {
         .manage(Shared::default())
         .manage(updater::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
             if window.label() != MAIN {
+                // the page's handle on it (bridge.js) learns it closed: Settings opens a new one next time
+                if let WindowEvent::Destroyed = event {
+                    let app = window.app_handle();
+                    let shared = app.state::<Shared>();
+                    let mut named = shared.named.lock().unwrap();
+                    let gone: Vec<String> = named.iter().filter(|(_, l)| l.as_str() == window.label()).map(|(n, _)| n.clone()).collect();
+                    for n in gone {
+                        named.remove(&n);
+                        let _ = app.emit("ncmail:window-closed", json!({ "name": n }));
+                    }
+                }
                 return;
             }
             match event {
