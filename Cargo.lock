@@ -363,6 +363,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tokio",
+ "webkit2gtk",
  "window-vibrancy",
 ]
 

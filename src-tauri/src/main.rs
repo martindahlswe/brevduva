@@ -222,6 +222,9 @@ fn spike_snapshot(webview: tauri::WebviewWindow, name: String) {
     let Some(dir) = std::env::var_os("BREVDUVA_SPIKE_SHOTS").map(PathBuf::from) else { return };
     let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let path = dir.join(format!("{name}.tiff"));
+    // WebKit's snapshot is macOS only: elsewhere the checks photograph the screen (src-tauri/linux/run.sh themes)
+    #[cfg(not(target_os = "macos"))]
+    let _ = (webview, path);
     #[cfg(target_os = "macos")]
     let _ = webview.with_webview(move |pw| {
         use block2::RcBlock;
@@ -615,6 +618,7 @@ fn write_config(app: &AppHandle, key: &str, value: Value) {
 }
 
 /// The platform's own look (the macOS theme) is on: a Mac window then gets the translucent sidebar.
+#[cfg(target_os = "macos")]
 fn want_look(app: &AppHandle) -> bool {
     cfg!(target_os = "macos") && read_config(app)["nativeLook"] == true
 }
@@ -776,6 +780,13 @@ fn let_page_open_windows(window: &tauri::WebviewWindow) {
         // SAFETY: on macOS the platform webview is a WKWebView, and this closure runs on the main thread.
         let wk = unsafe { &*(pw.inner() as *const WKWebView) };
         unsafe { wk.configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(true) };
+    });
+    #[cfg(target_os = "linux")]
+    let _ = window.with_webview(|pw| {
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        if let Some(settings) = WebViewExt::settings(&pw.inner()) {
+            settings.set_javascript_can_open_windows_automatically(true);
+        }
     });
 }
 

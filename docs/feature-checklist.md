@@ -43,7 +43,7 @@ working, ➖ the page loads it but nobody has tried it, ⏳ not tried yet.
 | Feature | Lives in | Spike |
 | --- | --- | --- |
 | Composer: rich text (TipTap), typing, paste | page | ✅ typing, 140 KB paste |
-| Composer in a window of its own (handoff through localStorage and BroadcastChannel) | page + shell | ✅ |
+| Composer and Settings in windows of their own, always (handoff through localStorage and BroadcastChannel) | page + shell | ✅ macOS, Linux and Windows (`checks/own-windows.js`) |
 | Movable, resizable composer and editors | page | ➖ |
 | Drafts saved while writing, discard and discard changes | service + page | ⏳ |
 | Attachments: picker, drag and drop, upload with progress | page + service + shell | ✅ drop and upload; picker ⏳ |

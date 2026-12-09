@@ -35,6 +35,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKPreferences"] }
 block2 = "0.6"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# the webview's settings (let_page_open_windows); the version wry uses
+webkit2gtk = "3"
+
 [features]
 # the test hook (BREVDUVA_SPIKE_SCRIPT, spike_log) in a release build, to time the heavy screens without debug overhead
 bench = []

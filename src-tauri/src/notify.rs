@@ -56,7 +56,9 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, origin: &str, toke
     let _ = app;
 }
 
-/// A click on a notification: its message opens (a summary just brings the window up).
+/// A click on a notification: its message opens (a summary just brings the window up). macOS so far: Windows and Linux
+/// notifications don't report clicks yet (a Phase 1 item).
+#[cfg(target_os = "macos")]
 fn clicked(app: &AppHandle, id: &str) {
     eprintln!("[spike] notification clicked: {id}");
     if id.starts_with("more-") || id.is_empty() {
