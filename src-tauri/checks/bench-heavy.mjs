@@ -6,7 +6,7 @@
 // Tauri: the release build with the `bench` feature, its test hook running the script. Electron: the repository's
 // development build (node scripts/build.mjs), the script sent over the DevTools protocol.
 import { spawn, execFileSync } from "node:child_process";
-import { readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +24,8 @@ function freshCopy(which, i) {
   const root = join(dir, `run-${which}-${i}`);
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
-  execFileSync("cp", [process.platform === "darwin" ? "-c" : "-a", "-R", join(dir, "seeded", NAME), join(root, NAME)]); // an APFS clone: instant
+  if (process.platform === "win32") cpSync(join(dir, "seeded", NAME), join(root, NAME), { recursive: true });
+  else execFileSync("cp", [process.platform === "darwin" ? "-c" : "-a", "-R", join(dir, "seeded", NAME), join(root, NAME)]); // on a Mac an APFS clone: instant
   return root;
 }
 
@@ -32,6 +33,16 @@ function stop(child) {
   return new Promise((r) => {
     if (child.exitCode !== null) return r();
     child.once("exit", r);
+    if (process.platform === "win32") { // no process groups: end the tree (the backend, PostgreSQL, the webview's processes)
+      try { execFileSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore" }); } catch {}
+      // pg_ctl starts PostgreSQL outside the tree, and a killed shell doesn't stop it: end it and the service (every
+      // node.exe but this one), or the next run finds the data folder in use
+      try {
+        execFileSync("powershell.exe", ["-NoProfile", "-Command",
+          `Get-Process postgres -EA SilentlyContinue | Stop-Process -Force; Get-Process node -EA SilentlyContinue | ? Id -ne ${process.pid} | Stop-Process -Force`], { stdio: "ignore" });
+      } catch {}
+      return setTimeout(r, 3000);
+    }
     try { process.kill(-child.pid, "SIGTERM"); } catch { child.kill("SIGTERM"); }
     setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch {} r(); }, 10_000);
   });
@@ -41,7 +52,7 @@ async function tauri(i) {
   const root = freshCopy("tauri", i);
   const lines = [];
   const t0 = Date.now();
-  const child = spawn(join(tauriDir, "target", "release", "brevduva"), [], {
+  const child = spawn(join(tauriDir, "target", "release", process.platform === "win32" ? "brevduva.exe" : "brevduva"), [], {
     detached: true, stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, BREVDUVA_SPIKE_DATA: join(root, NAME), BREVDUVA_SPIKE_SCRIPT: join(here, scriptName) },
   });
@@ -58,7 +69,8 @@ async function tauri(i) {
   }));
   await Promise.race([done, sleep(240_000)]);
   await stop(child);
-  writeFileSync(join(root, "tauri.log"), Buffer.concat(full)); // kept with the run's data folder, for when a run reports nothing
+  writeFileSync(join(root, "tauri.log"), Buffer.concat(full)); // kept, for when a run reports nothing
+  rmSync(join(root, NAME), { recursive: true, force: true }); // the copy of the data folder isn't (it's large)
   return { t0, lines };
 }
 
@@ -108,6 +120,7 @@ async function electron(i) {
     ws.close();
   } catch (e) { lines.push(`failed: ${e.message}`); }
   await stop(child);
+  rmSync(join(root, NAME), { recursive: true, force: true });
   return { t0, lines };
 }
 

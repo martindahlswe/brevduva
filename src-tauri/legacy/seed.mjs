@@ -21,11 +21,12 @@ const DATA = process.argv[2];
 const COUNT = Number(process.argv[3] ?? 50_000);
 if (!DATA) { console.error("usage: seed.mjs <data folder> [messages]"); process.exit(2); }
 mkdirSync(join(DATA, "run"), { recursive: true });
+mkdirSync(join(DATA, "logs"), { recursive: true }); // PostgreSQL on Windows writes its log there
 
 const keyFile = join(DATA, "secret-key");
 if (!existsSync(keyFile)) writeFileSync(keyFile, randomBytes(32).toString("base64"), { mode: 0o600 });
 const require = createRequire(join(root, "package.json"));
-const binDir = join(dirname(require.resolve(`@embedded-postgres/${process.platform}-${process.arch}`)), "..", "native", "bin");
+const binDir = join(dirname(require.resolve(`@embedded-postgres/${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`)), "..", "native", "bin");
 const socketDir = Buffer.byteLength(join(DATA, "run", ".s.PGSQL.5432")) < 100 ? join(DATA, "run") : join(tmpdir(), `brevduva-seed-${process.getuid?.()}`);
 const pg = new Postgres({ binDir, dataDir: join(DATA, "postgres"), socketDir, log: () => {} });
 

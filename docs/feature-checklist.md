@@ -114,5 +114,5 @@ working, ➖ the page loads it but nobody has tried it, ⏳ not tried yet.
 
 | | macOS | Windows | Linux |
 | --- | --- | --- | --- |
-| Webview | WKWebView ✅ | WebView2 ⏳ | WebKitGTK ✅ (in Docker, finding 17) |
+| Webview | WKWebView ✅ | WebView2 ✅ (ARM64 VM, finding 18) | WebKitGTK ✅ (in Docker, finding 17) |
 | Packages | DMG, zip | installer | AppImage, deb |

@@ -118,6 +118,21 @@ src-tauri/linux/run.sh tauri heavy-screens.js   # one check through bench-heavy.
 src-tauri/linux/run.sh themes                   # every theme pictured, into /work/bench/shots in the volume
 ```
 
+### Windows
+
+On Windows 11 (an ARM64 VM in UTM was used): Node, Rust, the C++ Build Tools (the ARM64 or x64 compiler and a
+Windows SDK) and Electron 45 for comparison. Unpack the repository's `package.json`, `build`, `dist`, `src-tauri` and
+`ncmail/apps/web/dist`, install `@embedded-postgres/windows-x64` into its `node_modules` (on ARM64 also copied as
+`windows-arm64`: it runs emulated), then as the signed-in user, not as SYSTEM (PostgreSQL refuses to run as SYSTEM, and
+windows don't show from session 0):
+
+```powershell
+cargo build --release --features bench                       # in src-tauri
+node src-tauri\legacy\dist\seed.mjs C:\bench\seeded\"Brevduva (development)" 50000
+$env:BREVDUVA_NODE = (Get-Command node).Source; $env:BENCH_ELECTRON = "<electron>\electron.exe"
+node src-tauri\checks\bench-heavy.mjs C:\bench 2 heavy-screens.js
+```
+
 ## Findings so far (macOS, Apple silicon, 9 December 2026)
 
 | Check | Result |
@@ -235,6 +250,29 @@ Things learnt while building it:
     notifications (no desktop session), memory (the GPU-less numbers wouldn't say much), the accent colour from GNOME
     and KDE, and x86-64.
 
+18. **Windows 11 on ARM64 (WebView2 158, in a UTM VM): it works, and matches Electron.** The spike builds unchanged
+    (10 MB, 7½ minutes in the VM). PostgreSQL only exists for x64 Windows, so in the VM it runs under Windows' x64
+    emulation (a copy of `windows-x64` named `windows-arm64`), which makes the first start slow in both shells. Same
+    driver, same seeded data, two runs each:
+
+    | | Tauri (WebView2) | Electron (Chromium) |
+    | --- | --- | --- |
+    | Launch to the first rows of 50,000 messages | 5.4, 3.2 s | 4.6, 3.0 s |
+    | Mail list, steady and fast scrolling | 64 fps, median 15.6 ms, 0–1 slow frames | the same |
+    | Jump 10,600 rows down | 7–44 ms | 30–47 ms |
+    | Reader, 478 KB newsletter | drawn by 228–330 ms, no slow frames | 271–282 ms, no slow frames |
+    | Calendar week / month / day | 459 / 140 / 24 ms | 463 / 124 / 17 ms |
+    | Composer ready, typing (median, worst) | 369 ms; 15.5, 27 ms | 368 ms; 15.7, 41 ms |
+    | 140 KB paste; three dropped 2 MB files | 82 ms; 118 ms | 103 ms; 90 ms |
+    | Memory, idle on the inbox after 30 s (shell + webview, private working set) | **78–100 MB** | **150–164 MB** |
+
+    WebView2 is Chromium, so the page draws as in Electron (one screenshot each, light theme: the same). Three things
+    for phase 1: (a) Node, a console program, opened a console window of its own when the window-only app started it;
+    fixed with `CREATE_NO_WINDOW` (`main.rs`). (b) The window's title stays "Brevduva", where Electron's follows the
+    page's title ("(2001) Mail", with the unread count): Tauri doesn't pass `document.title` on by itself. (c) The
+    window menu has no Help menu yet. Not covered: x64 Windows (expected the same: WebView2 is one engine on both),
+    the taskbar badge, tray and notifications, and the themes side by side.
+
 ## Not checked yet (needed before the go/no-go)
 
 - [x] The mail list with 50,000 messages and a heavy HTML newsletter (seeded, see 13)
@@ -252,6 +290,6 @@ Things learnt while building it:
 - [ ] Notifications from real new mail, and withdrawn once read
 - [x] Linux (WebKitGTK): builds unchanged, the heavy screens keep up with Electron, every theme draws (17)
 - [ ] Linux on a real GNOME and KDE desktop: tray icon, notifications, accent colour, GPU rendering, memory
-- [ ] **Windows (WebView2)**: builds there apart from the macOS-only window options (an arm64 Windows 11 VM in UTM
-      will do: WebView2 is the same engine on arm64 and x64)
+- [x] Windows (WebView2, ARM64): builds unchanged, keeps up with Electron at about half the memory (18)
+- [ ] Windows: the taskbar badge, tray icon and notifications, and the themes side by side
 - [x] Cold start and scrolling frame times next to Electron (macOS)

@@ -312,7 +312,12 @@ async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
     let node = node_binary();
     let data = data_dir(app);
     eprintln!("[spike] data folder: {}", data.display());
-    let mut child = Command::new(node)
+    let mut cmd = Command::new(node);
+    // Windows: Node is a console program, and one started from a window-only app gets a console window of its own
+    // unless asked not to (CREATE_NO_WINDOW). The service and PostgreSQL it starts share that hidden console.
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let mut child = cmd
         .arg(&script)
         .env("BREVDUVA_DATA", &data)
         .env("BREVDUVA_TOKEN", token)
