@@ -223,7 +223,10 @@ Things learnt while building it:
 
 16. **Two visible differences between the engines, in every theme.** (a) Text set at `font-weight: 550` on the system
     font (buttons such as Reply, Sort, Dismiss and New message) is semibold in Chromium but regular in WebKit, which
-    doesn't draw that in-between weight; setting those to 600 (or 500) makes the two agree. (b) Dates read "Dec 9,
+    doesn't draw that in-between weight; setting those to 600 (or 500) makes the two agree. *Rechecked on 9 December
+    2026 (macOS 27.2): no longer so.* Both engines draw the system font at every weight alike (the same text measures
+    280.23 px at 550 in WebKit and 280.27 px in Chromium, and 283.2 px at 600 in both), and the buttons look the same in
+    the pictures, so the CSS stays as it is. (b) Dates read "Dec 9,
     2026 at 12:17 PM" in WebKit and "Dec 9, 2026, 12:17 PM" in Chromium: each engine brings its own date-formatting
     data to `Intl`. Checked across every shape the UI uses (9 December 2026): three differ, all in English, and
     `ui/src/format.ts` now gives Chromium's words in both: the day heads "9 Wed" (WebKit "Wed 9"), a date with a time
