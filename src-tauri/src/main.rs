@@ -16,6 +16,7 @@
 mod accent;
 mod menubar;
 mod notify;
+mod pagestore;
 mod proxy;
 mod tray;
 
@@ -72,12 +73,25 @@ fn platform() -> &'static str {
     }
 }
 
-/// The spike's own data folder, next to the installed app's but never the same one.
+/// The data folder: the same one the Electron app uses (src/main.ts), so 0.12 opens the mail and settings that are
+/// there. A debug build uses the development folder, as Electron's development build does. BREVDUVA_SPIKE_DATA points
+/// the checks at a folder of their own.
 fn data_dir(app: &AppHandle) -> PathBuf {
     if let Some(d) = std::env::var_os("BREVDUVA_SPIKE_DATA") {
         return PathBuf::from(d);
     }
-    app.path().config_dir().expect("a config folder").join(format!("{APP_NAME} (tauri spike)"))
+    let name = if cfg!(debug_assertions) { format!("{APP_NAME} (development)") } else { APP_NAME.to_string() };
+    app.path().config_dir().expect("a config folder").join(name)
+}
+
+#[cfg(unix)]
+/// Another copy of Brevduva (the Electron app, or this one) has the data folder open: its PostgreSQL is running.
+/// Starting a second PostgreSQL on the same folder is refused by PostgreSQL itself, but the shared start-up code would
+/// first stop the one it finds, under the other app's feet. So this app doesn't start at all then.
+fn folder_in_use(data: &std::path::Path) -> Option<u32> {
+    let pid: u32 = std::fs::read_to_string(data.join("postgres").join("postmaster.pid")).ok()?.lines().next()?.trim().parse().ok()?;
+    let alive = std::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    alive.then_some(pid)
 }
 
 /// The repository: the spike runs the service and the web build from it.
@@ -312,6 +326,10 @@ async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
     let node = node_binary();
     let data = data_dir(app);
     eprintln!("[spike] data folder: {}", data.display());
+    #[cfg(unix)]
+    if folder_in_use(&data).is_some() {
+        return Err(format!("Brevduva is already open (its database in {} is running). Quit the other Brevduva, then open this one again.", data.display()));
+    }
     let mut cmd = Command::new(node);
     // Windows: Node is a console program, and one started from a window-only app gets a console window of its own
     // unless asked not to (CREATE_NO_WINDOW). The service and PostgreSQL it starts share that hidden console.
@@ -345,7 +363,15 @@ async fn start(app: AppHandle) {
     let secret = random(43);
     let result = async {
         let upstream = start_backend(&app, &token).await?;
-        let origin = proxy::start(upstream.clone(), token.clone(), secret.clone()).await.map_err(|e| e.to_string())?;
+        // the same port as last time (config.json "port", shared with the Electron app): the page's origin, and with it what
+        // the page remembers (theme, layout, last folder), stays the same between starts
+        let port = read_config(&app)["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
+        let origin = proxy::start(upstream.clone(), token.clone(), secret.clone(), port).await.map_err(|e| e.to_string())?;
+        if let Some(p) = Url::parse(&origin).ok().and_then(|u| u.port()) {
+            if u64::from(p) != read_config(&app)["port"].as_u64().unwrap_or(0) {
+                write_config(&app, "port", json!(p));
+            }
+        }
         Ok::<_, String>((upstream, origin))
     }
     .await;
@@ -457,7 +483,7 @@ fn open_window(app: &AppHandle, url: Url, features: tauri::webview::NewWindowFea
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(18.0, 18.0));
+        .traffic_light_position(tauri::LogicalPosition::new(18.0, 27.0));
     match builder.build() {
         Ok(window) => NewWindowResponse::Create { window },
         Err(e) => {
@@ -563,6 +589,15 @@ fn spellcheck_by_default() {
     }
 }
 
+/// What the page remembered under Electron, for the page to take over on its first load here (pagestore.rs). The page
+/// is served on the port in config.json, Electron's too, so it's that origin's entries.
+fn page_memory(app: &AppHandle) -> String {
+    let Some(port) = read_config(app)["port"].as_u64() else { return String::new() };
+    let entries = pagestore::electron_entries(&data_dir(app), &format!("http://127.0.0.1:{port}"));
+    eprintln!("[shell] {} things the page remembered under Electron", entries.len());
+    pagestore::import_script(&entries)
+}
+
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     spellcheck_by_default();
@@ -573,6 +608,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(1280.0, 820.0)
         .min_inner_size(720.0, 480.0)
         .initialization_script(bridge_script())
+        .initialization_script(page_memory(app))
         .on_navigation(move |url| allow_navigation(&nav, url))
         .on_new_window(move |url, features| open_window(&opener, url, features))
         .on_download({
@@ -583,7 +619,9 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(20.0, 19.0))
+        // Electron's { x: 20, y: 19 } puts the buttons' centre level with the header's logo; Tauri counts y differently and
+        // needs 9 points more for the same place
+        .traffic_light_position(tauri::LogicalPosition::new(20.0, 28.0))
         .transparent(true);
     builder.build()?;
     apply_look(app);

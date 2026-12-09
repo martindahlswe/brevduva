@@ -3,16 +3,16 @@
 // Rust (and the service with a Node single-executable app); the spike only needs them running.
 //
 // The Tauri app runs it with node and these variables:
-//   BREVDUVA_DATA   the data folder (the spike's own, never the installed app's)
+//   BREVDUVA_DATA   the data folder (in a release build the Electron app's own: see secretKey for what is read there)
 //   BREVDUVA_TOKEN  the random token the service wants on every request (the Tauri side's proxy adds it)
 // It prints one line of JSON to stdout once the service answers: {"ready":true,"origin":"http://127.0.0.1:<port>"}.
 // Everything else goes to stderr. When stdin closes (the Tauri app quit or crashed) it stops the service, then PostgreSQL.
-import { fork } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, fork } from "node:child_process";
+import { createDecipheriv, pbkdf2Sync, randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Postgres, freePort } from "../../src/postgres.ts";
 
@@ -23,7 +23,18 @@ const TOKEN = process.env.BREVDUVA_TOKEN;
 if (!DATA || !TOKEN) { console.error("BREVDUVA_DATA and BREVDUVA_TOKEN must be set"); process.exit(2); }
 mkdirSync(join(DATA, "logs"), { recursive: true });
 
-const log = (who) => (line) => process.stderr.write(`[${who}] ${line.replace(/\n+$/, "")}\n`);
+// Each part's output goes to its file in the logs folder, as under Electron (desktop.log, postgres.log, service.log),
+// and to stderr.
+const files = { backend: "desktop.log", postgres: "postgres.log", service: "service.log" };
+const log = (who) => {
+  const path = join(DATA, "logs", files[who]);
+  try { if (statSync(path).size > 10 * 1024 * 1024) renameSync(path, `${path}.1`); } catch { /* no file yet */ }
+  return (line) => {
+    const l = line.replace(/\n+$/, "");
+    process.stderr.write(`[${who}] ${l}\n`);
+    try { appendFileSync(path, `${new Date().toISOString()} ${who === "backend" ? "[tauri] " : ""}${l}\n`); } catch { /* disk full */ }
+  };
+};
 const say = log("backend");
 
 function postgresBin() {
@@ -39,11 +50,49 @@ function socketDir() {
   return join(tmpdir(), `brevduva-spike-${process.getuid?.() ?? "user"}`);
 }
 
-/** The spike keeps its key in a file only this user can read; Phase 1 moves it to the keychain. */
+/**
+ * The key that encrypts stored passwords, found where the Electron app keeps it (src/main.ts):
+ * - `secret-key`: a plain file (no keychain).
+ * - `secret-key.enc`: encrypted by Electron's safeStorage; on macOS with the keychain item "<name> Safe Storage" (the
+ *   installed app's is "Brevduva", its development build's "Electron"). Read only: nothing is written back, so the
+ *   Electron app keeps working with the same folder. (Stage 1 moves this into the Rust shell and its own keychain item.)
+ * - neither: a new folder, and a new key in a plain file, as Electron does when the keychain can't be used.
+ */
 function secretKey() {
-  const file = join(DATA, "secret-key");
-  if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString("base64"), { mode: 0o600 });
-  return readFileSync(file, "utf8").trim();
+  const plain = join(DATA, "secret-key");
+  const enc = join(DATA, "secret-key.enc");
+  let key;
+  if (existsSync(plain)) key = readFileSync(plain, "utf8").trim();
+  else if (existsSync(enc)) key = safeStorageKey(enc);
+  else {
+    key = randomBytes(32).toString("base64");
+    writeFileSync(plain, key, { mode: 0o600 });
+  }
+  if (Buffer.from(key, "base64").length !== 32) throw new Error(`the key in ${DATA} is not one Brevduva made`);
+  return key;
+}
+
+function safeStorageKey(file) {
+  if (process.platform !== "darwin") throw new Error("reading secret-key.enc is done on macOS only so far");
+  const blob = readFileSync(file);
+  if (blob.subarray(0, 3).toString("latin1") !== "v10") throw new Error(`${file} is not in the format Electron writes`);
+  const names = basename(DATA).endsWith("(development)") ? ["Electron", "Brevduva"] : ["Brevduva", "Electron"];
+  let last;
+  for (const name of names) {
+    let password;
+    try {
+      // macOS asks once whether this may read the item (the item belongs to the Electron app)
+      password = execFileSync("/usr/bin/security", ["find-generic-password", "-w", "-s", `${name} Safe Storage`, "-a", `${name} Key`], { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    } catch (e) { last = e; continue; }
+    try {
+      // Chromium's format: "v10", then AES-128-CBC with a key from PBKDF2 over the keychain password
+      const decipher = createDecipheriv("aes-128-cbc", pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1"), Buffer.alloc(16, 0x20));
+      const key = Buffer.concat([decipher.update(blob.subarray(3)), decipher.final()]).toString("utf8");
+      say(`read the key with the keychain item "${name} Safe Storage"`);
+      return key;
+    } catch (e) { last = e; }
+  }
+  throw new Error(`could not read ${file} with the keychain (${last?.message ?? last})`);
 }
 
 const pg = new Postgres({ binDir: postgresBin(), dataDir: join(DATA, "postgres"), socketDir: socketDir(), log: log("postgres") });

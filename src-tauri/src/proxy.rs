@@ -33,15 +33,19 @@ struct Proxy {
     client: reqwest::Client,
 }
 
-/// Starts the proxy on a free loopback port and returns its origin (http://127.0.0.1:<port>).
-pub async fn start(upstream: String, token: String, secret: String) -> std::io::Result<String> {
+/// Starts the proxy on loopback, on `port` if it's free (0, or taken: any free port), and returns its origin
+/// (http://127.0.0.1:<port>).
+pub async fn start(upstream: String, token: String, secret: String, port: u16) -> std::io::Result<String> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none()) // the window follows redirects itself
         .build()
         .expect("an HTTP client");
     let state = Arc::new(Proxy { upstream, token, secret, client });
     let app = Router::new().fallback(forward).with_state(state);
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let listener = match TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind(("127.0.0.1", 0)).await?,
+    };
     let origin = format!("http://{}", listener.local_addr()?);
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, app).await {
