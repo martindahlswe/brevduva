@@ -273,7 +273,12 @@ Things learnt while building it:
     window menu has no Help menu yet. Not covered: x64 Windows (expected the same: WebView2 is one engine on both),
     the taskbar badge, tray and notifications, and the themes side by side.
 
-## Not checked yet (needed before the go/no-go)
+## Decision
+
+**Go** (9 December 2026): Tauri on macOS, Windows and Linux. Every system matched Electron on the heavy screens, the
+themes draw the same, and memory is lower (findings 13–18). The open items below are checked during phase 1.
+
+## Still to check (during phase 1)
 
 - [x] The mail list with 50,000 messages and a heavy HTML newsletter (seeded, see 13)
 - [x] The calendar's week, month and day views with many events, and the composer: typing, paste, dropped files

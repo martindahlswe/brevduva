@@ -106,8 +106,8 @@ written twice. The core is better built against SQLite from day one, and checked
 
 ## Phase 0: groundwork (right after 0.11.2)
 
-1. **Freeze a reference.** Tag `brevduva-0.11.2` and the `ncmail` commit it builds. That pair defines "same visuals and
-   features".
+1. **Freeze a reference.** ✅ The release tag `v0.11.3` and the `ncmail` commit it builds (`064ef03`, NCMail 0.11.3).
+   That pair defines "same visuals and features".
 2. **Record baselines.**
    - Playwright screenshots of the Electron app in every theme (light/dark, macOS, GNOME, KDE, default) and every main
      view (mail list, reader, compose window, calendar day/week/month/agenda, contacts, every Settings page). They become
@@ -404,7 +404,8 @@ For one developer working with Claude. These are ranges to plan around, not prom
 
 ## Decisions for you
 
-The webview spike decides first: go, go with Linux later on Electron around the same core, or stop. After that:
+The webview spike decided first: **go** (9 December 2026), on macOS, Windows and Linux; see
+[webview-spike.md](webview-spike.md). After that:
 
 1. **Release A (Tauri + Node service + PostgreSQL): ship it to users, keep it internal, or skip it for one bigger 1.0?**
    Recommended: ship it. It takes the Electron → Tauri move out of the 1.0 release.
