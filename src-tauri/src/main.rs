@@ -397,6 +397,45 @@ async fn start(app: AppHandle) {
     }
 }
 
+/// A link the app was asked to open (a start argument, a second start, macOS's open-url): a mailto: link becomes a new
+/// message, as in src/main.ts. Anything else is ignored.
+fn open_link(app: &AppHandle, link: &str) {
+    if let Ok(u) = Url::parse(link) {
+        if u.scheme().eq_ignore_ascii_case("mailto") {
+            navigate(app, mailto(&u));
+        }
+    }
+}
+
+/// Makes this app the one that opens mailto: links (File or app menu), and says how it went, as in src/main.ts. macOS
+/// asks the user to confirm the change itself.
+#[cfg(target_os = "macos")]
+fn make_default(app: &AppHandle) {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSString;
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSSetDefaultHandlerForURLScheme(scheme: *const std::ffi::c_void, handler: *const std::ffi::c_void) -> i32;
+    }
+    // NSString and CFString are the same object (toll-free bridged)
+    let scheme = NSString::from_str("mailto");
+    let handler = NSString::from_str(&app.config().identifier);
+    let status = unsafe { LSSetDefaultHandlerForURLScheme(Retained::as_ptr(&scheme).cast(), Retained::as_ptr(&handler).cast()) };
+    if status != 0 {
+        eprintln!("[shell] could not become the default mail app (status {status})");
+    }
+    let ok = status == 0;
+    rfd::MessageDialog::new()
+        .set_level(if ok { rfd::MessageLevel::Info } else { rfd::MessageLevel::Warning })
+        .set_title(if ok { "Brevduva now opens mail links." } else { "Brevduva could not be made the default mail app." })
+        .set_description(if ok {
+            "Clicking an email address in a browser or another app starts a new message here."
+        } else {
+            "Choose it in your system's default apps settings instead."
+        })
+        .show();
+}
+
 /// mailto:a@example.com,b@example.com?subject=…&body=… → a new message, as openMailto in src/main.ts (same limits).
 fn mailto(url: &Url) -> Value {
     fn decode(s: &str) -> String {
@@ -776,6 +815,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &settings,
                 &PredefinedMenuItem::separator(app)?,
                 &menu_bar,
+                &item("make-default", "Make Brevduva the Default Mail App", None)?,
                 &PredefinedMenuItem::separator(app)?,
                 &PredefinedMenuItem::hide(app, None)?,
                 &PredefinedMenuItem::hide_others(app, None)?,
@@ -805,6 +845,8 @@ fn on_menu(app: &AppHandle, id: &str) {
         "view-mail" => navigate(app, json!({ "view": "mail" })),
         "view-calendar" => navigate(app, json!({ "view": "calendar" })),
         "view-contacts" => navigate(app, json!({ "view": "contacts" })),
+        #[cfg(target_os = "macos")]
+        "make-default" => make_default(app),
         "open-logs" => {
             let logs = data_dir(app).join("logs");
             let _ = std::fs::create_dir_all(&logs);
@@ -846,7 +888,19 @@ fn stop_backend(app: &AppHandle) {
 }
 
 fn main() {
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // One copy at a time, as under Electron: a second start shows the first copy's window, and a mailto: link it was
+    // started with (Windows, Linux) goes to that copy. Checks with a data folder of their own may run beside it (unless
+    // they check this: BREVDUVA_SPIKE_SINGLE).
+    if std::env::var_os("BREVDUVA_SPIKE_DATA").is_none() || std::env::var_os("BREVDUVA_SPIKE_SINGLE").is_some() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            for a in argv.iter().skip(1) {
+                open_link(app, a);
+            }
+            show(app);
+        }));
+    }
+    let app = builder
         .manage(Shared::default())
         .invoke_handler(tauri::generate_handler![bridge_ready, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
         .menu(build_menu)
@@ -881,6 +935,10 @@ fn main() {
             }
             accent::watch(app.handle());
             notify::setup(app.handle());
+            // started for a mailto: link (Windows, Linux; macOS sends it as an Opened event)
+            for a in std::env::args().skip(1) {
+                open_link(app.handle(), &a);
+            }
             tauri::async_runtime::spawn(start(app.handle().clone()));
             Ok(())
         })
@@ -894,6 +952,14 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
+        // macOS: a mailto: link clicked elsewhere (the app is the default mail app, or opened with it)
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            for u in urls {
+                open_link(app, u.as_str());
+            }
+            show(app);
+        }
         _ => {}
     });
 }
