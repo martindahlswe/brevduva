@@ -115,7 +115,8 @@ written twice. The core is better built against SQLite from day one, and checked
    - A **feature checklist** made from the README, `ncmail/docs/features.md` and the desktop extras in `src/main.ts`
      (badge, notifications with click-to-open, tray lines, `mailto:`, default mail app, Talk, accent colour, downloads,
      spellcheck menu, Cmd/Ctrl+1/2/3, window position, close-to-hide on macOS, updater notice).
-   - A **data-folder corpus**: data folders from 0.11.2 with several accounts, pending offline changes, a scheduled
+   - A **data-folder corpus** (✅ made by `scripts/corpus.ts`, see [test-data-folders.md](test-data-folders.md); a real
+     one still to be copied): data folders from 0.11.2 with several accounts, pending offline changes, a scheduled
      message in the outbox, snoozes, labels, templates, PGP/S/MIME keys, Nextcloud connected, on each OS. The migration
      tests run against them.
 3. **Webview spike (one week, the first gate).** Before anything else gets built, run the current UI in a bare Tauri
