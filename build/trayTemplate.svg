@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="190 170 730 640">
+  <!-- The menu bar icon on a Mac: a template image (black and transparent only; macOS colours it for light and dark menu
+       bars). The pigeon of icon.svg with its letter, the eye and the near wing cut out. scripts/tray-icons.cjs makes the PNGs. -->
+  <defs><mask id="m"><rect x="0" y="0" width="1024" height="1024" fill="#fff"/>
+    <circle cx="810" cy="430" r="22" fill="#000"/>
+    <path d="M430 520 C 400 400, 440 270, 560 190 C 600 290, 600 420, 540 530 C 510 560, 460 560, 430 520 Z" fill="none" stroke="#000" stroke-width="26"/>
+    <g transform="translate(520 640) rotate(-8)"><path d="M8 22 L 95 86 L 182 22" fill="none" stroke="#000" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/><rect x="0" y="10" width="190" height="128" rx="16" fill="none" stroke="#000" stroke-width="22"/></g>
+  </mask></defs>
+  <g mask="url(#m)" fill="#000">
+    <path d="M520 470 C 470 360, 520 250, 640 205 C 640 300, 620 390, 560 470 Z"/>
+    <path d="M330 560 L 215 515 L 240 585 L 205 640 L 340 610 Z"/>
+    <path d="M300 585 C 360 505, 520 470, 640 470 C 700 470, 730 455, 755 420 C 790 380, 860 395, 860 445 C 860 470, 845 485, 825 495 C 800 610, 690 680, 560 680 C 440 680, 360 640, 300 585 Z"/>
+    <path d="M855 430 L 905 452 L 852 466 Z"/>
+    <path d="M430 520 C 400 400, 440 270, 560 190 C 600 290, 600 420, 540 530 C 510 560, 460 560, 430 520 Z"/>
+    <g transform="translate(520 640) rotate(-8)"><rect x="0" y="10" width="190" height="128" rx="16"/></g>
+  </g>
+</svg>
