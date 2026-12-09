@@ -7,6 +7,10 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-12-09
+
+Built on [NCMail 0.11.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.11.3).
+
 ### Added
 - **A menu bar icon on a Mac, a tray icon on Windows and Linux,** with your unread mail and your next meeting: "4 ·
   Weekly standup in 12 min" next to the icon on a Mac, a count on the icon (and on the taskbar button on Windows)
@@ -292,6 +296,7 @@ now a project of its own that builds NCMail from a git submodule.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[0.11.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.3
 [0.11.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.0
 [0.10.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.2
 [0.10.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.1
