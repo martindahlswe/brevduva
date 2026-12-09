@@ -183,8 +183,8 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
 | Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem` |
 | Talk app detection (`talk.ts`) | ported as is |
-| Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release; .deb stays "tell and link" |
-| Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script |
+| Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)); ✅ on macOS, 0.12.0 → 0.12.1 checked on a copy of a real data folder |
+| Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script (`src/notice.js`) ✅ |
 | Downloads (`will-download`) | Tauri has no download hook: the UI's download links go through a command that opens the save dialog and writes the file |
 | Spellcheck context menu | WKWebView and WebView2 have native spellcheck; the custom menu (suggestions, "Copy Link") gets rebuilt where the webview allows (**risk**) |
 | Splash screen | a local HTML page in the bundle |
@@ -201,6 +201,9 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
    - AppImage: swapped as before. .deb: same package name, `Replaces/Conflicts` set.
    - Safety net: a small **0.11.3 Electron release** first, which can recognise and install the Tauri packages, if the
      0.11.2 updater turns out not to handle them.
+   - ✅ macOS, checked on 9 December 2026: the installed 0.11.3's own updater swapped a copy of itself for the Tauri
+     0.12.0 (`stage.mjs --release`), which started on a copy of a real data folder and said it was updated. Windows and
+     Linux files: still to do.
 2. **The data folder.** Tauri would normally use a folder named after the bundle ID. The app keeps the old path instead
    (`~/Library/Application Support/Brevduva`, `%APPDATA%\Brevduva`, `~/.config/Brevduva`), so `config.json`, `postgres/`,
    `uploads/`, `logs/` and `trusted-certs.pem` stay where they are.

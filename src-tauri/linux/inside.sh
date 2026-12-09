@@ -15,7 +15,7 @@ sync() {
   rsync -a --delete /repo/build/ /work/build/
   rsync -a --delete /repo/dist/ /work/dist/
   rsync -a --delete /repo/ui/dist/ /work/ui/dist/
-  cp /repo/package.json /work/
+  cp /repo/package.json /repo/CHANGELOG.md /work/ # (the shell builds the release notes in: updater.rs)
   ln -sfn /opt/pg/node_modules/@embedded-postgres/linux-$arch /work/node_modules/@embedded-postgres/linux-$arch
 }
 

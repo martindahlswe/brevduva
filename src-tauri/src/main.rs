@@ -19,6 +19,7 @@ mod notify;
 mod pagestore;
 mod proxy;
 mod tray;
+mod updater;
 
 use std::{
     path::PathBuf,
@@ -330,11 +331,49 @@ fn node_binary() -> PathBuf {
 }
 
 /// Starts legacy/backend.mjs and waits for its "ready" line. Returns the service's origin.
+/// A bundled app's resources (Node, the launcher, the service, the web build, PostgreSQL; src-tauri/stage.mjs), or None
+/// when it runs from the repository.
+fn bundled(app: &AppHandle) -> Option<PathBuf> {
+    app.path().resource_dir().ok().filter(|r| r.join("backend").join("backend.mjs").is_file())
+}
+
+static LOGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// A line for the logs folder's desktop.log (the launcher writes the backend's there too, as under Electron) and stderr.
+fn log(msg: &str) {
+    eprintln!("[tauri] {msg}");
+    if let Some(dir) = LOGS.get() {
+        use std::io::Write;
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("desktop.log")) {
+            let _ = writeln!(f, "{} [tauri] {msg}", utc_now());
+        }
+    }
+}
+
+/// Now in UTC as the launcher writes it ("2026-12-09T20:04:18.424Z").
+fn utc_now() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let (secs, ms) = (t.as_secs() as i64, t.subsec_millis());
+    // days to a civil date (Howard Hinnant's days_from_civil, backwards)
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let s = secs.rem_euclid(86_400);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", s / 3600, s / 60 % 60, s % 60)
+}
+
 async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
     let root = repo_root();
     // A bundled app carries Node, the launcher, the service, the web build and PostgreSQL in its resources
     // (src-tauri/stage.mjs); otherwise they come from the repository.
-    let bundled = app.path().resource_dir().ok().filter(|r| r.join("backend").join("backend.mjs").is_file());
+    let bundled = bundled(app);
     let (node, script) = match &bundled {
         Some(res) => (res.join("node").join(if cfg!(windows) { "node.exe" } else { "node" }), res.join("backend").join("backend.mjs")),
         None => (node_binary(), root.join("src-tauri/legacy/dist/backend.mjs")),
@@ -738,6 +777,8 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .min_inner_size(720.0, 480.0)
         .initialization_script(bridge_script())
         .initialization_script(page_memory(app))
+        // the update notice, drawn by Brevduva over the page (updater.rs, src/noticeview.ts)
+        .initialization_script(include_str!("notice.js"))
         .on_navigation(move |url| allow_navigation(&nav, url))
         .on_new_window(move |url, features| open_window(&opener, url, features))
         .on_download({
@@ -837,6 +878,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         view.insert(&menu_bar, 4)?;
     }
     let window = Submenu::with_id_and_items(app, "window-menu", "Window", true, &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?])?;
+    let (update_action, update_auto) = updater::menu_items(app)?;
     // as src/main.ts: the logs and the data folder, for when something needs looking into
     let help = Submenu::with_id_and_items(
         app,
@@ -860,6 +902,9 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &PredefinedMenuItem::separator(app)?,
                 &settings,
                 &PredefinedMenuItem::separator(app)?,
+                &update_action,
+                &update_auto,
+                &PredefinedMenuItem::separator(app)?,
                 &menu_bar,
                 &item("make-default", "Make Brevduva the Default Mail App", None)?,
                 &PredefinedMenuItem::separator(app)?,
@@ -872,6 +917,10 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         )?;
         Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window, &help])
     } else {
+        // as src/main.ts: the update items at the end of Help on Windows and Linux
+        help.append(&PredefinedMenuItem::separator(app)?)?;
+        help.append(&update_action)?;
+        help.append(&update_auto)?;
         file.append(&settings)?;
         file.append(&PredefinedMenuItem::quit(app, None)?)?;
         Menu::with_items(app, &[&file, &edit, &view, &window, &help])
@@ -886,6 +935,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         tray::OPEN => show(app),
         tray::QUIT => app.exit(0),
         tray::TOGGLE => tray::toggle(app),
+        updater::ACTION | updater::AUTO => updater::menu(app, id),
         "settings" => navigate(app, json!({ "settings": true })),
         "new-message" => navigate(app, json!({ "compose": "" })),
         "view-mail" => navigate(app, json!({ "view": "mail" })),
@@ -948,7 +998,9 @@ fn main() {
     }
     let app = builder
         .manage(Shared::default())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
+        .manage(updater::Updates::default())
+        .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
@@ -969,6 +1021,8 @@ fn main() {
             }
         })
         .setup(|app| {
+            let _ = LOGS.set(data_dir(app.handle()).join("logs"));
+            updater::start(app.handle());
             build_window(app.handle())?;
             // macOS: the Help menu gets the menu search field, the Window menu the list of windows
             #[cfg(target_os = "macos")]
@@ -995,6 +1049,8 @@ fn main() {
         RunEvent::Exit => {
             remember_bounds(app);
             stop_backend(app);
+            // a downloaded update replaces the app once nothing runs from it any more
+            updater::install_on_quit(app);
         }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
@@ -1008,4 +1064,14 @@ fn main() {
         }
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn utc_now_looks_like_the_launchers() {
+        let now = super::utc_now();
+        assert_eq!(now.len(), 24, "{now}");
+        assert!(now.starts_with("20") && now.ends_with('Z') && &now[10..11] == "T", "{now}");
+    }
 }

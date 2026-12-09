@@ -18,6 +18,8 @@
     "core:window:allow-start-dragging",
     "allow-bridge-ready",
     "allow-focus-window",
+    "allow-update-notice",
+    "allow-update-notice-action",
     "allow-open-talk",
     "allow-talk-apps",
     "allow-set-talk-app",

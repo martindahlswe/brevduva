@@ -61,7 +61,9 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, origin: &str, toke
 #[cfg(target_os = "macos")]
 fn clicked(app: &AppHandle, id: &str) {
     eprintln!("[spike] notification clicked: {id}");
-    if id.starts_with("more-") || id.is_empty() {
+    if id == crate::updater::NOTIFICATION {
+        crate::updater::clicked(app);
+    } else if id.starts_with("more-") || id.is_empty() {
         crate::show(app);
     } else {
         crate::navigate(app, serde_json::json!({ "message": id }));
