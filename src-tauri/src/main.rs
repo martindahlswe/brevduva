@@ -336,7 +336,17 @@ fn node_binary() -> PathBuf {
 /// A bundled app's resources (Node, the launcher, the service, the web build, PostgreSQL; src-tauri/stage.mjs), or None
 /// when it runs from the repository.
 fn bundled(app: &AppHandle) -> Option<PathBuf> {
-    app.path().resource_dir().ok().filter(|r| r.join("backend").join("backend.mjs").is_file())
+    app.path().resource_dir().ok().map(plain_path).filter(|r| r.join("backend").join("backend.mjs").is_file())
+}
+
+/// Windows: a path without the long-path prefix (\\?\C:\... becomes C:\...), which Tauri's resource folder has. Node
+/// can't start a script from such a path ("EISDIR: illegal operation on a directory, lstat 'C:'"), and the paths go on
+/// to PostgreSQL and the service. Elsewhere, and for a path that needs the prefix (a share), unchanged.
+fn plain_path(p: PathBuf) -> PathBuf {
+    match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => p,
+    }
 }
 
 static LOGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -1140,6 +1150,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plain_paths() {
+        use std::path::PathBuf;
+        assert_eq!(super::plain_path(PathBuf::from(r"\\?\C:\Users\a\AppData\Local\Brevduva")), PathBuf::from(r"C:\Users\a\AppData\Local\Brevduva"));
+        assert_eq!(super::plain_path(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\?\UNC\server\share"));
+        assert_eq!(super::plain_path(PathBuf::from("/usr/lib/Brevduva")), PathBuf::from("/usr/lib/Brevduva"));
+    }
+
     #[test]
     fn utc_now_looks_like_the_launchers() {
         let now = super::utc_now();

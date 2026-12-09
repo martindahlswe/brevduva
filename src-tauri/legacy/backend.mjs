@@ -7,14 +7,15 @@
 //   BREVDUVA_TOKEN  the random token the service wants on every request (the Tauri side's proxy adds it)
 // It prints one line of JSON to stdout once the service answers: {"ready":true,"origin":"http://127.0.0.1:<port>"}.
 // Everything else goes to stderr. When stdin closes (the Tauri app quit or crashed) it stops the service, then PostgreSQL.
-import { execFileSync, fork } from "node:child_process";
-import { createDecipheriv, pbkdf2Sync, randomBytes } from "node:crypto";
+import { fork } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Postgres, freePort } from "../../src/postgres.ts";
+import { readSafeStorage } from "./safestorage.mjs";
 
 // (run from legacy/dist after bundling: three folders up is the repository)
 const root = process.env.BREVDUVA_ROOT ?? join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -56,8 +57,8 @@ function socketDir() {
 /**
  * The key that encrypts stored passwords, found where the Electron app keeps it (src/main.ts):
  * - `secret-key`: a plain file (no keychain).
- * - `secret-key.enc`: encrypted by Electron's safeStorage; on macOS with the keychain item "<name> Safe Storage" (the
- *   installed app's is "Brevduva", its development build's "Electron"). Read only: nothing is written back, so the
+ * - `secret-key.enc`: encrypted by Electron's safeStorage (safestorage.mjs: the keychain on macOS, the Windows user's
+ *   DPAPI key in Local State, the keyring or Chromium's fixed key on Linux). Read only: nothing is written back, so the
  *   Electron app keeps working with the same folder. (Stage 1 moves this into the Rust shell and its own keychain item.)
  * - neither: a new folder, and a new key in a plain file, as Electron does when the keychain can't be used.
  */
@@ -76,26 +77,11 @@ function secretKey() {
 }
 
 function safeStorageKey(file) {
-  if (process.platform !== "darwin") throw new Error("reading secret-key.enc is done on macOS only so far");
-  const blob = readFileSync(file);
-  if (blob.subarray(0, 3).toString("latin1") !== "v10") throw new Error(`${file} is not in the format Electron writes`);
+  // the installed app's names are "Brevduva", its development build's "Electron"
   const names = basename(DATA).endsWith("(development)") ? ["Electron", "Brevduva"] : ["Brevduva", "Electron"];
-  let last;
-  for (const name of names) {
-    let password;
-    try {
-      // macOS asks once whether this may read the item (the item belongs to the Electron app)
-      password = execFileSync("/usr/bin/security", ["find-generic-password", "-w", "-s", `${name} Safe Storage`, "-a", `${name} Key`], { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "ignore"] }).trim();
-    } catch (e) { last = e; continue; }
-    try {
-      // Chromium's format: "v10", then AES-128-CBC with a key from PBKDF2 over the keychain password
-      const decipher = createDecipheriv("aes-128-cbc", pbkdf2Sync(password, "saltysalt", 1003, 16, "sha1"), Buffer.alloc(16, 0x20));
-      const key = Buffer.concat([decipher.update(blob.subarray(3)), decipher.final()]).toString("utf8");
-      say(`read the key with the keychain item "${name} Safe Storage"`);
-      return key;
-    } catch (e) { last = e; }
-  }
-  throw new Error(`could not read ${file} with the keychain (${last?.message ?? last})`);
+  const { text, how } = readSafeStorage(file, { names, profile: DATA });
+  say(`read the key with ${how}`);
+  return text;
 }
 
 const pg = new Postgres({ binDir: postgresBin(), dataDir: join(DATA, "postgres"), socketDir: socketDir(), log: log("postgres") });

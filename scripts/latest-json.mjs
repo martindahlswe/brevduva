@@ -15,5 +15,5 @@ const [version] = versions;
 const changelog = readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
 const at = changelog.indexOf(`## [${version}]`);
 const notes = at < 0 ? "" : changelog.slice(changelog.indexOf("\n", at) + 1).split(/\n## /)[0].trim();
-const platforms = Object.fromEntries(parts.map((p) => [p.target, { signature: p.signature, url: p.url }]));
+const platforms = Object.assign({}, ...parts.map((p) => p.platforms));
 process.stdout.write(JSON.stringify({ version, notes, pub_date: new Date().toISOString(), platforms }, null, 2) + "\n");

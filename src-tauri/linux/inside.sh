@@ -36,6 +36,58 @@ case "${1:-}" in
     # a 1440x900 screen; the window is 1280x820
     timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/target/release/brevduva 2>&1 \
       | grep -E "^\[(spike|test)|panicked|error|Error|WARN|failed" | grep -vE "ECONNREFUSED|IDLE watcher|equality operator" | head -200 || true ;;
+  release)
+    # the Linux release files (stage.mjs --release --prebuilt), for "$2" (a version), from the web app, service and
+    # launcher built on the host (resources/web, resources/service, legacy/dist), signed with the key in /work/updates;
+    # into /work/updates/files-<version>. Extra arguments go to stage.mjs (--bench, --config <file>).
+    sync
+    rsync -a --delete /repo/src-tauri/legacy/dist/ /work/src-tauri/legacy/dist/
+    mkdir -p /work/resources && for d in web service; do rsync -a --delete /repo/resources/$d/ /work/resources/$d/; done
+    rm -rf /work/resources/postgres
+    command -v cargo-tauri >/dev/null || cargo install -q tauri-cli --version "^2" --locked
+    mkdir -p /work/updates && [ -f /work/updates/test.key ] || cargo tauri signer generate --ci -p test -w /work/updates/test.key >/dev/null
+    echo '{"plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}}' > /work/updates/insecure.json
+    cd /work && version="$2" && shift 2
+    BREVDUVA_UPDATER_PUBKEY="$(cat /work/updates/test.key.pub)" TAURI_SIGNING_PRIVATE_KEY_PATH=/work/updates/test.key \
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 \
+      node src-tauri/stage.mjs --release --prebuilt --version "$version" "$@" 2>&1 | grep -vE "^\s+(Compiling|Downloaded|Downloading)"
+    rm -rf /work/updates/files-$version && cp -R /work/release/tauri /work/updates/files-$version && ls -la /work/updates/files-$version ;;
+  update)
+    # the update path on Linux (docs/releasing-tauri.md), with the release files of "release 0.12.0" and "release 0.12.1"
+    # (built with --bench): Electron 0.11's updater replaces an AppImage with 0.12.0, which then finds 0.12.1 through the
+    # updater plugin, installs it over itself, restarts and reports it (checks/updates/restart.js)
+    u=/work/updates && t=$u/try && rm -rf $t && mkdir -p $t
+    node /repo/src-tauri/checks/updates/server.mjs $u 8765 0.12.0 0.12.1 > $t/server.log 2>&1 &
+    sleep 1
+    cp /bin/true $t/Brevduva.AppImage # stands in for the installed 0.11 AppImage: 0.11's updater replaces the file
+    (cd /repo && node --experimental-strip-types src-tauri/checks/updates/old-updater.ts $t/Brevduva.AppImage http://127.0.0.1:8765)
+    ls -la $t/Brevduva.AppImage
+    cp -a "/work/bench/seeded/Brevduva (development)" $t/data
+    export BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=/repo/src-tauri/checks/updates/restart.js NO_AT_BRIDGE=1 \
+      BREVDUVA_UPDATE_ENDPOINT=http://127.0.0.1:8765/latest.json BREVDUVA_UPDATE_DELAY=15 APPIMAGE_EXTRACT_AND_RUN=1
+    # a screen and a session bus of their own: xvfb-run and dbus-run-session would end with the first process, as it
+    # hands over to the new version
+    Xvfb :77 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:77
+    eval "$(dbus-launch --sh-syntax)"
+    $t/Brevduva.AppImage > $t/app.log 2>&1 &
+    for i in $(seq 1 "${TIMEOUT:-400}"); do grep -q "UPDATED to\|TIMEOUT" $t/app.log && break; sleep 1; done
+    sleep 15 # it quits itself
+    grep -E "^\[(spike|test)|panicked|update" $t/app.log | head -60; grep -A4 panicked $t/app.log | head -12
+    echo "--- desktop.log"; grep -E "starting|update|install|restart" "$t/data/logs/desktop.log" | tail -20
+    echo "--- server"; cat $t/server.log
+    echo "--- the AppImage now"; ls -la $t/Brevduva.AppImage; cmp -s $t/Brevduva.AppImage $u/files-0.12.1/Brevduva-0.12.1-*.AppImage && echo "is 0.12.1" ;;
+  safestorage)
+    # the real Electron keeps a key with safeStorage (GNOME Keyring, and Chromium's fixed key without one), and the Tauri
+    # app's reader reads it back (checks/updates/write-key.cjs, read-key.mjs)
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/ && rsync -a --delete --exclude dist /repo/src-tauri/legacy/ /work/src-tauri/legacy/
+    export NO_AT_BRIDGE=1
+    dbus-run-session -- bash -c '
+      echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+      for store in gnome-libsecret basic; do
+        d=$(mktemp -d)
+        xvfb-run -a /opt/electron/node_modules/electron/dist/electron --no-sandbox /work/src-tauri/checks/updates/write-key.cjs "$d" --password-store=$store 2>/dev/null | grep wrote
+        node /work/src-tauri/checks/updates/read-key.mjs "$d"
+      done' ;;
   electron|tauri)
     # a check through checks/bench-heavy.mjs in one shell, on the same virtual display, to compare the two
     rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
