@@ -2,7 +2,7 @@ import { createPortal } from "react-dom";
 import { inFloat } from "./FloatWindow.tsx";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { load as cload, peek, prefetch, listPath } from "./cache.ts";
 import {
   api, bulk, liveEvents, can, undoMove, fmtDate, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,

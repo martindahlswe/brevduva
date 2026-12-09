@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { AccountSummary, Identity } from "@ncmail/shared";
+import type { AccountSummary, Identity } from "@brevduva/shared";
 // the file itself, so the composer does not pull in the schema library with the rest of the package
-import { mentionsAttachment } from "@ncmail/shared/src/attachmentHint.ts";
+import { mentionsAttachment } from "@brevduva/shared/src/attachmentHint.ts";
 import { api, attachmentRef, htmlToPlain, parseRecipients, textToHtml, uploadFile, fmtSize, type UploadedFile } from "./api.ts";
 import { RichEditor, sigBlock, type EditorHandle, type EditorValue } from "./RichEditor.tsx";
 import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.tsx";

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { api, folderPath, sortFolders, type Folder } from "./api.ts";
 import { load as cload } from "./cache.ts";
 import { useLabels } from "./labels.ts";

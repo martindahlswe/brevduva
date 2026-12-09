@@ -1,7 +1,7 @@
 import { usePendingChanges } from "./connection.ts";
 import { inFloat } from "./FloatWindow.tsx";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import { setDark } from "./theme.ts";

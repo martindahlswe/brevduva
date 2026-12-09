@@ -1,5 +1,5 @@
 {
-  "name": "@ncmail/web",
+  "name": "@brevduva/ui",
   "version": "0.11.3",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@ncmail/shared": "workspace:*",
+    "@brevduva/shared": "workspace:*",
     "@tanstack/react-virtual": "^3.14.28",
     "@tiptap/pm": "^3.35.1",
     "@tiptap/react": "^3.35.1",

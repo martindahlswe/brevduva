@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
 import { Field, useRun } from "./settingsKit.tsx";

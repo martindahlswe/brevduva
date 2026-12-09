@@ -1,5 +1,5 @@
 // window.ncmailDesktop for the Tauri window: what src/preload.ts gives the page under Electron (see
-// ncmail/apps/web/src/embed.ts for the page's side). Injected before the page's own scripts; __NATIVE__ is filled in by
+// ui/src/embed.ts for the page's side). Injected before the page's own scripts; __NATIVE__ is filled in by
 // the Rust side with how the window was made. Only the app's own page (on the loopback proxy) gets it.
 (() => {
   if (location.protocol !== "http:" || location.hostname !== "127.0.0.1") return;

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { AccountSummary, ServerConfig, TestResult } from "@ncmail/shared";
-import { presets } from "@ncmail/shared/src/presets.ts";
+import type { AccountSummary, ServerConfig, TestResult } from "@brevduva/shared";
+import { presets } from "@brevduva/shared/src/presets.ts";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { Field, SECURITY_OPTIONS, SaveBar, useSaved, useUnsaved } from "./settingsKit.tsx";

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AccountSummary, Identity } from "@ncmail/shared";
+import type { AccountSummary, Identity } from "@brevduva/shared";
 import { api, htmlToPlain, textToHtml } from "./api.ts";
 import { RichEditor } from "./RichEditor.tsx";
 import { signatureFrame, signaturePlain } from "./htmlSignature.ts";

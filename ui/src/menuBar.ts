@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import type { Folder } from "./api.ts";
 import { load as cload } from "./cache.ts";
 import type { CalEvent } from "./Calendar.tsx";

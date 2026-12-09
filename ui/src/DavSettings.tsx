@@ -3,7 +3,7 @@ import { api } from "./api.ts";
 import { useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, useDialog, useToast } from "./ui.tsx";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { InvitationSettings } from "./CalendarSettings.tsx";
 import { Field, useRun } from "./settingsKit.tsx";
 

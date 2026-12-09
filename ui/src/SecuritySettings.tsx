@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, Skeleton, useDialog, useToast } from "./ui.tsx";

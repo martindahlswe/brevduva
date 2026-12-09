@@ -21,11 +21,11 @@
   },
   "main": "dist/main.cjs",
   "scripts": {
-    "build": "pnpm --filter @ncmail/web build && node scripts/build.mjs",
+    "build": "pnpm --filter @brevduva/ui build && node scripts/build.mjs",
     "start": "pnpm build && electron .",
     "dev": "node scripts/build.mjs && electron .",
     "dist": "pnpm build && node scripts/build.mjs --stage && electron-builder --projectDir stage --config ../electron-builder.config.cjs --publish never",
-    "typecheck": "tsc -p . && pnpm --filter @ncmail/api --filter @ncmail/web typecheck",
+    "typecheck": "tsc -p . && pnpm --filter @ncmail/api --filter @brevduva/ui --filter @brevduva/shared typecheck",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:ncmail": "pnpm --dir ncmail test:up && pnpm --filter @ncmail/api test",
     "test:app": "node --experimental-strip-types --test --test-force-exit test/app.e2e.ts",
@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@ncmail/api": "workspace:*",
-    "@ncmail/web": "workspace:*",
+    "@brevduva/ui": "workspace:*",
     "@types/node": "^22.0.0",
     "@types/pg": "^8.11.0",
     "electron": "45.5.0",

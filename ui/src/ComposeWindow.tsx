@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { Compose, type ComposeInit, type SentInfo } from "./Compose.tsx";
 import { usePref } from "./prefs.ts";

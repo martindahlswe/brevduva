@@ -4,7 +4,7 @@ import { HEADER_SLOT, showNotice, type NoticeAction } from "./noticeview.ts";
 
 /**
  * The one thing the page gets from the desktop app: requests to open something (a mailto: link, a message from a notification,
- * "New Message" in the menu), and a way to say it is ready for them. See apps/web/src/embed.ts.
+ * "New Message" in the menu), and a way to say it is ready for them. See ui/src/embed.ts.
  */
 contextBridge.exposeInMainWorld("ncmailDesktop", {
   onNavigate: (fn: (open: unknown) => void) => { ipcRenderer.on("ncmail:navigate", (_e, open) => fn(open)); },

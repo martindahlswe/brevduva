@@ -65,10 +65,10 @@ Plain `http://` is accepted only for a Nextcloud on your own machine or local ne
 
 ## How it is built
 
-Brevduva is a thin Electron shell around NCMail's service (`apps/api`) and web app (`apps/web`), which come from the
-[`ncmail`](ncmail) git submodule. Every improvement to NCMail is in the next Brevduva build; the few places where the
-desktop differs are marked by the desktop token (`ncmail/apps/api/src/desktop.ts`) and the bridge in
-`ncmail/apps/web/src/embed.ts`.
+Brevduva is an Electron shell around its own UI (`ui/`, React, which started as NCMail's web app) and NCMail's service
+(`apps/api`, from the [`ncmail`](ncmail) git submodule), on the way to a Rust and Tauri app of its own
+([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)). The few places where the desktop differs are marked by the
+desktop token (`ncmail/apps/api/src/desktop.ts`) and the bridge in `ui/src/embed.ts`.
 
 | | |
 | --- | --- |

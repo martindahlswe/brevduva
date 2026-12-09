@@ -89,7 +89,7 @@ try {
     NCMAIL_BODY_CACHE_DAYS: "0",
     NCMAIL_OFFLINE_CHANGES: "1",
     NCMAIL_UPLOAD_DIR: join(DATA, "uploads"),
-    WEB_DIST: join(root, "ncmail", "apps", "web", "dist"),
+    WEB_DIST: join(root, "ui", "dist"),
   });
   const entry = join(root, "dist", "service", "server.mjs");
   if (!existsSync(entry)) throw new Error(`${entry} is missing: run node scripts/build.mjs first`);

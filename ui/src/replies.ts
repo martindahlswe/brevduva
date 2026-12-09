@@ -1,4 +1,4 @@
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { escapeHtml, messageAttachment, textToHtml, type MessageFull, type MessageItem } from "./api.ts";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";

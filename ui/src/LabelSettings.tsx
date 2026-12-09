@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AccountSummary } from "@ncmail/shared";
+import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { refreshLabels, useLabels } from "./labels.ts";
 import { Icon } from "./icons.tsx";

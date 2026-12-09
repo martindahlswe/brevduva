@@ -8,11 +8,11 @@ set -euo pipefail
 arch=$(dpkg --print-architecture | sed 's/amd64/x64/')
 
 sync() {
-  mkdir -p /work/build /work/dist /work/ncmail/apps/web /work/node_modules/@embedded-postgres
+  mkdir -p /work/build /work/dist /work/ui /work/node_modules/@embedded-postgres
   rsync -a --delete --exclude target --exclude gen /repo/src-tauri/ /work/src-tauri/
   rsync -a --delete /repo/build/ /work/build/
   rsync -a --delete /repo/dist/ /work/dist/
-  rsync -a --delete /repo/ncmail/apps/web/dist/ /work/ncmail/apps/web/dist/
+  rsync -a --delete /repo/ui/dist/ /work/ui/dist/
   cp /repo/package.json /work/
   ln -sfn /opt/pg/node_modules/@embedded-postgres/linux-$arch /work/node_modules/@embedded-postgres/linux-$arch
 }
