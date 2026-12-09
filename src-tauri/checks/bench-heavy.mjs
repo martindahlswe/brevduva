@@ -24,7 +24,7 @@ function freshCopy(which, i) {
   const root = join(dir, `run-${which}-${i}`);
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
-  execFileSync("cp", ["-c", "-R", join(dir, "seeded", NAME), join(root, NAME)]); // an APFS clone: instant
+  execFileSync("cp", [process.platform === "darwin" ? "-c" : "-a", "-R", join(dir, "seeded", NAME), join(root, NAME)]); // an APFS clone: instant
   return root;
 }
 
@@ -78,7 +78,9 @@ async function electron(i) {
   const root = freshCopy("electron", i);
   const port = 9333;
   const t0 = Date.now();
-  const child = spawn(join(repo, "node_modules", ".bin", "electron"), [".", `--remote-debugging-port=${port}`], {
+  const bin = process.env.BENCH_ELECTRON ?? join(repo, "node_modules", ".bin", "electron");
+  const extra = process.platform === "linux" ? ["--no-sandbox"] : []; // a container has no user namespaces for Chromium's sandbox
+  const child = spawn(bin, [".", `--remote-debugging-port=${port}`, ...extra], {
     cwd: repo, detached: true, stdio: "ignore", env: { ...process.env, BREVDUVA_DATA_ROOT: root },
   });
   const lines = [];
@@ -109,9 +111,11 @@ async function electron(i) {
   return { t0, lines };
 }
 
+// BENCH_ONLY=tauri or electron runs one shell; BENCH_ELECTRON names another Electron binary (the Linux container's)
+const shells = [["tauri", tauri], ["electron", electron]].filter(([w]) => !process.env.BENCH_ONLY || process.env.BENCH_ONLY === w);
 const results = [];
 for (let i = 1; i <= runs; i++) {
-  for (const [which, run] of [["tauri", tauri], ["electron", electron]]) {
+  for (const [which, run] of shells) {
     const r = await run(i);
     const at = r.lines.map((l) => l.match(/\(at (\d+)\)/)).find(Boolean);
     const launch = at ? ` launch to list ${((Number(at[1]) - r.t0) / 1000).toFixed(1)} s;` : "";

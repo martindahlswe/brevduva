@@ -71,7 +71,7 @@
     say(`calendar month: ${month.v.length} event chips and ${document.querySelectorAll(".mg-more").length} "more" buttons drawn ${month.ms.toFixed(0)} ms after clicking Month`);
     await sleep(1000);
     const day = await timed("the day's events", () => button(views, "Day").click(),
-      () => document.querySelectorAll(".tg-event").length >= 40 && document.querySelector(".ev-chip") === null && document.querySelectorAll(".tg-event"));
+      () => document.querySelectorAll(".tg-col").length === 1 && document.querySelectorAll(".tg-event").length >= 40 && document.querySelectorAll(".tg-event")); // one day column
     say(`calendar day: ${day.v.length} events drawn ${day.ms.toFixed(0)} ms after clicking Day`);
     button(views, "Week").click();
     await sleep(1000);
@@ -170,7 +170,8 @@
       : `composer drop: three 2 MB files shown ${shown.toFixed(0)} ms after the drop, uploaded by ${(performance.now() - d0).toFixed(0)} ms`);
     say("done");
   } catch (e) {
-    say(`failed: ${e?.message ?? e}`);
+    const views = document.querySelector('[aria-label="View"]');
+    say(`failed: ${e?.message ?? e} (on screen: ${document.querySelectorAll(".tg-col").length} day columns, ${document.querySelectorAll(".tg-event").length} events, ${document.querySelectorAll(".ev-chip").length} chips; view buttons: ${views ? [...views.querySelectorAll("button")].map((b) => b.textContent.trim() + (b.getAttribute("aria-pressed") === "true" || b.classList.contains("on") ? "*" : "")).join(" ") : "none"}; ${new Date().toString()})`);
   }
   bench.done = true;
 })();

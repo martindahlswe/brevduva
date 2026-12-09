@@ -106,6 +106,18 @@ open -n --env BREVDUVA_SPIKE_SCRIPT=$PWD/checks/notifications.js "target/debug/b
 `node` must be on the PATH (or set `BREVDUVA_NODE`). To try it with real mail, add an account in the spike window, or
 point `BREVDUVA_SPIKE_DATA` at a **copy** of a data folder. Never point it at the real one while Brevduva runs.
 
+### Linux
+
+In Docker (Docker Desktop is enough; the image has WebKitGTK, Rust, Node, PostgreSQL and Electron, and builds a
+copy of what the spike needs into a volume):
+
+```bash
+src-tauri/linux/run.sh build                    # the image, then the spike, release with the bench hook
+src-tauri/linux/run.sh seed                     # 50,000 messages and the calendar, into the volume
+src-tauri/linux/run.sh tauri heavy-screens.js   # one check through bench-heavy.mjs (also: electron)
+src-tauri/linux/run.sh themes                   # every theme pictured, into /work/bench/shots in the volume
+```
+
 ## Findings so far (macOS, Apple silicon, 9 December 2026)
 
 | Check | Result |
@@ -202,6 +214,27 @@ Things learnt while building it:
     screen-recording permission is needed; the window frame isn't in them), `checks/compare-shots.swift` puts each
     pair side by side and counts the differing pixels.
 
+17. **Linux (WebKitGTK 2.54 on Debian 13, arm64): it works, and keeps up with Electron.** The spike builds unchanged
+    (four "unused" warnings for the macOS-only parts) and runs in a Docker container on a virtual X display with
+    software rendering, Electron 45 beside it under the same conditions (`linux/run.sh`; see "Linux" below). One run
+    each through the same driver:
+
+    | | Tauri (WebKitGTK) | Electron (Chromium) |
+    | --- | --- | --- |
+    | Launch to the first rows of 50,000 messages | 1.3 s | 1.1 s |
+    | Mail list, steady and fast scrolling | 60 fps, median 17 ms, 0 and 4 slow frames | 60 fps, median 16.7 ms, no slow frames |
+    | Jump 11,000 rows down | 34 ms | 49 ms |
+    | Reader, 478 KB newsletter | drawn by 213 ms (292 ms in an earlier run), scrolls with 1 slow frame | 242 ms, 5 slow frames |
+    | Calendar week / month / day | 546 / 97 / 21 ms | 395 / 90 / 22 ms |
+    | Composer ready, typing (median, worst) | 345–938 ms; 17, 25 ms | 340 ms; 16, 21 ms |
+    | 140 KB paste; three dropped 2 MB files | 92 ms; 34 ms | 61 ms; 27 ms |
+
+    All ten themes draw correctly; the GNOME and KDE themes look right. The window shows GTK's own menu bar (File,
+    Edit, View, Window) above the page, where Electron hides it (`autoHideMenuBar`, Alt shows it): phase 1 hides it
+    too, or draws the menu in the GNOME/KDE header. Not covered in a container: GPU rendering, the tray icon and
+    notifications (no desktop session), memory (the GPU-less numbers wouldn't say much), the accent colour from GNOME
+    and KDE, and x86-64.
+
 ## Not checked yet (needed before the go/no-go)
 
 - [x] The mail list with 50,000 messages and a heavy HTML newsletter (seeded, see 13)
@@ -217,6 +250,8 @@ Things learnt while building it:
 - [ ] The menu bar icon seen and clicked by hand, the dock badge with real unread mail, and a change of accent colour
       while the app runs
 - [ ] Notifications from real new mail, and withdrawn once read
-- [ ] **Windows (WebView2) and Linux (WebKitGTK on GNOME and KDE)**: the spike builds there unchanged, apart from the
-      macOS-only window options
+- [x] Linux (WebKitGTK): builds unchanged, the heavy screens keep up with Electron, every theme draws (17)
+- [ ] Linux on a real GNOME and KDE desktop: tray icon, notifications, accent colour, GPU rendering, memory
+- [ ] **Windows (WebView2)**: builds there apart from the macOS-only window options (an arm64 Windows 11 VM in UTM
+      will do: WebView2 is the same engine on arm64 and x64)
 - [x] Cold start and scrolling frame times next to Electron (macOS)
