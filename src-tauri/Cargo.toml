@@ -1,0 +1,38 @@
+[package]
+name = "brevduva"
+version = "0.12.0-spike.1"
+description = "Brevduva on Tauri: the webview spike (docs/rust-tauri-plan.md, Phase 0 step 3)"
+authors = ["Martin Dahl"]
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.80"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "devtools", "tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+futures-util = "0.3"
+rand = "0.9"
+base64 = "0.22"
+open = "5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rfd = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+window-vibrancy = "0.8"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSError", "block2"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace"] }
+block2 = "0.6"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

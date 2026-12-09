@@ -1,0 +1,169 @@
+# Webview spike: findings
+
+Phase 0 step 3 of [rust-tauri-plan.md](rust-tauri-plan.md): does the current UI look and run as well in the system
+webview as in Electron? The spike is in [`src-tauri/`](../src-tauri).
+
+## What the spike is
+
+- A Tauri 2.13 app (`src-tauri/src/main.rs`) that opens the window on a splash page, with the page's header as the title
+  bar on a Mac (overlay title bar, traffic lights at 20,19, sidebar vibrancy).
+- [`legacy/backend.mjs`](../src-tauri/legacy/backend.mjs) starts the bundled PostgreSQL and NCMail's service, the way
+  `src/main.ts` does, in a data folder of its own: `~/Library/Application Support/Brevduva (tauri spike)`, never the
+  installed app's folder. It stops both cleanly when its stdin closes, so they stop when the app quits *or* is killed.
+- [`src/proxy.rs`](../src-tauri/src/proxy.rs), a loopback proxy that adds the service's token. A system webview has no
+  equivalent of Electron's `onBeforeSendHeaders`. Only the window can use it (a secret cookie, HttpOnly,
+  SameSite=Strict), and bodies stream both ways (uploads, the event stream).
+- [`src/bridge.js`](../src-tauri/src/bridge.js): `window.ncmailDesktop` for the page, the same shape as
+  `src/preload.ts`, backed by Tauri commands and events.
+- Menus: Settings (Cmd+,), New Message (Cmd+N), View > Mail/Calendar/Contacts (Cmd+1/2/3), Reload, Developer Tools.
+- **Compose in a window of its own:** `window.open` from the page gets a Tauri window made with the opener's webview
+  settings (`on_new_window` + `window_features`), so it shares `localStorage` and `BroadcastChannel` with the main window,
+  which `popout.ts` needs. Other addresses open in the browser.
+- **The look:** `setNativeLook` saves `nativeLook` in `config.json` (the same key as `src/main.ts`) and turns the Mac
+  window's translucent sidebar on or off on the open window.
+- **Downloads:** `on_download` asks where to save (a native dialog, `rfd`), starting in Downloads with the file's own
+  name, like `will-download` in `src/main.ts`. Only the app's own downloads (and `blob:`/`data:`) are allowed.
+- **`mailto:`** links in the page are parsed like `openMailto` in `src/main.ts`: several addresses, subject, body, the
+  same length limits.
+- **Spelling is checked as you type** (macOS): `WebContinuousSpellCheckingEnabled` is turned on unless the user has
+  chosen otherwise.
+- **The menu bar icon (tray), as in 0.11.3:** [`src/menubar.rs`](../src-tauri/src/menubar.rs) is a line-for-line port of
+  `src/menubar.ts`, with the same tests (`cargo test`, 5 passing). [`src/tray.rs`](../src-tauri/src/tray.rs) draws it:
+  the page's state (`setMenuBar`), the service's own unread count (from `/api/desktop/unread`, read every minute and on
+  every event from the service's stream), a timer for the next change (a countdown minute, a meeting starting,
+  midnight), the dock badge (the Windows taskbar overlay on Windows), and "Show in Menu Bar" ("Show in System Tray"
+  elsewhere) saved as `menuBar` in `config.json`. It uses the same pictures, from `build/tray`.
+- **The system accent colour** (macOS): `NSColor.controlAccentColor` in sRGB, in the window's native info, and sent
+  again as `ncmail:accent` when it changes in System Settings ([`src/accent.rs`](../src-tauri/src/accent.rs)).
+- **Notifications for new mail** ([`src/notify.rs`](../src-tauri/src/notify.rs)), as `refresh()` in `src/main.ts`:
+  each time the unread count is read, the app asks the service (`POST /api/desktop/notifications`) what to announce,
+  shows at most five and sums up the rest, withdraws the ones read since, and opens the message when one is clicked.
+  On macOS it uses `UNUserNotificationCenter` directly (Tauri's notification plugin can't report clicks on desktop).
+- **An app bundle of the spike** (macOS needs one for notifications): `cargo tauri build --debug --bundles app` makes
+  `target/debug/bundle/macos/Brevduva Spike.app`, with its own identifier (`io.github.martindahlswe.brevduva.spike`)
+  so it never shares settings or notification permission with the real Brevduva. Opened from Finder it finds Node
+  through nvm or Homebrew, as it gets no shell PATH.
+- **A test hook for development builds:** `BREVDUVA_SPIKE_SCRIPT=<file.js>` runs a script in the main window each time
+  the page is ready, and the script reports with `invoke("spike_log", …)`. WKWebView has no WebDriver, so this stands
+  in for it. `invoke("spike_menu", { id })` picks a menu item through the same handler as a click, and
+  `BREVDUVA_SPIKE_DOWNLOADS=<folder>` saves downloads without asking. Release builds have none of this. Checks live in
+  [`src-tauri/checks/`](../src-tauri/checks).
+
+## Run it
+
+```bash
+node scripts/build.mjs
+```
+
+```bash
+node src-tauri/legacy/build.mjs
+```
+
+```bash
+cd src-tauri && cargo run
+```
+
+To run a check (in `src-tauri/`):
+
+```bash
+BREVDUVA_SPIKE_SCRIPT=checks/popout-and-look.js cargo run
+```
+
+```bash
+BREVDUVA_SPIKE_DOWNLOADS=/tmp/spike-downloads BREVDUVA_SPIKE_SCRIPT=checks/download-and-spelling.js cargo run
+```
+
+```bash
+BREVDUVA_SPIKE_SCRIPT=checks/tray-and-accent.js cargo run
+```
+
+```bash
+cargo tauri build --debug --bundles app
+```
+
+```bash
+open -n --env BREVDUVA_SPIKE_SCRIPT=$PWD/checks/notifications.js "target/debug/bundle/macos/Brevduva Spike.app"
+```
+
+`node` must be on the PATH (or set `BREVDUVA_NODE`). To try it with real mail, add an account in the spike window, or
+point `BREVDUVA_SPIKE_DATA` at a **copy** of a data folder. Never point it at the real one while Brevduva runs.
+
+## Findings so far (macOS, Apple silicon, 9 December 2026)
+
+| Check | Result |
+| --- | --- |
+| The UI loads and runs in WKWebView | ✅ All assets and API calls through the proxy (30× 200, 1× 304) |
+| Header as title bar: traffic lights, Brevduva icon and name | ✅ The bridge's `native` info is picked up by the UI as under Electron |
+| First-run Settings (Add an account) | ✅ Looks the same as Electron at a glance; a pixel comparison needs the Phase 0 baselines |
+| Stopping | ✅ PostgreSQL shuts down cleanly when the app quits, and when it's killed (within 2 s) |
+| Shell size | **11 MB** release binary, against **253 MB** for Electron.app alone (both before PostgreSQL and Node) |
+| The page's requests to the app (`ready`, Talk, look, menu bar) | ✅ After declaring them (see 5 below) |
+| Compose in a window of its own | ✅ `window.open` returns a real window; the message is handed over through `localStorage` + `BroadcastChannel` and shows in it, with the traffic lights over its own header |
+| macOS theme and translucent sidebar | ✅ The theme switches, the page calls `setNativeLook(true)`, it is saved, and the sidebar turns translucent |
+| Downloads | ✅ A same-origin link answered with `Content-Disposition: attachment` is saved as a download (file checked on disk), and the page stays where it was |
+| Menu → page | ✅ View > Mail and File > New Message reach the page as `ncmail:navigate` (see 7 below for why New Message opens nothing) |
+| `mailto:` links | ✅ Two addresses, subject and body arrive in the composer |
+| Spelling as you type | ✅ After turning it on (see 8 below): misspelled words get WebKit's red underline in the composer |
+| Accent colour | ✅ The page gets the system's accent (`#007aff` here) and applies it as `--system-accent` |
+| Menu bar icon | ✅ The page's own state arrives on load (NCMail 0.11.3 calls `setMenuBar`). With a meeting in 12 minutes the title is "Weekly standup in 12 min", and the menu matches the Electron tests line for line. Picking "Join Meeting" sends the page `{"kind":"join","id":"e1"}` |
+| Notifications | ✅ From the app bundle a banner appears, and clicking it brings the window up and sends the page `{"message":"spike-test-1"}`, as Electron's click does |
+| Memory | App process ~147 MB RSS (debug build, page loaded, no account). WebKit's helper processes are shared with other apps, so a fair comparison with Electron needs a measurement by process tree; not done yet |
+
+Things learnt while building it:
+
+1. **No redirect after setting the cookie.** The first navigation comes from the `tauri://` splash page, so WebKit
+   treats the request after a redirect as cross-site and leaves the SameSite=Strict cookie off it. The proxy answers
+   with a tiny same-origin page that moves on to `/` instead.
+2. **Node 26 runs TypeScript only by stripping types**, and can't run `src/postgres.ts` (it uses parameter properties).
+   The helper is bundled with esbuild (`legacy/build.mjs`).
+3. **An ncmail bug, not the spike's:** PostgreSQL logs `could not identify an equality operator for type json` for
+   `select distinct … row_to_json(a.*) … from pending_dav_changes`. `distinct` can't compare `json`. It fails on every
+   start where that query runs, under Electron too. Worth fixing in ncmail (`jsonb`, or `distinct on (c.id)`).
+4. `/api/mail-presets` answers 403 in desktop mode. That's expected (admin presets), and the same under Electron.
+5. **Tauri refuses the app's own commands to a remote page unless they're declared.** The page is on the loopback
+   proxy, which is a "remote" origin to Tauri, and every `invoke` failed with "not allowed. Plugin not found" until the
+   commands were listed in `build.rs` (`AppManifest::commands`) and granted one by one in `capabilities/default.json`.
+   Nothing showed in the UI, because the page treats the bridge as optional. Phase 1 should have a check that fails
+   when a bridge call is refused.
+6. **The page's CSP (`script-src 'self'`) holds in the compose window too.** Good for security. It also means the
+   test hook's scripts run only in the main window (`eval`), and talk to other windows through the page's own channels.
+
+7. **File > New Message (Cmd+N) has never opened a composer, under Electron either.** The menu sends `{compose: ""}`,
+   and `App.tsx` (`else if (open?.compose)`) ignores an empty string. That line goes back to NCMail 0.1.0. It's a fix in
+   ncmail (`open?.compose !== undefined`), not in the shell.
+8. **WKWebView doesn't check spelling as you type until the app says so.** It follows the app's
+   `WebContinuousSpellCheckingEnabled` default, which is unset (off) in a new app. The spike sets it, only when the user
+   hasn't chosen, before the first webview is made.
+9. **The right-click menu is WebKit's own on macOS** (spelling suggestions, Look Up, Copy Link, Cut/Copy/Paste). That's
+   more native than the menu Electron needed to have built. It wasn't opened here, because this session can't
+   right-click. On Windows (WebView2) and Linux (WebKitGTK), the default menus have Back, Reload and Save Page, and
+   need trimming: WebView2's `ContextMenuRequested`, and WebKitGTK's `context-menu` signal through `with_webview`.
+
+10. **On a full menu bar the new item is out of sight.** The item is there (macOS reports its place and width, and the
+    width grows with the title), but on this Mac it sits behind the menu bar's "«", like any app's newest item. Worth
+    knowing when someone says the icon is missing. It's not something Tauri does differently.
+11. **A Tauri menu item can't be bold**, so "Join Meeting" is plain, where Electron's is bold. Small, but a visible
+    difference in the tray menu.
+
+12. **Notifications need a signed app bundle on macOS.** From the bare binary `UNUserNotificationCenter` throws (there's
+    no bundle identifier), so the spike shows none there and says so. From a bundle signed only by the linker, macOS
+    refuses with `UNErrorDomain 1` ("not allowed") and never asks. Ad-hoc signing the whole bundle
+    (`bundle.macOS.signingIdentity: "-"`) is enough for a local build. Releases are signed and notarised anyway. Once
+    refused, turning notifications on in System Settings takes effect only when the app restarts.
+
+## Not checked yet (needed before the go/no-go)
+
+- [ ] The heavy screens with real data: a mail list with 50,000 messages, a heavy HTML newsletter, the calendar week
+      view, the composer (typing, IME, paste, drag-and-drop of attachments)
+- [ ] Every theme in light and dark, side by side with the Electron baselines (the macOS theme and its sidebar work)
+- [ ] The keyboard shortcuts themselves (Cmd+1/2/3, Cmd+N, Cmd+,): the menu items reach the page, but a keystroke
+      hasn't been sent
+- [ ] Right-click on a misspelled word: WebKit's own menu with suggestions (expected, not opened yet)
+- [ ] Sending from a compose window and the "Sending…" toast in the main window (needs an account)
+- [ ] The save dialog by hand (the check saves without asking), and a real attachment once an account is added
+- [ ] The menu bar icon seen and clicked by hand, the dock badge with real unread mail, and a change of accent colour
+      while the app runs
+- [ ] Notifications from real new mail, and withdrawn once read
+- [ ] **Windows (WebView2) and Linux (WebKitGTK on GNOME and KDE)**: the spike builds there unchanged, apart from the
+      macOS-only window options
+- [ ] Cold start and scrolling frame times next to Electron

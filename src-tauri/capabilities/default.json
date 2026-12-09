@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The app's windows: the splash page from the bundle, then the app's own page on the loopback proxy (and windows it opens)",
+  "windows": ["main", "window-*"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://127.0.0.1:*"]
+  },
+  "permissions": [
+    "core:default",
+    "allow-bridge-ready",
+    "allow-open-talk",
+    "allow-talk-apps",
+    "allow-set-talk-app",
+    "allow-set-native-look",
+    "allow-set-menubar",
+    "allow-spike-log",
+    "allow-spike-menu",
+    "allow-spike-notify",
+    "allow-spike-delivered"
+  ]
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spike-log"
+description = "Enables the spike_log command without any pre-configured scope."
+commands.allow = ["spike_log"]
+
+[[permission]]
+identifier = "deny-spike-log"
+description = "Denies the spike_log command without any pre-configured scope."
+commands.deny = ["spike_log"]

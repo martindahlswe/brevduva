@@ -1,0 +1,696 @@
+//! Brevduva on Tauri: the webview spike (docs/rust-tauri-plan.md, Phase 0 step 3).
+//!
+//! What it does, in the order src/main.ts does it under Electron:
+//!  1. opens the window on a splash page, with the page's header as the title bar on a Mac (inset traffic lights, vibrancy);
+//!  2. starts the bundled PostgreSQL and NCMail's service through legacy/backend.mjs (Node), in a data folder of its own;
+//!  3. starts the loopback proxy that adds the service's token (proxy.rs), and loads the app through it;
+//!  4. gives the page window.ncmailDesktop (bridge.js) and the menus that drive it (View > Mail, Calendar, Contacts…).
+//!
+//!  5. draws the menu bar icon and the dock badge (tray.rs, menubar.rs) and passes on the system accent colour (accent.rs).
+//!
+//! It answers one question: does the current UI look and run as well in the system webview as in Electron? Notifications,
+//! the updater, the keychain, the cert store and Talk detection come in Phase 1.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod accent;
+mod menubar;
+mod notify;
+mod proxy;
+mod tray;
+
+use std::{
+    path::PathBuf,
+    process::Stdio,
+    sync::Mutex,
+    time::Duration,
+};
+
+use base64::Engine;
+use rand::{distr::Alphanumeric, Rng};
+use serde_json::{json, Value};
+use tauri::{
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::{Child, Command},
+};
+
+const APP_NAME: &str = "Brevduva";
+const MAIN: &str = "main";
+
+/// What lives as long as the app.
+#[derive(Default)]
+struct Shared {
+    /// legacy/backend.mjs: PostgreSQL and the service. Closing its stdin stops both.
+    backend: Mutex<Option<Child>>,
+    /// The proxy's origin, once the app's page is up.
+    origin: Mutex<Option<String>>,
+    /// Requests to open something, held until the page says it is ready (as in src/main.ts).
+    nav: Mutex<Nav>,
+    /// The menu bar / tray icon and the dock badge (tray.rs).
+    tray: tray::Tray,
+}
+
+#[derive(Default)]
+struct Nav {
+    ready: bool,
+    pending: Vec<Value>,
+}
+
+fn random(len: usize) -> String {
+    rand::rng().sample_iter(&Alphanumeric).take(len).map(char::from).collect()
+}
+
+fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+/// The spike's own data folder, next to the installed app's but never the same one.
+fn data_dir(app: &AppHandle) -> PathBuf {
+    if let Some(d) = std::env::var_os("BREVDUVA_SPIKE_DATA") {
+        return PathBuf::from(d);
+    }
+    app.path().config_dir().expect("a config folder").join(format!("{APP_NAME} (tauri spike)"))
+}
+
+/// The repository: the spike runs the service and the web build from it.
+fn repo_root() -> PathBuf {
+    std::env::var_os("BREVDUVA_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
+}
+
+/// window.ncmailDesktop, with how this window was made filled in.
+fn bridge_script() -> String {
+    let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../build/icon.svg"));
+    let native = json!({
+        // on a Mac the page's header is the title bar (traffic lights over it), as in src/main.ts
+        "chrome": cfg!(target_os = "macos"),
+        "accent": accent::current(),
+        "platform": platform(),
+        "appName": APP_NAME,
+        "appIcon": format!("data:image/svg+xml;base64,{icon}"),
+    });
+    include_str!("bridge.js").replace("__NATIVE__", &native.to_string())
+}
+
+/// Ask the page to open something: held until the page is ready.
+fn navigate(app: &AppHandle, open: Value) {
+    let shared = app.state::<Shared>();
+    let mut nav = shared.nav.lock().unwrap();
+    if cfg!(debug_assertions) {
+        eprintln!("[spike] navigate {open} (page ready: {})", nav.ready);
+    }
+    if nav.ready {
+        if let Err(e) = app.emit_to(MAIN, "ncmail:navigate", open) {
+            eprintln!("[spike] could not send ncmail:navigate: {e}");
+        }
+    } else {
+        nav.pending.push(open);
+    }
+    drop(nav);
+    show(app);
+}
+
+fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+// ---- requests from the page (window.ncmailDesktop) ----
+
+#[tauri::command]
+fn bridge_ready(app: AppHandle, shared: State<'_, Shared>) {
+    let mut nav = shared.nav.lock().unwrap();
+    nav.ready = true;
+    for open in nav.pending.drain(..) {
+        let _ = app.emit_to(MAIN, "ncmail:navigate", open);
+    }
+    drop(nav);
+    run_test_script(&app);
+}
+
+/// Development builds only: BREVDUVA_SPIKE_SCRIPT names a JavaScript file that runs in the main window each time its page
+/// says it is ready. It stands in for WebDriver, which WKWebView doesn't have, to drive the page in automated checks; it
+/// reports with `window.__TAURI_INTERNALS__.invoke("spike_log", { msg })`.
+#[cfg(debug_assertions)]
+fn run_test_script(app: &AppHandle) {
+    let Some(path) = std::env::var_os("BREVDUVA_SPIKE_SCRIPT") else { return };
+    match std::fs::read_to_string(&path) {
+        Ok(js) => {
+            if let Some(w) = app.get_webview_window(MAIN) {
+                let _ = w.eval(&js);
+            }
+        }
+        Err(e) => eprintln!("[spike] could not read {}: {e}", PathBuf::from(path).display()),
+    }
+}
+#[cfg(not(debug_assertions))]
+fn run_test_script(_app: &AppHandle) {}
+
+/// Development builds only: a menu item picked by a test script, through the same handler as a click.
+#[tauri::command]
+fn spike_menu(app: AppHandle, id: String) {
+    if cfg!(debug_assertions) {
+        on_menu(&app, &id);
+    }
+}
+
+/// Development builds only: shows a notification as one for new mail would be (a click opens message `id`), for checks.
+#[tauri::command]
+fn spike_notify(id: String, title: String, subtitle: String, body: String) {
+    if cfg!(debug_assertions) {
+        notify::show(&id, &title, &subtitle, &body);
+    }
+}
+
+/// Development builds only: logs which notifications are in Notification Centre now.
+#[tauri::command]
+fn spike_delivered() {
+    if cfg!(debug_assertions) {
+        notify::delivered(|ids| eprintln!("[spike] notifications in Notification Centre: {ids:?}"));
+    }
+}
+
+/// What a test script reports (development builds only).
+#[tauri::command]
+fn spike_log(webview: tauri::WebviewWindow, msg: String) {
+    if cfg!(debug_assertions) {
+        eprintln!("[test {}] {msg}", webview.label());
+    }
+}
+
+/// Phase 1 ports talk.ts (Hubbub, Nextcloud Talk); the spike opens the link in the browser.
+#[tauri::command]
+fn open_talk(url: String) -> Value {
+    match Url::parse(&url) {
+        Ok(u) if u.scheme() == "https" => {
+            let _ = open::that_detached(u.as_str());
+            json!({ "app": "web" })
+        }
+        _ => json!({ "app": Value::Null }),
+    }
+}
+
+#[tauri::command]
+fn talk_apps() -> Value {
+    json!({ "hubbub": false, "talk": Value::Null, "choice": Value::Null })
+}
+
+#[tauri::command]
+fn set_talk_app(app: Option<String>) {
+    let _ = app;
+}
+
+#[tauri::command]
+fn set_native_look(app: AppHandle, webview: tauri::WebviewWindow, on: bool) {
+    // only the main window's page chooses the look (as in src/main.ts)
+    if webview.label() != MAIN {
+        return;
+    }
+    write_config(&app, "nativeLook", json!(on));
+    apply_look(&app);
+}
+
+/// What the menu bar icon shows: each Inbox's unread count and the meetings until the end of tomorrow (the main
+/// window's page only, not a message written in a window of its own).
+#[tauri::command]
+fn set_menubar(app: AppHandle, webview: tauri::WebviewWindow, state: Value) {
+    if webview.label() == MAIN {
+        tray::set_state(&app, &state);
+    }
+}
+
+// ---- start-up ----
+
+/// Node for the spike's backend: BREVDUVA_NODE, else the PATH, else the usual places. An app opened from Finder gets
+/// neither the shell's PATH nor nvm's, so those are looked through too (the newest nvm version first).
+fn node_binary() -> PathBuf {
+    if let Some(n) = std::env::var_os("BREVDUVA_NODE") {
+        return PathBuf::from(n);
+    }
+    let on_path = std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join("node"))
+        .find(|p| p.is_file());
+    if let Some(p) = on_path {
+        return p;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path().join("bin/node")).filter(|p| p.is_file()).collect())
+        .unwrap_or_default();
+    nvm.sort_by_key(|p| {
+        // v26.14.0 → (26, 14, 0)
+        let v = p.parent().and_then(|b| b.parent()).and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        v.trim_start_matches('v').split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>()
+    });
+    nvm.pop()
+        .into_iter()
+        .chain(["/opt/homebrew/bin/node", "/usr/local/bin/node"].map(PathBuf::from))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("node"))
+}
+
+/// Starts legacy/backend.mjs and waits for its "ready" line. Returns the service's origin.
+async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
+    let root = repo_root();
+    let script = root.join("src-tauri/legacy/dist/backend.mjs");
+    if !script.exists() {
+        return Err(format!("{} is missing: run node src-tauri/legacy/build.mjs", script.display()));
+    }
+    let node = node_binary();
+    let data = data_dir(app);
+    eprintln!("[spike] data folder: {}", data.display());
+    let mut child = Command::new(node)
+        .arg(&script)
+        .env("BREVDUVA_DATA", &data)
+        .env("BREVDUVA_TOKEN", token)
+        .env("BREVDUVA_ROOT", &root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("could not run node: {e}"))?;
+    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    *app.state::<Shared>().backend.lock().unwrap() = Some(child);
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+        if msg["ready"] == true {
+            return msg["origin"].as_str().map(str::to_owned).ok_or_else(|| "no origin".into());
+        }
+        return Err(msg["error"].as_str().unwrap_or("the backend did not start").to_owned());
+    }
+    Err("the backend stopped before it was ready".into())
+}
+
+async fn start(app: AppHandle) {
+    let token = random(43);
+    let secret = random(43);
+    let result = async {
+        let upstream = start_backend(&app, &token).await?;
+        let origin = proxy::start(upstream.clone(), token.clone(), secret.clone()).await.map_err(|e| e.to_string())?;
+        Ok::<_, String>((upstream, origin))
+    }
+    .await;
+    match result {
+        Ok((upstream, origin)) => {
+            eprintln!("[spike] the app is at {origin}");
+            *app.state::<Shared>().origin.lock().unwrap() = Some(origin.clone());
+            let url = Url::parse(&format!("{origin}{}?k={secret}", proxy::AUTH_PATH)).unwrap();
+            if let Some(w) = app.get_webview_window(MAIN) {
+                let _ = w.navigate(url);
+            }
+            tray::start(&app, upstream, token.clone());
+        }
+        Err(e) => {
+            eprintln!("[spike] could not start: {e}");
+            if let Some(w) = app.get_webview_window(MAIN) {
+                let msg = serde_json::to_string(&format!("Brevduva could not start: {e}")).unwrap();
+                let _ = w.eval(&format!("document.getElementById('t').textContent = {msg}"));
+            }
+        }
+    }
+}
+
+/// mailto:a@example.com,b@example.com?subject=…&body=… → a new message, as openMailto in src/main.ts (same limits).
+fn mailto(url: &Url) -> Value {
+    fn decode(s: &str) -> String {
+        // percent-decoding of the address part (the query is decoded by query_pairs)
+        let bytes = s.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if bytes[i] == b'%' && i + 2 < bytes.len() {
+                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    out.push((hi * 16 + lo) as u8);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+    let cut = |s: String, max: usize| s.chars().take(max).collect::<String>();
+    let mut to = vec![decode(url.path())];
+    let (mut subject, mut body) = (String::new(), String::new());
+    for (k, v) in url.query_pairs() {
+        match k.to_ascii_lowercase().as_str() {
+            "to" => to.push(v.into_owned()),
+            "subject" if subject.is_empty() => subject = v.into_owned(),
+            "body" if body.is_empty() => body = v.into_owned(),
+            _ => {}
+        }
+    }
+    let to = to.join(",").split(',').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+    json!({ "compose": cut(to, 2000), "subject": cut(subject, 998), "body": cut(body, 100_000) })
+}
+
+/// The app's own pages stay in the window; web and mail links go to the system.
+fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
+    if is_own(app, url) || matches!(url.scheme(), "tauri" | "about" | "data") || url.host_str() == Some("tauri.localhost") {
+        return true;
+    }
+    if matches!(url.scheme(), "http" | "https") {
+        let _ = open::that_detached(url.as_str());
+    } else if url.scheme() == "mailto" {
+        navigate(app, mailto(url));
+    }
+    false
+}
+
+/// The app's own page, as the main window or a window opened from it (a message being written in a window of its own).
+fn is_own(app: &AppHandle, url: &Url) -> bool {
+    let own = app.state::<Shared>().origin.lock().unwrap().clone();
+    own.as_deref().is_some_and(|o| url.as_str() == o || url.as_str().starts_with(&format!("{o}/")))
+}
+
+/// `window.open` from the page. The app's own address gets a window of its own, made with the opener's webview settings
+/// (same WKWebView configuration on macOS, WebView2 environment on Windows, related view on Linux), so it shares
+/// localStorage and BroadcastChannel with the main window: popout.ts hands the message over through them. Anything
+/// else opens in the browser.
+fn open_window(app: &AppHandle, url: Url, features: tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    use tauri::webview::NewWindowResponse;
+    if !is_own(app, &url) {
+        if matches!(url.scheme(), "http" | "https") {
+            let _ = open::that_detached(url.as_str());
+        }
+        return NewWindowResponse::Deny;
+    }
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let label = format!("window-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let handle = app.clone();
+    // as src/main.ts's appWindowOptions(): small minimum size, and on a Mac the traffic lights over the page's own header
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External("about:blank".parse().unwrap()))
+        .window_features(features)
+        .title(APP_NAME)
+        .min_inner_size(480.0, 360.0)
+        .initialization_script(bridge_script())
+        .on_navigation(move |u| allow_navigation(&handle, u))
+        .on_download({
+            let app = app.clone();
+            move |webview, event| on_download(&app, &webview, event)
+        })
+        .on_document_title_changed(|w, title| {
+            let _ = w.set_title(&title);
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(18.0, 18.0));
+    match builder.build() {
+        Ok(window) => NewWindowResponse::Create { window },
+        Err(e) => {
+            eprintln!("[spike] could not open a window for {url}: {e}");
+            NewWindowResponse::Deny
+        }
+    }
+}
+
+/// Saving an attachment or a whole message (the page's links answered with Content-Disposition: attachment): ask where,
+/// starting in Downloads with the file's own name, as src/main.ts does. Only the app's own downloads are allowed.
+/// Development builds can save without asking, for automated checks (BREVDUVA_SPIKE_DOWNLOADS=<folder>), like
+/// NCMAIL_DESKTOP_TEST_DOWNLOADS under Electron.
+fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview::DownloadEvent<'_>) -> bool {
+    use tauri::webview::DownloadEvent;
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            if !(is_own(app, &url) || matches!(url.scheme(), "blob" | "data")) {
+                eprintln!("[spike] refused a download from {url}");
+                return false;
+            }
+            let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
+            #[cfg(debug_assertions)]
+            if let Some(dir) = std::env::var_os("BREVDUVA_SPIKE_DOWNLOADS") {
+                *destination = PathBuf::from(dir).join(&name);
+                eprintln!("[spike] download: {name} to {}", destination.display());
+                return true;
+            }
+            let mut dialog = rfd::FileDialog::new().set_title("Save").set_file_name(&name);
+            if let Some(dir) = destination.parent() {
+                dialog = dialog.set_directory(dir);
+            }
+            let window = webview.window();
+            match dialog.set_parent(&window).save_file() {
+                Some(path) => {
+                    eprintln!("[spike] download: {name} to {}", path.display());
+                    *destination = path;
+                    true
+                }
+                None => false,
+            }
+        }
+        DownloadEvent::Finished { url, success, .. } => {
+            eprintln!("[spike] download {}: {url}", if success { "completed" } else { "failed" });
+            true
+        }
+        _ => true,
+    }
+}
+
+// ---- settings kept between starts (config.json in the data folder, the same file and keys as src/main.ts) ----
+
+fn read_config(app: &AppHandle) -> Value {
+    std::fs::read_to_string(data_dir(app).join("config.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+fn write_config(app: &AppHandle, key: &str, value: Value) {
+    let mut config = read_config(app);
+    config[key] = value;
+    let dir = data_dir(app);
+    let _ = std::fs::create_dir_all(&dir);
+    if let Err(e) = std::fs::write(dir.join("config.json"), serde_json::to_string_pretty(&config).unwrap()) {
+        eprintln!("[spike] could not save settings: {e}");
+    }
+}
+
+/// The platform's own look (the macOS theme) is on: a Mac window then gets the translucent sidebar.
+fn want_look(app: &AppHandle) -> bool {
+    cfg!(target_os = "macos") && read_config(app)["nativeLook"] == true
+}
+
+/// The main window's translucent sidebar, on with the macOS theme and off with the others (it can change on an open window).
+#[allow(unused_variables)]
+fn apply_look(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(w) = app.get_webview_window(MAIN) {
+        use window_vibrancy::{apply_vibrancy, clear_vibrancy, NSVisualEffectMaterial, NSVisualEffectState};
+        let result = if want_look(app) {
+            apply_vibrancy(&w, NSVisualEffectMaterial::Sidebar, Some(NSVisualEffectState::FollowsWindowActiveState), None)
+        } else {
+            clear_vibrancy(&w).map(|_| ())
+        };
+        if let Err(e) = result {
+            eprintln!("[spike] could not change the sidebar: {e}");
+        }
+    }
+}
+
+/// Spelling is checked as you type, as under Electron (`spellcheck: true`). WKWebView follows the app's
+/// WebContinuousSpellCheckingEnabled default, which WebKit reads when it starts and which is off until set. It's set only
+/// when the user hasn't chosen (WebKit writes the user's own choice to the same key).
+#[cfg(target_os = "macos")]
+fn spellcheck_by_default() {
+    use objc2_foundation::{NSString, NSUserDefaults};
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str("WebContinuousSpellCheckingEnabled");
+    if defaults.objectForKey(&key).is_none() {
+        defaults.setBool_forKey(true, &key);
+    }
+}
+
+fn build_window(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    spellcheck_by_default();
+    let nav = app.clone();
+    let opener = app.clone();
+    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+        .title(APP_NAME)
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(720.0, 480.0)
+        .initialization_script(bridge_script())
+        .on_navigation(move |url| allow_navigation(&nav, url))
+        .on_new_window(move |url, features| open_window(&opener, url, features))
+        .on_download({
+            let app = app.clone();
+            move |webview, event| on_download(&app, &webview, event)
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(20.0, 19.0))
+        .transparent(true);
+    builder.build()?;
+    apply_look(app);
+    Ok(())
+}
+
+fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let mac = cfg!(target_os = "macos");
+    let item = |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
+    let settings = item("settings", if mac { "Settings…" } else { "Settings" }, Some("CmdOrCtrl+,"))?;
+    let new_message = item("new-message", "New Message", Some("CmdOrCtrl+N"))?;
+    let file = Submenu::with_items(app, "File", true, &[&new_message, &PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::close_window(app, None)?])?;
+    let edit = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[
+            &item("view-mail", "Mail", Some("CmdOrCtrl+1"))?,
+            &item("view-calendar", "Calendar", Some("CmdOrCtrl+2"))?,
+            &item("view-contacts", "Contacts", Some("CmdOrCtrl+3"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("reload", "Reload", Some("CmdOrCtrl+R"))?,
+            &item("devtools", "Toggle Developer Tools", Some("Alt+CmdOrCtrl+I"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::fullscreen(app, None)?,
+        ],
+    )?;
+    let menu_bar = CheckMenuItem::with_id(
+        app,
+        tray::TOGGLE,
+        if mac { "Show in Menu Bar" } else { "Show in System Tray" },
+        true,
+        tray::wanted(app),
+        None::<&str>,
+    )?;
+    if !mac {
+        view.insert(&menu_bar, 4)?;
+    }
+    let window = Submenu::with_items(app, "Window", true, &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?])?;
+    if mac {
+        let app_menu = Submenu::with_items(
+            app,
+            APP_NAME,
+            true,
+            &[
+                &PredefinedMenuItem::about(app, None, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &settings,
+                &PredefinedMenuItem::separator(app)?,
+                &menu_bar,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::hide(app, None)?,
+                &PredefinedMenuItem::hide_others(app, None)?,
+                &PredefinedMenuItem::show_all(app, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::quit(app, None)?,
+            ],
+        )?;
+        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
+    } else {
+        file.append(&settings)?;
+        file.append(&PredefinedMenuItem::quit(app, None)?)?;
+        Menu::with_items(app, &[&file, &edit, &view, &window])
+    }
+}
+
+fn on_menu(app: &AppHandle, id: &str) {
+    if tray::picked(app, id) {
+        return;
+    }
+    match id {
+        tray::OPEN => show(app),
+        tray::QUIT => app.exit(0),
+        tray::TOGGLE => tray::toggle(app),
+        "settings" => navigate(app, json!({ "settings": true })),
+        "new-message" => navigate(app, json!({ "compose": "" })),
+        "view-mail" => navigate(app, json!({ "view": "mail" })),
+        "view-calendar" => navigate(app, json!({ "view": "calendar" })),
+        "view-contacts" => navigate(app, json!({ "view": "contacts" })),
+        "reload" => {
+            if let Some(w) = app.get_webview_window(MAIN) {
+                app.state::<Shared>().nav.lock().unwrap().ready = false;
+                let _ = w.eval("location.reload()");
+            }
+        }
+        "devtools" => {
+            if let Some(w) = app.get_webview_window(MAIN) {
+                if w.is_devtools_open() { w.close_devtools() } else { w.open_devtools() }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Stops the backend: closing its stdin makes it stop the service, then PostgreSQL (cleanly).
+fn stop_backend(app: &AppHandle) {
+    let child = app.state::<Shared>().backend.lock().unwrap().take();
+    if let Some(mut child) = child {
+        drop(child.stdin.take());
+        tauri::async_runtime::block_on(async {
+            if tokio::time::timeout(Duration::from_secs(20), child.wait()).await.is_err() {
+                eprintln!("[spike] the backend did not stop in time: killing it");
+                let _ = child.kill().await;
+            }
+        });
+    }
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .manage(Shared::default())
+        .invoke_handler(tauri::generate_handler![bridge_ready, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered])
+        .menu(build_menu)
+        .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
+        .on_window_event(|window, event| {
+            // On a Mac the app keeps running with the window closed, as under Electron; Cmd+Q quits.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if cfg!(target_os = "macos") && window.label() == MAIN {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .setup(|app| {
+            build_window(app.handle())?;
+            accent::watch(app.handle());
+            notify::setup(app.handle());
+            tauri::async_runtime::spawn(start(app.handle().clone()));
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("the Tauri app");
+
+    app.run(|app, event| match event {
+        RunEvent::Exit => stop_backend(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show(app),
+        _ => {}
+    });
+}
