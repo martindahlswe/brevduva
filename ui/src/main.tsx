@@ -11,9 +11,16 @@ import { installModalFocus } from "./modalFocus.ts";
 performance.mark("ncmail:start");
 installModalFocus();
 
-// "Open in a new window" (popout.ts): this page is the composer only
-const composeToken = new URLSearchParams(location.search).get("compose");
-if (composeToken) {
+// "Open in a new window" (popout.ts): this page is the composer only, or Settings only
+const params = new URLSearchParams(location.search);
+const composeToken = params.get("compose");
+const settingsPage = (() => { try { return JSON.parse(params.get("settings") ?? "null"); } catch { return null; } })();
+if (settingsPage) {
+  installTheme();
+  loadNextcloudTheme();
+  const { SettingsWindow } = await import("./SettingsWindow.tsx");
+  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><SettingsWindow initial={settingsPage} /></ContextMenuProvider></DialogProvider></ToastProvider>);
+} else if (composeToken) {
   installTheme();
   loadNextcloudTheme();
   const { ComposeWindow } = await import("./ComposeWindow.tsx");

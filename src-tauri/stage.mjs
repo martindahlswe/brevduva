@@ -40,5 +40,8 @@ if (process.argv.includes("--bundle")) {
   // ad hoc, as the bundle was ("signingIdentity": "-"); a release is signed with the Developer ID instead
   execFileSync("codesign", ["--force", "--deep", "--sign", "-", app], { stdio: "inherit" });
   execFileSync("codesign", ["--verify", "--deep", "--strict", app], { stdio: "inherit" });
+  // Tauri also copies the resources next to the release binary, which would make target/release/brevduva (the checks'
+  // build) run as a bundled app on this snapshot instead of on the repository: they go
+  for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(root, "target", "release", d), { recursive: true, force: true });
   console.log(`built ${app}`);
 }

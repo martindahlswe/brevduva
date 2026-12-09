@@ -37,6 +37,8 @@ type DesktopBridge = {
   setMenuBar?: (state: MenuBarState | null) => void;
   /** Called once, with what to do when something in the menu bar is picked. */
   onMenuBarAction?: (fn: (a: MenuBarAction) => void) => void;
+  /** Brings this window to the front (a window of the app's own, asked to show something). */
+  focusWindow?: () => void;
 };
 export const desktop: DesktopBridge | undefined = (window as any).ncmailDesktop;
 desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "ncmail:navigate", open })));

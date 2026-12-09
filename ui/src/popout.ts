@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { api } from "./api.ts";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import type { useToast } from "./ui.tsx";
+import type { SettingsPage } from "./Settings.tsx";
+import { desktop } from "./embed.ts";
 
 /**
  * The composer in a window of its own ("Open in a new window"). The app saves the draft, puts what is being written in
@@ -10,6 +12,11 @@ import type { useToast } from "./ui.tsx";
  * app then shows "Sending…" with Undo, as for the composer inside it, and reloads its lists.
  */
 export const canPopOut = typeof BroadcastChannel !== "undefined";
+/**
+ * The desktop app: the composer and Settings always open as windows of their own, never inside the main window (the
+ * main window shows them there only if a window can't be opened).
+ */
+export const ownWindows = !!desktop && canPopOut;
 const KEY = "ncmail.popout.";
 const CHANNEL = "ncmail.compose";
 /** The window's name: one window per message, and a second press does not open another (the composer closes). */
@@ -103,4 +110,42 @@ export function sentToast(toast: ReturnType<typeof useToast>, s: SentInfo, reope
     } },
   });
   return ttl;
+}
+
+// ---- Settings as a window of its own (desktop app): `<the app's page>?settings=<page>` shows only Settings
+// (SettingsWindow.tsx). One window: opening Settings again shows the page asked for in the window already open. ----
+
+const SETTINGS_CHANNEL = "ncmail.settings";
+export type SettingsNote =
+  | { type: "show"; page: SettingsPage } // the app → the window: show this page (and come to the front)
+  | { type: "changed" } // the window → the app: accounts changed (added, edited, removed)
+  | { type: "added"; id: string }; // the window → the app: this account was added, show it
+export const settingsChannel = () => new BroadcastChannel(SETTINGS_CHANNEL);
+let settingsWin: Window | null = null;
+
+/** Opens Settings at `page` in its window (or shows it in the open one). False if no window could be opened. */
+export function openSettingsWindow(page: SettingsPage): boolean {
+  if (settingsWin && !settingsWin.closed) {
+    const ch = settingsChannel(); ch.postMessage({ type: "show", page } satisfies SettingsNote); ch.close();
+    return true;
+  }
+  const url = new URL(location.href);
+  url.search = `?settings=${encodeURIComponent(JSON.stringify(page))}`; url.hash = "";
+  settingsWin = window.open(url.toString(), "ncmail-settings", "popup,width=1080,height=740");
+  return !!settingsWin;
+}
+
+/** In the app: what the Settings window changed. */
+export function useSettingsWindow(onChanged: () => void, onAdded: (id: string) => void) {
+  const live = useRef({ onChanged, onAdded });
+  live.current = { onChanged, onAdded };
+  useEffect(() => {
+    if (!ownWindows) return;
+    const ch = settingsChannel();
+    ch.onmessage = (e: MessageEvent<SettingsNote>) => {
+      if (e.data.type === "changed") live.current.onChanged();
+      else if (e.data.type === "added") live.current.onAdded(e.data.id);
+    };
+    return () => ch.close();
+  }, []);
 }

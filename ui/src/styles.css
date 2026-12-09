@@ -754,6 +754,14 @@ html.float-dragging iframe { pointer-events: none; }
 
 /* ---- the composer in a window of its own (ComposeWindow.tsx) ---- */
 html.compose-solo-page, html.compose-solo-page body { height: 100%; overflow: hidden; }
+/* Settings as a window of its own (SettingsWindow.tsx): the whole window; on a Mac the window buttons sit over a strip at
+   the top that drags the window, and the navigation starts below them */
+html.settings-solo-page, html.settings-solo-page body { height: 100%; overflow: hidden; }
+.settings-solo { width: 100%; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; }
+.settings-solo-drag { display: none; }
+html.native-chrome .settings-solo-drag { display: block; position: absolute; inset: 0 0 auto 0; height: 40px; z-index: 5; -webkit-app-region: drag; app-region: drag; }
+html.native-chrome[data-platform=darwin] .settings-solo .settings-nav { padding-top: 52px; }
+html.native-chrome[data-platform=darwin] .settings-solo .settings-panel { padding-top: 44px; }
 .compose-solo { width: 100%; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; }
 .compose-solo-note { height: 100vh; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; color: var(--c-muted); }
 /* the desktop app on a Mac draws its window buttons over the page (at 18, 18): the header leaves room for them and moves the window */

@@ -19,6 +19,7 @@
       onAccent: (fn) => listen("ncmail:accent", fn),
       setMenuBar: (state) => { invoke("set_menubar", { state }); },
       onMenuBarAction: (fn) => listen("ncmail:menubar-action", fn),
+      focusWindow: () => { invoke("focus_window"); },
     }),
   });
 })();

@@ -179,6 +179,14 @@ fn run_test_script(app: &AppHandle) {
 fn run_test_script(_app: &AppHandle) {}
 
 /// Development builds only: a menu item picked by a test script, through the same handler as a click.
+/// The page asks for its own window to come to the front (Settings, asked to show another page).
+#[tauri::command]
+fn focus_window(window: tauri::WebviewWindow) {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 #[tauri::command]
 fn spike_menu(app: AppHandle, id: String) {
     if cfg!(any(debug_assertions, feature = "bench")) {
@@ -750,9 +758,25 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         // needs 9 points more for the same place
         .traffic_light_position(tauri::LogicalPosition::new(20.0, 28.0))
         .transparent(true);
-    builder.build()?;
+    let window = builder.build()?;
+    let_page_open_windows(&window);
     apply_look(app);
     Ok(())
+}
+
+/// The page may open a window without a click just before (WebKit allows window.open only then; Chromium, and so
+/// Electron, always): the composer and Settings open as windows of their own when the app asks for them, from the menu
+/// or a mailto: link too (popout.ts ownWindows). What may open stays as before: open_window gives the app's own address a
+/// window and sends anything else to the browser.
+#[allow(unused_variables)]
+fn let_page_open_windows(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "macos")]
+    let _ = window.with_webview(|pw| {
+        use objc2_web_kit::WKWebView;
+        // SAFETY: on macOS the platform webview is a WKWebView, and this closure runs on the main thread.
+        let wk = unsafe { &*(pw.inner() as *const WKWebView) };
+        unsafe { wk.configuration().preferences().setJavaScriptCanOpenWindowsAutomatically(true) };
+    });
 }
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -913,7 +937,7 @@ fn main() {
     }
     let app = builder
         .manage(Shared::default())
-        .invoke_handler(tauri::generate_handler![bridge_ready, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {

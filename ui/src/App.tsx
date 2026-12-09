@@ -7,7 +7,7 @@ import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
-import { canPopOut, sentToast, useComposeWindows } from "./popout.ts";
+import { canPopOut, openSettingsWindow, openWindow, ownWindows, sentToast, useComposeWindows, useSettingsWindow } from "./popout.ts";
 import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon } from "./icons.tsx";
@@ -340,6 +340,27 @@ function MailApp() {
   // the composer in a window of its own: sent from there, Undo is here (and opens the message here again)
   useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); });
 
+  // ---- the desktop app: the composer and Settings open as windows of their own (popout.ts). Whatever opens them sets
+  // compose or view as before; here that becomes a window. Only if no window opens are they shown in this one. ----
+  const [composeHere, setComposeHere] = useState(false);
+  const [settingsHere, setSettingsHere] = useState(false);
+  useEffect(() => {
+    if (!compose) { setComposeHere(false); return; }
+    if (!ownWindows || composeHere) return;
+    const w = openWindow({ w: 760, h: 640 });
+    if (w && w.show(compose)) setCompose(null);
+    else { w?.cancel(); setComposeHere(true); }
+  }, [compose, composeHere]);
+  useEffect(() => {
+    if (view !== "settings") { setSettingsHere(false); return; }
+    if (!ownWindows || settingsHere) return;
+    if (openSettingsWindow(settingsPage)) setView("mail");
+    else setSettingsHere(true);
+  }, [view, settingsPage, settingsHere]);
+  useSettingsWindow(loadAccounts, (id) => { setAccountId(id); setView("mail"); loadAccounts(); });
+  const settingsShown = view === "settings" && (!ownWindows || settingsHere);
+  const composeShown = !!compose && (!ownWindows || composeHere);
+
   // ---- keyboard shortcuts that work everywhere (list and message ones live in MailView / Reader) ----
   // leaving Settings with unsaved edits asks first (Esc, the backdrop, the close button)
   const closeSettings = useCallback(async () => { if (await confirmDiscard(dialog)) setView("mail"); }, [dialog]);
@@ -416,7 +437,8 @@ function MailApp() {
         const list = document.querySelector<HTMLElement>('[aria-label="Messages"]');
         (list?.querySelector<HTMLElement>("button.msg.active") ?? list?.querySelector<HTMLElement>("button.msg"))?.focus();
       }}>Skip to messages</button>
-      <header className="header">
+      {/* the desktop app's own title bar on a Mac: the window is dragged by it (Electron reads the CSS, Tauri this attribute) */}
+      <header className="header" data-tauri-drag-region={desktop?.native?.chrome ? "deep" : undefined}>
         <IconButton icon="menu" label="Menu" className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
         <Brand name={shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : "Mail"} />
         {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
@@ -493,7 +515,7 @@ function MailApp() {
         )}
       </div>
       )}
-      {view === "settings" && (
+      {settingsShown && (
         <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
           <div className="modal settings-modal" role="dialog" aria-label="Settings">
             <IconButton icon="x" label="Close settings" hint="Esc" size={18} className="settings-close" onClick={closeSettings} />
@@ -505,7 +527,7 @@ function MailApp() {
           </div>
         </div>
       )}
-      {compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} popOut={canPopOut} /></Suspense>}
+      {composeShown && compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} popOut={canPopOut} /></Suspense>}
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
       {help && <Help views={views} onClose={() => setHelp(false)} />}
     </div>

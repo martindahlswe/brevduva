@@ -450,7 +450,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         {pickSend && <PickTime title="Send at" onPick={(d) => { setPickSend(false); send(false, d); }} onClose={() => setPickSend(false)} />}
         {picker && <NcFilePicker mode="files" title="Attach from Nextcloud" onPick={attachFromNc} onClose={() => setPicker(false)} />}
         {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />Drop files to attach, or drop pictures on the text to put them in it</div>}
-        <div className="modal-head">
+        <div className="modal-head" data-tauri-drag-region={solo ? "deep" : undefined}>
           <b>{subject.trim() || "New message"}</b>
           <span className="hint compose-status">{status}</span>
           {popOut && !solo && !narrow && <IconButton icon="popOut" label="Open in a new window" onClick={popOutNow} disabled={busy} />}
