@@ -54,7 +54,7 @@ working, ➖ the page loads it but nobody has tried it, ⏳ not tried yet.
 | Forgotten-attachment warning, read-receipt request | page + service | ⏳ |
 | Recipient suggestions (from mail, address books, groups, Nextcloud Teams) | service + page | ⏳ |
 | Spelling as you type, with suggestions | shell (webview) | ✅ underlines; suggestions menu ⏳ |
-| Input methods (Japanese, Chinese, dead keys) | webview | ⏳ needs a person |
+| Input methods (Japanese, Chinese, dead keys) | webview | ✅ checked by hand (macOS) |
 
 ## Signing and encryption
 

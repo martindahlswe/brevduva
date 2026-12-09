@@ -160,7 +160,7 @@ node src-tauri\checks\bench-heavy.mjs C:\bench 2 heavy-screens.js
 | Calendar, 303 events this week (2,703 in all) | ✅ The same in both (three runs each): the week view draws its 300 events ~390 ms after clicking Calendar, the month view in ~90 ms, the day view in 13–22 ms, and the week's hours scroll at 10 ms a frame |
 | Composer | ✅ The editor is ready ~340 ms after New message in both (it loads on demand). Typing 300 characters: 10 ms median per keystroke in both, with a worst keystroke of ~33 ms in WebKit against ~15 ms in Chromium. Pasting 140 KB of HTML: ~68 ms against ~53 ms. Three dropped 2 MB files: shown and uploaded in ~10 ms on an empty message in both, but see 14 for a long message |
 | Themes, side by side | ✅ All ten themes (light, dark, macOS, GNOME, KDE, Denim, Sapphire, Quartz, Indigo, Onyx) on the seeded mailbox with the newsletter open, pictured by each engine: 2.7–4.7% of pixels differ, nearly all of it text. The layout, colours, icons, the reader and the macOS theme's see-through sidebar match. Two differences, both fixable in Brevduva's own UI: see 16 |
-| IME (Japanese, Chinese, dead keys) | ⏳ Needs a person typing; not checked |
+| IME (Japanese, Chinese, dead keys) | ✅ Checked by hand on macOS (9 December 2026): Japanese (Romaji), Chinese (Pinyin) and Swedish dead keys in the message text, subject, recipients and search box all work |
 
 Things learnt while building it:
 
@@ -282,7 +282,7 @@ themes draw the same, and memory is lower (findings 13–18). The open items bel
 
 - [x] The mail list with 50,000 messages and a heavy HTML newsletter (seeded, see 13)
 - [x] The calendar's week, month and day views with many events, and the composer: typing, paste, dropped files
-- [ ] Typing with an input method (IME), by hand
+- [x] Typing with an input method (IME), by hand, on macOS
 - [x] Every theme side by side with Electron (16); the macOS, GNOME and KDE themes' dark variants follow the system
       setting and weren't switched
 - [ ] The keyboard shortcuts themselves (Cmd+1/2/3, Cmd+N, Cmd+,): the menu items reach the page, but a keystroke

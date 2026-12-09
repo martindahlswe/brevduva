@@ -33,8 +33,8 @@ image_senders 1, dav_accounts 1, dav_objects 1, dav_contacts 1, nextcloud_links 
 
 Notes:
 
-- The key is in `secret-key.enc`, encrypted with the keychain item of the Electron development build ("Electron Safe
-  Storage" on a Mac), not the installed app's ("Brevduva Safe Storage"). The migration reads it the same way.
+- The key is in `secret-key.enc`, encrypted with the same keychain item as the installed app's ("Brevduva Safe
+  Storage" on a Mac): the development build goes by the same name. So they open only on the Mac that made them.
 - They point at the test servers' ports; the servers keep nothing (they run in memory), so mail and calendars aren't
   there any more after a restart. The migration only reads the database, so that doesn't matter for it.
 - Windows and Linux folders: the same script, run there (the test servers have to be reachable from the machine).
