@@ -225,9 +225,14 @@ Things learnt while building it:
     font (buttons such as Reply, Sort, Dismiss and New message) is semibold in Chromium but regular in WebKit, which
     doesn't draw that in-between weight; setting those to 600 (or 500) makes the two agree. (b) Dates read "Dec 9,
     2026 at 12:17 PM" in WebKit and "Dec 9, 2026, 12:17 PM" in Chromium: each engine brings its own date-formatting
-    data to `Intl`. Pictures: `checks/capture-themes.mjs` takes them (each engine photographs its own page, so no
+    data to `Intl`. Checked across every shape the UI uses (9 December 2026): three differ, all in English, and
+    `ui/src/format.ts` now gives Chromium's words in both: the day heads "9 Wed" (WebKit "Wed 9"), a date with a time
+    joined by a comma (WebKit " at "), and 24-hour ranges without spaces ("14:05–15:30"). (A region given in the locale,
+    such as `en-US-u-rg-sezzzz`, doesn't change WebKit's output.) Pictures: `checks/capture-themes.mjs` takes them (each engine photographs its own page, so no
     screen-recording permission is needed; the window frame isn't in them), `checks/compare-shots.swift` puts each
-    pair side by side and counts the differing pixels.
+    pair side by side and counts the differing pixels. Tauri is on the left, Electron on the right. WebKit's own snapshot
+    draws form controls as in an inactive window (grey checkboxes instead of their accent colour) and leaves out
+    `backdrop-filter`; a picture of the real window shows both as Electron does.
 
 17. **Linux (WebKitGTK 2.54 on Debian 13, arm64): it works, and keeps up with Electron.** The spike builds unchanged
     (four "unused" warnings for the macOS-only parts) and runs in a Docker container on a virtual X display with

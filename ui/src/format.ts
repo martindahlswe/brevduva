@@ -30,13 +30,30 @@ function dtf(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   return f;
 }
 
+// ---- the same words in every engine. Chromium (Electron) and WebKit (the Tauri app on a Mac) bring their own date data,
+// and three shapes come out differently in English; these give Chromium's in both (docs/webview-spike.md, finding 16). ----
+
+/** A date with a time: "Dec 9, 2026, 2:05 PM", where WebKit says "Dec 9, 2026 at 2:05 PM". */
+const joinComma = (f: Intl.DateTimeFormat, d: Date) =>
+  f.formatToParts(d).map((p) => (p.type === "literal" && p.value === " at " ? ", " : p.value)).join("");
+/** Weekday and day: US English puts the day first ("9 Wed"), where WebKit says "Wed 9"; other languages as they come. */
+function dayFirst(f: Intl.DateTimeFormat, d: Date) {
+  const { locale } = f.resolvedOptions();
+  if (!/^en(-US)?(-u-.*)?$/.test(locale)) return f.format(d);
+  const parts = f.formatToParts(d);
+  const day = parts.find((p) => p.type === "day")?.value, weekday = parts.find((p) => p.type === "weekday")?.value;
+  return day && weekday ? `${day} ${weekday}` : f.format(d);
+}
+/** A range of times on a 24-hour clock: "14:05–15:30", where WebKit says "14:05 – 15:30". */
+const tightRange = (s: string) => (uses12h() ? s : s.replace(/\s+–\s+/, "–"));
+
 const TIME: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
 /** "14:00" or "2:00 PM". */
 export const fmtTime = (d: Date) => dtf(TIME).format(d);
 /** "14:00–15:30" or "2:00 – 3:30 PM". */
 export const fmtTimeRange = (a: Date, b: Date) => {
   const f = dtf(TIME);
-  try { return f.formatRange(a, b); } catch { return `${f.format(a)}–${f.format(b)}`; }
+  try { return tightRange(f.formatRange(a, b)); } catch { return `${f.format(a)}–${f.format(b)}`; }
 };
 /** An hour on the calendar's time axis: "08:00" or "8 AM". */
 export const fmtHour = (h: number) => dtf(uses12h() ? { hour: "numeric" } : TIME).format(new Date(2000, 0, 1, h));
@@ -54,16 +71,16 @@ export const fmtMediumDate = (d: Date) => dtf({ day: "numeric", month: "short", 
 export const fmtLongDate = (d: Date, year = true) => dtf(year ? { day: "numeric", month: "long", year: "numeric" } : { day: "numeric", month: "long" }).format(d);
 /** "Mon". */
 export const fmtWeekday = (d: Date) => dtf({ weekday: "short" }).format(d);
-/** "Mon 7" (column heads). */
-export const fmtDayShort = (d: Date) => dtf({ weekday: "short", day: "numeric" }).format(d);
+/** "Mon 7" or "7 Mon" (column heads). */
+export const fmtDayShort = (d: Date) => dayFirst(dtf({ weekday: "short", day: "numeric" }), d);
 /** "Monday 7 December 2026" (dateStyle full). */
 export const fmtFullDate = (d: Date) => dtf({ dateStyle: "full" }).format(d);
 /** "7 Dec 2026, 14:00" or "Dec 7, 2026, 2:00 PM". */
-export const fmtDateTime = (d: Date) => dtf({ day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
+export const fmtDateTime = (d: Date) => joinComma(dtf({ day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }), d);
 /** "7–13 December 2026", "30 Nov – 6 Dec 2026" or the month-first forms. */
 export const fmtDayRange = (a: Date, b: Date) => {
   const f = dtf({ day: "numeric", month: "long", year: "numeric" });
   try { return f.formatRange(a, b); } catch { return `${f.format(a)} – ${f.format(b)}`; }
 };
 /** Any other shape, through the same convention. */
-export const fmtWith = (d: Date, opts: Intl.DateTimeFormatOptions) => dtf(opts).format(d);
+export const fmtWith = (d: Date, opts: Intl.DateTimeFormatOptions) => joinComma(dtf(opts), d);
