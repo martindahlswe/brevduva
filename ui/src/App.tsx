@@ -4,7 +4,6 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import type { AccountSummary } from "@brevduva/shared";
 import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
-import { setDark } from "./theme.ts";
 import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
@@ -17,13 +16,12 @@ import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { usePref } from "./prefs.ts";
 import { Resizer } from "./Resizer.tsx";
-import { askParentToLink, authCheck, desktop, handshake, inFrame, keepSession, onParent, setParentOrigin, tellParentReady } from "./embed.ts";
-import { loadNc, ncBaseUrl, needsRelink, refreshNc } from "./nc.ts";
+import { desktop, onDesktop, tellDesktopReady } from "./embed.ts";
+import { ncBaseUrl } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
 import { Help, Scheduled } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels, type Saved } from "./labels.ts";
-import { forgetUser } from "./cache.ts";
 import { useMenuBar, useMenuBarActions } from "./menuBar.ts";
 import { joinable } from "./menuBarState.ts";
 import { openTalk } from "./talk.ts";
@@ -63,56 +61,9 @@ const sameFolders = (a: Folder[], b: Folder[]) =>
 const typing = isTyping;
 const GO: Record<string, string> = { i: "\\Inbox", s: "\\Sent", d: "\\Drafts", a: "\\Archive", t: "\\Trash", j: "\\Junk" };
 
-/**
- * Mail only runs inside Nextcloud. Nextcloud (the page around this frame) vouches for the user with a signed token, which the server turns
- * into a session; the session is renewed the same way, so it lasts as long as the Nextcloud session. Opened any other way there is nothing to sign in with.
- */
-type Gate = "checking" | "ok" | "blocked" | "ended";
 type Mode = "mail" | "calendar" | "contacts";
+/** Brevduva's single user needs no sign-in: the app's own token (a cookie the shell sets) is the session. */
 export function App() {
-  const [gate, setGate] = useState<Gate>("checking");
-  const stop = useRef<(() => void) | null>(null);
-  const started = useRef(false);
-  const start = useCallback(async () => {
-    const m = await authCheck(); // started in main.tsx
-    if (!m || !m.authRequired) { setGate("ok"); return; } // single-user mode: nothing to check
-    setParentOrigin(m.nextcloudOrigin ?? "");
-    onParent("ncmail:theme", (t) => setDark(!!t.dark));
-    let user: string | null = m.user;
-    if (!user) {
-      if (!inFrame) { setGate(m.standalone ? "ended" : "blocked"); return; }
-      user = await handshake(true);
-      if (!user) { setGate("ended"); return; }
-    } else if (inFrame) {
-      // A session cookie is still there, but it may be someone else's (an earlier Nextcloud user in this browser): what counts
-      // is the user Nextcloud vouches for now. The handoff replaces the session with theirs.
-      user = await handshake(true);
-      if (!user) { setGate("ended"); return; }
-    }
-    // A different person on this browser: drop their cached mail. That includes what primeLastView already asked for with the old
-    // cookie (m.user's session) before the handoff replaced it: still running or already in memory, it is theirs, not this user's.
-    const known = localStorage.getItem("ncmail.user");
-    if ((known !== null && known !== user) || (m.user && m.user !== user)) forgetUser();
-    localStorage.setItem("ncmail.user", user!);
-    started.current = true;
-    setGate("ok");
-    if (inFrame) stop.current = keepSession(m.sessionSeconds ?? 900, user!, () => setGate("ended"), () => location.reload());
-  }, []);
-  useEffect(() => {
-    start();
-    // A request was refused because the session ran out: ask Nextcloud for a new one, and show the page again. (Not before we have started, and not in a loop.)
-    const lost = async () => {
-      if (!started.current) return;
-      const again = Date.now() - Number(sessionStorage.getItem("ncmail.reauth") ?? 0) < 20_000;
-      if (inFrame && !again && (await handshake())) { sessionStorage.setItem("ncmail.reauth", String(Date.now())); location.reload(); }
-      else setGate("ended");
-    };
-    window.addEventListener("ncmail:auth-required", lost);
-    return () => { window.removeEventListener("ncmail:auth-required", lost); stop.current?.(); };
-  }, [start]);
-  if (gate === "checking") return <Shell />;
-  if (gate === "blocked") return <Notice title="Open Mail from Nextcloud" text="This mail app runs inside Nextcloud. Sign in to Nextcloud and choose Mail in its menu." />;
-  if (gate === "ended") return <Notice title="Your session has ended" text="Mail follows your Nextcloud session. Reload the page, or sign in to Nextcloud again." action={inFrame ? { label: "Reload", run: () => location.reload() } : undefined} />;
   return <MailApp />;
 }
 
@@ -124,35 +75,6 @@ function Brand({ name, style }: { name: string; style?: React.CSSProperties }) {
 /** An empty place a desktop app fills with a control of its own. React renders nothing into it, ever, so what the app puts
  * there stays (memo: it is never rendered again). */
 const DesktopSlot = memo(function DesktopSlot({ name }: { name: string }) { return <span data-ncmail-slot={name} />; });
-
-/** What the app will look like, while Nextcloud vouches for the user (not announced to screen readers: the real one replaces it). */
-function Shell() {
-  return (
-    <div className={`app${inFrame ? " embedded" : ""}`} aria-hidden="true" inert>
-      <header className="header"><Brand name="Mail" /></header>
-      <div className="layout">
-        <nav className="nav"><span className="btn primary new"><Icon name="compose" size={16} /> New message</span></nav>
-        <div className="mail">
-          <section className="list-pane"><div className="list-head" /><div className="list-scroll">{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton-row" />)}</div></section>
-          <section className="reader-pane" />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function Notice({ title, text, action }: { title: string; text: string; action?: { label: string; run: () => void } }) {
-  return (
-    <div className="login">
-      <div className="card login-card">
-        <Brand name="Mail" style={{ minWidth: 0 }} />
-        <h2>{title}</h2>
-        <p className="hint" style={{ margin: 0 }}>{text}</p>
-        {action && <button className="btn primary" onClick={action.run}>{action.label}</button>}
-      </div>
-    </div>
-  );
-}
 
 function MailApp() {
   // Start from what we saw last time (instant), then refresh in the background.
@@ -182,10 +104,8 @@ function MailApp() {
   // Mail, the calendar or contacts, remembered for next time
   const [mode, setModeState] = useState<Mode>(() => { const m = localStorage.getItem("ncmail.mode"); return m === "calendar" || m === "contacts" ? m : "mail"; });
   const setMode = useCallback((m: Mode) => { setModeState(m); localStorage.setItem("ncmail.mode", m); setNavOpen(false); }, []);
-  // Calendar and Contacts are views of the desktop app only (it has no Nextcloud around it). In a browser and inside Nextcloud
-  // this is mail, and Nextcloud's own Calendar and Contacts (or the CalDAV and CardDAV servers' apps) show the rest.
-  const [views, setViews] = useState(!!desktop);
-  useEffect(() => { authCheck().then((m) => setViews(!!desktop || !!m?.desktop)); }, []);
+  // Calendar and Contacts are always there next to Mail (in NCMail they were the desktop app's only)
+  const views = true;
   const shown: Mode = views ? mode : "mail";
   const [viewTools, setViewTools] = useState<HTMLElement | null>(null); // the header's place for a view's search and Refresh
   const shownRef = useRef(shown); shownRef.current = shown;
@@ -251,17 +171,10 @@ function MailApp() {
     return () => clearInterval(t);
   }, [accountId, folders.length, loadFolders]);
 
-  // ---- Nextcloud tells us what to open (a search result, a link from Contacts) and that we are ready ----
+  // ---- the desktop app tells us what to open (a mailto: link, a notification, its menu) and that we are ready ----
   useEffect(() => {
-    const off = onParent("ncmail:navigate", async ({ open }) => {
-      const files = Array.isArray(open?.attach) ? open.attach.filter((p: unknown): p is string => typeof p === "string").slice(0, 20) : [];
-      if (files.length) {
-        // the files come from Nextcloud through the app password; the first time, Nextcloud has to create it first
-        const nc = await refreshNc();
-        if (nc && needsRelink(nc)) { await askParentToLink().catch(() => {}); refreshNc(); }
-        const names = files.map((p: string) => p.split("/").pop() || p);
-        setCompose({ to: open.compose ? String(open.compose) : "", subject: open.subject ?? (names.length === 1 ? names[0] : `${names.length} files`), body: open.body ?? "", ncFiles: files });
-      } else if (open?.compose) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
+    const off = onDesktop("ncmail:navigate", async ({ open }) => {
+      if (open?.compose) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
       // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
       if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts") setMode(open.view);
       if (open?.settings) setView("settings");
@@ -272,14 +185,9 @@ function MailApp() {
         setAccountId(m.accountId); setFolderId(String(m.folderId)); setView("mail"); setFocus(m);
       }
     });
-    tellParentReady();
+    tellDesktopReady();
     return off;
   }, [toast, setMode]);
-  // The first time, Nextcloud creates the app password for Files and Contacts by itself (no separate sign-in)
-  useEffect(() => {
-    if (!inFrame) return;
-    loadNc().then(async (n) => { if (needsRelink(n)) { await askParentToLink(); refreshNc(); } }).catch(() => {}); // (shares the request useNc makes)
-  }, []);
 
   // ---- messages waiting to be sent (undo-send) and ones that failed: a failure is never silent ----
   const reported = useRef(new Set<string>());
@@ -502,7 +410,7 @@ function MailApp() {
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
 
   return (
-    <div className={`app${density === "compact" ? " compact-rows" : ""}${window.self !== window.top ? " embedded" : ""}`}>
+    <div className={`app${density === "compact" ? " compact-rows" : ""}`}>
       {/* first in the tab order, shown when focused: past the search tips and the folders, straight to the list */}
       <button type="button" className="skip-link" onClick={() => {
         const list = document.querySelector<HTMLElement>('[aria-label="Messages"]');

@@ -40,16 +40,14 @@ const TABS: { id: AccountTab; label: string; blurb: string }[] = [
   { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
 ];
 
-/** New mail as Nextcloud notifications (inside Nextcloud) or the computer's own (the desktop app). Kept on the server, so it holds on every device. */
+/** New mail as the computer's own notifications. */
 function Notifications() {
-  const [me, setMe] = useState<{ authRequired: boolean; desktop?: boolean } | null>(null);
   const [on, setOn] = useState<boolean | null>(null);
   const { run, note, setErr } = useRun();
   useEffect(() => {
-    fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {});
     api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
   }, [setErr]);
-  if (!(me?.authRequired || me?.desktop) || on === null) return null;
+  if (on === null) return null;
   const change = async (v: boolean) => {
     setOn(v);
     if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), "Saved"))) setOn(!v);
@@ -59,11 +57,8 @@ function Notifications() {
       <h3>Notifications</h3>
       <label className="check-row">
         <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} />
-        {me.desktop
-          ? <span><b>Show a notification for new mail</b>
-              <span className="field-hint">New unread mail in your inboxes appears in your computer's notifications, with the sender and subject. It goes away once you read the message.</span></span>
-          : <span><b>Notify me in Nextcloud about new mail</b>
-              <span className="field-hint">New unread mail in your inboxes appears in Nextcloud's notifications, with the sender and subject. It goes away once you read the message.</span></span>}
+        <span><b>Show a notification for new mail</b>
+          <span className="field-hint">New unread mail in your inboxes appears in your computer's notifications, with the sender and subject. It goes away once you read the message.</span></span>
       </label>
       {note}
     </section>

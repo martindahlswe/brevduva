@@ -6,19 +6,6 @@ import { useDialog, useToast } from "./ui.tsx";
 import { desktop } from "./embed.ts";
 import { Field, useRun } from "./settingsKit.tsx";
 
-function SignedIn() {
-  const [me, setMe] = useState<{ authRequired: boolean; user: string | null } | null>(null);
-  useEffect(() => { fetch("/api/auth/me").then((r) => r.json()).then(setMe).catch(() => {}); }, []);
-  if (!me?.authRequired || !me.user) return null;
-  return (
-    <section className="card">
-      <h3>Signed in</h3>
-      <p className="hint">Signed in as <b>{me.user}</b>. The mail accounts you add belong to this user and are not visible to anyone else.</p>
-      <p className="hint">Mail signs out when you sign out of Nextcloud.</p>
-    </section>
-  );
-}
-
 /** Settings > Nextcloud: the connection (made with Nextcloud's login flow), and what Mail uses it for. */
 export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => void; talk: React.ReactNode }) {
   const nc = useNc();
@@ -76,7 +63,6 @@ export function NextcloudSettings({ onCalendars, talk }: { onCalendars: () => vo
 
   return (
     <div className="stack">
-      <SignedIn />
       {desktop && <NextcloudAddress />}
       {nc.available && <section className="card">
         <h3 className="icon-label">Connection {nc.connected && (revoked ? <span className="chip warn">Needs reconnecting</span> : <span className="chip ok">Connected as {nc.user}</span>)}</h3>

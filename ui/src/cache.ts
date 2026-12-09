@@ -17,7 +17,6 @@ const MAX_BODIES = 150;
 
 const mem = new Map<string, unknown>();
 const inflight = new Map<string, Promise<unknown>>();
-let gen = 0; // bumped by forgetUser(): answers to requests started before then are dropped, never stored
 
 export const persistEnabled = () => localStorage.getItem("ncmail.persist") !== "0";
 const persistable = (path: string) =>
@@ -68,32 +67,17 @@ export function patchCached<T>(path: string, fn: (v: T) => T) {
 export function load<T>(path: string): Promise<T> {
   const existing = inflight.get(path);
   if (existing) return existing as Promise<T>;
-  const g = gen;
   const p: Promise<T> = fetch(`/api${path}`).then(async (r) => {
     if (!r.ok) {
       const body = await r.json().catch(() => ({}));
-      if (r.status === 401 && body.code === "auth" && g === gen) window.dispatchEvent(new Event("ncmail:auth-required"));
       throw new Error(body.error ?? r.statusText);
     }
     const v = await r.json();
-    if (g !== gen) throw new Error("signed in as someone else"); // asked with the previous person's session
     put(path, v);
     return v as T;
   }).finally(() => { if (inflight.get(path) === p) inflight.delete(path); });
   inflight.set(path, p);
   return p;
-}
-
-/**
- * The session now belongs to someone else than the one the cache was filled for (Nextcloud vouched for another user than the old
- * cookie's, or this browser last showed another person's mail): forget everything, including requests still running with the old
- * cookie (primeLastView starts them before the handoff), so nothing of theirs can be shown or stored again.
- */
-export function forgetUser() {
-  gen++;
-  mem.clear(); inflight.clear();
-  clearPersisted();
-  try { localStorage.removeItem(LAST); } catch { /* ignore */ }
 }
 
 /** Warm the cache for something the user is about to open (hover). Errors are ignored. */

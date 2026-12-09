@@ -5,7 +5,6 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(`/api${path}`, { ...init, headers });
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
-    if (r.status === 401 && body.code === "auth") window.dispatchEvent(new Event("ncmail:auth-required"));
     throw new Error(body.error ?? r.statusText);
   }
   return r.status === 204 ? (undefined as T) : r.json();

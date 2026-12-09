@@ -131,8 +131,9 @@ written twice. The core is better built against SQLite from day one, and checked
      Rust core, until WebKitGTK catches up. That's possible because the core is a library (see "The core is a library").
    - **stop:** revisit the stack choice before investing in the core
 4. **Bring the UI into Brevduva.** ✅ Brought in with its history (`ui/` from `apps/web`, `ui/shared/` from
-   `packages/shared` as `@brevduva/shared`, at NCMail 0.11.3); the build is byte-for-byte the one NCMail makes. Still to
-   do: removing the NCMail-only code below. Copy `ncmail/apps/web` and `ncmail/packages/shared` into `ui/` and `ui/shared/`,
+   `packages/shared` as `@brevduva/shared`, at NCMail 0.11.3); the build was byte-for-byte the one NCMail makes. The
+   NCMail-only code is gone (the Nextcloud frame's handoff, the sign-in gate and "Signed in as", attaching from
+   Nextcloud Files); `checks/navigate.js` checks what the shell asks of the page. Copy `ncmail/apps/web` and `ncmail/packages/shared` into `ui/` and `ui/shared/`,
    keeping their history (`git subtree` or `git filter-repo`). From then on Brevduva builds its UI from its own tree.
    - Remove the code only NCMail needs: the Nextcloud iframe handoff (`inFrame`, `setParentOrigin`, the parent-window
      messages), the multi-user login and session screens.

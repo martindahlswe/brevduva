@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import { api } from "./api.ts";
-import { inFrame } from "./embed.ts";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import type { useToast } from "./ui.tsx";
 
@@ -9,10 +8,8 @@ import type { useToast } from "./ui.tsx";
  * localStorage under a one-time token and opens `<the app's page>?compose=<token>`, which shows only the composer
  * (ComposeWindow.tsx). That window tells the app when it sent something or changed a draft, over a BroadcastChannel; the
  * app then shows "Sending…" with Undo, as for the composer inside it, and reloads its lists.
- *
- * Not inside Nextcloud's page: there the app has a session only in its frame, and a window of its own would have none.
  */
-export const canPopOut = !inFrame && typeof BroadcastChannel !== "undefined";
+export const canPopOut = typeof BroadcastChannel !== "undefined";
 const KEY = "ncmail.popout.";
 const CHANNEL = "ncmail.compose";
 /** The window's name: one window per message, and a second press does not open another (the composer closes). */
