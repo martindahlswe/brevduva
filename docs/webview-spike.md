@@ -96,6 +96,10 @@ node checks/bench-heavy.mjs /tmp/bench 3 calendar-and-compose.js
 ```
 
 ```bash
+node checks/capture-themes.mjs /tmp/bench
+```
+
+```bash
 open -n --env BREVDUVA_SPIKE_SCRIPT=$PWD/checks/notifications.js "target/debug/bundle/macos/Brevduva Spike.app"
 ```
 
@@ -128,6 +132,7 @@ point `BREVDUVA_SPIKE_DATA` at a **copy** of a data folder. Never point it at th
 | Reader, 478 KB HTML newsletter | ✅ Loaded and drawn ~100–165 ms after the click in both (one Tauri run 19 ms, the body already parsed), and its 400 stories scroll at 10 ms a frame with no slow frames in either |
 | Calendar, 303 events this week (2,703 in all) | ✅ The same in both (three runs each): the week view draws its 300 events ~390 ms after clicking Calendar, the month view in ~90 ms, the day view in 13–22 ms, and the week's hours scroll at 10 ms a frame |
 | Composer | ✅ The editor is ready ~340 ms after New message in both (it loads on demand). Typing 300 characters: 10 ms median per keystroke in both, with a worst keystroke of ~33 ms in WebKit against ~15 ms in Chromium. Pasting 140 KB of HTML: ~68 ms against ~53 ms. Three dropped 2 MB files: shown and uploaded in ~10 ms on an empty message in both, but see 14 for a long message |
+| Themes, side by side | ✅ All ten themes (light, dark, macOS, GNOME, KDE, Denim, Sapphire, Quartz, Indigo, Onyx) on the seeded mailbox with the newsletter open, pictured by each engine: 2.7–4.7% of pixels differ, nearly all of it text. The layout, colours, icons, the reader and the macOS theme's see-through sidebar match. Two differences, both fixable in Brevduva's own UI: see 16 |
 | IME (Japanese, Chinese, dead keys) | ⏳ Needs a person typing; not checked |
 
 Things learnt while building it:
@@ -189,12 +194,21 @@ Things learnt while building it:
     once measured 900 ms; none of that came back once the window was in front. Electron's long stalls in finding 13
     are most likely the same thing.
 
+16. **Two visible differences between the engines, in every theme.** (a) Text set at `font-weight: 550` on the system
+    font (buttons such as Reply, Sort, Dismiss and New message) is semibold in Chromium but regular in WebKit, which
+    doesn't draw that in-between weight; setting those to 600 (or 500) makes the two agree. (b) Dates read "Dec 9,
+    2026 at 12:17 PM" in WebKit and "Dec 9, 2026, 12:17 PM" in Chromium: each engine brings its own date-formatting
+    data to `Intl`. Pictures: `checks/capture-themes.mjs` takes them (each engine photographs its own page, so no
+    screen-recording permission is needed; the window frame isn't in them), `checks/compare-shots.swift` puts each
+    pair side by side and counts the differing pixels.
+
 ## Not checked yet (needed before the go/no-go)
 
 - [x] The mail list with 50,000 messages and a heavy HTML newsletter (seeded, see 13)
 - [x] The calendar's week, month and day views with many events, and the composer: typing, paste, dropped files
 - [ ] Typing with an input method (IME), by hand
-- [ ] Every theme in light and dark, side by side with the Electron baselines (the macOS theme and its sidebar work)
+- [x] Every theme side by side with Electron (16); the macOS, GNOME and KDE themes' dark variants follow the system
+      setting and weren't switched
 - [ ] The keyboard shortcuts themselves (Cmd+1/2/3, Cmd+N, Cmd+,): the menu items reach the page, but a keystroke
       hasn't been sent
 - [ ] Right-click on a misspelled word: WebKit's own menu with suggestions (expected, not opened yet)

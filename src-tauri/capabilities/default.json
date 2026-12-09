@@ -17,6 +17,7 @@
     "allow-spike-log",
     "allow-spike-menu",
     "allow-spike-notify",
-    "allow-spike-delivered"
+    "allow-spike-delivered",
+    "allow-spike-snapshot"
   ]
 }

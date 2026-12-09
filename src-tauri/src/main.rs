@@ -186,6 +186,41 @@ fn spike_delivered() {
     }
 }
 
+/// Development and bench builds: saves a picture of the window's page as <BREVDUVA_SPIKE_SHOTS>/<name>.tiff, for
+/// comparing themes with Electron (checks/capture-themes.mjs). WebKit draws it, so it needs no screen-recording
+/// permission; it has the page only, not the window's frame or the translucency behind it. Logs "snapshot <name>" when
+/// the file is written.
+#[tauri::command]
+fn spike_snapshot(webview: tauri::WebviewWindow, name: String) {
+    if !cfg!(any(debug_assertions, feature = "bench")) {
+        return;
+    }
+    let Some(dir) = std::env::var_os("BREVDUVA_SPIKE_SHOTS").map(PathBuf::from) else { return };
+    let name: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+    let path = dir.join(format!("{name}.tiff"));
+    #[cfg(target_os = "macos")]
+    let _ = webview.with_webview(move |pw| {
+        use block2::RcBlock;
+        use objc2_app_kit::NSImage;
+        use objc2_foundation::NSError;
+        use objc2_web_kit::WKWebView;
+        // SAFETY: on macOS the platform webview is a WKWebView, and this closure runs on the main thread.
+        let wk = unsafe { &*(pw.inner() as *const WKWebView) };
+        let done = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
+            // SAFETY: the framework passes null or a valid image for the duration of the call.
+            let tiff = unsafe { img.as_ref() }.and_then(|i| i.TIFFRepresentation());
+            match tiff {
+                Some(data) => match std::fs::write(&path, data.to_vec()) {
+                    Ok(()) => eprintln!("[spike] snapshot {name}"),
+                    Err(e) => eprintln!("[spike] snapshot {name} not saved: {e}"),
+                },
+                None => eprintln!("[spike] snapshot {name}: WebKit gave no picture"),
+            }
+        });
+        unsafe { wk.takeSnapshotWithConfiguration_completionHandler(None, &done) };
+    });
+}
+
 /// What a test script reports (development builds, or the `bench` feature).
 #[tauri::command]
 fn spike_log(webview: tauri::WebviewWindow, msg: String) {
@@ -669,7 +704,7 @@ fn stop_backend(app: &AppHandle) {
 fn main() {
     let app = tauri::Builder::default()
         .manage(Shared::default())
-        .invoke_handler(tauri::generate_handler![bridge_ready, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered])
+        .invoke_handler(tauri::generate_handler![bridge_ready, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
