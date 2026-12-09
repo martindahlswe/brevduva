@@ -1,0 +1,106 @@
+/* =====================================================================================================
+   GNOME: Adwaita as in libadwaita 1.6. Adwaita Sans (Cantarell before GNOME 48) at 11pt, a header bar split over the
+   sidebar, borderless filled buttons with bold labels, filled entries, rounded rows and boxed cards. The accent is the
+   system's in the desktop app on Linux (as --system-accent), Adwaita blue elsewhere. In the desktop app the header is
+   the window's title bar (see the end of this file).
+   ===================================================================================================== */
+:root[data-ncmail-theme="gnome"] {
+  color-scheme: light;
+  --font-face: "Adwaita Sans", "Cantarell", "Inter", "Noto Sans", system-ui, sans-serif;
+  /* text on the accent: white on Adwaita blue; with the system's accent, what themes.ts works out from its lightness */
+  --color-primary-element: var(--system-accent, #3584e4); --color-primary-element-text: var(--system-accent-text, #ffffff);
+  --color-main-background: #ffffff; --color-main-text: #313134; --color-text-maxcontrast: #6e6e73;
+  --color-error: #c01c28; --color-success: #1b8553; --color-warning: #9c6e03;
+  --gn-window: #fafafb; --gn-sidebar: #ebebed;
+  --gn-line: rgb(0 0 6 / .1); --gn-fill: rgb(0 0 6 / .08); --gn-fill-hover: rgb(0 0 6 / .12); --gn-select: rgb(0 0 6 / .1);
+  --gn-card-shadow: 0 0 0 1px rgb(0 0 6 / .03), 0 1px 3px 1px rgb(0 0 6 / .07), 0 2px 6px 2px rgb(0 0 6 / .03);
+  --r-sm: 6px; --r: 6px; --r-lg: 12px;
+  --header-h: 47px;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-ncmail-theme="gnome"] {
+    color-scheme: dark;
+    --color-main-background: #1d1d20; --color-main-text: #ffffff; --color-text-maxcontrast: #9a9a9e;
+    --color-error: #ff7b63; --color-success: #78e9ab; --color-warning: #ffc252;
+    --gn-window: #222226; --gn-sidebar: #2e2e32;
+    --gn-line: rgb(255 255 255 / .1); --gn-fill: rgb(255 255 255 / .1); --gn-fill-hover: rgb(255 255 255 / .15); --gn-select: rgb(255 255 255 / .1);
+    --gn-card-shadow: 0 0 0 1px rgb(0 0 6 / .09), 0 1px 3px 1px rgb(0 0 6 / .3);
+  }
+}
+:root[data-ncmail-theme="gnome"] body { font-size: 11pt; }
+:root[data-ncmail-theme="gnome"] :is(.nav, .settings-nav) { --color-primary-element: var(--system-accent, #3584e4); }
+:root[data-ncmail-theme="gnome"] :is(.nav, .settings-nav) { --color-main-background: var(--gn-sidebar); }
+
+/* the header bar: the sidebar's part in the sidebar colour, the rest in the content colour */
+:root[data-ncmail-theme="gnome"] .header { --header-pl: 12px; border-bottom: 0; gap: 6px; padding: 0 6px 0 var(--header-pl); position: relative;
+  background: linear-gradient(to right, var(--gn-sidebar) var(--nav-w), var(--c-bg) var(--nav-w)); }
+:root[data-ncmail-theme="gnome"] .header::after { content: ""; position: absolute; left: var(--nav-w); right: 0; bottom: 0; height: 1px; background: var(--gn-line); }
+:root[data-ncmail-theme="gnome"] .brand { font-weight: 700; }
+:root[data-ncmail-theme="gnome"] .nav { background: var(--gn-sidebar); border-right: 1px solid var(--gn-line); padding: 6px; gap: 6px; }
+:root[data-ncmail-theme="gnome"] .nav-heading { font-size: 9pt; font-weight: 700; letter-spacing: 0; text-transform: none; margin: 12px 10px 4px; }
+:root[data-ncmail-theme="gnome"] .nav-item { height: 38px; gap: 12px; padding: 0 10px; border-radius: 6px; color: var(--c-text); }
+:root[data-ncmail-theme="gnome"] .nav-item .icon { color: var(--c-text); }
+:root[data-ncmail-theme="gnome"] .nav-item:hover { background: rgb(from var(--c-text) r g b / .05); }
+:root[data-ncmail-theme="gnome"] .nav-item.active { background: var(--gn-select); color: var(--c-text); font-weight: 400; }
+:root[data-ncmail-theme="gnome"] .nav-item.active .icon { color: var(--c-text); }
+:root[data-ncmail-theme="gnome"] .nav-count, :root[data-ncmail-theme="gnome"] .nav-item.active .nav-count { color: var(--c-muted); font-weight: 400; }
+:root[data-ncmail-theme="gnome"] .nav-footer, :root[data-ncmail-theme="gnome"] .nav-views { border-color: var(--gn-line); }
+:root[data-ncmail-theme="gnome"] .list-pane { border-right: 1px solid var(--gn-line); }
+:root[data-ncmail-theme="gnome"] .list-head h2 { font-size: 11pt; font-weight: 700; }
+:root[data-ncmail-theme="gnome"] .list-scroll { border-top: 1px solid var(--gn-line); }
+
+/* the message list: rounded rows, the selection tinted with the accent colour */
+:root[data-ncmail-theme="gnome"] .msg-row { border-bottom: 0; padding: 1px 6px; box-sizing: border-box; }
+:root[data-ncmail-theme="gnome"] .msg-row .msg { border-radius: 8px; }
+:root[data-ncmail-theme="gnome"] .msg-row:hover .msg { background: rgb(from var(--c-text) r g b / .04); }
+:root[data-ncmail-theme="gnome"] .msg-row .msg.active::before { display: none; }
+:root[data-ncmail-theme="gnome"] .msg-row .msg.active { background: color-mix(in srgb, var(--c-primary) 22%, transparent); }
+:root[data-ncmail-theme="gnome"] .msg-row.checked .msg { background: var(--gn-select); }
+:root[data-ncmail-theme="gnome"] .msg.unseen .msg-from, :root[data-ncmail-theme="gnome"] .msg.unseen .msg-subject { font-weight: 700; }
+
+/* controls: filled, borderless, bold */
+:root[data-ncmail-theme="gnome"] .btn { height: 34px; padding: 0 14px; border: 0; border-radius: 6px; background: var(--gn-fill); font-weight: 700; box-shadow: none; }
+:root[data-ncmail-theme="gnome"] .btn:hover:not(:disabled) { background: var(--gn-fill-hover); }
+:root[data-ncmail-theme="gnome"] .btn:active:not(:disabled) { background: rgb(from var(--c-text) r g b / .2); }
+:root[data-ncmail-theme="gnome"] .btn:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 1px; }
+:root[data-ncmail-theme="gnome"] .btn.primary { background: var(--c-primary); color: var(--c-primary-text); }
+/* hover darkens the fill only (towards white made white text unreadable) */
+:root[data-ncmail-theme="gnome"] .btn.primary:hover:not(:disabled) { background: var(--c-primary); box-shadow: inset 0 0 0 100px rgb(0 0 6 / .1); }
+:root[data-ncmail-theme="gnome"] .btn.danger { color: var(--c-danger); background: color-mix(in srgb, var(--c-danger) 12%, transparent); }
+:root[data-ncmail-theme="gnome"] .btn.ghost, :root[data-ncmail-theme="gnome"] .btn.icon { background: transparent; }
+:root[data-ncmail-theme="gnome"] .btn.ghost:hover:not(:disabled), :root[data-ncmail-theme="gnome"] .btn.icon:hover:not(:disabled) { background: rgb(from var(--c-text) r g b / .07); }
+:root[data-ncmail-theme="gnome"] .btn.sm { height: 28px; padding: 0 10px; }
+:root[data-ncmail-theme="gnome"] .btn.link { background: none; height: auto; font-weight: 400; }
+:root[data-ncmail-theme="gnome"] :is(input, select, textarea) { border: 0; border-radius: 6px; background: var(--gn-fill); box-shadow: none; }
+:root[data-ncmail-theme="gnome"] :is(input, select) { height: 34px; }
+:root[data-ncmail-theme="gnome"] :is(input, select, textarea):focus { outline: 2px solid var(--c-focus); outline-offset: -2px; box-shadow: none; }
+:root[data-ncmail-theme="gnome"] input:is([type="checkbox"], [type="radio"]) { height: auto; background: none; accent-color: var(--c-primary); }
+:root[data-ncmail-theme="gnome"] .search input { height: 34px; background: var(--gn-fill); }
+/* view switchers: flat toggles, the current one filled */
+:root[data-ncmail-theme="gnome"] .seg { padding: 0; gap: 2px; background: transparent; }
+:root[data-ncmail-theme="gnome"] .seg button { height: 32px; border-radius: 6px; font-weight: 700; color: var(--c-text); }
+:root[data-ncmail-theme="gnome"] .seg button:hover { background: rgb(from var(--c-text) r g b / .07); }
+:root[data-ncmail-theme="gnome"] .seg button.on { background: var(--gn-select); box-shadow: none; }
+
+/* dialogs and preferences: the window colour behind boxed lists */
+:root[data-ncmail-theme="gnome"] .modal { border-radius: 14px; border: 0; box-shadow: 0 0 0 1px rgb(0 0 6 / .05), 0 10px 40px rgb(0 0 6 / .3); }
+:root[data-ncmail-theme="gnome"] .modal-head, :root[data-ncmail-theme="gnome"] .modal-foot { border-color: var(--gn-line); }
+:root[data-ncmail-theme="gnome"] .settings { background: var(--gn-window); }
+:root[data-ncmail-theme="gnome"] .settings-nav { background: var(--gn-sidebar); border-right: 1px solid var(--gn-line); }
+:root[data-ncmail-theme="gnome"] .snav-item { border-radius: 6px; color: var(--c-text); }
+:root[data-ncmail-theme="gnome"] .snav-item:hover { background: rgb(from var(--c-text) r g b / .05); }
+:root[data-ncmail-theme="gnome"] .snav-item.active { background: var(--gn-select); color: var(--c-text); font-weight: 600; }
+:root[data-ncmail-theme="gnome"] .snav-items, :root[data-ncmail-theme="gnome"] .snav-tabs, :root[data-ncmail-theme="gnome"] .snav-section + .snav-section { border-color: var(--gn-line); }
+:root[data-ncmail-theme="gnome"] .settings .card { border: 0; border-radius: 12px; box-shadow: var(--gn-card-shadow); background: var(--c-bg); }
+:root[data-ncmail-theme="gnome"] .card > h3 { font-size: 11pt; font-weight: 700; }
+
+/* ---- the desktop app on Linux: the header is the GNOME window's title bar, with the window buttons drawn over its end ---- */
+html.native-chrome[data-ncmail-theme="gnome"] .header { -webkit-app-region: drag;
+  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 6px); }
+html.native-chrome[data-ncmail-theme="gnome"] .header :is(button, input, select, a, label, .seg, .search, [data-ncmail-slot]) { -webkit-app-region: no-drag; }
+
+/* ---- narrow windows (styles.css, section 11): the sidebar slides in over the content, so the header has no sidebar part ---- */
+@media (max-width: 1100px) {
+  :root[data-ncmail-theme="gnome"] .header { background: var(--c-bg); }
+  :root[data-ncmail-theme="gnome"] .header::after { left: 0; }
+}

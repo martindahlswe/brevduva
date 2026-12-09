@@ -1,0 +1,873 @@
+import { createPortal } from "react-dom";
+import { inFloat } from "./FloatWindow.tsx";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import type { AccountSummary } from "@ncmail/shared";
+import { load as cload, peek, prefetch, listPath } from "./cache.ts";
+import {
+  api, bulk, liveEvents, can, undoMove, fmtDate, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
+  type BulkAction, type FilterKey, type Folder, type ListPage, type MessageFull, type MessageItem, type SearchState, type SortKey,
+} from "./api.ts";
+import { Avatar } from "./ThreadBits.tsx";
+import { Reader } from "./Reader.tsx";
+import { Icon, folderIcon, type IconName } from "./icons.tsx";
+import { EmptyState, IconButton, isTyping, Menu, useDialog, useToast, type MenuItem } from "./ui.tsx";
+import { clearLastUndo, setLastUndo } from "./undoStack.ts";
+import { usePref } from "./prefs.ts";
+import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
+import { Resizer } from "./Resizer.tsx";
+import { useContextMenu } from "./ContextMenu.tsx";
+import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
+import { PickTime, SourceModal } from "./modals.tsx";
+import { timeMenu, whenLabel } from "./schedule.tsx";
+import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.ts";
+import { noLabelsYet, settingsPath, withMod } from "./wording.ts";
+import type { ComposeInit } from "./Compose.tsx";
+import { fmtShortDate, fmtTime } from "./format.ts";
+
+const PAGE = 50;
+const LATER_PAGE = 150;
+/** Run `fn` when the browser has nothing else to do (soon at the latest); returns a cancel function. */
+const whenIdle = (fn: () => void) => {
+  const w = window as any;
+  if (w.requestIdleCallback) { const h = w.requestIdleCallback(fn, { timeout: 2000 }); return () => w.cancelIdleCallback(h); }
+  const t = setTimeout(fn, 300); return () => clearTimeout(t);
+};
+/**
+ * Lists scrolled further than their first page, kept for this session: going back to a folder shows (and keeps) what was
+ * loaded, and the fresh first page is merged in at the top, instead of fetching the later pages again. Bounded: a few lists.
+ */
+const MAX_LISTS = 8, MAX_LIST_ROWS = 1000;
+const lists = new Map<string, { items: MessageItem[]; next: ListPage["next"] }>();
+const keepList = (path: string, items: MessageItem[], next: ListPage["next"]) => {
+  lists.delete(path);
+  if (items.length <= PAGE) return;
+  lists.set(path, { items: items.slice(0, MAX_LIST_ROWS), next: items.length > MAX_LIST_ROWS ? null : next });
+  for (const k of lists.keys()) { if (lists.size <= MAX_LISTS) break; lists.delete(k); }
+};
+
+/** Checkbox that can show the indeterminate ("some selected") state. */
+function TriCheck({ state, onChange }: { state: "none" | "some" | "all"; onChange: () => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (ref.current) ref.current.indeterminate = state === "some"; }, [state]);
+  return <input ref={ref} type="checkbox" aria-label="Select all" checked={state === "all"} onChange={onChange} />;
+}
+
+interface Selection { key: string; messageId: string; threadId: string | null; item: MessageItem }
+const typing = isTyping;
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+/** A function that keeps one identity but always runs the latest `fn` (props for memoized children). */
+function useStableFn<A extends unknown[], R>(fn: (...a: A) => R) { const r = useRef(fn); r.current = fn; return useCallback((...a: A) => r.current(...a), []); }
+/** Whether a row would look and act the same: every field equal (lists item by item). */
+const sameItem = (a: MessageItem, b: MessageItem) => {
+  const ka = Object.keys(a) as (keyof MessageItem)[];
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => { const x = a[k], y = b[k]; return x === y || (Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => v === y[i])); });
+};
+/** `fresh`, keeping each unchanged item (and the whole list, when nothing changed) as the object already on screen, so memoized rows and the reader skip redrawing. */
+const reconcile = (cur: MessageItem[], fresh: MessageItem[]) => {
+  const old = new Map(cur.map((i) => [i.id, i]));
+  let same = cur.length === fresh.length;
+  const out = fresh.map((i, n) => { const o = old.get(i.id); const r = o && sameItem(o, i) ? o : i; if (r !== cur[n]) same = false; return r; });
+  return same ? cur : out;
+};
+
+/**
+ * Put a fresh first page on top of what is shown: everything newer than its oldest row must be in it (otherwise it is gone);
+ * older rows stay. (Other orders: only the rows already there are updated.)
+ */
+const mergeHead = (cur: MessageItem[], p: ListPage, keyOf: (i: MessageItem) => string, newestFirst: boolean) => {
+  if (!p.next) return reconcile(cur, p.items); // the page covers the whole folder
+  if (!newestFirst) {
+    const fresh = new Map(p.items.map((i) => [keyOf(i), i]));
+    return reconcile(cur, cur.map((i) => fresh.get(keyOf(i)) ?? i));
+  }
+  const last = p.items[p.items.length - 1];
+  const newer = (i: MessageItem) => !last || i.date > last.date || (i.date === last.date && Number(i.id) > Number(last.id));
+  const fresh = new Set(p.items.map(keyOf));
+  const kept = cur.filter((i) => !newer(i) && !fresh.has(keyOf(i)));
+  return reconcile(cur, [...p.items, ...kept]);
+};
+
+/** What a row's controls do: MailView's latest handlers behind one object that never changes, so rows can be memoized. */
+interface RowFns {
+  open: (e: React.MouseEvent, index: number) => void; toggle: (index: number, shift: boolean) => void; context: (e: React.MouseEvent, m: MessageItem, key: string) => void;
+  hover: (m: MessageItem) => void; leave: () => void; drag: (e: React.DragEvent, m: MessageItem, key: string) => void;
+}
+/** One list row. Memo: scrolling only moves rows (start), and a refresh that changed nothing keeps the same item objects. */
+const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, many, isChecked, anyChecked, ctx, active, showFolder, showAccount, allLabels, fns }: {
+  m: MessageItem; index: number; rowKey: string; start: number; height: number; many: boolean; isChecked: boolean; anyChecked: boolean; ctx: boolean; active: boolean;
+  showFolder: boolean; showAccount: boolean; allLabels: Label[]; fns: RowFns;
+}) {
+  usePref("dateStyle"); // the date column follows the setting
+  const who = many ? (m.names ?? []).slice(0, 3).join(", ") : m.fromName || m.fromAddr;
+  return (
+    <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}
+      style={{ position: "absolute", top: 0, left: 0, width: "100%", height, transform: `translateY(${start}px)` }}>
+      <Avatar className="msg-av" name={many ? who : m.fromName} address={many ? who : m.fromAddr} />
+      <label className="msg-check" onClick={(e) => e.stopPropagation()}>
+        <input type="checkbox" aria-label={`Select ${m.subject || "message"}`} checked={isChecked} onChange={() => {}}
+          onClick={(e) => { e.stopPropagation(); fns.toggle(index, e.shiftKey); }} />
+      </label>
+      <button draggable onMouseEnter={() => fns.hover(m)} onMouseLeave={fns.leave} onDragStart={(e) => fns.drag(e, m, rowKey)}
+        className={`msg${m.seen ? "" : " unseen"}${active ? " active" : ""}${many ? " thread" : ""}`} onClick={(e) => fns.open(e, index)}>
+        <span className="msg-top">
+          <span className="msg-from">{many && <span className="count" title={`${m.count} messages in this conversation`}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span></span>
+          <span className="msg-date">{showFolder && m.folderName && <span className="folder-chip">{m.folderName}</span>}{showAccount && m.accountName && <span className="folder-chip" title="Account">{m.accountName}</span>}{fmtDate(m.date)}</span>
+        </span>
+        <span className="msg-subject">
+          {m.flagged && <Icon name="star" size={12} filled className="star-on" />}
+          <span>{(many ? stripSubject(m.subject) : m.subject) || "(no subject)"}</span>
+          {m.hasAttachments && <Icon name="paperclip" size={12} />}
+          {(m.labels ?? []).slice(0, 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}
+        </span>
+      </button>
+    </div>
+  );
+});
+
+/** The virtualized rows. Its own component, so scrolling redraws only this (and only rows that came into view), not MailView and the reader. */
+const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scroller, virtRef, loadMore, hasNext, checked, wholeFolder, ctxKey, activeKey, threadMode, showFolder, showAccount, allLabels, fns }: {
+  items: MessageItem[]; keyOf: (i: MessageItem) => string; rowHeight: number; scroller: React.RefObject<HTMLDivElement | null>; virtRef: React.RefObject<Virtualizer<HTMLDivElement, Element> | null>;
+  loadMore: () => void; hasNext: boolean; checked: Set<string>; wholeFolder: boolean; ctxKey: string | null; activeKey: string | undefined; threadMode: boolean;
+  showFolder: boolean; showAccount: boolean; allLabels: Label[]; fns: RowFns;
+}) {
+  // (no flushSync: a new visible range is drawn with the next frame instead of synchronously inside the scroll event)
+  const virt = useVirtualizer({ count: items.length, getScrollElement: () => scroller.current, estimateSize: () => rowHeight, overscan: 8, useFlushSync: false });
+  virtRef.current = virt;
+  useEffect(() => { virt.measure(); }, [rowHeight]);
+  const vItems = virt.getVirtualItems();
+  const lastIndex = vItems[vItems.length - 1]?.index ?? -1;
+  useEffect(() => { if (lastIndex >= 0 && lastIndex >= items.length - 10) loadMore(); }, [lastIndex, items.length, loadMore]);
+  // with only the first page there: read one more page ahead once the browser is idle (not competing with opening a message)
+  useEffect(() => (items.length > 0 && items.length <= PAGE && hasNext ? whenIdle(loadMore) : undefined), [items.length, hasNext, loadMore]);
+  const anyChecked = checked.size > 0 || wholeFolder;
+  return (
+    <div style={{ height: virt.getTotalSize(), position: "relative" }}>
+      {vItems.map((v) => {
+        const m = items[v.index]!;
+        const key = keyOf(m);
+        return <MessageRow key={key} m={m} index={v.index} rowKey={key} start={v.start} height={rowHeight} many={threadMode && (m.count ?? 1) > 1} isChecked={wholeFolder || checked.has(key)} anyChecked={anyChecked}
+          ctx={ctxKey === key} active={activeKey === key} showFolder={showFolder} showAccount={showAccount} allLabels={allLabels} fns={fns} />;
+      })}
+    </div>
+  );
+});
+
+/** Memo: App passes stable props (callbacks, the search object), so its other state changes do not redraw the list and reader. */
+export const MailView = memo(MailViewImpl);
+function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUnseen, onCompose, focus, onFocused, rechecking = false, tools }: {
+  /** The header's place for the view's Refresh (the same place in Calendar and Contacts). */
+  tools?: HTMLElement | null;
+  /** Checking again after the tab was left alone: a sync error from before is not shown meanwhile. */
+  rechecking?: boolean;
+  focus?: MessageItem & { folderId: string } | null; onFocused?: () => void; folder: Folder; folders: Folder[]; accounts: AccountSummary[]; search?: SearchState; onFolderUpdate: () => void; onCompose: (i: ComposeInit) => void;
+  /** A message was read or marked unread here: change that folder's unread count at once. */
+  onUnseen?: (folderId: string, delta: number) => void;
+}) {
+  const toast = useToast();
+  const dialog = useDialog();
+  const ctxMenu = useContextMenu();
+  const [ctxKey, setCtxKey] = useState<string | null>(null);
+  const [sourceId, setSourceId] = useState<string | null>(null);
+  const isUnified = folder.id === "unified"; // every account's inbox in one list
+  const { labels: allLabels } = useLabels(folder.accountId);
+  const [pickRows, setPickRows] = useState<MessageItem[] | null>(null);
+  const [density] = usePref("density");
+  const ROW = density === "compact" ? 52 : 68;
+  const [items, setItems] = useState<MessageItem[]>([]);
+  const [next, setNext] = useState<ListPage["next"]>(null);
+  const [loading, setLoading] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [filter, setFilter] = useState<FilterKey>("all");
+  const [sort, setSortState] = useState<SortKey>(() => (localStorage.getItem("ncmail.sort") as SortKey) || "date_desc");
+  const setSort = (s: SortKey) => { localStorage.setItem("ncmail.sort", s); setSortState(s); };
+  const [threadPref, setThreadPref] = usePref("threads");
+  const dated = sort === "date_desc" || sort === "date_asc";
+  const threadMode = threadPref && !search && dated && !isUnified; // search results, other orders and the unified inbox list individual messages
+  const searchKey = search ? `${search.q}|${search.scope}|${search.text}` : "";
+  const [meta, setMeta] = useState<{ total: number; capped: boolean; partial: boolean; notes: string[]; index?: { enabled: boolean; indexed: number; total: number }; pulling?: boolean } | null>(null);
+  const indexOn = !!accounts.find((a) => a.id === folder.accountId)?.indexBodies;
+  const [searchBusy, setSearchBusy] = useState(false);
+
+  // ---- bulk selection ----
+  const [checked, setChecked] = useState<Set<string>>(new Set()); // row keys
+  const [wholeFolder, setWholeFolder] = useState(false);           // "all N messages in this folder"
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const anchor = useRef<number | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  // cut off from the mail server: say so, with when the copy was made, instead of "syncing…"
+  const reach = useReach(folder.accountId, accounts.map((a) => a.id));
+  const pending = usePendingChanges();
+  const asOf = folder.lastSyncedAt ? (new Date(folder.lastSyncedAt).toDateString() === new Date().toDateString() ? fmtTime(new Date(folder.lastSyncedAt)) : `${fmtShortDate(new Date(folder.lastSyncedAt))} ${fmtTime(new Date(folder.lastSyncedAt))}`) : "";
+  const scroller = useRef<HTMLDivElement>(null);
+  const gen = useRef(0); // guards against stale responses after switching folder/filter
+
+  // In conversation mode a row stands for a whole thread; its newest message can change, the thread does not.
+  const keyOf = useCallback((i: MessageItem) => (threadMode && i.threadId ? `t${i.threadId}` : `m${i.id}`), [threadMode]);
+
+  // The first page is small (fastest first paint); later pages are bigger, so fast scrolling needs fewer round trips.
+  const query = (cursor?: ListPage["next"], limit = PAGE) => {
+    if (search) {
+      return `/accounts/${folder.accountId}/search?q=${encodeURIComponent(search.q)}&scope=${search.scope}&folderId=${folder.id}${search.text ? "&text=1" : ""}&limit=${limit}` +
+        (cursor ? `&beforeDate=${encodeURIComponent(cursor.date)}&beforeId=${cursor.id}` : "");
+    }
+    return `${isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}` +
+      (cursor ? `&cursor=${encodeURIComponent(JSON.stringify({ v: cursor.v ?? cursor.date, id: cursor.id }))}` : "");
+  };
+
+  const firstPath = listPath(folder.id, { filter, sort, threads: threadMode });
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Warm what a click would open, once the pointer rests on a row for a moment.
+  const prefetchSoon = (m: MessageItem) => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = setTimeout(() => {
+      prefetch(`/messages/${m.id}`);
+      if (threadMode && m.threadId) prefetch(`/threads/${m.threadId}?folderId=${folder.id}`);
+    }, 120);
+  };
+
+  // Reload when folder/filter/mode changes; kick off a background sync. A list seen before appears instantly from the cache.
+  // Search: one request at a time (a newer query cancels the one still running); the results on screen stay until new ones arrive.
+  const searchReq = useRef<AbortController | null>(null);
+  const showingResults = useRef(false);
+  const runSearch = useRef(() => {});
+  runSearch.current = () => {
+    searchReq.current?.abort();
+    const ac = new AbortController(); searchReq.current = ac;
+    const g = gen.current;
+    setSearchBusy(true);
+    api<ListPage>(query(), { signal: ac.signal }).then((p) => {
+      if (g !== gen.current || ac.signal.aborted) return;
+      setItems((cur) => reconcile(cur, p.items)); setNext(p.next); setReady(true);
+      setMeta({ total: p.total ?? p.items.length, capped: !!p.capped, partial: !!p.partial, notes: p.notes ?? [], index: p.index, pulling: !!p.pulling });
+    }).catch((e) => {
+      if (g !== gen.current || ac.signal.aborted) return;
+      setItems([]); setNext(null); setReady(true); setMeta({ total: 0, capped: false, partial: false, notes: [e.message] });
+    }).finally(() => { if (searchReq.current === ac) { searchReq.current = null; setSearchBusy(false); } });
+  };
+  useEffect(() => () => searchReq.current?.abort(), []);
+
+  const lastTick = useRef(reloadTick);
+  useEffect(() => {
+    const g = ++gen.current;
+    searchReq.current?.abort(); searchReq.current = null;
+    const keep = !!search && showingResults.current; // another query: the old results stay (dimmed) until the new ones arrive
+    showingResults.current = !!search;
+    const reloaded = lastTick.current !== reloadTick; lastTick.current = reloadTick;
+    if (reloaded) lists.delete(firstPath); // (after a change to many messages the later pages are not trusted)
+    const newestFirst = sort === "date_desc";
+    const kept = search || !newestFirst ? undefined : lists.get(firstPath);
+    const cached = search ? undefined : kept ?? peek<ListPage>(firstPath);
+    if (keep) setNext(null); // (no "load more" of the old query meanwhile)
+    else { setItems(cached?.items ?? []); setNext(cached?.next ?? null); setMeta(null); setReady(!!cached); }
+    setSelection(null); setChecked(new Set()); setWholeFolder(false); anchor.current = null;
+    if (search) {
+      setSyncing(false);
+      runSearch.current();
+      return;
+    }
+    setSearchBusy(false); setSyncing(!isUnified);
+    // (the server skips this when the folder was synced moments ago, or is an inbox its IDLE connection keeps up to date)
+    if (!isUnified) api(`/folders/${folder.id}/sync?ifStale=1`, { method: "POST" }).catch(() => {});
+    cload<ListPage>(firstPath).then((p) => {
+      if (g !== gen.current) return;
+      // a list kept from before keeps its later pages (and where to go on from) below the fresh first page
+      if (kept && p.next) setItems((cur) => mergeHead(cur, p, keyOf, true)); else { setItems((cur) => reconcile(cur, p.items)); setNext(p.next); }
+      setReady(true);
+    }).catch(() => g === gen.current && setReady(true));
+  }, [folder.id, filter, sort, threadMode, searchKey, reloadTick]);
+
+  // Refresh the head of the list. Also reconciles server-side removals (moved/deleted/replaced drafts):
+  // everything newer than the oldest refreshed item must be in the refreshed page, otherwise it is gone.
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
+  refreshRef.current = async () => {
+    if (search) return; // results are a snapshot of the query
+    const g = gen.current;
+    const [f, p] = await Promise.all([isUnified ? Promise.resolve({ syncing: false } as Folder) : api<Folder>(`/folders/${folder.id}`), cload<ListPage>(firstPath)]).catch(() => [null, null] as const);
+    if (!f || !p || g !== gen.current) return;
+    setSyncing(f.syncing);
+    // (the folder list is reloaded by App on the same server event; a sync that ended without changes sends none, so the
+    // folder list is asked here then, for its counts and spinner)
+    if (wasSyncing.current && !f.syncing) onFolderUpdate();
+    wasSyncing.current = f.syncing;
+    // (nothing changed, as on most refreshes: the same list and item objects, so nothing redraws)
+    // other orders: update what is on screen; new mail appears on the next reload
+    setItems((cur) => mergeHead(cur, p, keyOf, sort === "date_desc"));
+  };
+  const wasSyncing = useRef(false);
+  // Polling is the fallback: while live updates flow, only a running sync is watched; nothing while the tab is hidden.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (document.hidden || (liveEvents.open && !syncing)) return;
+      refreshRef.current();
+      if (!liveEvents.open && !syncing) onFolderUpdate();
+    }, syncing ? 2000 : 30000);
+    const onVisible = () => { if (!document.hidden && !liveEvents.open) refreshRef.current(); }; // (missed polls while hidden)
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVisible); };
+  }, [folder.id, filter, sort, threadMode, syncing, searchKey]);
+  // the list as loaded so far is kept for coming back to this folder
+  useEffect(() => { if (!search && sort === "date_desc" && ready) keepList(firstPath, items, next); }, [items, next]);
+  useEffect(() => {
+    const onRefresh = () => refreshRef.current();
+    const onMoved = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      setItems((cur) => cur.filter((i) => i.id !== id));
+      setSelection((s) => (s && s.messageId === id ? null : s));
+    };
+    const onBulkMoved = () => { clearSel(); setSelection(null); setReloadTick((t) => t + 1); };
+    window.addEventListener("ncmail:refresh", onRefresh);
+    window.addEventListener("ncmail:moved", onMoved);
+    window.addEventListener("ncmail:bulkmoved", onBulkMoved);
+    return () => { window.removeEventListener("ncmail:refresh", onRefresh); window.removeEventListener("ncmail:moved", onMoved); window.removeEventListener("ncmail:bulkmoved", onBulkMoved); };
+  }, []);
+
+  // The server finished looking for older mail for a search: ask again if it is the one on screen and it was still waiting for that.
+  const pullLive = useRef({ search, folder, pulling: false });
+  pullLive.current = { search, folder, pulling: !!meta?.pulling };
+  useEffect(() => {
+    const onDone = (e: Event) => {
+      const d = (e as CustomEvent<{ accountId: string; q: string; folderId?: string; text: boolean }>).detail;
+      const { search: s, folder: f, pulling } = pullLive.current;
+      if (!s || d.accountId !== f.accountId || d.q !== s.q || d.text !== s.text || (d.folderId ?? null) !== (s.scope === "folder" ? f.id : null)) return;
+      // (a request on its way may have read the list before the pull ended; a server text search waits for the pull itself)
+      if (pulling || (searchReq.current && !s.text)) runSearch.current();
+    };
+    window.addEventListener("ncmail:search-done", onDone);
+    return () => window.removeEventListener("ncmail:search-done", onDone);
+  }, []);
+  // (and without live updates, look again now and then until it is done)
+  useEffect(() => {
+    if (!meta?.pulling) return;
+    const t = setTimeout(() => runSearch.current(), 15_000);
+    return () => clearTimeout(t);
+  }, [meta]);
+
+  // Ask the mail server for anything new in this folder now, then reload the list.
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshNow = async () => {
+    setRefreshing(true);
+    try {
+      api(`/accounts/${folder.accountId}/calendar/sync`, { method: "POST" }).catch(() => {}); // pick up answers given in the calendar
+      if (isUnified) await Promise.all(folders.filter((f) => f.specialUse === "\\Inbox").map((f) => api(`/folders/${f.id}/sync`, { method: "POST" }).catch(() => {})));
+      else await api(`/folders/${folder.id}/sync`, { method: "POST" }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 400));
+      for (let i = 0; i < 20 && !isUnified; i++) { const f = await api<Folder>(`/folders/${folder.id}`).catch(() => null); if (!f?.syncing) break; await new Promise((r) => setTimeout(r, 400)); }
+      await refreshRef.current();
+      window.dispatchEvent(new Event("ncmail:refresh-folders"));
+      onFolderUpdate();
+    } finally { setRefreshing(false); }
+  };
+
+  // Older mail that the first sync left on the server (it is searched there already; this brings it into the list).
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const loadOlderMail = async (count: number | "all") => {
+    setLoadingOlder(true);
+    try {
+      const r = await api<{ added: number }>(`/folders/${folder.id}/sync-older`, { method: "POST", body: JSON.stringify({ count }) });
+      toast({ kind: "success", message: `Loaded ${plural(r.added, "older message")}` });
+      onFolderUpdate(); setReloadTick((t) => t + 1);
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
+    setLoadingOlder(false);
+  };
+
+  const loadMore = useCallback(async () => {
+    if (!next || loading) return;
+    setLoading(true);
+    const g = gen.current;
+    const p = await api<ListPage>(query(next, LATER_PAGE)).catch(() => null);
+    if (p && g === gen.current) { setItems((cur) => [...cur, ...p.items]); setNext(p.next); }
+    setLoading(false);
+  }, [next, loading, folder.id, filter, sort, threadMode, searchKey]);
+
+  const virt = useRef<Virtualizer<HTMLDivElement, Element> | null>(null); // (MessageList's, for scrolling to a row)
+  // opened from a link (a Nextcloud search result): select that message once its folder is showing
+  useEffect(() => {
+    if (focus && String(focus.folderId) === String(folder.id)) { setSelection({ key: keyOf(focus), messageId: focus.id, threadId: null, item: focus }); onFocused?.(); }
+  }, [focus, folder.id]);
+
+  // Changes made in the reader. In conversation mode the row's counts depend on the whole thread, so re-query.
+  // (read state: the folder's count is changed at once by unseenLocal; the server's next event confirms it)
+  const patchLocal = useStableFn((id: string, p: { seen?: boolean; flagged?: boolean }) => {
+    setItems((cur) => cur.map((i) => (i.id === id && !threadMode ? { ...i, ...p } : i)));
+    if (threadMode && Object.keys(p).some((k) => k !== "seen")) setTimeout(() => refreshRef.current(), 300);
+  });
+  const unseenLocal = useStableFn((folderId: string, delta: number) => {
+    onUnseen?.(folderId, delta);
+    // a conversation row counts its unread messages: the open one is the row that changed
+    const key = selection?.key;
+    if (threadMode && key) setItems((cur) => cur.map((i) => {
+      if (keyOf(i) !== key) return i;
+      const unseenCount = Math.max(0, (i.unseenCount ?? (i.seen ? 0 : 1)) + delta);
+      return { ...i, unseenCount, seen: unseenCount === 0 };
+    }));
+  });
+  const removeLocal = useStableFn((id: string) => {
+    // a conversation row survives while it still has other messages; a single message's row goes
+    setItems((cur) => cur.filter((i) => i.id !== id || (threadMode && (i.count ?? 1) > 1)));
+    // the message that was removed is no longer shown (a whole conversation closes itself when its last message goes)
+    setSelection((s) => (s && !s.threadId && s.messageId === id ? null : s));
+    if (threadMode) setTimeout(() => refreshRef.current(), 300);
+    onFolderUpdate();
+  });
+
+  // Diagnostics: performance.getEntriesByType("mark") shows when the first list was painted.
+  useEffect(() => { if (items.length && !performance.getEntriesByName("ncmail:first-list").length) performance.mark("ncmail:first-list"); }, [items.length]);
+
+  const anyChecked = checked.size > 0 || wholeFolder;
+  const selectedItems = useMemo(() => items.filter((i) => checked.has(keyOf(i))), [items, checked, keyOf]);
+  const canWhole = !search && !isUnified && (filter === "all" || filter === "unread");
+  const wholeCount = filter === "unread" ? folder.unseen : folder.total;
+  const selectedCount = wholeFolder ? wholeCount : checked.size;
+  const allLoaded = items.length > 0 && items.every((i) => checked.has(keyOf(i)));
+  const archiveFor = (accountId: string) => folders.find((f) => f.specialUse === "\\Archive" && f.accountId === accountId);
+  const archive = isUnified ? archiveFor(folders.find((f) => f.specialUse === "\\Inbox")?.accountId ?? "") : archiveFor(folder.accountId);
+  const hasJunk = !isUnified && folders.some((f) => f.specialUse === "\\Junk" && f.accountId === folder.accountId);
+  const inJunk = folder.specialUse === "\\Junk";
+  const inTrash = folder.specialUse === "\\Trash";
+  // in a folder someone shared with you, only what the server allows
+  const mayRemove = can(folder, "te"), mayFlag = can(folder, "w"), maySeen = can(folder, "s");
+  const rangeCursor = useRef<number | null>(null); // the moving end of a Shift+arrow selection
+  const clearSel = () => { setChecked(new Set()); setWholeFolder(false); anchor.current = null; rangeCursor.current = null; };
+  const selectAllLoaded = () => { setChecked(new Set(items.map(keyOf))); setWholeFolder(false); };
+  const targets = useMemo(() => sortFolders(folders.filter((f) => f.selectable && f.accountId === folder.accountId && can(f, "i"))), [folders, folder.accountId]);
+
+  // Click toggles one row; shift-click selects the range from the last clicked row.
+  const toggleRow = (index: number, shift: boolean) => {
+    setWholeFolder(false);
+    const from = anchor.current; // read now: the updater below runs later, after the anchor has moved
+    setChecked((cur) => {
+      const nx = new Set(cur);
+      const key = keyOf(items[index]!);
+      if (shift && from != null) {
+        const [a, b] = [Math.min(from, index), Math.max(from, index)];
+        for (let i = a; i <= b; i++) nx.add(keyOf(items[i]!));
+      } else if (nx.has(key)) nx.delete(key); else nx.add(key);
+      return nx;
+    });
+    anchor.current = index; rangeCursor.current = index;
+  };
+
+  // What a bulk action looks like on a row, so the screen can change before the server has answered.
+  const extraLabel = useRef("");
+  const rowAfter = (i: MessageItem, action: string): MessageItem =>
+    action === "read" ? { ...i, seen: true, unseenCount: 0 } : action === "unread" ? { ...i, seen: false, unseenCount: Math.max(1, i.unseenCount ?? 0) }
+    : action === "star" ? { ...i, flagged: true } : action === "unstar" ? { ...i, flagged: false }
+    : action === "label" ? { ...i, labels: [...new Set([...(i.labels ?? []), extraLabel.current])] } : action === "unlabel" ? { ...i, labels: (i.labels ?? []).filter((l) => l !== extraLabel.current) } : i;
+
+  /** Run a bulk action on the server, then say what happened, with Undo where it can be undone. */
+  const perform = async (body: Record<string, unknown>, action: BulkAction, target?: Folder) => {
+    const r = await bulk(body);
+    recheckPending();
+    const n = r.affected;
+    const msg =
+      action === "move" ? (target?.specialUse === "\\Archive" ? `Archived ${plural(n, "message")}` : `Moved ${plural(n, "message")} to ${target ? folderPath(target) : ""}`)
+      : action === "copy" ? `Copied ${plural(n, "message")} to ${target ? folderPath(target) : ""}`
+      : action === "delete" ? (r.undo ? `Moved ${plural(n, "message")} to Trash` : `Deleted ${plural(n, "message")} forever`)
+      : action === "spam" ? `Reported ${plural(n, "message")} as spam` : action === "notspam" ? `Moved ${plural(n, "message")} to Inbox`
+      : action === "snooze" ? `Snoozed ${plural(n, "message")} until ${whenLabel(new Date(String(body.until)))}` : "";
+    if (msg) {
+      const undo = r.undo ? () => undoMove(r.undo!).then(() => { onFolderUpdate(); setReloadTick((t) => t + 1); clearLastUndo(); }).catch((e) => toast({ message: e.message, kind: "error" })) : undefined;
+      toast({ message: msg, action: undo ? { label: "Undo", run: undo } : undefined });
+      if (undo) setLastUndo(undo);
+    }
+    return r;
+  };
+
+  /** In the unified inbox a selection can span accounts, and the server acts on one account at a time: do each account's part in turn. */
+  const runBulk = async (action: BulkAction, target?: Folder, rows: MessageItem[] = selectedItems, extra: Record<string, unknown> = {}) => {
+    const { __archive, ...rest } = extra as { __archive?: boolean } & Record<string, unknown>;
+    if (!isUnified) return runBulkOne(action, __archive ? archive : target, rows, rest);
+    const byAccount = new Map<string, MessageItem[]>();
+    for (const r of rows) byAccount.set(r.accountId ?? "", [...(byAccount.get(r.accountId ?? "") ?? []), r]);
+    for (const [acc, list] of byAccount) { const t = __archive ? archiveFor(acc) : target; if (__archive && !t) continue; await runBulkOne(action, t, list, rest); }
+  };
+  const runBulkOne = async (action: BulkAction, target?: Folder, rows: MessageItem[] = selectedItems, extra: Record<string, unknown> = {}) => {
+    setBulkBusy(true);
+    extraLabel.current = String(extra.label ?? "");
+    const body: Record<string, unknown> = { action, targetFolderId: target?.id, ...extra };
+    const snapshot = items;
+    const gone = action === "move" || action === "delete" || action === "spam" || action === "notspam" || action === "snooze";
+    const whole = wholeFolder && rows === selectedItems;
+    if (whole) Object.assign(body, { scope: "folder", folderId: folder.id, unreadOnly: filter === "unread" });
+    else {
+      // In conversation mode a row is a whole thread (its messages in this folder); otherwise individual messages.
+      body.messageIds = rows.filter((i) => !(threadMode && i.threadId)).map((i) => i.id);
+      body.threadIds = rows.filter((i) => threadMode && i.threadId).map((i) => i.threadId);
+      if (!isUnified) body.folderId = folder.id;
+      // Optimistic: show the result now; the server confirms, or we put the rows back and say why.
+      const keys = new Set(rows.map(keyOf));
+      setItems((cur) => (gone ? cur.filter((i) => !keys.has(keyOf(i))) : cur.map((i) => (keys.has(keyOf(i)) ? rowAfter(i, action) : i))));
+      if (gone) setSelection((s) => (s && keys.has(s.key) ? null : s));
+      clearSel();
+    }
+    try {
+      await perform(body, action, target);
+      if (whole) { if (gone) setSelection(null); clearSel(); setReloadTick((t) => t + 1); }
+      else setTimeout(() => refreshRef.current(), 400);
+      onFolderUpdate();
+    } catch (e: any) {
+      toast({ message: e.message, kind: "error" });
+      if (!whole) setItems(snapshot);
+    } finally { setBulkBusy(false); }
+  };
+  /**
+   * Delete: straight to Trash with Undo; only deleting forever (in Trash) or a whole folder asks first, always the same way.
+   * `rows`: these messages; none: the selection (which may be the whole folder).
+   */
+  const confirmDelete = async (rows?: MessageItem[]) => {
+    const whole = !rows && wholeFolder;
+    const n = rows ? rows.length : selectedCount;
+    const what = plural(n, threadMode && !whole ? "conversation" : "message");
+    const ok = await dialog.confirm(inTrash
+      ? { title: `Delete ${what} forever?`, message: "This cannot be undone.", confirmLabel: "Delete forever", danger: true }
+      : { title: `Delete all ${what} in ${folderLabel(folder)}?`, message: "They are moved to Trash.", confirmLabel: "Move to Trash", danger: true });
+    if (ok) runBulk("delete", undefined, rows ?? selectedItems);
+  };
+  const askDelete = () => { if (inTrash || wholeFolder) confirmDelete(); else runBulk("delete"); };
+
+  // What the reader's toolbar uses: act on single messages by id (also inside a conversation).
+  const readerAct = useStableFn(async (action: BulkAction, ids: string[], target?: Folder, extra: Record<string, unknown> = {}) => {
+    try { await perform({ action, messageIds: ids, targetFolderId: target?.id, ...extra }, action, target); onFolderUpdate(); }
+    catch (e: any) { toast({ message: e.message, kind: "error" }); throw e; }
+  });
+  const closeReader = useCallback(() => setSelection(null), []);
+  /** Keep the current search under a name, in the sidebar. */
+  const saveSearch = async () => {
+    if (!search) return;
+    const query = search.q;
+    const name = await dialog.prompt({ title: "Save this search", label: "Name", initial: query, confirmLabel: "Save", message: "It shows in the sidebar, under Saved searches." });
+    if (!name) return;
+    try {
+      await api(`/accounts/${folder.accountId}/saved-searches`, { method: "POST", body: JSON.stringify({ name, query }) });
+      await refreshLabels(folder.accountId);
+      toast({ kind: "success", message: `Saved search “${name}”` });
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
+  };
+  const readerEmpty = useCallback(() => { setSelection(null); setTimeout(() => refreshRef.current(), 300); }, []);
+
+  // ---- right-click menus ----
+  const acctOf = (r: MessageItem) => r.accountId ?? folders.find((f) => f.id === r.folderId)?.accountId ?? folder.accountId;
+  const compose = async (r: MessageItem, kind: "reply" | "replyAll" | "replyList" | "forward" | "draft") => {
+    try {
+      if (kind === "draft") {
+        const d = await api<any>(`/messages/${r.id}/draft`);
+        return onCompose({ accountId: d.accountId, identityId: d.identityId ?? undefined, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, body: d.text, html: d.html ?? undefined, inReplyTo: d.inReplyTo ?? undefined, references: d.references, attachments: d.attachments, draftUid: d.uid, security: d.security ?? undefined, readReceipt: !!d.readReceipt });
+      }
+      const m = await cload<MessageFull>(`/messages/${r.id}`);
+      onCompose(kind === "forward" ? forwardInit(m, accounts, acctOf(r)) : kind === "replyList" ? replyToListInit(m, accounts, acctOf(r)) : replyInit(m, accounts, acctOf(r), kind === "replyAll"));
+    } catch (e: any) { toast({ message: e.message, kind: "error" }); }
+  };
+  /** The original messages attached whole (.eml), not quoted; one message also picks the address it reached. */
+  const forwardAsAttachments = async (rows: MessageItem[]) => {
+    const first = rows.length === 1 ? await cload<MessageFull>(`/messages/${rows[0]!.id}`).catch(() => undefined) : undefined;
+    onCompose(forwardAsAttachmentInit(rows, accounts, acctOf(rows[0]!), first));
+  };
+  /** Labels as on/off switches: checked when every one of `rows` has it, so choosing it adds or removes it for all. */
+  const labelItems = (rows: MessageItem[]): MenuItem[] => allLabels.length
+    ? allLabels.map((l) => { const all = rows.length > 0 && rows.every((r) => (r.labels ?? []).includes(l.slug)); return { label: l.name, checked: all, onClick: () => runBulk(all ? "unlabel" : "label", undefined, rows, { label: l.slug }) }; })
+    : [{ label: noLabelsYet(accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }];
+  const rowMenu = (rows: MessageItem[]): MenuItem[] => {
+    const one = rows.length === 1 ? rows[0]! : null;
+    const items: MenuItem[] = [];
+    if (one) {
+      if (folder.specialUse === "\\Drafts") items.push({ label: "Edit draft", icon: "edit", onClick: () => compose(one, "draft") });
+      else {
+        items.push({ label: "Reply", icon: "reply", hint: "r", onClick: () => compose(one, "reply") }, { label: "Reply all", icon: "replyAll", hint: "a", onClick: () => compose(one, "replyAll") });
+        // known once the message was opened or hovered (its details are cached then)
+        if (peek<MessageFull>(`/messages/${one.id}`)?.listPost) items.push({ label: "Reply to list", icon: "thread", hint: "l", onClick: () => compose(one, "replyList") });
+        items.push({ label: "Forward", icon: "forward", hint: "f", onClick: () => compose(one, "forward") }, { label: "Forward as attachment", icon: "forward", onClick: () => forwardAsAttachments([one]) });
+      }
+      items.push({ divider: true, label: "" });
+    } else if (folder.specialUse !== "\\Drafts" && rows.length <= 20) {
+      items.push({ label: `Forward ${rows.length} messages as attachments`, icon: "forward", onClick: () => forwardAsAttachments(rows) }, { divider: true, label: "" });
+    }
+    // the same order as the reader's and the selection toolbar: remove | mark | file
+    if (mayRemove && (isUnified || (archive && folder.id !== archive.id))) items.push({ label: "Archive", icon: "archive", hint: "e", onClick: () => runBulk("move", undefined, rows, { __archive: true }) });
+    if (mayRemove) items.push({ label: inTrash ? "Delete forever…" : "Delete", icon: "trash", hint: "#", danger: true, onClick: () => { if (inTrash) confirmDelete(rows); else runBulk("delete", undefined, rows); } });
+    if (hasJunk && mayRemove) items.push({ label: inJunk ? "Not spam" : "Report spam", icon: "spam", hint: "!", onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
+    if (items.length && !items[items.length - 1]!.divider) items.push({ divider: true, label: "" });
+    const unread = rows.some((r) => !r.seen);
+    if (maySeen) items.push({ label: unread ? "Mark as read" : "Mark as unread", icon: unread ? "mailOpen" : "mail", hint: unread ? "Shift I" : "u", onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
+    const starred = rows.every((r) => r.flagged);
+    if (mayFlag) items.push({ label: starred ? "Remove star" : "Star", icon: "star", hint: "s", onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
+    if (mayRemove) items.push({ label: "Snooze", icon: "clock", hint: "b", children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
+    if (!isUnified) {
+      items.push({ divider: true, label: "" });
+      if (mayRemove) items.push({ label: "Move to", icon: "move", hint: "v", filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
+      items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
+      if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
+    }
+    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${one.fromAddr}` })) });
+    if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
+    return items;
+  };
+  const onRowContext = (e: React.MouseEvent, m: MessageItem, key: string) => {
+    const rows = checked.has(key) && checked.size > 1 ? selectedItems : [m]; // right-click inside a selection acts on all of it
+    setCtxKey(key);
+    ctxMenu(e, rowMenu(rows), () => setCtxKey(null));
+  };
+  const onListContext = (e: React.MouseEvent) => {
+    if ((e.target as Element).closest(".msg-row")) return;
+    ctxMenu(e, [
+      { label: "Refresh", icon: "refresh", onClick: refreshNow },
+      { label: "Select all loaded", icon: "check", hint: withMod("A"), onClick: selectAllLoaded },
+      ...(search ? [] : [{ label: "Sort by", icon: "sort" as const, children: sortItems }]),
+    ]);
+  };
+
+  // dragging a selected row drags the whole selection onto a folder in the sidebar
+  const dragPayload = (m: MessageItem, key: string) => {
+    if (checked.has(key) && checked.size > 1 && !wholeFolder) {
+      return { type: "text/ncmail-bulk", data: JSON.stringify({
+        messageIds: selectedItems.filter((i) => !(threadMode && i.threadId)).map((i) => i.id),
+        threadIds: selectedItems.filter((i) => threadMode && i.threadId).map((i) => i.threadId), folderId: folder.id }) };
+    }
+    return { type: "text/ncmail-message", data: m.id };
+  };
+
+  // ---- keyboard ----
+  const openRow = (index: number) => {
+    const m = items[index]; if (!m) return;
+    setSelection({ key: keyOf(m), messageId: m.id, threadId: threadMode && (m.count ?? 1) > 1 ? m.threadId ?? null : null, item: m });
+    virt.current?.scrollToIndex(index, { align: "auto" });
+    anchor.current = index; rangeCursor.current = index; // a newly opened message is where a Shift+arrow selection starts
+    // the next and previous rows are what j / k open next: warm them now
+    for (const n of [items[index + 1], items[index - 1]]) {
+      if (!n) continue;
+      prefetch(`/messages/${n.id}`);
+      if (threadMode && n.threadId && (n.count ?? 1) > 1) prefetch(`/threads/${n.threadId}?folderId=${folder.id}`);
+    }
+  };
+  /** j / k / Enter from the list: the opened row takes the keyboard focus, so Tab goes on into the message (not back to the top). */
+  const openRowByKey = (index: number) => {
+    const from = document.activeElement;
+    openRow(index);
+    if (from && from !== document.body && !scroller.current?.contains(from)) return;
+    requestAnimationFrame(() => requestAnimationFrame(() => scroller.current?.querySelector<HTMLElement>("button.msg.active")?.focus({ preventScroll: true })));
+  };
+  /** Shift+Down / Shift+Up: select the messages from where you started to the one you moved to (like Shift+click). */
+  const extendSelection = (d: number) => {
+    if (!items.length) return;
+    const start = anchor.current ?? (curIndex >= 0 ? curIndex : 0);
+    const to = Math.max(0, Math.min(items.length - 1, (rangeCursor.current ?? start) + d));
+    anchor.current = start; rangeCursor.current = to;
+    setWholeFolder(false);
+    setChecked(new Set(items.slice(Math.min(start, to), Math.max(start, to) + 1).map(keyOf)));
+    virt.current?.scrollToIndex(to, { align: "auto" });
+  };
+  const curIndex = selection ? items.findIndex((i) => keyOf(i) === selection.key) : -1;
+  const kb = useRef<(e: KeyboardEvent) => void>(() => {});
+  kb.current = (e) => {
+    if (typing(e.target) || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return; // not while a dialog or a menu has the keys
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !(e.target as HTMLElement).closest?.(".reader-frame")) {
+      if (document.activeElement === document.body || scroller.current?.contains(document.activeElement)) { e.preventDefault(); selectAllLoaded(); }
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && !(e.target as HTMLElement).closest?.(".reader")) { e.preventDefault(); extendSelection(e.key === "ArrowDown" ? 1 : -1); return; }
+    const row = selection ? items[curIndex] : undefined;
+    // checked messages come first, as in the bulk bar and the right-click menu; otherwise the open one
+    const sel = anyChecked ? selectedItems : row ? [row] : [];
+    const one = !anyChecked && row ? row : null;
+    /** Where a menu opened from the keyboard appears: under the open (or first checked) row, else at the top of the list. */
+    const at = () => {
+      const el = scroller.current?.querySelector<HTMLElement>(".msg-row.checked, button.msg.active") ?? scroller.current;
+      const r = el?.getBoundingClientRect();
+      return { clientX: (r?.left ?? 0) + 24, clientY: (r?.top ?? 0) + Math.min(r?.height ?? 0, 40), preventDefault() {} };
+    };
+    const canArchive = mayRemove && (isUnified || (archive && folder.id !== archive.id));
+    const cmd = (name: string) => window.dispatchEvent(new CustomEvent("ncmail:cmd", { detail: name }));
+    switch (e.key) {
+      case "j": case "ArrowDown": if (!(e.key === "ArrowDown" && (e.target as HTMLElement).closest?.(".reader"))) { e.preventDefault(); openRowByKey(Math.min(items.length - 1, curIndex + 1)); } break;
+      case "k": case "ArrowUp": if (!(e.key === "ArrowUp" && (e.target as HTMLElement).closest?.(".reader"))) { e.preventDefault(); openRowByKey(Math.max(0, curIndex - 1)); } break;
+      case "Enter": if (!selection && items.length) openRowByKey(0); break;
+      case "Escape": if (anyChecked) clearSel(); else if (selection) setSelection(null); else if (search) search.onClear(); break;
+      case "x": if (row) { e.preventDefault(); toggleRow(curIndex, false); } break;
+      case "e": if (sel.length && canArchive) { e.preventDefault(); runBulk("move", undefined, sel, { __archive: true }); } break;
+      // "#", the Delete key, and the Mac's delete key (Backspace)
+      case "#": case "Delete": case "Backspace": if (sel.length && mayRemove) {
+        e.preventDefault();
+        if (anyChecked) askDelete();
+        else if (inTrash) confirmDelete(sel);
+        else runBulk("delete", undefined, sel);
+      } break;
+      case "!": if (sel.length && hasJunk && mayRemove) { e.preventDefault(); runBulk(inJunk ? "notspam" : "spam", undefined, sel); } break;
+      // the open message (not a conversation) is changed by the reader itself, so its buttons follow; it stays open, as with the buttons
+      case "s": if (sel.length && mayFlag) { e.preventDefault(); if (one && !selection!.threadId) cmd("star"); else runBulk(sel.every((r) => r.flagged) ? "unstar" : "star", undefined, sel); } break;
+      case "u": if (sel.length && maySeen) { e.preventDefault(); if (one && !selection!.threadId) cmd("unread"); else runBulk("unread", undefined, sel); } break;
+      case "I": if (sel.length && maySeen) { e.preventDefault(); if (one && !selection!.threadId) cmd("read"); else runBulk("read", undefined, sel); } break;
+      case "v": if (sel.length && mayRemove && !isUnified) { e.preventDefault(); ctxMenu(at(), folderItems((f) => runBulk("move", f, sel), true), undefined, { filterable: true }); } break;
+      case "b": if (sel.length && mayRemove) { e.preventDefault(); ctxMenu(at(), timeMenu((d) => runBulk("snooze", undefined, sel, { until: d.toISOString() }), () => setPickRows(sel))); } break;
+      case "r": cmd("reply"); break;
+      case "a": cmd("replyAll"); break;
+      case "l": cmd("replyList"); break;
+      case "f": cmd("forward"); break;
+    }
+  };
+  useEffect(() => { const h = (e: KeyboardEvent) => kb.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
+
+  const sortItems: MenuItem[] = (Object.keys(SORT_LABELS) as SortKey[]).filter((k) => !isUnified || k.startsWith("date")).map((k) => ({ label: SORT_LABELS[k], checked: sort === k, onClick: () => setSort(k) }));
+  const folderItems = (fn: (f: Folder) => void, skipCurrent: boolean): MenuItem[] =>
+    targets.filter((f) => !skipCurrent || search || f.id !== folder.id).map((f) => ({ label: folderPath(f), icon: undefined, onClick: () => fn(f) }));
+
+  // the rows' handlers: always the latest closures, behind one object that never changes
+  const rowLive = useRef<RowFns>(null!);
+  rowLive.current = {
+    open: (e, index) => {
+      // Ctrl/⌘-click adds or removes this message from the selection, Shift-click selects the range from the last one
+      if (e.metaKey || e.ctrlKey || e.shiftKey) {
+        e.preventDefault();
+        if (checked.size === 0 && selection) setChecked(new Set([selection.key])); // the message that is open counts as the first one
+        toggleRow(index, e.shiftKey && !(e.metaKey || e.ctrlKey));
+      } else openRow(index);
+    },
+    toggle: toggleRow, context: onRowContext, hover: prefetchSoon, leave: () => clearTimeout(hoverTimer.current),
+    drag: (e, m, key) => { const d = dragPayload(m, key); e.dataTransfer.setData(d.type, d.data); e.dataTransfer.effectAllowed = "move"; },
+  };
+  const rowFns = useMemo<RowFns>(() => ({
+    open: (e, i) => rowLive.current.open(e, i), toggle: (i, s) => rowLive.current.toggle(i, s), context: (e, m, k) => rowLive.current.context(e, m, k),
+    hover: (m) => rowLive.current.hover(m), leave: () => rowLive.current.leave(), drag: (e, m, k) => rowLive.current.drag(e, m, k),
+  }), []);
+
+  const reading = !!selection;
+  const emptyMsg = search ? "No matching messages" : filter === "unread" ? "No unread messages" : filter === "starred" ? "No starred messages" : filter === "attachments" ? "No messages with attachments" : folder.specialUse === "\\Inbox" ? "Your inbox is empty" : "No messages here";
+
+  return (
+    <div className={`mail${reading ? " reading" : ""}`}>
+      {/* phones: the folder sidebar with "New message" is a drawer, so writing gets its own round button */}
+      <button className="fab" title="New message" aria-label="New message" onClick={() => onCompose({ accountId: accounts.some((a) => a.id === folder.accountId) ? folder.accountId : undefined })}><Icon name="compose" size={20} /></button>
+      <section className="list-pane" aria-label="Messages">
+        {anyChecked ? (
+          <div className="list-head bulk-head" role="toolbar" aria-label="Bulk actions">
+            <label className="sel-all" title="Select / clear all loaded">
+              <TriCheck state={allLoaded || wholeFolder ? "all" : "some"} onChange={() => (allLoaded || wholeFolder ? clearSel() : selectAllLoaded())} />
+            </label>
+            <b>{selectedCount.toLocaleString()} selected</b>
+            {/* the same order as the reader's toolbar and the right-click menu: remove | mark | file */}
+            {mayRemove && (isUnified || (archive && folder.id !== archive.id)) && <IconButton icon="archive" label="Archive" hint="e" disabled={bulkBusy} onClick={() => runBulk("move", undefined, selectedItems, { __archive: true })} />}
+            {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger disabled={bulkBusy} onClick={askDelete} />}
+            {hasJunk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" disabled={bulkBusy} onClick={() => runBulk(inJunk ? "notspam" : "spam")} />}
+            {(maySeen || mayFlag || mayRemove) && <span className="sep" />}
+            {maySeen && <IconButton icon="mailOpen" label="Mark as read" hint="Shift I" disabled={bulkBusy} onClick={() => runBulk("read")} />}
+            {maySeen && <IconButton icon="mail" label="Mark as unread" hint="u" disabled={bulkBusy} onClick={() => runBulk("unread")} />}
+            {mayFlag && <IconButton icon="star" label={selectedItems.length && selectedItems.every((r) => r.flagged) ? "Remove star" : "Star"} hint="s" disabled={bulkBusy}
+              onClick={() => runBulk(selectedItems.length && selectedItems.every((r) => r.flagged) ? "unstar" : "star")} />}
+            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title="Snooze (b)" items={timeMenu((d) => runBulk("snooze", undefined, selectedItems, { until: d.toISOString() }), () => setPickRows(selectedItems))} />}
+            {!isUnified && <span className="sep" />}
+            {!isUnified && mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" filterable items={folderItems((f) => runBulk("move", f), true)} />}
+            {!isUnified && <Menu icon="copy" iconOnly label="Copy to" filterable items={folderItems((f) => runBulk("copy", f), false)} />}
+            {!isUnified && mayFlag && <Menu icon="tag" iconOnly label="Labels" items={labelItems(selectedItems)} />}
+            <span style={{ flex: 1 }} />
+            <IconButton icon="x" label="Clear selection" hint="Esc" onClick={clearSel} />
+          </div>
+        ) : search ? (
+          <>
+            <div className="list-head">
+              <label className="sel-all" title="Select all loaded"><TriCheck state="none" onChange={selectAllLoaded} /></label>
+              <h2>Results</h2>
+              <span className="hint">
+                {searchBusy ? (search.text ? "Searching the mail server…" : "Searching…") : meta ? `${meta.total.toLocaleString()}${meta.capped ? "+" : ""} found` : ""}
+                {!searchBusy && meta?.pulling && <span className="search-pulling"> · Looking for older mail on the server…</span>}
+                {!searchBusy && meta?.index?.enabled && meta.index.indexed < meta.index.total && (
+                  <span className="folder-chip search-index" title="Message text is still being indexed, so text matches may be incomplete">
+                    Text index {Math.floor((meta.index.indexed / Math.max(1, meta.index.total)) * 100)}%
+                  </span>
+                )}
+              </span>
+              <span className="spacer" />
+              <IconButton icon="plus" label="Save this search…" onClick={saveSearch} />
+              <IconButton icon="x" label="Clear search" hint="Esc" onClick={search.onClear} />
+            </div>
+            <div className="list-tools">
+              <select aria-label="Search scope" value={search.scope} onChange={(e) => search.onScope(e.target.value as "all" | "folder")}>
+                <option value="all">All folders</option>
+                <option value="folder">Only {folder.name}</option>
+              </select>
+              <label className="check-row hint search-text-opt" title={indexOn ? "Message text is already searched from the local index. This also asks the mail server (slower)." : `Ask the mail server to search inside message bodies. Slower. Turn on the text index in ${syncPage(accounts.find((a) => a.id === folder.accountId))} for instant text search.`}>
+                <input type="checkbox" checked={search.text} onChange={(e) => search.onText(e.target.checked)} /> {indexOn ? "Also ask the server" : "Search message text"}
+              </label>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="list-head">
+              <label className="sel-all" title="Select all loaded"><TriCheck state="none" onChange={selectAllLoaded} /></label>
+              <h2>{folderLabel(folder)}</h2>
+              <span className="hint">{folder.total.toLocaleString()}{reach !== "ok" ? <span title={`${reach === "offline" ? "This computer is offline" : "The mail server cannot be reached"}${asOf ? `; last synced ${asOf}` : ""}. Everything synced so far stays here and can be read; what you change is made on the server when the connection is back.`}> · offline</span> : folder.queued ? " · waiting for other imports…" : syncing ? " · syncing…" : ""}
+                {pending > 0 && <span title={`${pending} ${pending === 1 ? "change" : "changes"} made while the mail server could not be reached; made on the server as soon as it can be reached.`}> · {pending} waiting</span>}</span>
+              <span className="spacer" />
+              {tools && createPortal(<IconButton icon="refresh" label="Refresh" className={refreshing ? "spin" : ""} disabled={refreshing} onClick={refreshNow} />, tools)}
+              <Menu icon="sort" label="Sort" items={sortItems} align="right" title={`Sort: ${SORT_LABELS[sort]}`} />
+              <IconButton icon="thread" label={isUnified ? "Conversations are not shown in All inboxes" : !dated ? "Conversations need sorting by date" : threadPref ? "Conversations are on" : "Group into conversations"} active={threadPref && dated} disabled={!dated || isUnified} onClick={() => setThreadPref(!threadPref)} />
+            </div>
+            <div className="list-tools">
+              <div className="seg" role="group" aria-label="Filter">
+                {(Object.keys(FILTER_LABELS) as FilterKey[]).map((k) => <button key={k} className={filter === k ? "on" : ""} aria-pressed={filter === k} onClick={() => setFilter(k)}>{FILTER_LABELS[k]}</button>)}
+              </div>
+            </div>
+          </>
+        )}
+        {canWhole && allLoaded && !wholeFolder && next && wholeCount > items.length && (
+          <div className="note" style={{ margin: "0 12px 8px" }}>
+            The {items.length} loaded {threadMode ? "conversations are" : "messages are"} selected.{" "}
+            <button className="btn link" onClick={() => setWholeFolder(true)}>Select all {wholeCount.toLocaleString()} {filter === "unread" ? "unread " : ""}messages in {folder.name}</button>
+          </div>
+        )}
+        {wholeFolder && (
+          <div className="note" style={{ margin: "0 12px 8px" }}>
+            All {wholeCount.toLocaleString()} {filter === "unread" ? "unread " : ""}messages in {folder.name} are selected.{" "}
+            <button className="btn link" onClick={clearSel}>Clear selection</button>
+          </div>
+        )}
+        {meta?.notes.map((n) => <div key={n} className="note warning" style={{ margin: "0 12px 8px" }}>{n}</div>)}
+        {folder.syncError && !rechecking && (
+          // shown only once a fresh attempt failed too (App checks again when you come back to the tab)
+          <div className="note warning sync-warning" role="status" style={{ margin: "0 12px 8px" }}>
+            <span>This folder could not be updated. {folder.syncError}</span>
+            <button className="btn sm" onClick={() => window.dispatchEvent(new Event("ncmail:recheck"))}>Try again</button>
+          </div>
+        )}
+        <div className={`list-scroll${search && searchBusy && items.length ? " stale" : ""}`} aria-busy={search ? searchBusy : undefined} ref={scroller} onContextMenu={onListContext}>
+          {items.length === 0 && (!ready || (!!search && searchBusy)) && <div role="status" aria-label={search ? "Searching" : "Loading messages"}>{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton-row" />)}</div>}
+          {items.length === 0 && ready && !(search && searchBusy) && (
+            <div className="list-empty">
+              <EmptyState icon={search ? "search" : folderIconFor(folder)} title={syncing && !search ? "Syncing…" : emptyMsg}
+                action={!search && filter !== "all" ? <button className="btn" onClick={() => setFilter("all")}>Show all messages</button> : undefined} />
+            </div>
+          )}
+          <MessageList items={items} keyOf={keyOf} rowHeight={ROW} scroller={scroller} virtRef={virt} loadMore={loadMore} hasNext={!!next} checked={checked} wholeFolder={wholeFolder}
+            ctxKey={ctxKey} activeKey={selection?.key} threadMode={threadMode} showFolder={!!search} showAccount={isUnified} allLabels={allLabels} fns={rowFns} />
+          {!next && !search && !isUnified && (folder.olderOnServer ?? 0) > 0 && filter === "all" && (
+            <div className="older-footer">
+              <Icon name="clock" size={18} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b>{folder.olderOnServer!.toLocaleString()} older messages</b> are on the server and not loaded yet.
+                <div className="hint">Search already looks through them. Load them to browse the list.</div>
+              </div>
+              <button className="btn sm" disabled={loadingOlder || folder.queued} onClick={() => loadOlderMail(5000)}>{loadingOlder ? "Loading…" : "Load 5,000 more"}</button>
+              {folder.olderOnServer! > 5000 && <button className="btn sm ghost" disabled={loadingOlder} onClick={() => loadOlderMail("all")}>Load all</button>}
+            </div>
+          )}
+        </div>
+      </section>
+      {sourceId && <SourceModal messageId={sourceId} onClose={() => setSourceId(null)} />}
+      {pickRows && <PickTime title="Snooze until" onPick={(d) => { runBulk("snooze", undefined, pickRows, { until: d.toISOString() }); setPickRows(null); }} onClose={() => setPickRows(null)} />}
+      <Resizer cssVar="--list-w" storageKey="ncmail.w.list" min={280} max={720} label="Resize message list" />
+      <section className="reader-pane" aria-label="Message">
+        {selection
+          ? <Reader key={selection.threadId ?? selection.messageId} selection={selection} folder={folders.find((f) => f.id === selection.item.folderId) ?? folder} folders={folders} accounts={accounts}
+              onChanged={patchLocal} onUnseen={unseenLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty} />
+          : <div className="reader-empty"><EmptyState icon="mailOpen" title="Select a message to read" text={<>Tip: press <kbd>?</kbd> for keyboard shortcuts</>} /></div>}
+      </section>
+    </div>
+  );
+}
+
+const syncPage = (a?: AccountSummary) => settingsPath(a?.name, "Sync and search");
+
+export const folderLabel = (f: { id?: string; name: string; specialUse: string | null }) => (f.specialUse === "\\Inbox" && f.id !== "unified" ? "Inbox" : f.name);
+const folderIconFor = (f: Folder): IconName => folderIcon(f.specialUse);
