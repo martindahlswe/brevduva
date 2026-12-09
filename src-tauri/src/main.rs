@@ -53,6 +53,8 @@ struct Shared {
     nav: Mutex<Nav>,
     /// The menu bar / tray icon and the dock badge (tray.rs).
     tray: tray::Tray,
+    /// Where the main window is, written to config.json when it closes (note_bounds).
+    bounds: Mutex<Option<Value>>,
 }
 
 #[derive(Default)]
@@ -179,7 +181,7 @@ fn run_test_script(_app: &AppHandle) {}
 /// Development builds only: a menu item picked by a test script, through the same handler as a click.
 #[tauri::command]
 fn spike_menu(app: AppHandle, id: String) {
-    if cfg!(debug_assertions) {
+    if cfg!(any(debug_assertions, feature = "bench")) {
         on_menu(&app, &id);
     }
 }
@@ -598,14 +600,79 @@ fn page_memory(app: &AppHandle) -> String {
     pagestore::import_script(&entries)
 }
 
+// ---- where the window was: config.json "bounds", the same as src/main.ts ({ x, y, width, height, maximized }, in points) ----
+
+struct Bounds {
+    position: Option<(f64, f64)>,
+    width: f64,
+    height: f64,
+    maximized: bool,
+}
+
+/// The window's last place and size. The place only if it's still on a screen (a screen may have been unplugged).
+fn saved_bounds(app: &AppHandle) -> Bounds {
+    let b = &read_config(app)["bounds"];
+    let num = |k: &str| b[k].as_f64();
+    let width = num("width").filter(|w| *w >= 720.0).unwrap_or(1280.0);
+    let height = num("height").filter(|h| *h >= 480.0).unwrap_or(820.0);
+    let on_screen = |x: f64, y: f64| {
+        app.available_monitors().unwrap_or_default().iter().any(|m| {
+            let s = m.scale_factor();
+            let (mx, my) = (m.position().x as f64 / s, m.position().y as f64 / s);
+            let (mw, mh) = (m.size().width as f64 / s, m.size().height as f64 / s);
+            // at least a good part of the title bar is on this screen
+            x + width > mx + 40.0 && x < mx + mw - 40.0 && y >= my - 10.0 && y < my + mh - 40.0
+        })
+    };
+    let position = match (num("x"), num("y")) {
+        (Some(x), Some(y)) if on_screen(x, y) => Some((x, y)),
+        _ => None,
+    };
+    Bounds { position, width, height, maximized: b["maximized"] == true }
+}
+
+/// Notes where the window is now (on every move and resize), for remember_bounds. A maximized window keeps the size it
+/// had before, as under Electron; a minimized or full-screen one isn't noted.
+fn note_bounds(window: &tauri::Window) {
+    if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let app = window.app_handle();
+    let shared = app.state::<Shared>();
+    let mut noted = shared.bounds.lock().unwrap();
+    let maximized = window.is_maximized().unwrap_or(false);
+    let mut b = noted.clone().unwrap_or_else(|| read_config(app)["bounds"].clone());
+    if !b.is_object() {
+        b = json!({});
+    }
+    if !maximized {
+        let s = window.scale_factor().unwrap_or(1.0);
+        if let (Ok(p), Ok(z)) = (window.outer_position(), window.outer_size()) {
+            let p = p.to_logical::<f64>(s);
+            let z = z.to_logical::<f64>(s);
+            b = json!({ "x": p.x.round(), "y": p.y.round(), "width": z.width.round(), "height": z.height.round() });
+        }
+    }
+    b["maximized"] = json!(maximized);
+    *noted = Some(b);
+}
+
+/// Writes the noted place to config.json (when the window closes and when the app quits).
+fn remember_bounds(app: &AppHandle) {
+    if let Some(b) = app.state::<Shared>().bounds.lock().unwrap().clone() {
+        write_config(app, "bounds", b);
+    }
+}
+
 fn build_window(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     spellcheck_by_default();
     let nav = app.clone();
     let opener = app.clone();
-    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let bounds = saved_bounds(app);
+    let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title(APP_NAME)
-        .inner_size(1280.0, 820.0)
+        .inner_size(bounds.width, bounds.height)
         .min_inner_size(720.0, 480.0)
         .initialization_script(bridge_script())
         .initialization_script(page_memory(app))
@@ -614,7 +681,17 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .on_download({
             let app = app.clone();
             move |webview, event| on_download(&app, &webview, event)
+        })
+        // the window's title is the page's (the Window menu, the Dock's list of windows, Mission Control), as under Electron
+        .on_document_title_changed(|window, title| {
+            let _ = window.set_title(if title.trim().is_empty() { APP_NAME } else { title.as_str() });
         });
+    if let Some((x, y)) = bounds.position {
+        builder = builder.position(x, y);
+    }
+    if bounds.maximized {
+        builder = builder.maximized(true);
+    }
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
@@ -674,7 +751,20 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     if !mac {
         view.insert(&menu_bar, 4)?;
     }
-    let window = Submenu::with_items(app, "Window", true, &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?])?;
+    let window = Submenu::with_id_and_items(app, "window-menu", "Window", true, &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?])?;
+    // as src/main.ts: the logs and the data folder, for when something needs looking into
+    let help = Submenu::with_id_and_items(
+        app,
+        "help-menu",
+        "Help",
+        true,
+        &[
+            &item("open-logs", "Open Logs Folder", None)?,
+            &item("show-data", "Show Data Folder", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("github", "Brevduva on GitHub", None)?,
+        ],
+    )?;
     if mac {
         let app_menu = Submenu::with_items(
             app,
@@ -694,11 +784,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &PredefinedMenuItem::quit(app, None)?,
             ],
         )?;
-        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window])
+        Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window, &help])
     } else {
         file.append(&settings)?;
         file.append(&PredefinedMenuItem::quit(app, None)?)?;
-        Menu::with_items(app, &[&file, &edit, &view, &window])
+        Menu::with_items(app, &[&file, &edit, &view, &window, &help])
     }
 }
 
@@ -715,6 +805,17 @@ fn on_menu(app: &AppHandle, id: &str) {
         "view-mail" => navigate(app, json!({ "view": "mail" })),
         "view-calendar" => navigate(app, json!({ "view": "calendar" })),
         "view-contacts" => navigate(app, json!({ "view": "contacts" })),
+        "open-logs" => {
+            let logs = data_dir(app).join("logs");
+            let _ = std::fs::create_dir_all(&logs);
+            let _ = open::that_detached(logs);
+        }
+        "show-data" => {
+            let _ = open::that_detached(data_dir(app));
+        }
+        "github" => {
+            let _ = open::that_detached("https://github.com/martindahlswe/brevduva");
+        }
         "reload" => {
             if let Some(w) = app.get_webview_window(MAIN) {
                 app.state::<Shared>().nav.lock().unwrap().ready = false;
@@ -751,16 +852,33 @@ fn main() {
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
-            // On a Mac the app keeps running with the window closed, as under Electron; Cmd+Q quits.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if cfg!(target_os = "macos") && window.label() == MAIN {
-                    api.prevent_close();
-                    let _ = window.hide();
+            if window.label() != MAIN {
+                return;
+            }
+            match event {
+                WindowEvent::Moved(_) | WindowEvent::Resized(_) => note_bounds(window),
+                WindowEvent::CloseRequested { api, .. } => {
+                    remember_bounds(window.app_handle());
+                    // On a Mac the app keeps running with the window closed, as under Electron; Cmd+Q quits.
+                    if cfg!(target_os = "macos") {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
+                _ => {}
             }
         })
         .setup(|app| {
             build_window(app.handle())?;
+            // macOS: the Help menu gets the menu search field, the Window menu the list of windows
+            #[cfg(target_os = "macos")]
+            if let Some(menu) = app.menu() {
+                for (id, help) in [("help-menu", true), ("window-menu", false)] {
+                    if let Some(sub) = menu.get(id).and_then(|i| i.as_submenu().cloned()) {
+                        let _ = if help { sub.set_as_help_menu_for_nsapp() } else { sub.set_as_windows_menu_for_nsapp() };
+                    }
+                }
+            }
             accent::watch(app.handle());
             notify::setup(app.handle());
             tauri::async_runtime::spawn(start(app.handle().clone()));
@@ -770,7 +888,10 @@ fn main() {
         .expect("the Tauri app");
 
     app.run(|app, event| match event {
-        RunEvent::Exit => stop_backend(app),
+        RunEvent::Exit => {
+            remember_bounds(app);
+            stop_backend(app);
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show(app),
         _ => {}
