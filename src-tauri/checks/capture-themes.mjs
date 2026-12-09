@@ -1,5 +1,6 @@
 // Pictures of every theme in both shells, side by side (docs/webview-spike.md). From src-tauri/:
-//   node checks/capture-themes.mjs <dir>       (needs <dir>/seeded from legacy/seed.mjs, and the bench build)
+//   node checks/capture-themes.mjs <dir> [script]   (needs <dir>/seeded from legacy/seed.mjs, and the bench build)
+// The script is themes.js (every theme) by default, or views.js (every view and Settings page).
 // Runs checks/themes.js in each shell; each time the script says "capture <theme>" the page is photographed by its own
 // engine, needing no screen-recording permission: the Tauri spike with WebKit's snapshot (spike_snapshot), Electron
 // with Chromium's (DevTools). The pictures go to <dir>/shots as <theme>-tauri.png and <theme>-electron.png, both
@@ -15,7 +16,8 @@ const repo = resolve(tauriDir, "..");
 const dir = resolve(process.argv[2] ?? ".");
 const shots = join(dir, "shots");
 mkdirSync(shots, { recursive: true });
-const script = readFileSync(join(here, "themes.js"), "utf8");
+const scriptName = process.argv[3] ?? "themes.js";
+const script = readFileSync(join(here, scriptName), "utf8");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const NAME = "Brevduva (development)";
 
@@ -40,7 +42,7 @@ async function tauri() {
   const root = freshCopy("tauri");
   const child = spawn(join(repo, "target", "release", "brevduva"), [], {
     detached: true, stdio: ["ignore", "ignore", "pipe"],
-    env: { ...process.env, BREVDUVA_SPIKE_DATA: join(root, NAME), BREVDUVA_SPIKE_SCRIPT: join(here, "themes.js"), BREVDUVA_SPIKE_SHOTS: shots },
+    env: { ...process.env, BREVDUVA_SPIKE_DATA: join(root, NAME), BREVDUVA_SPIKE_SCRIPT: join(here, scriptName), BREVDUVA_SPIKE_SHOTS: shots },
   });
   let buf = "";
   await Promise.race([sleep(600_000), new Promise((r) => child.stderr.on("data", (b) => {
