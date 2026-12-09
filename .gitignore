@@ -5,3 +5,5 @@ stage/
 resources/
 release/
 .DS_Store
+# the Cargo workspace's build output
+target/

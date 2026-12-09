@@ -40,7 +40,7 @@ webview as in Electron? The spike is in [`src-tauri/`](../src-tauri).
   shows at most five and sums up the rest, withdraws the ones read since, and opens the message when one is clicked.
   On macOS it uses `UNUserNotificationCenter` directly (Tauri's notification plugin can't report clicks on desktop).
 - **An app bundle of the spike** (macOS needs one for notifications): `cargo tauri build --debug --bundles app` makes
-  `target/debug/bundle/macos/Brevduva Spike.app`, with its own identifier (`io.github.martindahlswe.brevduva.spike`)
+  `target/debug/bundle/macos/Brevduva Spike.app` (in the workspace's `target/`), with its own identifier (`io.github.martindahlswe.brevduva.spike`)
   so it never shares settings or notification permission with the real Brevduva. Opened from Finder it finds Node
   through nvm or Homebrew, as it gets no shell PATH.
 - **A test hook for development builds:** `BREVDUVA_SPIKE_SCRIPT=<file.js>` runs a script in the main window each time
@@ -100,7 +100,7 @@ node checks/capture-themes.mjs /tmp/bench
 ```
 
 ```bash
-open -n --env BREVDUVA_SPIKE_SCRIPT=$PWD/checks/notifications.js "target/debug/bundle/macos/Brevduva Spike.app"
+open -n --env BREVDUVA_SPIKE_SCRIPT=$PWD/checks/notifications.js "../target/debug/bundle/macos/Brevduva Spike.app"
 ```
 
 `node` must be on the PATH (or set `BREVDUVA_NODE`). To try it with real mail, add an account in the spike window, or

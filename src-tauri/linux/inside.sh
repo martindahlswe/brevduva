@@ -10,6 +10,8 @@ arch=$(dpkg --print-architecture | sed 's/amd64/x64/')
 sync() {
   mkdir -p /work/build /work/dist /work/ui /work/node_modules/@embedded-postgres
   rsync -a --delete --exclude target --exclude gen /repo/src-tauri/ /work/src-tauri/
+  for d in core adapters migrate; do rsync -a --delete /repo/$d/ /work/$d/; done
+  cp /repo/Cargo.toml /repo/Cargo.lock /work/
   rsync -a --delete /repo/build/ /work/build/
   rsync -a --delete /repo/dist/ /work/dist/
   rsync -a --delete /repo/ui/dist/ /work/ui/dist/
@@ -32,7 +34,7 @@ case "${1:-}" in
     export BREVDUVA_SPIKE_SHOTS=/work/bench/shots && mkdir -p $BREVDUVA_SPIKE_SHOTS
     export NO_AT_BRIDGE=1
     # a 1440x900 screen; the window is 1280x820
-    timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/src-tauri/target/release/brevduva 2>&1 \
+    timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/target/release/brevduva 2>&1 \
       | grep -E "^\[(spike|test)|panicked|error|Error|WARN|failed" | grep -vE "ECONNREFUSED|IDLE watcher|equality operator" | head -200 || true ;;
   electron|tauri)
     # a check through checks/bench-heavy.mjs in one shell, on the same virtual display, to compare the two
@@ -47,7 +49,7 @@ case "${1:-}" in
     Xvfb :99 -screen 0 1440x900x24 -nolisten tcp >/dev/null 2>&1 & xvfb=$!
     sleep 1
     export DISPLAY=:99 NO_AT_BRIDGE=1 BREVDUVA_SPIKE_DATA="$run/Brevduva (development)" BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/themes.js
-    timeout "${TIMEOUT:-400}" dbus-run-session -- /work/src-tauri/target/release/brevduva 2>&1 | while IFS= read -r line; do
+    timeout "${TIMEOUT:-400}" dbus-run-session -- /work/target/release/brevduva 2>&1 | while IFS= read -r line; do
       case "$line" in
         "[test main] capture "*)
           theme=$(echo "$line" | awk '{print $4}')

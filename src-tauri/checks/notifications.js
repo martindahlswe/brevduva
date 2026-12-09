@@ -1,5 +1,5 @@
 // Run with the spike's app bundle (notifications need one), from src-tauri/:
-//   BREVDUVA_SPIKE_SCRIPT=checks/notifications.js "target/debug/bundle/macos/Brevduva Spike.app/Contents/MacOS/brevduva"
+//   BREVDUVA_SPIKE_SCRIPT=checks/notifications.js "../target/debug/bundle/macos/Brevduva Spike.app/Contents/MacOS/brevduva"
 // Shows a notification as one for new mail would be and lists what is in Notification Centre. Clicking it should log
 // "notification clicked: spike-test-1" and send the page { message: "spike-test-1" } (onNavigate, logged here).
 (async () => {

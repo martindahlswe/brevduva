@@ -138,8 +138,10 @@ written twice. The core is better built against SQLite from day one, and checked
    - Remove the code only NCMail needs: the Nextcloud iframe handoff (`inFrame`, `setParentOrigin`, the parent-window
      messages), the multi-user login and session screens.
    - Keep `window.ncmailDesktop` as the bridge (renaming it to `brevduva` can happen later; there's no need to now).
-5. **Repository layout** (Cargo workspace next to the UI). The `core/` crates know nothing about HTTP, Tauri or the UI.
-   Only `adapters/` and `src-tauri/` do:
+5. **Repository layout** (Cargo workspace next to the UI). ✅ The workspace is at the root (`Cargo.toml`, one `target/`),
+   with every crate below as a stub that says what it's for; `adapters/uniffi` and `testing/` come when they're needed.
+   The `core/` crates know nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks it). Only `adapters/` and
+   `src-tauri/` do:
 
    ```text
    brevduva/
@@ -253,7 +255,7 @@ TypeScript types in `ui/` are generated from Rust instead of written by hand.
 3. **adapter-uniffi** is not part of 1.0. Keeping the core free of HTTP and Tauri is what keeps it possible.
 
 Rule for the core: no `axum`, `tauri`, `http` or UI types in any `core/` crate's public API. A CI check
-(`cargo tree -e normal`) enforces it.
+(`scripts/check-core.sh`, on `cargo tree -e normal`) enforces it.
 
 What a single-user desktop app no longer needs, and doesn't get ported: multi-user `owner` scoping, `sessions`,
 `handoff_used`, `deleted_owners`, `service_instances`, admin presets, metrics, and the Nextcloud iframe auth.
@@ -279,7 +281,7 @@ What a single-user desktop app no longer needs, and doesn't get ported: multi-us
 
 ### Storage: from PostgreSQL to SQLite
 
-One `brevduva.sqlite` in the data folder, in WAL mode. Schema changes are numbered migrations in `crates/store`.
+One `brevduva.sqlite` in the data folder, in WAL mode. Schema changes are numbered migrations in `core/store`.
 
 | PostgreSQL feature | SQLite |
 | --- | --- |

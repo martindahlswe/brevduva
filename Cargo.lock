@@ -233,6 +233,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "brevduva-core"
+version = "0.12.0-dev"
+dependencies = [
+ "brevduva-dav",
+ "brevduva-mail",
+ "brevduva-nextcloud",
+ "brevduva-secure",
+ "brevduva-sieve",
+ "brevduva-store",
+]
+
+[[package]]
+name = "brevduva-dav"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-http"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-mail"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-migrate"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-nextcloud"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-secure"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-sieve"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-store"
+version = "0.12.0-dev"
+
+[[package]]
+name = "brevduva-tauri-adapter"
+version = "0.12.0-dev"
+
+[[package]]
 name = "brotli"
 version = "9.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

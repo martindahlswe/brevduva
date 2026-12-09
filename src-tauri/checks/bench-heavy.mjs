@@ -52,7 +52,7 @@ async function tauri(i) {
   const root = freshCopy("tauri", i);
   const lines = [];
   const t0 = Date.now();
-  const child = spawn(join(tauriDir, "target", "release", process.platform === "win32" ? "brevduva.exe" : "brevduva"), [], {
+  const child = spawn(join(repo, "target", "release", process.platform === "win32" ? "brevduva.exe" : "brevduva"), [], {
     detached: true, stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, BREVDUVA_SPIKE_DATA: join(root, NAME), BREVDUVA_SPIKE_SCRIPT: join(here, scriptName) },
   });

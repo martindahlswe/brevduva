@@ -38,7 +38,7 @@ const themeOf = (line) => line.match(/^capture (\S+)/)?.[1];
 
 async function tauri() {
   const root = freshCopy("tauri");
-  const child = spawn(join(tauriDir, "target", "release", "brevduva"), [], {
+  const child = spawn(join(repo, "target", "release", "brevduva"), [], {
     detached: true, stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, BREVDUVA_SPIKE_DATA: join(root, NAME), BREVDUVA_SPIKE_SCRIPT: join(here, "themes.js"), BREVDUVA_SPIKE_SHOTS: shots },
   });
