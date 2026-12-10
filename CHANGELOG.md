@@ -7,6 +7,33 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-10
+
+Brevduva now runs on [Tauri](https://tauri.app): a small Rust app around the system's own web view (Safari's engine on
+a Mac, Edge's on Windows, WebKitGTK on Linux) instead of a bundled copy of Chromium. The mail, calendar and contacts app
+inside is the same as in 0.11.3, and is now part of Brevduva itself rather than taken from NCMail.
+
+### Changed
+- **0.11 updates itself to 0.12 as usual, and keeps everything:** accounts, passwords, mail, settings, layout, theme
+  and the folder you had open. On Windows the new installer replaces the old app in place. After the second start,
+  the files only the old app used (its browser caches and the like) are removed from the data folder.
+- **The key that protects your stored passwords moves to Brevduva's own keychain entry** (the login keychain on a Mac,
+  the Credential Manager on Windows, the Secret Service on Linux). On a Mac, the first start may ask once whether
+  Brevduva may use "Brevduva Safe Storage", and may ask again after an update while the app isn't notarized.
+- **Settings and the composer open in windows of their own**, from the toolbar and from the menu.
+- **The right-click menu** offers spelling suggestions, Copy Link, and Cut, Copy and Paste, without a browser's items
+  such as Back, Reload or Inspect. Spelling is checked as you type on Linux too.
+- **Updates from 0.12 on** are checked against the release's signature before they are installed.
+
+### Fixed
+- **File > New Message and Ctrl+N (Cmd+N)** did nothing; they open a new message.
+- **Windows:** a click on a new-mail notification opens the message, also from the notification centre; and **Make
+  Brevduva the Default Mail App** lists Brevduva in Settings' choice for email links.
+
+### Known issues
+- The app isn't notarized by Apple or signed for Windows. A copy downloaded by hand needs, on a Mac, right-click >
+  Open the first time, and on Windows "More info" > "Run anyway". Updates from inside the app aren't affected.
+
 ## [0.11.3] - 2026-12-09
 
 Built on [NCMail 0.11.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.11.3).
@@ -295,7 +322,8 @@ now a project of its own that builds NCMail from a git submodule.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/martindahlswe/brevduva/compare/v0.11.3...v0.12.0
 [0.11.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.3
 [0.11.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.0
 [0.10.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.2
