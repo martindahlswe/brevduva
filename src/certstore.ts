@@ -42,13 +42,31 @@ async function linux(): Promise<string[]> {
   if (!existsSync(join(db, "cert9.db"))) return [];
   let list: string;
   try { list = (await run("certutil", ["-L", "-d", `sql:${db}`], OPTS)).stdout; }
-  catch (e) { if ((e as { code?: string }).code === "ENOENT") return []; throw e; } // certutil (libnss3-tools) not installed
+  catch (e) { if ((e as { code?: string }).code === "ENOENT") return nssDirect(join(db, "cert9.db")); throw e; } // no certutil (libnss3-tools)
   const names = list.split("\n").map((l) => l.match(/^(.+?)\s+[a-zA-Z]*,[a-zA-Z]*,[a-zA-Z]*\s*$/)?.[1]?.trim()).filter((n): n is string => !!n);
   const out: string[] = [];
   for (const n of [...new Set(names)]) {
     try { out.push(...((await run("certutil", ["-L", "-d", `sql:${db}`, "-n", n, "-a"], OPTS)).stdout.match(PEM) ?? [])); } catch { /* gone meanwhile */ }
   }
   return out;
+}
+
+/**
+ * Without certutil (libnss3-tools, which many desktops don't install): the certificates straight from NSS's database, an
+ * SQLite file whose nssPublic table holds each object's attributes in columns named after them: a0 its class (4 bytes,
+ * big-endian: 1 is a certificate), a11 its value (the certificate's DER). Opened read-only; the browser may have it open.
+ */
+async function nssDirect(file: string): Promise<string[]> {
+  let sqlite: typeof import("node:sqlite");
+  try { sqlite = await import("node:sqlite"); } catch { return []; } // a Node without SQLite
+  const db = new sqlite.DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare("select a0, a11 from nssPublic").all() as { a0: Uint8Array | null; a11: Uint8Array | null }[];
+    const isCert = (c: Uint8Array | null) => !!c && c.length === 4 && c[0] === 0 && c[1] === 0 && c[2] === 0 && c[3] === 1;
+    return rows.filter((r) => isCert(r.a0) && r.a11?.[0] === 0x30).map((r) =>
+      `-----BEGIN CERTIFICATE-----\n${Buffer.from(r.a11!).toString("base64").replace(/.{64}/g, "$&\n").replace(/\n$/, "")}\n-----END CERTIFICATE-----`);
+  } catch { return []; } // not the layout this reads
+  finally { db.close(); }
 }
 
 export async function readCertStore(): Promise<string[]> {

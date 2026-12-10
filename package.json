@@ -1,7 +1,7 @@
 {
   "name": "brevduva",
   "productName": "Brevduva",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "private": true,
   "type": "module",
   "description": "A desktop mail and calendar app for Nextcloud and any IMAP server",
@@ -28,7 +28,7 @@
     "typecheck": "tsc -p . && pnpm --filter @ncmail/api --filter @brevduva/ui --filter @brevduva/shared typecheck",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:ncmail": "pnpm --dir ncmail test:up && pnpm --filter @ncmail/api test",
-    "test:app": "node --experimental-strip-types --test --test-force-exit test/app.e2e.ts",
+    "test:built": "node --experimental-strip-types --test test/identity.built.ts",
     "version:check": "node scripts/version.mjs --check"
   },
   "devDependencies": {

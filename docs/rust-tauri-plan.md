@@ -96,7 +96,7 @@ underneath stays exactly the same. Release B then swaps the service and storage,
 
 **Release A is optional** (decision 1). It keeps the Electron → Tauri move out of 1.0. The price is packaging the Node
 service as a single executable for one interim release. Without it there is a single, bigger 1.0, carrying both
-migrations, with a longer beta. The rest of the plan is the same either way.
+migrations. The rest of the plan is the same either way.
 
 **The alternative I don't recommend:** porting route by route behind a proxy while the Node service stays alive. The Rust
 code would have to talk to PostgreSQL during the transition and then be rewritten for SQLite, so the storage layer gets
@@ -115,8 +115,8 @@ written twice. The core is better built against SQLite from day one, and checked
    - A **feature checklist** made from the README, `ncmail/docs/features.md` and the desktop extras in `src/main.ts`
      (badge, notifications with click-to-open, tray lines, `mailto:`, default mail app, Talk, accent colour, downloads,
      spellcheck menu, Cmd/Ctrl+1/2/3, window position, close-to-hide on macOS, updater notice).
-   - A **data-folder corpus** (✅ made by `scripts/corpus.ts`, see [test-data-folders.md](test-data-folders.md); a real
-     one still to be copied): data folders from 0.11.2 with several accounts, pending offline changes, a scheduled
+   - A **data-folder corpus** (✅ made by `scripts/corpus.ts`, see [test-data-folders.md](test-data-folders.md), and
+     ✅ a copy of a real one): data folders from 0.11.2 with several accounts, pending offline changes, a scheduled
      message in the outbox, snoozes, labels, templates, PGP/S/MIME keys, Nextcloud connected, on each OS. The migration
      tests run against them.
 3. **Webview spike (one week, the first gate).** Before anything else gets built, run the current UI in a bare Tauri
@@ -175,13 +175,13 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | GNOME header bar (`titleBarOverlay`) | no equivalent: `decorations: false`, and the UI's GNOME theme draws the window buttons (**risk**, see below) |
 | Window position and size | `tauri-plugin-window-state`, or our own `config.json` code (same file, same keys) |
 | Single instance, `mailto:` | `tauri-plugin-single-instance`, `tauri-plugin-deep-link` |
-| Make default mail app | `LSSetDefaultHandlerForURLScheme` (macOS), the registry and Settings' default apps (Windows), `xdg-mime` (Linux; the .deb's desktop file lists `mailto`) ✅ Windows (chosen in Settings); Linux written, not tried on a desktop yet |
+| Make default mail app | `LSSetDefaultHandlerForURLScheme` (macOS), the registry and Settings' default apps (Windows), `xdg-mime` (Linux; the .deb's desktop file lists `mailto`) ✅ Windows (chosen in Settings); ✅ Linux, an AppImage under GNOME and under KDE in the container (`run.sh default-mail`): mailto: is Brevduva's, and a link opened by the desktop starts a new message |
 | Tray / menu bar with title and count | Tauri `TrayIcon` (`set_title` on macOS), the same PNGs from `build/tray` |
 | Dock badge, Windows overlay icon | `set_badge_count`, `set_overlay_icon` |
 | Notifications that open the message on click | UNUserNotificationCenter (macOS), `notify-rust` (Linux), WinRT toasts that open a `brevduva:message/<id>` link (Windows; the toast's own click event fires only while the app holds it); ✅ click checked on all three, and withdrawn when read |
 | `safeStorage` key | `keyring` crate (Keychain, Credential Manager, Secret Service) |
 | Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
-| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front) ✅ on macOS |
+| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front; on Linux straight from `cert9.db` when `certutil` isn't installed) ✅ on macOS, ✅ Windows (in the VM), ✅ Linux with and without `certutil` (`run.sh certstore`) |
 | Talk app detection (`talk.ts`) | ported as is |
 | Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)), built by the release workflow; ✅ 0.12.0 → 0.12.1 on all three systems |
 | Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script (`src/notice.js`) ✅ |
@@ -247,8 +247,9 @@ a debug-only capture command, plus a manual pass. Differences get fixed in `ui/`
 never by redesigning.
 
 **Exit criteria for release A:** every item on the feature checklist works on all three systems, the screenshots match
-within agreed tolerances, the corpus data folders update and keep all their data, and a beta channel ran for at least two
-weeks.
+within agreed tolerances, and the corpus data folders update and keep all their data. ✅ Met with 0.12.2: the checklist on all three systems; the
+screenshots (`checks/capture-themes.mjs`, `checks/review.js`); the corpus folders and a copy of a real one start twice
+and keep every row (`checks/corpus-update.sh`). (A beta channel was dropped on 10 December 2026: there are few users.)
 
 ## Phase 2: brevduva-core on SQLite, and its adapters (release B, 1.0)
 
@@ -396,7 +397,7 @@ UIs are free to drift apart.
 
 | Risk | Impact | Handling |
 | --- | --- | --- |
-| WKWebView and WebKitGTK render differently from Chromium | visual parity | webview spike as the first gate, baselines in phase 0, engine-scoped CSS fixes, beta channel; fallback: Linux on Electron around the same core |
+| WKWebView and WebKitGTK render differently from Chromium | visual parity | webview spike as the first gate, baselines in phase 0, engine-scoped CSS fixes; fallback: Linux on Electron around the same core |
 | The core picks up UI or transport concerns | lose the option of other front ends | adapters only; CI check on the core's dependencies |
 | GNOME header bar has no Tauri equivalent | Linux GNOME theme | window buttons drawn by the UI; test on GNOME 46+; accept KDE/server-side decorations as fallback |
 | Notification click → open message | desktop feature | per-OS notification crates instead of the plugin |

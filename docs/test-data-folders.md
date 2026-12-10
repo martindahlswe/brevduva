@@ -39,6 +39,21 @@ Notes:
   there any more after a restart. The migration only reads the database, so that doesn't matter for it.
 - Windows and Linux folders: the same script, run there (the test servers have to be reachable from the machine).
 
+## They update to this Brevduva
+
+`src-tauri/checks/corpus-update.sh` starts this build (a bench build) twice on a copy of each folder given, counts every
+table's rows before and after (`checks/corpus-counts.mjs`, with the folder's own PostgreSQL), and says whether any were
+lost (more rows is fine: an account whose server answers syncs meanwhile), what stayed and whether Electron's leftovers
+went. The folders given are only read.
+
+```bash
+cargo build --release --features bench -p brevduva
+src-tauri/checks/corpus-update.sh ~/Brevduva-corpus/test/*/"Brevduva (development)" ~/Brevduva-corpus/mac-0.11.3-*
+```
+
+On 10 December 2026 (0.12.1): `empty`, `basic`, `full` and a copy of a real folder (7,492 rows) all started twice and lost
+nothing.
+
 ## Your own
 
 A copy of a real Brevduva data folder, from the installed app, quit first:
