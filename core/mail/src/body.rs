@@ -5,6 +5,9 @@
 use std::collections::HashSet;
 
 use mail_parser::{MessageParser, MessagePart, PartKind};
+
+/// HTML as plain text (mail-parser's).
+pub use mail_parser::decoders::html::html_to_text;
 use serde::{Deserialize, Serialize};
 
 use crate::auth::{AuthResult, parse_auth};

@@ -35,7 +35,7 @@ brevduva-nextcloud = { path = "core/nextcloud" }
 brevduva-core = { path = "core" }
 
 # phase 2 (docs/rust-tauri-plan.md): SQLite compiled in (bundled), so every system runs the same SQLite
-rusqlite = { version = "0.37", features = ["bundled", "collation"] }
+rusqlite = { version = "0.37", features = ["bundled", "collation", "functions"] }
 # folding accents for the "text" collation (already in the build through url)
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 aes-gcm = "0.11"

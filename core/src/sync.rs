@@ -797,12 +797,19 @@ impl Core {
 
     /// Fetches these messages (in the selected folder) into the mirror, newest first in chunks; a big import waits
     /// its turn. Returns how many came.
-    async fn import(&self, s: &mut Session, fid: i64, uids: &[u32]) -> Result<usize, Error> {
+    pub(crate) async fn import(&self, s: &mut Session, fid: i64, uids: &[u32]) -> Result<usize, Error> {
         let run = async {
             let mut n = 0;
             for chunk in uids.chunks(CHUNK) {
                 let rows = s.fetch_rows(chunk).await.map_err(refused)?;
                 n += self.store_rows(fid, rows).await?;
+            }
+            if n > 0 {
+                // the text index has more to do
+                let account = self.read(move |c| c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get::<_, String>(0))).await;
+                if let Ok(a) = account {
+                    self.forget_index_counts(&a);
+                }
             }
             Ok::<usize, Error>(n)
         };
@@ -933,8 +940,9 @@ impl Core {
     /// Adds new messages (and, for ones already there, their flags). Returns how many rows came.
     async fn store_rows(&self, fid: i64, rows: Vec<Row>) -> Result<usize, Error> {
         let n = rows.len();
+        let uids: Vec<u32> = rows.iter().map(|r| r.uid).collect();
         self.write(move |c| {
-            let tx = c.transaction()?;
+            let mut tx = c.transaction()?;
             // people you write with come from your own folders only: a shared folder's senders would stay behind after
             // the share ends
             let (account_id, personal, in_sent): (String, bool, bool) = tx.query_row(
@@ -998,6 +1006,21 @@ impl Core {
                         r.has_attachments,
                         r.search_text,
                     ])?;
+                }
+            }
+            {
+                // conversations for what has none yet; a threading problem must not stop the sync (the rows are
+                // threaded again at the next start)
+                let ids: Vec<i64> = {
+                    let mut q = tx.prepare(&format!(
+                        "select id from messages where folder_id = ?1 and thread_id is null and uid in ({})",
+                        uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+                    ))?;
+                    q.query_map([fid], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+                };
+                let sp = tx.savepoint()?;
+                if crate::threads::assign(&sp, &account_id, &ids).is_ok() {
+                    sp.commit()?;
                 }
             }
             if !people.is_empty() {
@@ -1069,7 +1092,7 @@ fn imap_all() -> crate::mail::imap::SearchKey<'static> {
     crate::mail::imap::SearchKey::All
 }
 
-fn refused(e: ImapError) -> Error {
+pub(crate) fn refused(e: ImapError) -> Error {
     match e {
         ImapError::Lost(m) => Error::Refused(Refusal::Lost, m),
         e => Error::Refused(Refusal::Unavailable, e.to_string()),

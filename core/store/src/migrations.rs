@@ -176,6 +176,24 @@ const MIGRATIONS: &[&str] = &[
        last_date integer not null default 0,
        primary key (account_id, email)
      ) strict;",
+    // 6: search and conversations (phase 2 step 5). Every Message-ID, In-Reply-To and References value is a thread key:
+    // messages sharing one are a conversation, and the keys are remembered so a reply whose parent isn't here yet still
+    // joins it later. Thread ids come from a counter that never hands one out twice. message_text is the optional local
+    // index of message text (an account's index_bodies), one row per message, its rowid the message's id.
+    "create table thread_keys (
+       account_id text not null references accounts(id) on delete cascade,
+       msgid text not null,
+       thread_id integer not null,
+       primary key (account_id, msgid)
+     ) strict, without rowid;
+     create index thread_keys_thread on thread_keys (account_id, thread_id);
+     create table thread_ids (id integer primary key autoincrement) strict;
+     create index messages_thread on messages (thread_id, date, id) where thread_id is not null;
+     create index messages_base_subject on messages (base_subject) where base_subject is not null;
+     create virtual table message_text using fts5 (text, tokenize = 'unicode61 remove_diacritics 0');
+     create trigger messages_text_gone after delete on messages begin
+       delete from message_text where rowid = old.id;
+     end;",
 ];
 
 pub(crate) const fn latest() -> i64 {

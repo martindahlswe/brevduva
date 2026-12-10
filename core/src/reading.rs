@@ -174,7 +174,7 @@ fn prefetching() -> &'static Mutex<HashSet<String>> {
 }
 
 impl Core {
-    async fn read<R: Send + 'static>(&self, f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static) -> Result<R, Error> {
+    pub(crate) async fn read<R: Send + 'static>(&self, f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static) -> Result<R, Error> {
         let store = self.store.clone();
         blocking(move || store.with(f)).await?.map_err(sql)
     }
@@ -753,11 +753,12 @@ fn item_of(m: &Msg) -> Item {
         has_attachments: m.has_attachments,
         size: m.size,
         thread: None,
+        thread_id: None,
     }
 }
 
 /// What zod calls a value's type in its messages.
-fn js_type(v: &Value) -> &'static str {
+pub(crate) fn js_type(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "boolean",

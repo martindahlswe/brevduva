@@ -1,6 +1,6 @@
 //! A folder's message list (NCMail's `GET /api/folders/:id/messages`): keyset pages in one of several orders, filtered
-//! to unread, starred or with attachments. Conversations (`threads`) come with threading in step 5; until then each
-//! message is its own conversation.
+//! to unread, starred or with attachments; with `threads`, one row per conversation (its newest message here), with
+//! the conversation's count, unread count and senders across the account. And one conversation (`/api/threads/:id`).
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,8 @@ pub struct Item {
     pub size: i64,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadInfo>,
+    #[serde(skip)]
+    pub thread_id: Option<i64>,
 }
 
 /// What a conversation row adds.
@@ -83,12 +85,53 @@ const SORTS: &[(&str, &str, bool, Kind)] = &[
     ("size", "m.size", true, Kind::Int),
 ];
 
+/// The columns [`item_of`] reads.
+pub(crate) const LIST_COLS: &str = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id";
+
+/// A list row from a query that selected [`LIST_COLS`].
+pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
+    let flags: Vec<String> = serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
+    Ok(Item {
+        labels: flags.iter().filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(str::to_string)).collect(),
+        id: r.get::<_, i64>("id")?.to_string(),
+        uid: r.get::<_, i64>("uid")?.to_string(),
+        subject: r.get("subject")?,
+        from_name: r.get("from_name")?,
+        from_addr: r.get("from_addr")?,
+        date: store::iso(r.get("date")?),
+        seen: flags.iter().any(|f| f == "\\Seen"),
+        flagged: flags.iter().any(|f| f == "\\Flagged"),
+        answered: flags.iter().any(|f| f == "\\Answered"),
+        has_attachments: r.get("has_attachments")?,
+        size: r.get("size")?,
+        thread: None,
+        thread_id: r.get("thread_id")?,
+    })
+}
+
+/// Conversations leave out Trash, Junk and Drafts (unsent copies of your replies) unless you're looking at that folder
+/// (`?{folder}`).
+fn hidden_folders(folder: usize) -> String {
+    format!("(f.special_use is null or f.special_use not in ('\\Trash', '\\Junk', '\\Drafts') or f.id = ?{folder})")
+}
+
+/// One message of a conversation, with its folder.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadMessage {
+    #[serde(flatten)]
+    pub item: Item,
+    pub folder_id: String,
+    pub folder_name: String,
+}
+
 fn ms_of_iso(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp_millis())
 }
 
 impl Core {
     pub async fn messages(&self, folder_id: &str, q: ListQuery) -> Result<Page, Error> {
+        let folder_id = &folder_id.to_string();
         let limit = q.limit.as_deref().and_then(|l| l.parse::<f64>().ok()).map_or(50, |l| l as i64).clamp(i64::MIN, 300);
         let (name, key, desc, kind) =
             *SORTS.iter().find(|s| Some(s.0) == q.sort.as_deref()).unwrap_or(&SORTS[0]);
@@ -131,16 +174,29 @@ impl Core {
                 format!(" and ({key}, m.id) {op} (?{v}, ?{i})")
             };
         }
-        match filter.as_str() {
-            "unread" => sql += " and not m.seen",
-            "starred" => sql += " and m.flagged",
-            "attachments" => sql += " and m.has_attachments",
-            _ => {}
+        let cond = |a: &str| match filter.as_str() {
+            "unread" => format!("not {a}.seen"),
+            "starred" => format!("{a}.flagged"),
+            "attachments" => format!("{a}.has_attachments"),
+            _ => String::new(),
+        };
+        if threaded {
+            // only the newest message of each conversation in this folder
+            sql += " and not exists (select 1 from messages n where n.folder_id = ?1 and n.thread_id = m.thread_id and (n.date, n.id) > (m.date, m.id))";
+            if !cond("m").is_empty() {
+                sql += &format!(
+                    " and ({} or exists (select 1 from messages u where u.folder_id = ?1 and u.thread_id = m.thread_id and {}))",
+                    cond("m"),
+                    cond("u")
+                );
+            }
+        } else if !cond("m").is_empty() {
+            sql += &format!(" and {}", cond("m"));
         }
         args.push(Value::Integer(limit + 1));
         let dir = if desc { "desc" } else { "asc" };
         let query = format!(
-            "select m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, {key} as sk
+            "select {LIST_COLS}, {key} as sk
              from messages m where {sql} order by {key}{} {dir}, m.id {dir} limit ?{}",
             if kind == Kind::Text { " collate text" } else { "" },
             args.len()
@@ -149,30 +205,7 @@ impl Core {
         let rows = blocking(move || {
             store.with(|c| -> rusqlite::Result<Vec<(Item, Value, i64)>> {
                 let mut st = c.prepare(&query)?;
-                st.query_map(params_from_iter(args), |r| {
-                    let flags: Vec<String> = serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
-                    let date: i64 = r.get("date")?;
-                    let id: i64 = r.get("id")?;
-                    Ok((
-                        Item {
-                            labels: flags.iter().filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(str::to_string)).collect(),
-                            id: id.to_string(),
-                            uid: r.get::<_, i64>("uid")?.to_string(),
-                            subject: r.get("subject")?,
-                            from_name: r.get("from_name")?,
-                            from_addr: r.get("from_addr")?,
-                            date: store::iso(date),
-                            seen: flags.iter().any(|f| f == "\\Seen"),
-                            flagged: flags.iter().any(|f| f == "\\Flagged"),
-                            answered: flags.iter().any(|f| f == "\\Answered"),
-                            has_attachments: r.get("has_attachments")?,
-                            size: r.get("size")?,
-                            thread: None,
-                        },
-                        r.get::<_, Value>("sk")?,
-                        date,
-                    ))
-                })?
+                st.query_map(params_from_iter(args), |r| Ok((item_of(r)?, r.get::<_, Value>("sk")?, r.get::<_, i64>("date")?)))?
                 .collect()
             })
         })
@@ -180,17 +213,10 @@ impl Core {
         .map_err(|e| Error::Store(store::StoreError::from(e)))?;
         let more = rows.len() as i64 > limit;
         let last = (limit >= 1).then(|| rows.get(limit as usize - 1).cloned()).flatten();
-        let items = rows
-            .into_iter()
-            .take(limit.max(0) as usize)
-            .map(|(mut it, _, _)| {
-                if threaded {
-                    let name = if it.from_name.is_empty() { it.from_addr.clone() } else { it.from_name.clone() };
-                    it.thread = Some(ThreadInfo { thread_id: None, count: 1, unseen_count: i64::from(!it.seen), names: vec![name] });
-                }
-                it
-            })
-            .collect();
+        let mut items: Vec<Item> = rows.into_iter().take(limit.max(0) as usize).map(|(it, _, _)| it).collect();
+        if threaded && !items.is_empty() {
+            self.add_thread_stats(folder_id, &mut items).await?;
+        }
         let next = match (more, last) {
             (true, Some((it, sk, date))) => Some(Next {
                 v: match (kind, sk) {
@@ -205,5 +231,99 @@ impl Core {
             _ => None,
         };
         Ok(Page { items, next })
+    }
+}
+
+/// A conversation's (count, unread, starred, with attachments, senders).
+type Stats = (i64, i64, bool, bool, Vec<String>);
+
+impl Core {
+    /// Each row's conversation across the account (without Trash, Junk and Drafts unless looking at them).
+    async fn add_thread_stats(&self, folder_id: &str, items: &mut [Item]) -> Result<(), Error> {
+        let fid = folder_id.parse::<i64>().unwrap_or(-1);
+        let threads: Vec<i64> = items.iter().filter_map(|i| i.thread_id).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let store = self.store.clone();
+        let stats = blocking(move || {
+            store.with(|c| -> rusqlite::Result<std::collections::HashMap<i64, Stats>> {
+                let mut q = c.prepare(&format!(
+                    "select m.seen, m.flagged, m.has_attachments, coalesce(nullif(m.from_name, ''), m.from_addr)
+                     from messages m join folders f on f.id = m.folder_id
+                     where f.account_id = (select account_id from folders where id = ?1) and m.thread_id = ?2 and {} and {}",
+                    hidden_folders(1),
+                    crate::threads::READABLE
+                ))?;
+                let mut out = std::collections::HashMap::new();
+                for t in threads {
+                    let mut st = (0i64, 0i64, false, false, Vec::<String>::new());
+                    let rows = q.query_map(rusqlite::params![fid, t], |r| {
+                        Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get::<_, bool>(2)?, r.get::<_, String>(3)?))
+                    })?;
+                    for row in rows {
+                        let (seen, flagged, att, name) = row?;
+                        st.0 += 1;
+                        st.1 += i64::from(!seen);
+                        st.2 |= flagged;
+                        st.3 |= att;
+                        if !st.4.contains(&name) {
+                            st.4.push(name);
+                        }
+                    }
+                    // in the order of PostgreSQL's array_agg(distinct ...)
+                    st.4.sort_by(|a, b| store::text_order(a, b));
+                    if st.0 > 0 {
+                        out.insert(t, st);
+                    }
+                }
+                Ok(out)
+            })
+        })
+        .await?
+        .map_err(|e| Error::Store(store::StoreError::from(e)))?;
+        for it in items.iter_mut() {
+            match it.thread_id.and_then(|t| stats.get(&t)) {
+                None => {
+                    let name = if it.from_name.is_empty() { it.from_addr.clone() } else { it.from_name.clone() };
+                    it.thread = Some(ThreadInfo { thread_id: None, count: 1, unseen_count: i64::from(!it.seen), names: vec![name] });
+                }
+                Some((count, unseen, flagged, att, names)) => {
+                    it.seen = *unseen == 0;
+                    it.flagged = *flagged;
+                    it.has_attachments = *att;
+                    it.thread = Some(ThreadInfo {
+                        thread_id: it.thread_id.map(|t| t.to_string()),
+                        count: *count,
+                        unseen_count: *unseen,
+                        names: names.clone(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One conversation, oldest first, across the account of `folder_id` (so your own replies in Sent are part of it).
+    pub async fn thread(&self, thread_id: &str, folder_id: Option<&str>) -> Result<Vec<ThreadMessage>, Error> {
+        let Ok(tid) = thread_id.parse::<i64>() else {
+            return Err(Error::Refused(Refusal::BadInput, "Invalid conversation".into()));
+        };
+        let fid = folder_id.and_then(|f| f.parse::<i64>().ok());
+        let store = self.store.clone();
+        blocking(move || {
+            store.with(|c| -> rusqlite::Result<Vec<ThreadMessage>> {
+                let mut q = c.prepare(&format!(
+                    "select {LIST_COLS}, f.id as fid, f.name as fname from messages m join folders f on f.id = m.folder_id
+                     where m.thread_id = ?2 and f.account_id = (select account_id from folders where id = ?1) and {} and {}
+                     order by m.date asc, m.id asc",
+                    hidden_folders(1),
+                    crate::threads::READABLE
+                ))?;
+                q.query_map(rusqlite::params![fid, tid], |r| {
+                    Ok(ThreadMessage { item: item_of(r)?, folder_id: r.get::<_, i64>("fid")?.to_string(), folder_name: r.get("fname")? })
+                })?
+                .collect()
+            })
+        })
+        .await?
+        .map_err(|e| Error::Store(store::StoreError::from(e)))
     }
 }

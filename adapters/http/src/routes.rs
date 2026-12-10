@@ -239,6 +239,37 @@ pub(crate) async fn messages(
     answer(app.core.messages(&id, q).await)
 }
 
+/// Search; when the page gives up waiting (a newer search replaced this one), its older-mail pull is dropped too.
+pub(crate) async fn search(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Query(q): Query<brevduva_core::search::SearchQuery>,
+) -> Response {
+    let mut guard = brevduva_core::search::Abandon::new(&app.core);
+    let out = app.core.search(&id, q, Some(&mut guard)).await;
+    guard.finished = true;
+    answer(out)
+}
+
+pub(crate) async fn index_status(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.index_status(&id).await)
+}
+
+pub(crate) async fn set_index(State(app): Shared, Path(id): Path<String>, Body(input): Body<serde_json::Value>) -> Response {
+    answer(app.core.set_index(&id, input).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InFolder {
+    folder_id: Option<String>,
+}
+
+/// One conversation, oldest first.
+pub(crate) async fn thread(State(app): Shared, Path(id): Path<String>, Query(q): Query<InFolder>) -> Response {
+    answer(app.core.thread(&id, q.folder_id.as_deref()).await)
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Older {
     count: Option<serde_json::Value>,

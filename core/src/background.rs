@@ -52,6 +52,23 @@ impl Core {
         }
         let core = self.clone();
         tokio::spawn(async move {
+            // messages left without a conversation (a sync that stopped halfway)
+            if let Ok(accounts) = core.accounts().await {
+                for a in accounts {
+                    let store = core.store.clone();
+                    let _ = crate::blocking(move || store.with(|c| crate::threads::backfill(c, &a.id))).await;
+                }
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                core.index_tick().await;
+                tokio::time::sleep(crate::bodyindex::TICK).await;
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
             loop {
                 core.reconcile_idle().await;
                 tokio::time::sleep(RECONCILE_EVERY).await;

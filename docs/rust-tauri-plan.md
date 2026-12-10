@@ -387,7 +387,24 @@ Each step ends with the matching conformance tests passing against the Rust serv
    for an id that isn't a number). Step 4 is done ✅. Waiting for later steps: unsubscribing by mail and sending read receipts
    (step 6, with sending), signed and encrypted mail (step 10; shown as it arrives until then), saving attachments
    to Nextcloud (step 11).
-5. Search (FTS5) and threads
+5. Search (FTS5) and threads ✅ (10 December 2026): conversations are NCMail's: every Message-ID, In-Reply-To and
+   References value is a key, messages sharing one are a conversation, a message that links two merges them into the
+   older, and the keys are kept (`thread_keys`) so a reply whose parent comes later still joins it; mail without reply
+   headers joins by subject only when it's a reply, within 60 days, with someone in common who isn't you. Sync threads
+   new rows as it stores them (leftovers at start). The list shows one row per conversation with its count, unread
+   count and senders across the account (Trash, Junk and Drafts left out unless you're in them), and
+   `/api/threads/:id` the whole conversation, Sent included. Search has NCMail's operators (`from:`, `to:`, `cc:`,
+   `subject:`, `has:attachment`, `is:`, `label:`, `before:`, `after:`, `in:`, quotes, `-`) over subject, people and,
+   when the account has it on, the local index of message text (FTS5, `unicode61`, every word a prefix; filled in the
+   background, newest first, without marking anything read; off deletes it). Older mail still on the server is
+   searched there in the background, the newest matches come into the mirror (40 a folder, 100 a search) and a
+   `search` event tells the page; a newer search drops an older one. `text=1` asks the server's SEARCH TEXT. Store
+   migration 6: `thread_keys`, a thread id counter that never reuses one, the FTS5 table (emptied with its messages).
+   Side by side with NCMail: 226 answers, all the same; known differences: an account id that isn't a UUID (NCMail
+   fails with a 500, PostgreSQL refusing the type) and a conversation id that isn't a number (the same). Small
+   differences by design: SQLite tokenises text a little differently from PostgreSQL's `simple` configuration (an
+   address is several words, not one), and a quoted phrase in the text index needs its words together but not in
+   order.
 6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
 7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions
 8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups

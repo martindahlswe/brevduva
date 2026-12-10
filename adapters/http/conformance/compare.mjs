@@ -100,8 +100,8 @@ function strip(a, ids) {
     // the background cycle may be syncing at any moment, in either service (the waits below look at the real values)
     if (key === "syncing" || key === "queued") return "(timing)";
     // folder and message ids are numbers each service counts on its own
-    if ((key === "id" || key === "folderId") && typeof v === "string" && /^\d+$/.test(v)) {
-      const k = `${key === "folderId" ? "f" : kind}${v}`;
+    if ((key === "id" || key === "folderId" || key === "threadId") && typeof v === "string" && /^\d+$/.test(v)) {
+      const k = `${key === "folderId" ? "f" : key === "threadId" ? "t" : kind}${v}`;
       if (!ids.has(k)) ids.set(k, `(n ${ids.size + 1})`);
       return ids.get(k);
     }
@@ -113,7 +113,7 @@ function strip(a, ids) {
     if (Array.isArray(v)) return v.map((x) => walk(x));
     if (v && typeof v === "object") {
       const outer = kind;
-      kind = "uid" in v || "v" in v ? "m" : key === undefined || "path" in v ? "f" : kind;
+      kind = "uid" in v || "v" in v || ("date" in v && "id" in v) ? "m" : key === undefined || "path" in v ? "f" : kind;
       const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
       kind = outer;
       return out;
@@ -249,6 +249,30 @@ const large = crlf([
   "--m", "Content-Type: text/plain; charset=utf-8", 'Content-Disposition: attachment; filename="lista.txt"',
   "Content-Transfer-Encoding: quoted-printable", "", "k=C3=B6p film", "--m--", "",
 ]);
+// step 5: conversations ("Samtal"), by reply headers, by subject only, bridged, and across folders (a reply in Sent)
+const msg = ({ date, from, to = "u02@example.test", cc, subject, id, irt, refs }) => crlf([
+  `Date: ${date} Nov 2026 10:00:00 +0000`, `From: ${from}`, `To: ${to}`, ...(cc ? [`Cc: ${cc}`] : []), `Subject: ${subject}`,
+  `Message-ID: <${id}@example.test>`, ...(irt ? [`In-Reply-To: <${irt}@example.test>`] : []),
+  ...(refs ? [`References: ${refs.map((r) => `<${r}@example.test>`).join(" ")}`] : []), "", `Om ${subject}.`, "",
+]);
+const BO = "Bo <bo@example.test>", ME = "Sync <u02@example.test>";
+const talk = [
+  [msg({ date: "01", from: BO, subject: "Offert till Bo", id: "a1" }), ["\\Seen"]],
+  [msg({ date: "03", from: BO, subject: "Re: Offert till Bo", id: "a3", refs: ["a1", "a2"] }), []],
+  [msg({ date: "01", from: ME, to: "Eva <eva@example.test>", subject: "Projektplan våren", id: "s0" }), ["\\Seen"]],
+  [msg({ date: "04", from: "Eva <eva@example.test>", cc: BO, subject: "SV: Projektplan våren", id: "s1" }), []],
+  [msg({ date: "05", from: "Cia <cia@example.test>", subject: "Lunch på fredag", id: "b1" }), ["\\Seen"]],
+  [msg({ date: "06", from: "Dan <dan@example.test>", subject: "Kvartalsrapport", id: "c1" }), ["\\Seen", "\\Flagged"]],
+  [msg({ date: "07", from: "Dan <dan@example.test>", subject: "Re: Kvartalsrapport", id: "m1", refs: ["c1", "b1"] }), []],
+  [msg({ date: "08", from: "Nyheter <news@example.test>", subject: "Nyhetsbrev vecka 45", id: "n1" }), ["\\Seen"]],
+  [msg({ date: "09", from: "Nyheter <news@example.test>", subject: "Nyhetsbrev vecka 45", id: "n2" }), []],
+];
+await onServer(async (c) => {
+  await c.mailboxDelete("Samtal").catch(() => {});
+  await c.mailboxCreate("Samtal");
+  for (const [m, flags] of talk) await c.append("Samtal", m, flags);
+  await c.append("Sent", msg({ date: "02", from: ME, to: BO, subject: "Re: Offert till Bo", id: "a2", irt: "a1", refs: ["a1"] }), ["\\Seen"]);
+});
 await onServer(async (c) => {
   await c.mailboxDelete("Läsa").catch(() => {});
   await c.mailboxCreate("Läsa");
@@ -318,7 +342,7 @@ const checks = [
   { path: "/api/folders/{inbox}" },
   { path: "/api/folders/999999999" },
   { path: "/api/folders/{inbox}/messages" },
-  { path: "/api/folders/{inbox}/messages?threads=1", known: "conversations come with threading in step 5; until then each message is its own" },
+  { path: "/api/folders/{inbox}/messages?threads=1" },
   ...["date_asc", "from", "subject", "size"].map((s) => ({ path: `/api/folders/{inbox}/messages?sort=${s}` })),
   ...["unread", "starred", "attachments"].map((f) => ({ path: `/api/folders/{inbox}/messages?filter=${f}` })),
   { path: "/api/folders/{inbox}/messages?unread=1" },
@@ -366,6 +390,10 @@ const checks = [
   { path: "/api/folders/{gammal}", until: (b) => !!b?.lastSyncedAt && !b.syncing },
   { path: "/api/folders/{gammal}/messages?limit=300", compare: (a) => ({ status: a.status, count: a.body?.items?.length }) },
   { path: "/api/accounts/{u2}/sync-window" },
+  // step 5: a search also finds older mail still on the server, in the background (the newest 40 of a folder)
+  { path: "/api/accounts/{u2}/search?q=from:asa1%20before:2018-01-05", compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{u2}/search?q=from:asa1%20before:2018-01-05", until: (b) => b && b.pulling === false },
+  { path: "/api/folders/{gammal}" },
   { method: "POST", path: "/api/folders/{gammal}/sync-older", body: { count: 7 } },
   { path: "/api/folders/{gammal}" },
   { method: "POST", path: "/api/folders/{gammal}/sync-older", body: { count: "all" } },
@@ -422,6 +450,80 @@ const checks = [
   { method: "DELETE", path: "/api/messages/{konto}" },
   { path: "/api/folders/{lasa}/messages" },
   { path: "/api/folders/{skrap}/messages", until: listing(2) },
+  // step 5: conversations
+  { path: "/api/accounts/{u2}/folders", save: (b) => ({ samtal: b.find((f) => f.path === "Samtal").id, sent2: b.find((f) => f.path === "Sent").id }), compare: (a) => ({ status: a.status }) },
+  { method: "POST", path: "/api/folders/{sent2}/sync" },
+  { path: "/api/folders/{sent2}", until: (b) => b?.total === 1 && !!b?.lastSyncedAt && !b.syncing, compare: (a) => ({ status: a.status, total: a.body?.total }) },
+  { method: "POST", path: "/api/folders/{samtal}/sync" },
+  { path: "/api/folders/{samtal}", until: (b) => b?.total === 9 && !!b?.lastSyncedAt && !b.syncing },
+  { path: "/api/folders/{samtal}/messages?threads=1", until: listing(5),
+    save: (b) => Object.fromEntries(b.items.map((i) => [`t_${i.subject.toLowerCase().replace(/[^a-z]+/g, "_")}`, i.threadId])) },
+  { path: "/api/folders/{samtal}/messages" },
+  { path: "/api/folders/{samtal}/messages?threads=1&filter=unread" },
+  { path: "/api/folders/{samtal}/messages?threads=1&filter=starred" },
+  { path: "/api/folders/{samtal}/messages?threads=1&sort=date_asc&limit=2" },
+  { path: "/api/folders/{samtal}/messages?threads=1&sort=subject" },
+  { path: "/api/folders/{sent2}/messages?threads=1" },
+  { path: "/api/threads/{t_re_offert_till_bo}?folderId={samtal}" },
+  { path: "/api/threads/{t_re_kvartalsrapport}?folderId={samtal}" },
+  { path: "/api/threads/{t_sv_projektplan_v_ren}?folderId={samtal}" },
+  { path: "/api/threads/{t_re_offert_till_bo}?folderId={sent2}" },
+  { path: "/api/threads/{t_re_offert_till_bo}" },
+  { path: "/api/threads/999999999?folderId={samtal}" },
+  { path: "/api/threads/abc?folderId={samtal}", known: "NCMail fails (500) on a conversation id that isn't a number; Brevduva says it's invalid (400)" },
+  // step 5: search
+  { path: "/api/accounts/{u2}/search?q=" },
+  { path: "/api/accounts/{u2}/search?q=räkning" },
+  { path: "/api/accounts/{u2}/search?q=R%C3%84KNING" },
+  { path: "/api/accounts/{u2}/search?q=%C3%85sa" },
+  { path: "/api/accounts/{u2}/search?q=from:bo" },
+  { path: "/api/accounts/{u2}/search?q=to:eva" },
+  { path: "/api/accounts/{u2}/search?q=cc:bo" },
+  { path: "/api/accounts/{u2}/search?q=subject:offert" },
+  { path: "/api/accounts/{u2}/search?q=has:attachment" },
+  { path: "/api/accounts/{u2}/search?q=has:foo" },
+  { path: "/api/accounts/{u2}/search?q=is:unread%20in:samtal" },
+  { path: "/api/accounts/{u2}/search?q=is:starred" },
+  { path: "/api/accounts/{u2}/search?q=is:answered" },
+  { path: "/api/accounts/{u2}/search?q=is:read%20in:inbox" },
+  { path: "/api/accounts/{u2}/search?q=is:bogus" },
+  { path: "/api/accounts/{u2}/search?q=label:work" },
+  { path: "/api/accounts/{u2}/search?q=label:%22%22" },
+  { path: "/api/accounts/{u2}/search?q=after:2026-11-05%20before:2026-11-08" },
+  { path: "/api/accounts/{u2}/search?q=after:yesterday" },
+  { path: "/api/accounts/{u2}/search?q=in:sent" },
+  { path: "/api/accounts/{u2}/search?q=in:samtal%20-lunch" },
+  { path: "/api/accounts/{u2}/search?q=%22offert%20till%22" },
+  { path: "/api/accounts/{u2}/search?q=kvartal" },
+  { path: "/api/accounts/{u2}/search?q=foo:bar" },
+  { path: "/api/accounts/{u2}/search?q=in:trash" },
+  { path: "/api/accounts/{u2}/search?q=folder:arkiv" },
+  { path: "/api/accounts/{u2}/search?q=-from:asa1%20in:inbox" },
+  { path: "/api/accounts/{u2}/search?q=offert&scope=folder&folderId={samtal}" },
+  { path: "/api/accounts/{u2}/search?q=r%C3%A4kning&limit=2" },
+  { path: "/api/accounts/{u2}/search?q=nothing-matches-this" },
+  { path: "/api/accounts/{u2}/search?q=50%25_off" },
+  { path: "/api/accounts/{u2}/search?q=r%C3%A4kning&limit=2", save: (b) => ({ nd: b.next?.date, ni: b.next?.id }) },
+  { path: "/api/accounts/{u2}/search?q=r%C3%A4kning&limit=2&beforeDate={nd}&beforeId={ni}" },
+  { path: `/api/accounts/{u2}/search?q=${"a%20".repeat(31)}` },
+  { path: `/api/accounts/{u2}/search?q=${"a".repeat(1001)}` },
+  { path: "/api/accounts/nope/search?q=x", known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (an empty result)" },
+  // the local index of message text
+  { path: "/api/accounts/{u2}/index" },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: "yes" } },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: {} },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: true }, compare: (a) => ({ status: a.status, enabled: a.body?.enabled, total: a.body?.total }) },
+  { path: "/api/accounts/{u2}/index", until: (b) => b && b.indexed === b.total && !b.running },
+  { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen" },
+  { path: "/api/accounts/{u2}/search?q=kvitto" },
+  { path: "/api/accounts/{u2}/search?q=%22hej%20d%C3%A5%22" },
+  { path: "/api/accounts/{u2}/search?q=betala%20-nu" },
+  { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen&text=1" },
+  { path: "/api/accounts/{u2}/search?q=from:shop%20v%C3%A4lk&text=1" },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: false } },
+  { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen" },
+  { path: "/api/accounts/nope/index", known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
+  { method: "PATCH", path: "/api/accounts/nope/index", body: { enabled: true }, known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },

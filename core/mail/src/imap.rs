@@ -22,6 +22,63 @@ pub fn since(day: chrono::NaiveDate) -> SearchKey<'static> {
     SearchKey::Since(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
 }
 
+/// What a search asks the server, in plain terms (see [`Term::key`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Term {
+    From(String),
+    To(String),
+    Cc(String),
+    Subject(String),
+    /// headers and body
+    Text(String),
+    Seen(bool),
+    Flagged,
+    Answered,
+    Keyword(String),
+    Since(chrono::NaiveDate),
+    Before(chrono::NaiveDate),
+    Not(Box<Term>),
+    /// any of these
+    Or(Vec<Term>),
+}
+
+impl Term {
+    fn one(&self) -> Option<SearchKey<'static>> {
+        use imap_next::imap_types::core::{AString, Atom};
+        let text = |s: &String| AString::try_from(s.clone()).ok();
+        Some(match self {
+            Term::From(v) => SearchKey::From(text(v)?),
+            Term::To(v) => SearchKey::To(text(v)?),
+            Term::Cc(v) => SearchKey::Cc(text(v)?),
+            Term::Subject(v) => SearchKey::Subject(text(v)?),
+            Term::Text(v) => SearchKey::Text(text(v)?),
+            Term::Seen(true) => SearchKey::Seen,
+            Term::Seen(false) => SearchKey::Unseen,
+            Term::Flagged => SearchKey::Flagged,
+            Term::Answered => SearchKey::Answered,
+            Term::Keyword(k) => SearchKey::Keyword(Atom::try_from(k.clone()).ok()?),
+            Term::Since(d) => since(*d),
+            Term::Before(d) => before(*d),
+            Term::Not(t) => SearchKey::Not(Box::new(t.one()?)),
+            Term::Or(ts) => {
+                let mut keys = ts.iter().map(Term::one).collect::<Option<Vec<_>>>()?.into_iter();
+                let first = keys.next()?;
+                keys.fold(first, |a, b| SearchKey::Or(Box::new(a), Box::new(b)))
+            }
+        })
+    }
+
+    /// All of these, as one search key (`None` when a value can't be sent, or there is nothing).
+    pub fn key(all: &[Term]) -> Option<SearchKey<'static>> {
+        let keys = all.iter().map(Term::one).collect::<Option<Vec<_>>>()?;
+        match keys.len() {
+            0 => None,
+            1 => keys.into_iter().next(),
+            _ => Some(SearchKey::And(imap_next::imap_types::core::Vec1::try_from(keys).ok()?)),
+        }
+    }
+}
+
 const WHAT: &str = "mail server";
 
 /// Something went wrong with the mail server.

@@ -63,6 +63,10 @@ impl Store {
             "pragma journal_mode = wal; pragma synchronous = normal; pragma foreign_keys = on; pragma busy_timeout = 5000;",
         )?;
         conn.create_collation("text", text_order)?;
+        // lower() for any script (SQLite's own lowers only A to Z): search compares with it
+        conn.create_scalar_function("ulower", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+            Ok(ctx.get::<Option<String>>(0)?.map(|s| s.to_lowercase()))
+        })?;
         migrations::run(&mut conn)?;
         Ok(Store { conn: Arc::new(Mutex::new(conn)), path })
     }

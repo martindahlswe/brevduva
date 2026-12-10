@@ -244,6 +244,19 @@ impl Session {
         Ok(out)
     }
 
+    /// UID SEARCH with text in any language (CHARSET UTF-8).
+    pub async fn uid_search_utf8(&mut self, key: SearchKey<'static>) -> Result<Vec<u32>, ImapError> {
+        let charset = imap_next::imap_types::core::Charset::try_from("UTF-8").expect("a charset");
+        let (data, _) = self.run(CommandBody::Search { charset: Some(charset), criteria: Vec1::from(key), uid: true }).await?;
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Search(uids, ..) = d {
+                out.extend(uids.into_iter().map(NonZeroU32::get));
+            }
+        }
+        Ok(out)
+    }
+
     /// UIDs from `from` on (`from:*`), only those really above it (a server answers `n:*` with the last one).
     pub async fn uids_from(&mut self, from: u32) -> Result<Vec<u32>, ImapError> {
         let set = SequenceSet::try_from(format!("{}:*", from.max(1)).as_str()).expect("a valid set");
