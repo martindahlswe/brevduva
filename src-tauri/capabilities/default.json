@@ -21,6 +21,7 @@
     "allow-open-app-window",
     "allow-close-app-window",
     "allow-close-window",
+    "allow-print-document",
     "allow-toggle-menu",
     "allow-update-notice",
     "allow-update-notice-action",

@@ -887,6 +887,57 @@ async fn open_app_window(app: AppHandle, url: String, name: String, width: Optio
     build_app_window(&app, url, &name, width.zip(height)).map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Prints a message (the page's Print, ui/src/mailDoc.ts printMessage; bridge.js printDocument). macOS only: WKWebView
+/// ignores `window.print()` unless the app's webview delegate answers it, and wry's doesn't, so the page's own printing
+/// (a hidden frame) did nothing. The message's print page (`html`, which carries its own policy: no scripts, nothing
+/// from elsewhere unless remote images were allowed) opens in a window of its own, which shows what is printed and gets
+/// no channel to the app (its label is in no capability) and goes nowhere else; once it has loaded, the print sheet opens
+/// on it. Elsewhere the page prints itself (Err).
+#[tauri::command]
+async fn print_document(app: AppHandle, html: String, title: String) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, html, title);
+        return Err("the page prints itself here".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use base64::Engine;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        let label = format!("print-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let url = format!("data:text/html;charset=utf-8;base64,{}", base64::engine::general_purpose::STANDARD.encode(html));
+        let url = Url::parse(&url).map_err(|e| e.to_string())?;
+        let printed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(url))
+            .title(if title.trim().is_empty() { APP_NAME.to_string() } else { title })
+            .inner_size(760.0, 900.0)
+            .min_inner_size(480.0, 360.0)
+            // the message's page only: no link it has, no refresh it asks for, goes anywhere
+            .on_navigation(|u| u.scheme() == "data")
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .on_page_load(move |webview, payload| {
+                if payload.event() == tauri::webview::PageLoadEvent::Finished && !printed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    // a moment for its pictures to be laid out
+                    let webview = webview.clone();
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        if let Err(e) = webview.print() {
+                            eprintln!("[shell] print: {e}");
+                        }
+                    });
+                }
+            });
+        if let Some(main) = app.get_webview_window(MAIN) {
+            if let (Ok(pos), Ok(scale)) = (main.outer_position(), main.scale_factor()) {
+                builder = builder.position(pos.x as f64 / scale + 60.0, pos.y as f64 / scale + 40.0);
+            }
+        }
+        let window = builder.build().map_err(|e| e.to_string())?;
+        let _ = window.set_focus();
+        Ok(())
+    }
+}
+
 /// Closes the window the page opened with that name (popout.ts cancel()).
 #[tauri::command]
 fn close_app_window(app: AppHandle, name: String) {
@@ -1450,7 +1501,7 @@ fn main() {
         .manage(Shared::default())
         .manage(updater::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme])
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {

@@ -51,6 +51,9 @@
       setMenuBar: (state) => { invoke("set_menubar", { state }); },
       onMenuBarAction: (fn) => listen("ncmail:menubar-action", fn),
       focusWindow: () => { invoke("focus_window"); },
+      // a message's print page printed by the app (macOS, where the webview ignores print()); rejects where the page
+      // prints itself
+      printDocument: (html, title) => invoke("print_document", { html, title }),
     }),
   });
 })();

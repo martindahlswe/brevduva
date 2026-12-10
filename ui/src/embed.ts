@@ -39,6 +39,8 @@ type DesktopBridge = {
   onMenuBarAction?: (fn: (a: MenuBarAction) => void) => void;
   /** Brings this window to the front (a window of the app's own, asked to show something). */
   focusWindow?: () => void;
+  /** the Mac app prints a message's print page in a window of its own (its webview ignores print()); rejects where the page prints itself */
+  printDocument?: (html: string, title: string) => Promise<void>;
 };
 export const desktop: DesktopBridge | undefined = (window as any).ncmailDesktop;
 desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "ncmail:navigate", open })));
