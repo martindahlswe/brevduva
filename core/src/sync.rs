@@ -300,6 +300,7 @@ impl Core {
     }
 
     async fn sync_account_now(&self, account_id: &str) -> Result<(), Error> {
+        self.send_queued(account_id).await;
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(refused)?;
         let list_changed = self.sync_folder_list(&mut s, &imap, account_id).await?;
@@ -321,6 +322,7 @@ impl Core {
         let fid = folder_id.parse::<i64>().unwrap_or(-1);
         self.once(format!("f:{fid}"), || async move {
             let Some(p) = self.position_where_id(fid).await? else { return Ok(()) };
+            self.send_queued(&p.account_id).await;
             let (imap, _) = self.account_servers(&p.account_id).await?;
             let mut s = Session::open(&imap).await.map_err(refused)?;
             let changed = self.sync_folder_safe(&mut s, p.clone()).await;
@@ -1040,11 +1042,24 @@ impl Core {
         .await
     }
 
-    /// Writes the flags the server reported; returns how many messages really changed.
+    /// Changes made while offline go to the server first, so the sync that follows doesn't undo them.
+    async fn send_queued(&self, account_id: &str) {
+        if crate::changes::offline_changes()
+            && let Err(e) = self.replay_pending(account_id).await
+            && !matches!(e, Error::Refused(Refusal::Unavailable | Refusal::Lost, _))
+        {
+            eprintln!("brevduva: queued changes: {e}");
+        }
+    }
+
+    /// Writes the flags the server reported; returns how many messages really changed. Under the folder's flag lock:
+    /// a change from the app that lands between this sync's read and its write isn't put back.
     async fn update_flags(&self, fid: i64, flags: Vec<(u32, Vec<String>)>) -> Result<usize, Error> {
         if flags.is_empty() {
             return Ok(0);
         }
+        let lock = self.folder_flags_lock(fid);
+        let _held = lock.lock().await;
         self.write(move |c| {
             let tx = c.transaction()?;
             let mut n = 0;

@@ -221,6 +221,56 @@ const MIGRATIONS: &[&str] = &[
        html text not null default '',
        created_at integer not null
      ) strict;",
+    // 8: working offline, labels, saved searches, snoozes (phase 2 step 7). pending_changes are changes made while the mail
+    // server couldn't be reached: made here at once, on the server before the next sync, oldest first (flags are JSON
+    // arrays). pending_failures are the ones given up on, shown once. Labels are IMAP keywords ($ncl_<slug>) on the
+    // messages; the table holds their names and colours. A snooze remembers where a message waits (the Snoozed folder,
+    // its UID there) and where it goes back to, and when. Times are milliseconds.
+    "create table pending_changes (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       message_id integer,
+       folder_id integer not null,
+       uid integer not null,
+       action text not null check (action in ('flags', 'move', 'expunge')),
+       add_flags text not null default '[]',
+       remove_flags text not null default '[]',
+       dest_folder_id integer,
+       attempts integer not null default 0,
+       last_error text,
+       created_at integer not null
+     ) strict;
+     create index pending_changes_account on pending_changes (account_id, id);
+     create table pending_failures (
+       account_id text not null references accounts(id) on delete cascade,
+       action text not null,
+       error text not null,
+       at integer not null
+     ) strict;
+     create table labels (
+       account_id text not null references accounts(id) on delete cascade,
+       slug text not null,
+       name text not null,
+       color text not null default '#2563eb',
+       primary key (account_id, slug)
+     ) strict;
+     create table saved_searches (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       name text not null,
+       query text not null,
+       created_at integer not null
+     ) strict;
+     create table snoozes (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       dest_folder_id integer not null,
+       dest_path text not null,
+       dest_uid integer not null,
+       return_path text not null,
+       until integer not null
+     ) strict;
+     create index snoozes_due on snoozes (until);",
 ];
 
 pub(crate) const fn latest() -> i64 {

@@ -51,10 +51,12 @@ async function start(name, cmd, args, opts, url, header) {
 
 const node = await start("NCMail", process.execPath, ["--import", "tsx", "src/server.ts"], {
   cwd: join(root, "ncmail", "apps", "api"),
-  env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3" },
+  env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3",
+    NCMAIL_OFFLINE_CHANGES: "1", NCMAIL_SNOOZE_TICK_MS: "1000" },
 }, "http://127.0.0.1:4191", "x-ncmail-desktop");
 const rust = await start("Rust", join(root, "target", "debug", "brevduva-service"), [], {
-  env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3" },
+  env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3",
+    BREVDUVA_SNOOZE_TICK_MS: "1000" },
 }, (log) => log.match(/listening on (http:\/\/\S+)/)?.[1], "x-brevduva-desktop");
 
 /** One request to a service, with the token (`ok`), another token, or none. */
@@ -299,6 +301,52 @@ await onServer(async (c) => {
   await c.mailboxCreate("Kvitto");
   for (const m of [asking("node"), asking("rust"), listMail]) await c.append("Kvitto", m, []);
 });
+// step 7: a mailbox for each service (u05 for NCMail, u06 for Rust), the same in both, reached through a proxy of its own
+// that can be cut, so changes made while the mail server can't be reached are queued and sent later
+const ch = (date, subject, id) => crlf([`Date: ${date} Jan 2027 10:00:00 +0000`, "From: Bo <bo@example.test>", "To: me@example.test",
+  `Subject: ${subject}`, `Message-ID: <${id}@example.test>`, "", `Om ${subject}.`, ""]);
+for (const user of ["u05@example.test", "u06@example.test"]) {
+  const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
+  await c.connect();
+  try {
+    for (const f of ["Projekt", "Snoozed"]) await c.mailboxDelete(f).catch(() => {});
+    for (const f of ["INBOX", "Trash", "Junk"]) {
+      const lock = await c.getMailboxLock(f);
+      try { await c.messageDelete("1:*").catch(() => {}); } finally { lock.release(); }
+    }
+    await c.mailboxCreate("Projekt");
+    for (const [m, flags] of [[ch("01", "Ett", "e1"), []], [ch("02", "Två", "e2"), ["\\Seen"]], [ch("03", "Tre", "e3"), []], [ch("04", "Fyra", "e4"), ["\\Seen", "\\Flagged"]]]) {
+      await c.append("INBOX", m, flags);
+    }
+  } finally { await c.logout(); }
+}
+const net = await import("node:net");
+/** A TCP proxy to the IMAP server that can be cut (connections refused, open ones dropped) and joined again. */
+function proxy(port) {
+  const open = new Set();
+  let srv;
+  const up = () => new Promise((r) => {
+    srv = net.createServer((a) => {
+      const b = net.connect(11143, "127.0.0.1");
+      open.add(a); open.add(b);
+      a.pipe(b); b.pipe(a);
+      for (const x of [a, b]) { x.on("error", () => {}); x.on("close", () => { open.delete(x); a.destroy(); b.destroy(); }); }
+    });
+    srv.listen(port, "127.0.0.1", r);
+  });
+  const down = () => new Promise((r) => { for (const x of open) x.destroy(); open.clear(); srv.close(() => r()); });
+  return { up, down };
+}
+const proxies = [proxy(11205), proxy(11206)];
+for (const p of proxies) await p.up();
+const ch1 = { name: "Ändra", senderName: "Ändra", email: "{mbox}",
+  imap: { host: "127.0.0.1", port: "{pport}", security: "none", username: "{mbox}", password: "test" },
+  smtp: { host: "127.0.0.1", port: 11025, security: "none", username: "{mbox}", password: "test" } };
+/** A list's messages by subject (`<prefix><subject>`: id). */
+const bySubject = (prefix) => (b) => Object.fromEntries(b.items.map((i) => [`${prefix}${i.subject.toLowerCase().replace("å", "a")}`, i.id]));
+/** A message waiting for an offline move has a placeholder UID of its own row (minus its id). */
+const waiting = (a) => ({ ...a, body: a.body && { ...a.body, items: a.body.items?.map((i) => ({ ...i, uid: Number(i.uid) < 0 ? "(waiting)" : i.uid })) } });
+
 const u2 = { ...account, name: "Sync", email: "u02@example.test", imap: { ...imap(), username: "u02@example.test" }, smtp: { ...smtp(), username: "u02@example.test" } };
 /** Until the account's Inbox has been synced (and nothing is syncing). */
 const synced = (b) => Array.isArray(b) && b.some((f) => f.specialUse === "\\Inbox" && f.lastSyncedAt) && !b.some((f) => f.syncing);
@@ -659,12 +707,109 @@ const checks = [
     compare: (a) => JSON.parse(JSON.stringify({ ...a, mail: a.mail?.map((m) => ({ ...m, attachments: m.attachments.map(({ size, ...f }) => f) })) }).replace(/node|rust/g, "(who)")) },
   { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true } },
   { method: "POST", path: "/api/messages/{lista}/unsubscribe", mail: true },
+  // step 7: labels, saved searches, bulk changes, Undo, snoozing, the combined inbox, working offline
+  { method: "POST", path: "/api/accounts", body: ch1, save: (b) => ({ ch: b.id }), compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{ch}/folders", until: synced, compare: (a) => ({ status: a.status }),
+    save: (b) => ({ in3: b.find((f) => f.specialUse === "\\Inbox").id, proj: b.find((f) => f.path === "Projekt").id,
+      trash3: b.find((f) => f.specialUse === "\\Trash").id, junk3: b.find((f) => f.specialUse === "\\Junk").id }) },
+  { path: "/api/folders/{in3}/messages", until: listing(4), save: bySubject("e_") },
+  { path: "/api/accounts/{ch}/labels" },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "Arbete Ö" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "!!!" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "  " } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "arbete ö", color: "#000000" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "Privat" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "Färg", color: "red" } },
+  { method: "PATCH", path: "/api/accounts/{ch}/labels/arbete-o", body: { color: "#ABCDEF" } },
+  { method: "PATCH", path: "/api/accounts/{ch}/labels/nope", body: { name: "x" } },
+  { path: "/api/accounts/{ch}/labels" },
+  { method: "DELETE", path: "/api/accounts/{ch}/labels/privat" },
+  { path: "/api/accounts/{ch}/labels" },
+  { path: "/api/accounts/{ch}/saved-searches" },
+  { method: "POST", path: "/api/accounts/{ch}/saved-searches", body: { name: "Olästa", query: "is:unread" }, save: (b) => ({ sid: b.id }) },
+  { method: "POST", path: "/api/accounts/{ch}/saved-searches", body: { name: "", query: "x" } },
+  { method: "POST", path: "/api/accounts/{ch}/saved-searches", body: { name: "Åsa", query: " from:asa " } },
+  { path: "/api/accounts/{ch}/saved-searches" },
+  { method: "DELETE", path: "/api/accounts/{ch}/saved-searches/{sid}" },
+  { method: "DELETE", path: "/api/accounts/{ch}/saved-searches/abc" },
+  { path: "/api/accounts/{ch}/saved-searches" },
+  { path: "/api/pending" },
+  // bulk: refused
+  { method: "POST", path: "/api/messages/bulk", body: { action: "bogus" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read", scope: "folder" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read", threadIds: ["1"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "move", messageIds: ["{e_ett}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "label", messageIds: ["{e_ett}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "snooze", messageIds: ["{e_ett}"], until: "2020-01-01T00:00:00Z" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "snooze", messageIds: ["{e_ett}"], until: "soon" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read" } },
+  // flags, labels
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read", scope: "folder", folderId: "{in3}" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "label", label: "arbete-o", messageIds: ["{e_ett}", "{e_tva}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "unlabel", label: "arbete-o", messageIds: ["{e_tva}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "star", messageIds: ["{e_tre}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "unread", scope: "folder", folderId: "{in3}", unreadOnly: true } },
+  { path: "/api/folders/{in3}/messages" },
+  { path: "/api/folders/{in3}" },
+  { path: "/api/accounts/{ch}/search?q=label:arbete-o" },
+  // a move, undone; Undo works once
+  { method: "POST", path: "/api/messages/bulk", body: { action: "move", messageIds: ["{e_fyra}"], targetFolderId: "{proj}" }, save: (b) => ({ u1: b.undo }) },
+  { path: "/api/folders/{in3}/messages" },
+  { path: "/api/folders/{proj}/messages", until: listing(1) },
+  { method: "POST", path: "/api/undo/{u1}" },
+  { method: "POST", path: "/api/undo/{u1}" },
+  { method: "POST", path: "/api/undo/00000000-0000-4000-8000-000000000000" },
+  { path: "/api/folders/{in3}/messages", until: listing(4), save: bySubject("e_") },
+  { path: "/api/folders/{proj}/messages", until: listing(0) },
+  // delete: to the Trash, then from there for good
+  { method: "POST", path: "/api/messages/bulk", body: { action: "delete", messageIds: ["{e_fyra}"] }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{trash3}/messages", until: listing(1), save: bySubject("t_") },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "delete", messageIds: ["{t_fyra}"] } },
+  { path: "/api/folders/{trash3}/messages" },
+  // copy; spam and back
+  { method: "POST", path: "/api/messages/bulk", body: { action: "copy", messageIds: ["{e_tre}"], targetFolderId: "{proj}" } },
+  { path: "/api/folders/{proj}/messages", until: listing(1) },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "spam", messageIds: ["{e_tva}"] }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{junk3}/messages", until: listing(1), save: bySubject("j_") },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "notspam", messageIds: ["{j_tva}"] }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{in3}/messages", until: listing(3), save: bySubject("e_") },
+  // snoozed for a few seconds: to "Snoozed" (made the first time), then back, unread
+  { method: "POST", path: "/api/messages/bulk", body: { action: "snooze", messageIds: ["{e_ett}"], until: "{soon}" },
+    before: (v) => { v.soon = new Date(Date.now() + 4000).toISOString(); }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{in3}/messages", until: listing(2) },
+  { path: "/api/accounts/{ch}/folders", compare: (a) => ({ status: a.status, snoozed: a.body?.some((f) => f.path === "Snoozed") }) },
+  { method: "POST", path: "/api/folders/{in3}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{in3}/messages", until: listing(3), save: bySubject("e_") },
+  // the combined inbox (this account's and u02's)
+  { path: "/api/unified/messages?limit=2", save: (b) => ({ ucur: encodeURIComponent(JSON.stringify(b.next)) }) },
+  { path: "/api/unified/messages?limit=2&cursor={ucur}" },
+  { path: "/api/unified/messages?filter=unread&limit=3" },
+  { path: "/api/unified/messages?sort=date_asc&limit=1" },
+  // offline: the mail server can't be reached, so changes are made here and queued
+  { run: () => Promise.all(proxies.map((p) => p.down())) },
+  { method: "PATCH", path: "/api/messages/{e_tre}", body: { seen: true } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "move", messageIds: ["{e_tva}"], targetFolderId: "{proj}" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "copy", messageIds: ["{e_ett}"], targetFolderId: "{proj}" } },
+  { method: "DELETE", path: "/api/messages/{e_ett}" },
+  { path: "/api/pending" },
+  { path: "/api/folders/{in3}/messages" },
+  { path: "/api/folders/{proj}/messages", compare: waiting },
+  { path: "/api/folders/{trash3}/messages", compare: waiting },
+  { run: () => Promise.all(proxies.map((p) => p.up())) },
+  { method: "POST", path: "/api/folders/{in3}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/pending", until: (b) => b?.mail === 0 },
+  { method: "POST", path: "/api/folders/{proj}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{proj}/messages", until: (b) => b?.items?.length === 2 && b.items.every((i) => Number(i.uid) > 0) },
+  { method: "POST", path: "/api/folders/{trash3}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{trash3}/messages", until: (b) => b?.items?.length === 1 && b.items.every((i) => Number(i.uid) > 0) },
+  { path: "/api/folders/{in3}/messages" },
+  { method: "DELETE", path: "/api/accounts/{ch}" },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: { who: "node" } }], [rust, { ids: new Map(), vars: { who: "rust" } }]]);
+const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox: "u05@example.test", pport: 11205 } }], [rust, { ids: new Map(), vars: { who: "rust", mbox: "u06@example.test", pport: 11206 } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }
@@ -672,10 +817,10 @@ try {
     const answers = [];
     for (const svc of [node, rust]) {
       const st = state.get(svc);
+      if (before) await before(st.vars);
       const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => st.vars[k] ?? `{${k}}`);
       const filled = body === undefined ? undefined
         : JSON.parse(fill(JSON.stringify(body).replace(/"\{(\w+)\}"/g, (m, k) => (typeof st.vars[k] === "number" ? String(st.vars[k]) : m))));
-      if (before) await before(st.vars);
       if (mail) await fetch(`${MAILPIT}/api/v1/messages`, { method: "DELETE" });
       let a = await ask(svc, fill(path), token, method, filled, upload);
       // a sync runs in the background: ask again until it is done (at most 30 seconds)
@@ -701,6 +846,7 @@ try {
     if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${JSON.stringify(a).slice(0, Number(process.env.SHOW_CHARS) || 600)}`);
   }
 } finally {
+  for (const p of proxies) await p.down().catch(() => {});
   node.child.kill();
   rust.child.kill();
   rmSync(data, { recursive: true, force: true });

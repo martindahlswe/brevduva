@@ -376,7 +376,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
    another address; sync now records the people you write with for them (and for suggestions later). Unsubscribe
    offers (one click only with a covering DKIM signature, else mail or the list's page), List-Post, read-receipt
    offers, image senders, "View source" and `.eml`, attachments (download and safe preview), and marking read,
-   starring, moving and deleting (online; the offline queue is step 7). The link check is the page's own. Store
+   starring, moving and deleting (offline too, since step 7). The link check is the page's own. Store
    migration 5 also makes folders and messages again with ids that are never reused (as NCMail's sequences): a
    removed account's folder id was handed to the next account's Archive, and a late sync of the old id synced it.
    Large messages (over 2 MB) open part by part, as in NCMail: from the server's
@@ -418,7 +418,20 @@ Each step ends with the matching conformance tests passing against the Rust serv
    answers, all the same, the mail itself compared as Mailpit reads it (headers, text, HTML, pictures, attachments,
    Bcc, read-receipt requests, receipts). Not yet: signing and encrypting (step 10; a message that asks for it is
    refused with a plain sentence).
-7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions
+7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions ✅ (10 December 2026):
+   a flag change, move or delete that can't reach the mail server (refused or dropped connections, or no answer in 8
+   seconds) is made in the mirror at once and kept in `pending_changes`, then sent before the account's next sync,
+   oldest first (every 15 seconds while any wait). A moved message keeps its row, with a placeholder UID until the
+   server has moved it, and then the UID the server gave it (COPYUID), so its cached body stays with it. A change the
+   server refuses is tried five times, then given up and reported once (`/api/pending`). Bulk actions (read, star,
+   label, move, copy, delete, spam, snooze; chosen messages, conversations or a whole folder) use one connection and
+   one command per few hundred messages; moves remember where the messages landed, so Undo (five minutes) moves
+   exactly those back. Snoozing moves messages to a "Snoozed" folder on the server and brings them back unread.
+   Labels are IMAP keywords (`$ncl_<slug>`) with names and colours kept here; saved searches; the combined inbox. A
+   sync's flag writes and the app's flag changes take turns per folder, so a sync never puts old flags back. Store
+   migration 8: `pending_changes`, `pending_failures`, `labels`, `saved_searches`, `snoozes`. Side by side with
+   NCMail: 372 answers, all the same, including an offline story through a proxy the test cuts and joins again
+   (queued, shown here at once, then made on the server).
 8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups
 9. Sieve filters and vacation, ACL sharing
 10. OpenPGP, S/MIME, trusted certificates

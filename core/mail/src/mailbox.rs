@@ -383,6 +383,91 @@ impl Session {
         self.uid_search(SearchKey::Header(AString::try_from("Message-ID").expect("an atom"), value)).await
     }
 
+    /// Adds and removes flags on many messages of the open folder (a few hundred UIDs per command).
+    pub async fn store_flags_many(&mut self, uids: &[u32], add: &[&str], remove: &[&str]) -> Result<(), ImapError> {
+        for part in uids.chunks(500) {
+            for (kind, names) in [(StoreType::Add, add), (StoreType::Remove, remove)] {
+                let flags: Vec<Flag<'static>> = names.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+                if flags.is_empty() {
+                    continue;
+                }
+                self.run(CommandBody::Store { sequence_set: uid_set(part), kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() }).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where copied or moved messages landed (COPYUID, where the server has UIDPLUS): (source UID, new UID) pairs.
+    fn landed(&mut self, tagged: Option<Code<'static>>) -> Vec<(u32, u32)> {
+        let expand = |s: &imap_next::imap_types::extensions::uidplus::UidSet| -> Vec<u32> {
+            use imap_next::imap_types::extensions::uidplus::UidElement;
+            s.0.as_ref()
+                .iter()
+                .flat_map(|e| match e {
+                    UidElement::Single(u) => vec![u.get()],
+                    UidElement::Range(a, b) => {
+                        let (lo, hi) = (a.get().min(b.get()), a.get().max(b.get()));
+                        (lo..=hi).collect()
+                    }
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+        for c in self.untagged_codes.drain(..).chain(tagged) {
+            if let Code::CopyUid { source, destination, .. } = c {
+                out.extend(expand(&source).into_iter().zip(expand(&destination)));
+            }
+        }
+        out
+    }
+
+    /// Copies messages of the open folder to `dest`: where they landed.
+    pub async fn copy_many(&mut self, uids: &[u32], dest: &str) -> Result<Vec<(u32, u32)>, ImapError> {
+        let mut out = Vec::new();
+        for part in uids.chunks(500) {
+            self.untagged_codes.clear();
+            let (_, status) = self.run(CommandBody::Copy { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
+            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+        }
+        Ok(out)
+    }
+
+    /// Moves messages of the open folder to `dest` (MOVE, else a copy and a delete): where they landed.
+    pub async fn move_many(&mut self, uids: &[u32], dest: &str) -> Result<Vec<(u32, u32)>, ImapError> {
+        if !self.has("MOVE") {
+            let out = self.copy_many(uids, dest).await?;
+            self.delete_many(uids).await?;
+            return Ok(out);
+        }
+        let mut out = Vec::new();
+        for part in uids.chunks(500) {
+            self.untagged_codes.clear();
+            let (_, status) = self.run(CommandBody::Move { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
+            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+        }
+        Ok(out)
+    }
+
+    /// Deletes messages of the open folder for good.
+    pub async fn delete_many(&mut self, uids: &[u32]) -> Result<(), ImapError> {
+        self.store_flags_many(uids, &["\\Deleted"], &[]).await?;
+        for part in uids.chunks(500) {
+            if self.has("UIDPLUS") {
+                self.run(CommandBody::ExpungeUid { sequence_set: uid_set(part) }).await?;
+            } else {
+                self.run(CommandBody::Expunge).await?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes a folder.
+    pub async fn create_folder(&mut self, path: &str) -> Result<(), ImapError> {
+        self.run(CommandBody::Create { mailbox: mailbox(path) }).await?;
+        Ok(())
+    }
+
     /// Moves a message from the open folder to `dest`: MOVE where the server has it, else a copy and a delete.
     pub async fn move_to(&mut self, uid: u32, dest: &str) -> Result<(), ImapError> {
         if self.has("MOVE") {

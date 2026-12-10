@@ -71,6 +71,20 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             loop {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                core.replay_tick().await;
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                core.wake_snoozes().await;
+                tokio::time::sleep(crate::changes::snooze_tick()).await;
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
                 core.sweep_uploads();
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
             }

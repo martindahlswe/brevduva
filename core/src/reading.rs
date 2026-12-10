@@ -43,6 +43,8 @@ pub(crate) struct Msg {
     pub id: i64,
     pub folder_id: i64,
     pub uid: u32,
+    /// The UID as the mirror has it: below zero while an offline move waits for the server ([`crate::changes`]).
+    pub mirror_uid: i64,
     pub subject: String,
     pub from_name: String,
     pub from_addr: String,
@@ -148,6 +150,10 @@ fn imap_refused(e: ImapError) -> Error {
     }
 }
 
+fn target(m: &Msg) -> crate::changes::Target {
+    crate::changes::Target { id: m.id, uid: m.mirror_uid, folder_id: m.folder_id }
+}
+
 fn not_found() -> Error {
     refused(Refusal::NotFound, "Message not found")
 }
@@ -194,6 +200,7 @@ impl Core {
                         id: r.get(0)?,
                         folder_id: r.get(1)?,
                         uid: r.get::<_, i64>(2)? as u32,
+                        mirror_uid: r.get(2)?,
                         subject: r.get(3)?,
                         from_name: r.get(4)?,
                         from_addr: r.get(5)?,
@@ -541,11 +548,23 @@ impl Core {
         if let Some(f) = flagged {
             if f { add.push("\\Flagged") } else { remove.push("\\Flagged") }
         }
-        let uid = m.uid;
-        let (a2, r2) = (add.clone(), remove.clone());
-        self.in_folder(&m, true, async move |s| s.store_flags(uid, &a2, &r2).await).await?;
-        let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
         let (add, remove): (Vec<String>, Vec<String>) = (add.iter().map(|s| s.to_string()).collect(), remove.iter().map(|s| s.to_string()).collect());
+        let lock = self.folder_flags_lock(m.folder_id);
+        let _held = lock.lock().await;
+        let (uid, a2, r2) = (m.uid, add.clone(), remove.clone());
+        let online = self.on_server(&m, async move |s| {
+            let (a, r): (Vec<&str>, Vec<&str>) = (a2.iter().map(String::as_str).collect(), r2.iter().map(String::as_str).collect());
+            s.store_flags(uid, &a, &r).await
+        });
+        let queued = self
+            .online_or_queued(&m.account_id, online, async || self.queue_flags(&m.account_id, vec![target(&m)], add.clone(), remove.clone()).await)
+            .await?
+            .is_none();
+        // offline: here now, on the server later
+        if queued {
+            return Ok(json!({ "ok": true, "queued": true }));
+        }
+        let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
         self.read(move |c| {
             let tx = c.transaction()?;
             let flags: String = tx.query_row("select flags from messages where id = ?1", [mid], |r| r.get(0)).optional()?.unwrap_or_else(|| "[]".into());
@@ -571,9 +590,32 @@ impl Core {
         Ok(json!({ "ok": true }))
     }
 
-    async fn move_message(&self, m: &Msg, dest: &str) -> Result<(), Error> {
-        let (uid, dest) = (m.uid, dest.to_string());
-        self.in_folder(m, true, async move |s| s.move_to(uid, &dest).await).await?;
+    /// Runs `f` on the message's folder; the mail server's own error, so offline changes can tell "can't be reached".
+    fn on_server<T>(&self, m: &Msg, f: impl AsyncFnOnce(&mut Session) -> Result<T, ImapError>) -> impl Future<Output = Result<T, ImapError>> {
+        let (core, account, path) = (self.clone(), m.account_id.clone(), m.folder_path.clone());
+        async move {
+            let (imap, _) = core.account_servers(&account).await.map_err(|e| ImapError::Refused(e.to_string()))?;
+            let mut s = Session::open(&imap).await?;
+            let r = match s.select(&path).await {
+                Ok(_) => f(&mut s).await,
+                Err(e) => Err(e),
+            };
+            s.logout().await;
+            r
+        }
+    }
+
+    /// Moves a message; offline, the move waits (None) when the target is known by id.
+    async fn move_message(&self, m: &Msg, dest: &str, dest_id: Option<i64>) -> Result<(), Error> {
+        let (uid, d) = (m.uid, dest.to_string());
+        let online = self.on_server(m, async move |s| s.move_to(uid, &d).await);
+        let queue = async || match dest_id {
+            Some(id) => self.queue_move(&m.account_id, vec![target(m)], id).await,
+            None => Err(refused(Refusal::Offline, "The mail server cannot be reached right now.")),
+        };
+        if self.online_or_queued(&m.account_id, online, queue).await?.is_none() {
+            return Ok(());
+        }
         let (mid, fid, unseen) = (m.id, m.folder_id, i64::from(!m.flags.iter().any(|f| f == "\\Seen")));
         self.read(move |c| {
             c.execute("delete from messages where id = ?1", [mid])?;
@@ -596,7 +638,7 @@ impl Core {
             return Err(refused(Refusal::BadInput, "Bad destination"));
         };
         let _ = account;
-        self.move_message(&m, &path).await?;
+        self.move_message(&m, &path, Some(d)).await?;
         let core = self.clone();
         tokio::spawn(async move { let _ = core.sync_folder(&dest_id).await; });
         Ok(json!({ "ok": true }))
@@ -611,15 +653,18 @@ impl Core {
             .await?;
         match trash {
             Some((tid, tpath)) if m.folder_special.as_deref() != Some("\\Trash") => {
-                self.move_message(&m, &tpath).await?;
+                self.move_message(&m, &tpath, Some(tid)).await?;
                 let core = self.clone();
                 tokio::spawn(async move { let _ = core.sync_folder(&tid.to_string()).await; });
             }
             _ => {
                 let uid = m.uid;
-                self.in_folder(&m, true, async move |s| s.delete(uid).await).await?;
-                let mid = m.id;
-                self.read(move |c| c.execute("delete from messages where id = ?1", [mid])).await?;
+                let online = self.on_server(&m, async move |s| s.delete(uid).await);
+                let queue = async || self.queue_expunge(&m.account_id, vec![target(&m)]).await;
+                if self.online_or_queued(&m.account_id, online, queue).await?.is_some() {
+                    let mid = m.id;
+                    self.read(move |c| c.execute("delete from messages where id = ?1", [mid])).await?;
+                }
             }
         }
         Ok(json!({ "ok": true }))

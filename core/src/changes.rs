@@ -1,0 +1,875 @@
+//! Changing messages: one at a time or many (NCMail's bulk.ts), working when the mail server can't be reached
+//! (offline.ts), undoing moves (undo.ts) and snoozing (snooze.ts).
+//!  - offline (on unless `BREVDUVA_OFFLINE_CHANGES=0`): a change the server can't take now is made here at once and kept
+//!    in `pending_changes`, then sent before the account's next sync, oldest first, so a sync never puts the old state
+//!    back. A moved message keeps its row, with a placeholder UID (minus its id) until the server has moved it.
+//!  - a server that has gone quiet is waited for 8 seconds (`BREVDUVA_OFFLINE_WAIT_MS`), then the change is queued
+//!  - moves remember where the messages landed (COPYUID), so Undo moves exactly those back, for 5 minutes
+//!  - snoozing moves messages to a "Snoozed" folder on the server and brings them back, unread, when it's time
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::compose::In;
+use crate::labels::LABEL_PREFIX;
+use crate::mail::imap::{ImapError, Session};
+use crate::store::rusqlite::{self, OptionalExtension, params};
+use crate::threads::READABLE;
+use crate::{Core, Error, Event, Refusal, store};
+
+pub(crate) fn offline_changes() -> bool {
+    std::env::var("BREVDUVA_OFFLINE_CHANGES").map(|v| v != "0").unwrap_or(true)
+}
+fn wait() -> Duration {
+    Duration::from_millis(std::env::var("BREVDUVA_OFFLINE_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000))
+}
+const DOWN_FOR: Duration = Duration::from_secs(60);
+const MAX_ATTEMPTS: i64 = 5;
+const UNDO_FOR: Duration = Duration::from_secs(5 * 60);
+/// Moves, copies and deletes at once (each is kept for Undo); flag changes have no limit.
+const MAX_ROWS: usize = 20_000;
+const SNOOZE_PER_ACCOUNT: i64 = 100;
+const SNOOZE_RETRY_MS: i64 = 10 * 60_000;
+
+/// Where moved messages landed, to move them back.
+#[derive(Debug, Clone)]
+struct UndoEntry {
+    src_folder_id: i64,
+    src_path: String,
+    dest_folder_id: i64,
+    dest_path: String,
+    dest_uids: Vec<u32>,
+    unflag: Vec<String>,
+    unsnooze: bool,
+}
+
+/// An Undo: (account, where the messages went, when).
+type Undoable = (String, Vec<UndoEntry>, Instant);
+/// A snooze that's due: (id, the Snoozed folder's id, its path, the UID there, the folder it goes back to).
+type Due = (i64, i64, String, i64, String);
+
+#[derive(Default)]
+pub(crate) struct Changes {
+    /// accounts found unreachable, and when
+    down: Mutex<HashMap<String, Instant>>,
+    /// one replay of an account's queue at a time
+    replaying: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// one flag change to a folder's mirror at a time (a sync that read flags before a change mustn't write them after)
+    flag_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    undo: Mutex<HashMap<String, Undoable>>,
+    snoozing: Mutex<bool>,
+}
+
+/// The work didn't reach the server because the network or the server isn't there (not: the server said no).
+pub(crate) fn unreachable(e: &ImapError) -> bool {
+    matches!(e, ImapError::Connect(_) | ImapError::Lost(_))
+}
+
+/// A message to change.
+#[derive(Debug, Clone)]
+pub(crate) struct Target {
+    pub id: i64,
+    pub uid: i64,
+    pub folder_id: i64,
+}
+
+fn json_list(v: &[String]) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}
+
+/// Adds and removes flags on a mirror row (seen and flagged kept with them).
+fn apply_flags(c: &rusqlite::Connection, id: i64, add: &[String], remove: &[String]) -> rusqlite::Result<()> {
+    let Some(flags) = c.query_row("select flags from messages where id = ?1", [id], |r| r.get::<_, String>(0)).optional()? else { return Ok(()) };
+    let mut flags: Vec<String> = serde_json::from_str(&flags).unwrap_or_default();
+    for f in add {
+        flags.retain(|x| x != f);
+        flags.push(f.clone());
+    }
+    flags.retain(|x| !remove.contains(x));
+    c.execute(
+        "update messages set flags = ?2, seen = ?3, flagged = ?4 where id = ?1",
+        params![id, json_list(&flags), flags.iter().any(|x| x == "\\Seen"), flags.iter().any(|x| x == "\\Flagged")],
+    )?;
+    Ok(())
+}
+
+/// Folder counts from the mirror.
+fn recount(c: &rusqlite::Connection, folders: &[i64]) -> rusqlite::Result<()> {
+    for f in folders.iter().collect::<HashSet<_>>() {
+        c.execute(
+            "update folders set total = (select count(*) from messages where folder_id = ?1),
+               unseen = (select count(*) from messages where folder_id = ?1 and not seen) where id = ?1",
+            [f],
+        )?;
+    }
+    Ok(())
+}
+
+impl Core {
+    pub(crate) fn folder_flags_lock(&self, folder_id: i64) -> Arc<tokio::sync::Mutex<()>> {
+        self.changes.flag_locks.lock().unwrap_or_else(|p| p.into_inner()).entry(folder_id).or_default().clone()
+    }
+
+    fn mark_down(&self, account: &str) {
+        self.changes.down.lock().unwrap_or_else(|p| p.into_inner()).insert(account.to_string(), Instant::now());
+    }
+    fn mark_up(&self, account: &str) {
+        self.changes.down.lock().unwrap_or_else(|p| p.into_inner()).remove(account);
+    }
+    fn down_since(&self, account: &str) -> Option<Instant> {
+        self.changes.down.lock().unwrap_or_else(|p| p.into_inner()).get(account).copied()
+    }
+
+    /// Found unreachable in the last minute, or its live connection is failing to connect: changes go to the queue at once.
+    fn is_down(&self, account: &str) -> bool {
+        if self.down_since(account).is_some_and(|t| t.elapsed() < DOWN_FOR) {
+            return true;
+        }
+        self.idle_status().iter().any(|w| {
+            w.account_id == account
+                && w.state.starts_with("error")
+                && ["refused the connection", "did not answer in time", "could not be found", "Could not connect", "closed the connection"].iter().any(|p| w.state.contains(p))
+        })
+    }
+
+    /// Runs `online` against the mail server; when offline changes are on and the server can't be reached (now, or a
+    /// moment ago), runs `queue` instead. None when it was queued.
+    pub(crate) async fn online_or_queued<T>(
+        &self,
+        account: &str,
+        online: impl Future<Output = Result<T, ImapError>>,
+        queue: impl AsyncFnOnce() -> Result<(), Error>,
+    ) -> Result<Option<T>, Error> {
+        if !offline_changes() {
+            return online.await.map(Some).map_err(crate::sync::refused);
+        }
+        if self.is_down(account) {
+            queue().await?;
+            return Ok(None);
+        }
+        match tokio::time::timeout(wait(), online).await {
+            Ok(Ok(v)) => {
+                self.mark_up(account);
+                Ok(Some(v))
+            }
+            Ok(Err(e)) if !unreachable(&e) => Err(crate::sync::refused(e)),
+            _ => {
+                self.mark_down(account);
+                queue().await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Flags added or removed: here now, on the server later.
+    pub(crate) async fn queue_flags(&self, account: &str, rows: Vec<Target>, add: Vec<String>, remove: Vec<String>) -> Result<(), Error> {
+        let (a, now) = (account.to_string(), store::now_ms());
+        self.read(move |c| {
+            let tx = c.transaction()?;
+            for r in &rows {
+                apply_flags(&tx, r.id, &add, &remove)?;
+                tx.execute(
+                    "insert into pending_changes (account_id, message_id, folder_id, uid, action, add_flags, remove_flags, created_at) values (?1, ?2, ?3, ?4, 'flags', ?5, ?6, ?7)",
+                    params![a, r.id, r.folder_id, r.uid, json_list(&add), json_list(&remove), now],
+                )?;
+            }
+            recount(&tx, &rows.iter().map(|r| r.folder_id).collect::<Vec<_>>())?;
+            tx.commit()
+        })
+        .await
+    }
+
+    /// Moved to another folder: the row moves now (placeholder UID), the message on the server later.
+    pub(crate) async fn queue_move(&self, account: &str, rows: Vec<Target>, dest: i64) -> Result<(), Error> {
+        let (a, now) = (account.to_string(), store::now_ms());
+        self.read(move |c| {
+            let tx = c.transaction()?;
+            let mut touched = vec![dest];
+            for r in &rows {
+                touched.push(r.folder_id);
+                let prior: Option<(i64, i64, i64)> = tx
+                    .query_row("select id, folder_id, uid from pending_changes where message_id = ?1 and action = 'move' order by id desc limit 1", [r.id], |x| {
+                        Ok((x.get(0)?, x.get(1)?, x.get(2)?))
+                    })
+                    .optional()?;
+                if let (true, Some((pid, pfolder, puid))) = (r.uid < 0, prior) {
+                    // moved again before the first move reached the server: one move, from where it really is
+                    if pfolder == dest {
+                        tx.execute("delete from pending_changes where id = ?1", [pid])?;
+                        tx.execute("update messages set folder_id = ?2, uid = ?3 where id = ?1", params![r.id, pfolder, puid])?;
+                    } else {
+                        tx.execute("update pending_changes set dest_folder_id = ?2 where id = ?1", params![pid, dest])?;
+                        tx.execute("update messages set folder_id = ?2 where id = ?1", params![r.id, dest])?;
+                    }
+                    continue;
+                }
+                tx.execute(
+                    "insert into pending_changes (account_id, message_id, folder_id, uid, action, dest_folder_id, created_at) values (?1, ?2, ?3, ?4, 'move', ?5, ?6)",
+                    params![a, r.id, r.folder_id, r.uid, dest, now],
+                )?;
+                tx.execute("update messages set folder_id = ?2, uid = -id where id = ?1", params![r.id, dest])?;
+            }
+            recount(&tx, &touched)?;
+            tx.commit()
+        })
+        .await
+    }
+
+    /// Deleted for good: gone here now, on the server later.
+    pub(crate) async fn queue_expunge(&self, account: &str, rows: Vec<Target>) -> Result<(), Error> {
+        let (a, now) = (account.to_string(), store::now_ms());
+        self.read(move |c| {
+            let tx = c.transaction()?;
+            for r in &rows {
+                let prior: Option<i64> =
+                    tx.query_row("select id from pending_changes where message_id = ?1 and action = 'move' order by id desc limit 1", [r.id], |x| x.get(0)).optional()?;
+                match (r.uid < 0, prior) {
+                    // never moved yet: deleted where it is
+                    (true, Some(pid)) => {
+                        tx.execute("update pending_changes set action = 'expunge', dest_folder_id = null where id = ?1", [pid])?;
+                    }
+                    _ => {
+                        tx.execute(
+                            "insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at) values (?1, ?2, ?3, ?4, 'expunge', ?5)",
+                            params![a, r.id, r.folder_id, r.uid, now],
+                        )?;
+                    }
+                }
+                tx.execute("delete from pending_changes where message_id = ?1 and action = 'flags'", [r.id])?;
+                tx.execute("delete from messages where id = ?1", [r.id])?;
+            }
+            recount(&tx, &rows.iter().map(|r| r.folder_id).collect::<Vec<_>>())?;
+            tx.commit()
+        })
+        .await
+    }
+
+    /// Makes the queued changes on the server, oldest first, on one connection. Stops at the first sign the server can't
+    /// be reached. A change the server refuses is tried a few times, then given up (a move that can't be made puts the
+    /// message back where the server has it) and reported once.
+    pub(crate) async fn replay_pending(&self, account: &str) -> Result<(), Error> {
+        let lock = self.changes.replaying.lock().unwrap_or_else(|p| p.into_inner()).entry(account.to_string()).or_default().clone();
+        let _one = lock.lock().await;
+        let a = account.to_string();
+        #[allow(clippy::type_complexity)]
+        let list: Vec<(i64, Option<i64>, i64, i64, String, String, String, Option<i64>, i64)> = self
+            .read(move |c| {
+                c.prepare("select id, message_id, folder_id, uid, action, add_flags, remove_flags, dest_folder_id, attempts from pending_changes where account_id = ?1 order by id")?
+                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
+                    .collect()
+            })
+            .await?;
+        if list.is_empty() {
+            return Ok(());
+        }
+        let a = account.to_string();
+        let folders: HashMap<i64, String> =
+            self.read(move |c| c.prepare("select id, path from folders where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
+        let (imap, _) = self.account_servers(account).await?;
+        let mut s = match Session::open(&imap).await {
+            Ok(s) => s,
+            Err(e) => {
+                if unreachable(&e) {
+                    self.mark_down(account);
+                }
+                return Err(crate::sync::refused(e));
+            }
+        };
+        let mut result = Ok(());
+        for (id, message_id, folder_id, uid, action, add, remove, dest, attempts) in list {
+            // a change to a message that was itself moved while offline: where the server has it now
+            let (mut fid, mut uid) = (folder_id, uid);
+            if uid < 0
+                && let Some(mid) = message_id
+            {
+                let now: Option<(i64, i64)> = self.read(move |c| c.query_row("select folder_id, uid from messages where id = ?1", [mid], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+                match now {
+                    Some((f, u)) if u >= 0 => (fid, uid) = (f, u),
+                    _ => {
+                        self.read(move |c| c.execute("delete from pending_changes where id = ?1", [id])).await?;
+                        continue;
+                    }
+                }
+            }
+            let attempt = async {
+                let path = folders.get(&fid).ok_or_else(|| ImapError::Refused("The folder no longer exists".into()))?;
+                s.select(path).await?;
+                let u = uid as u32;
+                match action.as_str() {
+                    "flags" => {
+                        let add: Vec<String> = serde_json::from_str(&add).unwrap_or_default();
+                        let remove: Vec<String> = serde_json::from_str(&remove).unwrap_or_default();
+                        let add: Vec<&str> = add.iter().map(String::as_str).collect();
+                        let remove: Vec<&str> = remove.iter().map(String::as_str).collect();
+                        s.store_flags(u, &add, &remove).await?;
+                        Ok(None)
+                    }
+                    "move" => {
+                        let dest = dest.and_then(|d| folders.get(&d)).ok_or_else(|| ImapError::Refused("The target folder no longer exists".into()))?;
+                        Ok(s.move_many(&[u], dest).await?.first().map(|p| p.1))
+                    }
+                    _ => {
+                        s.delete(u).await?;
+                        Ok(None)
+                    }
+                }
+            };
+            match attempt.await {
+                Ok(new_uid) => {
+                    let is_move = action == "move";
+                    self.read(move |c| {
+                        if is_move && let Some(mid) = message_id {
+                            match new_uid {
+                                // already mirrored there by now: the copy from the sync stays
+                                Some(nu) => {
+                                    if c.execute("update messages set uid = ?2 where id = ?1 and uid < 0", params![mid, nu]).is_err() {
+                                        c.execute("delete from messages where id = ?1", [mid])?;
+                                    }
+                                }
+                                // learnt again by the next sync of that folder
+                                None => {
+                                    c.execute("delete from messages where id = ?1 and uid < 0", [mid])?;
+                                }
+                            }
+                        }
+                        c.execute("delete from pending_changes where id = ?1", [id])
+                    })
+                    .await?;
+                }
+                Err(e) if unreachable(&e) => {
+                    self.mark_down(account);
+                    result = Err(crate::sync::refused(e));
+                    break;
+                }
+                Err(e) => {
+                    let (attempts, msg, now, a) = (attempts + 1, e.to_string().chars().take(300).collect::<String>(), store::now_ms(), account.to_string());
+                    let refused_for_good = matches!(&e, ImapError::Refused(m) if m.contains("no longer exists"));
+                    self.read(move |c| {
+                        if attempts >= MAX_ATTEMPTS || refused_for_good {
+                            c.execute("delete from pending_changes where id = ?1", [id])?;
+                            c.execute("insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)", params![a, action, msg, now])?;
+                            if action == "move"
+                                && let Some(mid) = message_id
+                            {
+                                let _ = c.execute("update messages set folder_id = ?2, uid = ?3 where id = ?1 and uid < 0", params![mid, folder_id, uid]);
+                            }
+                        } else {
+                            c.execute("update pending_changes set attempts = ?2, last_error = ?3 where id = ?1", params![id, attempts, msg])?;
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                }
+            }
+        }
+        s.logout().await;
+        if result.is_ok() {
+            self.mark_up(account);
+        }
+        let ids: Vec<i64> = folders.keys().copied().collect();
+        let _ = self.read(move |c| recount(c, &ids)).await;
+        result
+    }
+
+    /// `GET /api/pending`: how many changes wait, and the ones given up on since last asked (shown once).
+    pub async fn pending(&self) -> Result<Value, Error> {
+        let (n, failed): (i64, Vec<Value>) = self
+            .read(|c| {
+                let tx = c.transaction()?;
+                let n = tx.query_row("select count(*) from pending_changes", [], |r| r.get(0))?;
+                let failed = tx
+                    .prepare("select action, error from pending_failures order by at")?
+                    .query_map([], |r| Ok(json!({ "action": r.get::<_, String>(0)?, "error": r.get::<_, String>(1)? })))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                tx.execute("delete from pending_failures", [])?;
+                tx.commit()?;
+                Ok((n, failed))
+            })
+            .await?;
+        Ok(json!({ "enabled": offline_changes(), "mail": n, "failed": failed }))
+    }
+
+    /// Every 15 seconds while changes wait: sent as soon as the server can be reached again.
+    pub(crate) async fn replay_tick(&self) {
+        if !offline_changes() {
+            return;
+        }
+        let Ok(accounts) = self.read(|c| c.prepare("select distinct account_id from pending_changes")?.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()).await else {
+            return;
+        };
+        for a in accounts {
+            // just failed: give it a moment
+            if self.down_since(&a).is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+                continue;
+            }
+            if let Err(e) = self.replay_pending(&a).await
+                && !matches!(e, Error::Refused(Refusal::Unavailable | Refusal::Lost, _))
+            {
+                eprintln!("brevduva: sending queued changes failed: {e}");
+            }
+        }
+    }
+
+    fn remember_undo(&self, account: &str, entries: Vec<UndoEntry>) -> Option<String> {
+        let usable: Vec<UndoEntry> = entries.into_iter().filter(|e| !e.dest_uids.is_empty()).collect();
+        // the server didn't say where the copies went (no UIDPLUS): can't be undone reliably
+        if usable.is_empty() {
+            return None;
+        }
+        let token = store::new_id();
+        let mut undo = self.changes.undo.lock().unwrap_or_else(|p| p.into_inner());
+        undo.retain(|_, (_, _, at)| at.elapsed() < UNDO_FOR);
+        undo.insert(token.clone(), (account.to_string(), usable, Instant::now()));
+        Some(token)
+    }
+
+    /// `POST /api/undo/:token`: moves exactly the moved messages back.
+    pub async fn undo(&self, token: &str) -> Result<Value, Error> {
+        let entry = self.changes.undo.lock().unwrap_or_else(|p| p.into_inner()).remove(token);
+        let Some((account, entries, at)) = entry.filter(|(_, _, at)| at.elapsed() < UNDO_FOR) else {
+            return Err(Error::Refused(Refusal::Gone, "This can no longer be undone".into()));
+        };
+        let _ = at;
+        let (imap, _) = self.account_servers(&account).await?;
+        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let mut restored = 0;
+        let r = async {
+            for e in &entries {
+                s.select(&e.dest_path).await?;
+                if !e.unflag.is_empty() {
+                    let f: Vec<&str> = e.unflag.iter().map(String::as_str).collect();
+                    s.store_flags_many(&e.dest_uids, &[], &f).await?;
+                }
+                s.move_many(&e.dest_uids, &e.src_path).await?;
+                restored += e.dest_uids.len();
+            }
+            Ok::<(), ImapError>(())
+        }
+        .await;
+        s.logout().await;
+        r.map_err(crate::sync::refused)?;
+        for e in &entries {
+            if e.unsnooze {
+                let (a, uids) = (account.clone(), serde_json::to_string(&e.dest_uids).unwrap_or_default());
+                self.read(move |c| c.execute("delete from snoozes where account_id = ?1 and dest_uid in (select value from json_each(?2))", params![a, uids])).await?;
+            }
+            self.sync_soon(e.src_folder_id);
+            self.sync_soon(e.dest_folder_id);
+        }
+        Ok(json!({ "restored": restored }))
+    }
+}
+
+/// What `POST /api/messages/bulk` answers.
+#[derive(Debug, Serialize)]
+pub struct Bulk {
+    pub affected: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued: Option<bool>,
+}
+
+struct Row {
+    t: Target,
+    path: String,
+    account_id: String,
+    special_use: Option<String>,
+}
+
+fn bad(m: &str) -> Error {
+    Error::Refused(Refusal::BadInput, m.into())
+}
+
+const ACTIONS: [&str; 12] = ["read", "unread", "star", "unstar", "move", "copy", "delete", "spam", "notspam", "snooze", "label", "unlabel"];
+
+impl Core {
+    /// `POST /api/messages/bulk`: one connection, one command per folder per few hundred messages.
+    pub async fn bulk(&self, input: Value) -> Result<Bulk, Error> {
+        let mut i = In::new(&input);
+        let action = i.string("action");
+        match &action {
+            None if i.issues.is_empty() => i.issue(&["action"], "Required"),
+            Some(a) if !ACTIONS.contains(&a.as_str()) => i.issue(&["action"], "Invalid enum value"),
+            _ => {}
+        }
+        let until = i.string("until");
+        let until_ms = until.as_deref().map(|s| chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis()));
+        if let Some(None) = until_ms {
+            i.issue(&["until"], "Invalid datetime");
+        }
+        let label = i.string("label");
+        if label.as_deref().is_some_and(|l| l.is_empty() || l.len() > 40 || !l.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')) {
+            i.issue(&["label"], "Invalid");
+        }
+        let message_ids = i.strings("messageIds");
+        let thread_ids = i.strings("threadIds");
+        if message_ids.len() > 5000 || thread_ids.len() > 5000 {
+            i.issue(&["messageIds"], "Array must contain at most 5000 element(s)");
+        }
+        let folder_id = i.string("folderId");
+        let scope = i.string("scope").unwrap_or_else(|| "selected".into());
+        if scope != "selected" && scope != "folder" {
+            i.issue(&["scope"], "Invalid enum value");
+        }
+        let unread_only = i.bool("unreadOnly").unwrap_or(false);
+        let target = i.string("targetFolderId");
+        i.done()?;
+        let action = action.unwrap_or_default();
+        let until_ms = until_ms.flatten();
+        let flag_only = ["read", "unread", "star", "unstar", "label", "unlabel"].contains(&action.as_str());
+        let flag_name = match action.as_str() {
+            "read" | "unread" => "\\Seen".to_string(),
+            "star" | "unstar" => "\\Flagged".to_string(),
+            _ => format!("{LABEL_PREFIX}{}", label.clone().unwrap_or_default()),
+        };
+        let adding = ["read", "star", "label"].contains(&action.as_str());
+
+        // ---- the messages ----
+        let num = |v: &[String]| -> String { serde_json::to_string(&v.iter().filter_map(|s| s.parse::<i64>().ok()).collect::<Vec<_>>()).unwrap_or_default() };
+        let cap = if flag_only { String::new() } else { format!("limit {}", MAX_ROWS + 1) };
+        let cols = "m.id, m.uid, m.folder_id, m.flags, f.path, f.account_id, f.special_use";
+        let of = |r: &rusqlite::Row| -> rusqlite::Result<Row> {
+            Ok(Row {
+                t: Target { id: r.get(0)?, uid: r.get(1)?, folder_id: r.get(2)? },
+                path: r.get(4)?,
+                account_id: r.get(5)?,
+                special_use: r.get(6)?,
+            })
+        };
+        let rows: Vec<Row> = if scope == "folder" {
+            let Some(fid) = folder_id.clone() else { return Err(bad("folderId is required for scope=folder")) };
+            let fid = fid.parse::<i64>().unwrap_or(-1);
+            let needs = if !flag_only {
+                ""
+            } else if adding {
+                "and not exists (select 1 from json_each(m.flags) where value = ?2)"
+            } else {
+                "and exists (select 1 from json_each(m.flags) where value = ?2)"
+            };
+            let unread = if unread_only { "and not m.seen" } else { "" };
+            let fname = flag_name.clone();
+            self.read(move |c| {
+                let sql = format!("select {cols} from messages m join folders f on f.id = m.folder_id where m.folder_id = ?1 and {READABLE} {unread} {needs} and ?2 = ?2 {cap}");
+                c.prepare(&sql)?.query_map(params![fid, fname], of)?.collect()
+            })
+            .await?
+        } else {
+            if !thread_ids.is_empty() && folder_id.is_none() {
+                return Err(bad("folderId is required with threadIds"));
+            }
+            let (ids, tids, fid) = (num(&message_ids), num(&thread_ids), folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()));
+            self.read(move |c| {
+                let sql = format!(
+                    "select {cols} from messages m join folders f on f.id = m.folder_id
+                     where (m.id in (select value from json_each(?1)) or (m.folder_id = ?2 and m.thread_id in (select value from json_each(?3)))) and {READABLE} {cap}"
+                );
+                c.prepare(&sql)?.query_map(params![ids, fid, tids], of)?.collect()
+            })
+            .await?
+        };
+        if !flag_only && rows.len() > MAX_ROWS {
+            let verb = match action.as_str() {
+                "copy" => "copied",
+                "delete" => "deleted",
+                _ => "moved",
+            };
+            return Err(bad(&format!("That is more than 20,000 messages, more than can be {verb} at once. Select fewer, and do the rest after.")));
+        }
+        if rows.is_empty() {
+            return Ok(Bulk { affected: 0, undo: None, queued: None });
+        }
+        let account = rows[0].account_id.clone();
+        if rows.iter().any(|r| r.account_id != account) {
+            return Err(bad("All messages must belong to the same account"));
+        }
+        let (imap, _) = self.account_servers(&account).await?;
+
+        // ---- where they go ----
+        let folder_by = async |sql: &'static str, arg: String| -> Result<Option<(i64, String)>, Error> {
+            let a = account.clone();
+            self.read(move |c| c.query_row(sql, params![a, arg], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await
+        };
+        let mut dest: Option<(i64, String)> = None;
+        match action.as_str() {
+            "move" | "copy" => {
+                let Some(t) = target.clone() else { return Err(bad("targetFolderId is required")) };
+                dest = folder_by("select id, path from folders where account_id = ?1 and id = ?2", t).await?;
+                if dest.is_none() {
+                    return Err(bad("Bad destination folder"));
+                }
+            }
+            "delete" => dest = folder_by("select id, path from folders where account_id = ?1 and special_use = '\\Trash' and ?2 = ?2", String::new()).await?,
+            "spam" => {
+                dest = folder_by("select id, path from folders where account_id = ?1 and special_use = '\\Junk' and ?2 = ?2", String::new()).await?;
+                if dest.is_none() {
+                    return Err(bad("This account has no Junk folder"));
+                }
+            }
+            "notspam" => dest = folder_by("select id, path from folders where account_id = ?1 and special_use = '\\Inbox' and ?2 = ?2", String::new()).await?,
+            "snooze" => {
+                if !until_ms.is_some_and(|u| u > store::now_ms()) {
+                    return Err(bad("Choose a time in the future"));
+                }
+                let find = "select id, path from folders where account_id = ?1 and special_use is null and lower(path) = 'snoozed' and ?2 = ?2";
+                dest = folder_by(find, String::new()).await?;
+                if dest.is_none() {
+                    // first time: made on the server, then learnt about
+                    if let Ok(mut s) = Session::open(&imap).await {
+                        let _ = s.create_folder("Snoozed").await;
+                        s.logout().await;
+                    }
+                    let _ = self.sync_account(&account).await;
+                    dest = folder_by(find, String::new()).await?;
+                    if dest.is_none() {
+                        return Err(Error::Refused(Refusal::Unavailable, "Could not create the Snoozed folder on the mail server".into()));
+                    }
+                }
+            }
+            _ => {}
+        }
+        if (action == "label" || action == "unlabel") && label.is_none() {
+            return Err(bad("label is required"));
+        }
+
+        let mut by_folder: Vec<(i64, Vec<&Row>)> = Vec::new();
+        for r in &rows {
+            match by_folder.iter_mut().find(|(f, _)| *f == r.t.folder_id) {
+                Some((_, v)) => v.push(r),
+                None => by_folder.push((r.t.folder_id, vec![r])),
+            }
+        }
+        let affected = rows.len();
+        let targets: Vec<Target> = rows.iter().map(|r| r.t.clone()).collect();
+
+        // the server can't be reached: the same change here now, on the server when it's back
+        let queue = async || -> Result<(), Error> {
+            if flag_only {
+                let (add, remove) = if adding { (vec![flag_name.clone()], vec![]) } else { (vec![], vec![flag_name.clone()]) };
+                return self.queue_flags(&account, targets.clone(), add, remove).await;
+            }
+            if action == "copy" || action == "snooze" {
+                return Err(Error::Refused(Refusal::Offline, "The mail server cannot be reached right now, and this needs it. Try again when the connection is back.".into()));
+            }
+            if action == "spam" {
+                self.queue_flags(&account, targets.clone(), vec!["$Junk".into()], vec![]).await?;
+            }
+            if action == "notspam" {
+                self.queue_flags(&account, targets.clone(), vec!["$NotJunk".into()], vec!["$Junk".into()]).await?;
+            }
+            let expunge: Vec<Target> =
+                rows.iter().filter(|r| action == "delete" && (dest.is_none() || r.special_use.as_deref() == Some("\\Trash"))).map(|r| r.t.clone()).collect();
+            let moving: Vec<Target> = rows
+                .iter()
+                .filter(|r| !expunge.iter().any(|e| e.id == r.t.id) && dest.as_ref().is_some_and(|d| d.0 != r.t.folder_id))
+                .map(|r| r.t.clone())
+                .collect();
+            if !expunge.is_empty() {
+                self.queue_expunge(&account, expunge).await?;
+            }
+            if !moving.is_empty() {
+                self.queue_move(&account, moving, dest.as_ref().map(|d| d.0).unwrap_or_default()).await?;
+            }
+            Ok(())
+        };
+
+        let online = async {
+            let mut s = Session::open(&imap).await?;
+            let mut touched: Vec<i64> = Vec::new();
+            let mut undo: Vec<UndoEntry> = Vec::new();
+            let r = async {
+                for (fid, list) in &by_folder {
+                    let path = &list[0].path;
+                    let in_trash = list[0].special_use.as_deref() == Some("\\Trash");
+                    s.select(path).await?;
+                    let uids: Vec<u32> = list.iter().map(|r| r.t.uid as u32).collect();
+                    let ids: Vec<i64> = list.iter().map(|r| r.t.id).collect();
+                    let ids_json = serde_json::to_string(&ids).unwrap_or_default();
+                    if flag_only {
+                        let lock = self.folder_flags_lock(*fid);
+                        let _held = lock.lock().await;
+                        let (add, remove): (Vec<&str>, Vec<&str>) = if adding { (vec![flag_name.as_str()], vec![]) } else { (vec![], vec![flag_name.as_str()]) };
+                        s.store_flags_many(&uids, &add, &remove).await?;
+                        let (add, remove): (Vec<String>, Vec<String>) = (add.iter().map(|x| x.to_string()).collect(), remove.iter().map(|x| x.to_string()).collect());
+                        let ids = ids.clone();
+                        self.read(move |c| {
+                            let tx = c.transaction()?;
+                            for id in &ids {
+                                apply_flags(&tx, *id, &add, &remove)?;
+                            }
+                            tx.commit()
+                        })
+                        .await
+                        .map_err(|e| ImapError::Refused(e.to_string()))?;
+                    } else if action == "copy" {
+                        let d = dest.as_ref().expect("a destination");
+                        if d.0 != *fid {
+                            s.copy_many(&uids, &d.1).await?;
+                            touched.push(d.0);
+                        }
+                    } else if action == "snooze" && dest.as_ref().is_some_and(|d| d.0 == *fid) {
+                        // already in Snoozed: only when it comes back changes
+                        let (a, u, until) = (account.clone(), serde_json::to_string(&uids).unwrap_or_default(), until_ms.unwrap_or_default());
+                        self.read(move |c| c.execute("update snoozes set until = ?3 where account_id = ?1 and dest_uid in (select value from json_each(?2))", params![a, u, until]))
+                            .await
+                            .map_err(|e| ImapError::Refused(e.to_string()))?;
+                    } else if ["move", "spam", "notspam", "snooze"].contains(&action.as_str()) || (action == "delete" && dest.is_some() && !in_trash) {
+                        let d = dest.as_ref().expect("a destination");
+                        if d.0 != *fid {
+                            if action == "spam" {
+                                s.store_flags_many(&uids, &["$Junk"], &[]).await?;
+                            }
+                            if action == "notspam" {
+                                s.store_flags_many(&uids, &[], &["$Junk"]).await?;
+                                s.store_flags_many(&uids, &["$NotJunk"], &[]).await?;
+                            }
+                            let landed = s.move_many(&uids, &d.1).await?;
+                            self.read(move |c| c.execute("delete from messages where id in (select value from json_each(?1))", [ids_json]))
+                                .await
+                                .map_err(|e| ImapError::Refused(e.to_string()))?;
+                            touched.push(d.0);
+                            let dest_uids: Vec<u32> = landed.iter().map(|p| p.1).collect();
+                            if action == "snooze" {
+                                let (a, dfid, dpath, ret, until) = (account.clone(), d.0, d.1.clone(), if in_trash { "INBOX".to_string() } else { path.clone() }, until_ms.unwrap_or_default());
+                                let du = dest_uids.clone();
+                                self.read(move |c| {
+                                    for u in du {
+                                        c.execute(
+                                            "insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                                            params![a, dfid, dpath, u, ret, until],
+                                        )?;
+                                    }
+                                    Ok(())
+                                })
+                                .await
+                                .map_err(|e| ImapError::Refused(e.to_string()))?;
+                            }
+                            undo.push(UndoEntry {
+                                src_folder_id: *fid,
+                                src_path: path.clone(),
+                                dest_folder_id: d.0,
+                                dest_path: d.1.clone(),
+                                dest_uids,
+                                unflag: if action == "spam" { vec!["$Junk".into()] } else { vec![] },
+                                unsnooze: action == "snooze",
+                            });
+                        }
+                    } else {
+                        // deleted for good: there's no Trash, or it's already there (can't be undone)
+                        s.delete_many(&uids).await?;
+                        self.read(move |c| c.execute("delete from messages where id in (select value from json_each(?1))", [ids_json]))
+                            .await
+                            .map_err(|e| ImapError::Refused(e.to_string()))?;
+                    }
+                    touched.push(*fid);
+                }
+                Ok::<(), ImapError>(())
+            }
+            .await;
+            s.logout().await;
+            r.map(|_| (touched, undo))
+        };
+        let Some((touched, undo)) = self.online_or_queued(&account, online, queue).await? else {
+            return Ok(Bulk { affected, undo: Some(None), queued: Some(true) });
+        };
+        self.read(move |c| recount(c, &touched)).await?;
+        if let Some(d) = &dest {
+            self.sync_soon(d.0);
+        }
+        let token = if undo.is_empty() { None } else { self.remember_undo(&account, undo) };
+        self.publish(Event::Sync { account_id: account.clone(), folder_id: None });
+        Ok(Bulk { affected, undo: Some(token), queued: None })
+    }
+
+    /// Every 20 seconds (`BREVDUVA_SNOOZE_TICK_MS`): snoozed messages whose time has come go back, unread.
+    pub(crate) async fn wake_snoozes(&self) {
+        {
+            let mut busy = self.changes.snoozing.lock().unwrap_or_else(|p| p.into_inner());
+            if *busy {
+                return;
+            }
+            *busy = true;
+        }
+        let now = store::now_ms();
+        let due: Result<Vec<(String, Due)>, Error> = self
+            .read(move |c| {
+                c.prepare(
+                    "select id, account_id, dest_folder_id, dest_path, dest_uid, return_path from (
+                       select s.*, row_number() over (partition by account_id order by until, id) as n from snoozes s where until <= ?1
+                     ) where n <= ?2 order by until, id limit 500",
+                )?
+                .query_map(params![now, SNOOZE_PER_ACCOUNT], |r| Ok((r.get(1)?, (r.get(0)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))?
+                .collect()
+            })
+            .await;
+        let mut by: Vec<(String, Vec<Due>)> = Vec::new();
+        for (a, d) in due.unwrap_or_default() {
+            match by.iter_mut().find(|(x, _)| *x == a) {
+                Some((_, v)) => v.push(d),
+                None => by.push((a, vec![d])),
+            }
+        }
+        for (account, list) in by {
+            let ids = serde_json::to_string(&list.iter().map(|r| r.0).collect::<Vec<_>>()).unwrap_or_default();
+            let woke = async {
+                let (imap, _) = self.account_servers(&account).await?;
+                let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+                let mut returned: Vec<String> = Vec::new();
+                let mut groups: Vec<((String, String), Vec<u32>)> = Vec::new();
+                for (_, _, dpath, duid, ret) in &list {
+                    let k = (dpath.clone(), ret.clone());
+                    match groups.iter_mut().find(|(g, _)| *g == k) {
+                        Some((_, v)) => v.push(*duid as u32),
+                        None => groups.push((k, vec![*duid as u32])),
+                    }
+                }
+                let r = tokio::time::timeout(Duration::from_secs(60), async {
+                    for ((dpath, ret), uids) in &groups {
+                        s.select(dpath).await?;
+                        let _ = s.store_flags_many(uids, &[], &["\\Seen"]).await;
+                        // already gone (deleted by hand): nothing to bring back
+                        let _ = s.move_many(uids, ret).await;
+                        returned.push(ret.clone());
+                    }
+                    Ok::<(), ImapError>(())
+                })
+                .await;
+                s.logout().await;
+                match r {
+                    Ok(r) => r.map_err(crate::sync::refused)?,
+                    Err(_) => return Err(Error::Refused(Refusal::Unavailable, "Waking snoozed messages took too long".into())),
+                }
+                let i2 = ids.clone();
+                self.read(move |c| c.execute("delete from snoozes where id in (select value from json_each(?1))", [i2])).await?;
+                let (a, paths, dests) = (account.clone(), serde_json::to_string(&returned).unwrap_or_default(), serde_json::to_string(&list.iter().map(|r| r.1).collect::<Vec<_>>()).unwrap_or_default());
+                let folders: Vec<i64> = self
+                    .read(move |c| {
+                        c.prepare("select id from folders where account_id = ?1 and (path in (select value from json_each(?2)) or id in (select value from json_each(?3)))")?
+                            .query_map(params![a, paths, dests], |r| r.get(0))?
+                            .collect()
+                    })
+                    .await?;
+                for f in folders {
+                    self.sync_soon(f);
+                }
+                self.publish(Event::Sync { account_id: account.clone(), folder_id: None });
+                Ok::<(), Error>(())
+            };
+            if let Err(e) = woke.await {
+                eprintln!("brevduva: could not wake snoozed messages; trying again later: {e}");
+                // tried again in a while, so other accounts' snoozes keep waking meanwhile
+                let later = store::now_ms() + SNOOZE_RETRY_MS;
+                let _ = self.read(move |c| c.execute("update snoozes set until = ?2 where id in (select value from json_each(?1))", params![ids, later])).await;
+            }
+        }
+        *self.changes.snoozing.lock().unwrap_or_else(|p| p.into_inner()) = false;
+    }
+}
+
+pub(crate) fn snooze_tick() -> Duration {
+    Duration::from_millis(std::env::var("BREVDUVA_SNOOZE_TICK_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000))
+}

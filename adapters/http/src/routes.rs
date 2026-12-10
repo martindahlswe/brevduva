@@ -48,6 +48,8 @@ fn fail(e: Error) -> Response {
                 Refusal::TooMany => StatusCode::TOO_MANY_REQUESTS,
                 Refusal::Unavailable | Refusal::Lost => StatusCode::BAD_GATEWAY,
                 Refusal::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                Refusal::Gone => StatusCode::GONE,
+                Refusal::Offline => StatusCode::SERVICE_UNAVAILABLE,
             };
             error(status, &message, None)
         }
@@ -497,6 +499,58 @@ pub(crate) async fn update_template(State(app): Shared, Path(id): Path<String>, 
 
 pub(crate) async fn remove_template(State(app): Shared, Path(id): Path<String>) -> Response {
     gone(app.core.remove_template(&id).await)
+}
+
+pub(crate) async fn pending(State(app): Shared) -> Response {
+    answer(app.core.pending().await)
+}
+
+pub(crate) async fn undo(State(app): Shared, Path(token): Path<String>) -> Response {
+    answer(app.core.undo(&token).await)
+}
+
+pub(crate) async fn bulk(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.bulk(input).await)
+}
+
+pub(crate) async fn labels(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.labels(&id).await)
+}
+
+pub(crate) async fn add_label(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    created(app.core.add_label(&id, input).await)
+}
+
+pub(crate) async fn update_label(State(app): Shared, Path((id, slug)): Path<(String, String)>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_label(&id, &slug, input).await)
+}
+
+pub(crate) async fn remove_label(State(app): Shared, Path((id, slug)): Path<(String, String)>) -> Response {
+    gone(app.core.remove_label(&id, &slug).await)
+}
+
+pub(crate) async fn saved_searches(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.saved_searches(&id).await)
+}
+
+pub(crate) async fn add_saved_search(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    created(app.core.add_saved_search(&id, input).await)
+}
+
+pub(crate) async fn remove_saved_search(State(app): Shared, Path((id, sid)): Path<(String, String)>) -> Response {
+    gone(app.core.remove_saved_search(&id, &sid).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UnifiedQuery {
+    limit: Option<String>,
+    cursor: Option<String>,
+    filter: Option<String>,
+    sort: Option<String>,
+}
+
+pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
+    answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await)
 }
 
 /// The first file of a multipart/form-data body: (name, type, content).
