@@ -10,3 +10,11 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+rusqlite = { workspace = true }
+aes-gcm = { workspace = true }
+getrandom = { workspace = true }
+base64 = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
