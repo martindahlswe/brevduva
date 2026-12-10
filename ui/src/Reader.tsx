@@ -160,7 +160,23 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   // cannot be turned around well), on a white sheet
   const look = useLook();
   // phones: the toolbar keeps to one row; marking, starring, snoozing and reporting spam move into More
-  const narrow = useMedia("(max-width: 560px)");
+  const phone = useMedia("(max-width: 560px)");
+  // and so does a narrow reading pane in a wide window: by the toolbar's own width, Reply and Move to drop their words
+  // first (tight), then the rest moves into More as on a phone (narrow)
+  const [barWidth, setBarWidth] = useState(Infinity);
+  // the toolbar comes and goes with the message's state: watched whenever it is another element than before
+  const watcher = useRef<{ el: Element | null; ro: ResizeObserver | null }>({ el: null, ro: null });
+  useEffect(() => {
+    const w = watcher.current, el = toolbar.current;
+    if (el === w.el || typeof ResizeObserver === "undefined") return;
+    w.ro?.disconnect();
+    w.el = el;
+    w.ro = el ? new ResizeObserver(([e]) => setBarWidth(e!.contentRect.width)) : null;
+    if (el) w.ro!.observe(el);
+  });
+  useEffect(() => () => watcher.current.ro?.disconnect(), []);
+  const narrow = phone || barWidth < 480;
+  const tight = narrow || barWidth < 690;
   const [original, setOriginal] = useState(false);
   const [asWritten, setAsWritten] = useState(false);
   useEffect(() => { setOriginal(false); setAsWritten(false); }, [item.id]);
@@ -314,7 +330,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
           {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
             <>
-              {narrow ? <IconButton icon="reply" label="Reply" hint="r" onClick={() => reply(false)} />
+              {tight ? <IconButton icon="reply" label="Reply" hint="r" onClick={() => reply(false)} />
                 : <button className="btn sm ghost" title="Reply (r)" onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>}
               <IconButton icon="replyAll" label="Reply all" hint="a" onClick={() => reply(true)} />
               {m.listPost && <IconButton icon="thread" label={`Reply to list (${m.listPost})`} hint="l" onClick={replyList} />}
@@ -333,7 +349,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title="Snooze (b)" items={snoozeItems} />}
           </>}
           <span className="sep" />
-          {mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" iconOnly={narrow} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
+          {mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" iconOnly={tight} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
           {!narrow && <Menu icon="copy" iconOnly label="Copy to" filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
           {mayFlag && <Menu icon="tag" iconOnly label="Labels" items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
           <span style={{ flex: 1 }} />
