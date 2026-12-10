@@ -33,6 +33,8 @@
     "allow-spike-menu",
     "allow-spike-notify",
     "allow-spike-delivered",
-    "allow-spike-snapshot"
+    "allow-spike-snapshot",
+    "allow-spike-buttons",
+    "allow-spike-theme"
   ]
 }

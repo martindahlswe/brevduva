@@ -1,6 +1,6 @@
 [package]
 name = "brevduva"
-version = "0.12.0"
+version = "0.12.1"
 description = "Brevduva on Tauri: the webview spike (docs/rust-tauri-plan.md, Phase 0 step 3)"
 authors = ["Martin Dahl"]
 license = "Apache-2.0"
@@ -35,9 +35,9 @@ tauri-plugin-updater = { version = "2.12.0", default-features = false, features 
 security-framework = "3"
 window-vibrancy = "0.8"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSError", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSError", "NSGeometry", "block2"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSImage"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSImage", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKPreferences"] }
 block2 = "0.6"
 
