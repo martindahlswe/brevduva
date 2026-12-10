@@ -12,7 +12,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const src = join(root, "ncmail", "apps", "api", "src");
 
 test("every change is found in the service", () => {
-  for (const r of INVITES) assert.ok(readFileSync(join(src, r.file), "utf8").includes(r.from), `${r.file}: ${r.from.slice(0, 60)}`);
+  for (const r of INVITES) assert.ok(readFileSync(join(src, r.file), "utf8").replace(/\r\n/g, "\n").includes(r.from), `${r.file}: ${r.from.slice(0, 60)}`);
 });
 
 test("an event's attendees and organizer", async () => {
@@ -21,7 +21,7 @@ test("an event's attendees and organizer", async () => {
     entryPoints: [join(src, "dav", "events.ts")], outfile: out, bundle: true, platform: "node", format: "esm", logLevel: "silent",
     plugins: [{ name: "invites", setup(b) {
       b.onLoad({ filter: /dav[\\/]events\.ts$/ }, (a) => {
-        let s = readFileSync(a.path, "utf8");
+        let s = readFileSync(a.path, "utf8").replace(/\r\n/g, "\n");
         for (const r of INVITES.filter((r) => r.file === "dav/events.ts")) s = s.replaceAll(r.from, r.to);
         return { contents: s, loader: "ts" };
       });

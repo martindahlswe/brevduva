@@ -62,7 +62,8 @@ const serviceSource = {
   name: "service-source",
   setup(b) {
     b.onLoad({ filter: /apps[\\/]api[\\/]src[\\/].*\.ts$/ }, (args) => {
-      let src = readFileSync(args.path, "utf8");
+      // LF: a Windows checkout has CRLF, and some of the changes span lines
+      let src = readFileSync(args.path, "utf8").replace(/\r\n/g, "\n");
       let changed = false;
       const call = 'createRequire(import.meta.url)("nodemailer/lib/addressparser")';
       if (src.includes(call)) { src = `import __addressparser from "nodemailer/lib/addressparser/index.js";\n${src.replaceAll(call, "__addressparser")}`; changed = true; }
