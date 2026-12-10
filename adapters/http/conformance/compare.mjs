@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 
 const root = join(import.meta.dirname, "..", "..", "..");
@@ -50,10 +51,10 @@ async function start(name, cmd, args, opts, url, header) {
 
 const node = await start("NCMail", process.execPath, ["--import", "tsx", "src/server.ts"], {
   cwd: join(root, "ncmail", "apps", "api"),
-  env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "" },
+  env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3" },
 }, "http://127.0.0.1:4191", "x-ncmail-desktop");
 const rust = await start("Rust", join(root, "target", "debug", "brevduva-service"), [], {
-  env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0" },
+  env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3" },
 }, (log) => log.match(/listening on (http:\/\/\S+)/)?.[1], "x-brevduva-desktop");
 
 /** One request to a service, with the token (`ok`), another token, or none. */
@@ -66,6 +67,14 @@ async function ask(svc, path, token, method = "GET", body) {
     const { value } = await reader.read();
     await reader.cancel();
     return { status: r.status, stream: new TextDecoder().decode(value), cacheControl: r.headers.get("cache-control") };
+  }
+  const type = r.headers.get("content-type") ?? "";
+  if (type && !type.startsWith("application/json")) {
+    // a file: its headers and a fingerprint of its bytes
+    const bytes = Buffer.from(await r.arrayBuffer());
+    const h = (k) => r.headers.get(k);
+    return { status: r.status, file: { type, disposition: h("content-disposition"), nosniff: h("x-content-type-options"), csp: h("content-security-policy"),
+      size: bytes.length, sha: createHash("sha256").update(bytes).digest("hex").slice(0, 16) } };
   }
   const text = await r.text();
   return { status: r.status, body: text ? JSON.parse(text) : undefined };
@@ -92,11 +101,13 @@ function strip(a, ids) {
     if (key === "syncing" || key === "queued") return "(timing)";
     // folder and message ids are numbers each service counts on its own
     if ((key === "id" || key === "folderId") && typeof v === "string" && /^\d+$/.test(v)) {
-      const k = `${kind}${v}`;
+      const k = `${key === "folderId" ? "f" : kind}${v}`;
       if (!ids.has(k)) ids.set(k, `(n ${ids.size + 1})`);
       return ids.get(k);
     }
     if (key === "issues" && Array.isArray(v)) return "(issues)";
+    // sanitize-html writes empty elements as <img ... />, ammonia as <img ...>: the same HTML
+    if (key === "html" && typeof v === "string") return v.replace(/\s*\/>/g, ">");
     // found by the first sync, which both start as soon as an account is added: it may not have run yet
     if (key === "supportsAcl") return "(after the first sync)";
     if (Array.isArray(v)) return v.map((x) => walk(x));
@@ -185,6 +196,63 @@ await onServer(async (c) => {
       ["\\Seen"], new Date(Date.UTC(2018, 0, day, 9)));
   }
   for (let i = 0; i < RECENT; i++) await c.append("Gammal", mail(1).replace("<m1@", `<new${i}@`), []);
+});
+// step 4: mail to read, in a folder of its own ("Läsa")
+const crlf = (lines) => lines.join("\r\n");
+const rich = crlf([
+  "Return-Path: <bounce@news.shop.test>", "Delivered-To: u02@example.test",
+  "Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bounce@news.shop.test; dkim=pass header.d=shop.test; dmarc=pass header.from=shop.test",
+  "Date: Sat, 05 Dec 2026 08:00:00 +0000", "From: Shop <news@shop.test>", "To: u02@example.test", "Reply-To: Shop help <help@shop.test>",
+  "Subject: Rik", "Message-ID: <rich@shop.test>", "References: <a@shop.test> <b@shop.test>",
+  "List-Unsubscribe: <mailto:leave@shop.test?subject=bye>, <https://shop.test/leave>", "List-Post: <mailto:list@shop.test>",
+  "Disposition-Notification-To: News <news@shop.test>", "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="m"', "",
+  "--m", 'Content-Type: multipart/related; boundary="r"', "",
+  "--r", 'Content-Type: multipart/alternative; boundary="a"', "",
+  "--a", "Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: 8bit", "", "Hej då, välkommen!", "",
+  "--a", "Content-Type: text/html; charset=utf-8", "",
+  '<html><head><style>p{color:red}</style></head><body><p style="color: green; position: fixed">Hej <b>då</b></p>',
+  '<img src="cid:logo@shop"><a href="https://shop.test/x" onclick="x()">Shop</a><a href="/api/accounts">bad</a>',
+  "<script>alert(1)</script></body></html>", "--a--", "",
+  "--r", "Content-Type: image/png", "Content-ID: <logo@shop>", "Content-Transfer-Encoding: base64", "", "iVBORw0KGgo=", "--r--", "",
+  "--m", 'Content-Type: application/octet-stream; name="kvitto.pdf"', 'Content-Disposition: attachment; filename="kvitto.pdf"',
+  "Content-Transfer-Encoding: base64", "", "JVBERi0xLjQK", "",
+  "--m", "Content-Type: text/plain; charset=utf-8", "Content-Disposition: attachment; filename*=UTF-8''r%C3%A4kning%20%C3%A5r.txt",
+  "Content-Transfer-Encoding: base64", "", Buffer.from("rad 1\nrad 2\n").toString("base64"), "--m--", "",
+]);
+const lookalike = crlf([
+  "Date: Sun, 06 Dec 2026 08:00:00 +0000", 'From: "service@paypal.com" <alert@paypa1.com>', "To: u02@example.test",
+  "Subject: Konto", "Message-ID: <look@paypa1.com>", "List-Unsubscribe: <https://paypa1.com/stop>", "MIME-Version: 1.0",
+  "Content-Type: text/html; charset=utf-8", "",
+  '<div style="background:url(https://paypa1.com/t.png)">Logga in <img src="https://paypa1.com/pixel.gif" width="1"></div>', "",
+]);
+const forged = crlf([
+  "Authentication-Results: mx.example.test; spf=fail smtp.mailfrom=x@bank.test; dkim=none",
+  "Date: Mon, 07 Dec 2026 08:00:00 +0000", "From: Bank <info@bank.test>", "To: u02@example.test", "Subject: Faktura",
+  "Message-ID: <forged@bank.test>", "", "Betala nu.", "",
+]);
+const plain = crlf(["Date: Tue, 08 Dec 2026 08:00:00 +0000", "From: Anna Svensson <anna@example.test>", "To: u02@example.test", "Subject: Lunch",
+  "Message-ID: <lunch@example.test>", "", "Ses vi?", ""]);
+// large (over the 3 MB both services are started with): it opens, and its files download, only part by part
+const noise = (n, seed) => { const b = Buffer.alloc(n); let x = seed; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) >>> 0; b[i] = x >>> 24; } return b; };
+const b64lines = (buf) => buf.toString("base64").match(/.{1,76}/g);
+const large = crlf([
+  "Date: Wed, 09 Dec 2026 08:00:00 +0000", "From: Foto <foto@example.test>", "To: u02@example.test", "Subject: Stor",
+  "Message-ID: <large@example.test>", "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="m"', "",
+  "--m", 'Content-Type: multipart/related; boundary="r"', "",
+  "--r", "Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: quoted-printable", "",
+  '<p>Bilder fr=C3=A5n resan <img src=3D"cid:kart@foto"></p>', "",
+  "--r", "Content-Type: image/png", "Content-ID: <kart@foto>", "Content-Transfer-Encoding: base64", "", "iVBORw0KGgo=", "--r--", "",
+  "--m", 'Content-Type: application/pdf; name="resa.pdf"', 'Content-Disposition: attachment; filename="resa.pdf"',
+  "Content-Transfer-Encoding: base64", "", ...b64lines(noise(1_500_000, 1)), "",
+  "--m", 'Content-Type: application/octet-stream; name="bilder.zip"', 'Content-Disposition: attachment; filename="bilder.zip"',
+  "Content-Transfer-Encoding: base64", "", ...b64lines(noise(1_500_001, 2)), "",
+  "--m", "Content-Type: text/plain; charset=utf-8", 'Content-Disposition: attachment; filename="lista.txt"',
+  "Content-Transfer-Encoding: quoted-printable", "", "k=C3=B6p film", "--m--", "",
+]);
+await onServer(async (c) => {
+  await c.mailboxDelete("Läsa").catch(() => {});
+  await c.mailboxCreate("Läsa");
+  for (const m of [rich, lookalike, forged, plain, large]) await c.append("Läsa", m, []);
 });
 const u2 = { ...account, name: "Sync", email: "u02@example.test", imap: { ...imap(), username: "u02@example.test" }, smtp: { ...smtp(), username: "u02@example.test" } };
 /** Until the account's Inbox has been synced (and nothing is syncing). */
@@ -305,6 +373,55 @@ const checks = [
   { path: "/api/accounts/{u2}/sync-window" },
   { method: "POST", path: "/api/folders/{gammal}/sync-older", body: {} },
   { path: "/api/sync/status", compare: (a) => ({ status: a.status, limit: a.body?.limit, running: a.body?.running, waiting: a.body?.waiting }) },
+  // step 4: reading
+  { path: "/api/accounts/{u2}/folders", save: (b) => ({ lasa: b.find((f) => f.path === "Läsa").id }), compare: (a) => ({ status: a.status }) },
+  { method: "POST", path: "/api/folders/{lasa}/sync" },
+  { path: "/api/folders/{lasa}", until: (b) => b?.total === 5 && !!b?.lastSyncedAt && !b.syncing },
+  { path: "/api/folders/{lasa}/messages", until: listing(5), save: (b) => Object.fromEntries(b.items.map((i) => [i.subject.toLowerCase(), i.id])) },
+  { path: "/api/messages/{rik}" },
+  { path: "/api/messages/{konto}", compare: (a) => ({ ...a, body: a.body && { ...a.body, text: "(from the HTML)" } }) },
+  { path: "/api/messages/{konto}", compare: (a) => ({ status: a.status, text: a.body?.text }),
+    known: "the text of HTML-only mail (used only where HTML isn't): html-to-text in NCMail lists image addresses and wraps lines, mail-parser doesn't" },
+  { path: "/api/messages/{faktura}" },
+  { path: "/api/messages/{lunch}" },
+  { path: "/api/messages/999999999" },
+  { path: "/api/messages/abc", known: "NCMail fails (500) on an id that isn't a number; Brevduva says it isn't found (404)" },
+  { path: "/api/messages/{rik}/source" },
+  { path: "/api/messages/{rik}/source?download=1" },
+  { path: "/api/messages/{rik}/attachments/1" },
+  { path: "/api/messages/{rik}/attachments/1?inline=1" },
+  { path: "/api/messages/{rik}/attachments/2" },
+  { path: "/api/messages/{rik}/attachments/2?inline=1" },
+  { path: "/api/messages/{rik}/attachments/0?inline=1" },
+  { path: "/api/messages/{rik}/attachments/9" },
+  { path: "/api/messages/{rik}/attachments/x" },
+  { path: "/api/messages/{stor}" },
+  { path: "/api/messages/{stor}/attachments/1" },
+  { path: "/api/messages/{stor}/attachments/2?inline=1" },
+  { path: "/api/messages/{stor}/attachments/3?inline=1" },
+  { path: "/api/messages/{stor}/attachments/0?inline=1" },
+  { path: "/api/messages/{stor}/source" },
+  { path: "/api/messages/{stor}" },
+  { method: "PATCH", path: "/api/messages/{lunch}", body: { seen: true, flagged: true } },
+  { path: "/api/folders/{lasa}" },
+  { path: "/api/folders/{lasa}/messages" },
+  { method: "PATCH", path: "/api/messages/{lunch}", body: { seen: false } },
+  { method: "PATCH", path: "/api/messages/{lunch}", body: { seen: "yes" } },
+  { path: "/api/folders/{lasa}/messages" },
+  { method: "POST", path: "/api/messages/{konto}/unsubscribe" },
+  { method: "POST", path: "/api/messages/{lunch}/unsubscribe" },
+  { path: "/api/image-senders" },
+  { method: "POST", path: "/api/image-senders", body: { sender: " News@Shop.test " } },
+  { method: "POST", path: "/api/image-senders", body: { sender: "@shop.test" } },
+  { method: "POST", path: "/api/image-senders", body: { sender: "shop" } },
+  { path: "/api/image-senders" },
+  { method: "DELETE", path: "/api/image-senders/@SHOP.test" },
+  { path: "/api/image-senders" },
+  { method: "POST", path: "/api/messages/{faktura}/move", body: { folderId: "{skrap}" } },
+  { method: "POST", path: "/api/messages/{lunch}/move", body: { folderId: "999999999" } },
+  { method: "DELETE", path: "/api/messages/{konto}" },
+  { path: "/api/folders/{lasa}/messages" },
+  { path: "/api/folders/{skrap}/messages", until: listing(2) },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },

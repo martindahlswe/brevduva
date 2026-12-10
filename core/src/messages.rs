@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::store::rusqlite::{self, params_from_iter, types::Value};
 use crate::{Core, Error, Refusal, blocking, store};
 
-const LABEL_PREFIX: &str = "$ncl_";
+pub(crate) const LABEL_PREFIX: &str = "$ncl_";
 
 /// One row of the list.
 #[derive(Debug, Clone, PartialEq, Serialize)]

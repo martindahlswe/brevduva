@@ -8,10 +8,11 @@ use imap_next::imap_types::body::BodyStructure;
 use imap_next::imap_types::command::{CommandBody, FetchModifier, SelectParameter};
 use imap_next::imap_types::core::{AString, IString, Vec1};
 use imap_next::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItem, MessageDataItemName, Section};
-use imap_next::imap_types::flag::{FlagFetch, FlagNameAttribute};
+use imap_next::imap_types::flag::{Flag, FlagFetch, FlagNameAttribute, StoreResponse, StoreType};
 use imap_next::imap_types::mailbox::{ListMailbox, Mailbox};
 use imap_next::imap_types::response::{Code, Data};
 use imap_next::imap_types::search::SearchKey;
+use imap_next::imap_types::IntoStatic;
 use imap_next::imap_types::sequence::SequenceSet;
 use imap_next::imap_types::status::{StatusDataItem, StatusDataItemName};
 
@@ -296,6 +297,80 @@ impl Session {
             }
         }
         Ok(rows)
+    }
+
+    /// A message's whole source (without marking it read), or None when it's no longer in the folder.
+    pub async fn fetch_raw(&mut self, uid: u32) -> Result<Option<Vec<u8>>, ImapError> {
+        Ok(self.fetch_raws(&[uid]).await?.into_iter().find(|(u, _)| *u == uid).map(|(_, b)| b))
+    }
+
+    /// The whole sources of these messages (without marking them read); ones no longer there are left out.
+    pub async fn fetch_raws(&mut self, uids: &[u32]) -> Result<Vec<(u32, Vec<u8>)>, ImapError> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (data, _) = self
+            .run(CommandBody::Fetch {
+                sequence_set: uid_set(uids),
+                macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(vec![
+                    MessageDataItemName::Uid,
+                    MessageDataItemName::BodyExt { section: None, partial: None, peek: true },
+                ]),
+                uid: true,
+                modifiers: Vec::new(),
+            })
+            .await?;
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Fetch { items, .. } = d {
+                let (mut got, mut body) = (0, None);
+                for i in items.into_iter() {
+                    match i {
+                        MessageDataItem::Uid(u) => got = u.get(),
+                        MessageDataItem::BodyExt { section: None, data, .. } => body = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
+                        _ => {}
+                    }
+                }
+                if let (true, Some(body)) = (got > 0, body) {
+                    out.push((got, body));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adds and removes flags (system flags like "\\Seen", or keywords) on one message, in the open folder.
+    pub async fn store_flags(&mut self, uid: u32, add: &[&str], remove: &[&str]) -> Result<(), ImapError> {
+        for (kind, names) in [(StoreType::Add, add), (StoreType::Remove, remove)] {
+            let flags: Vec<Flag<'static>> = names.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+            if flags.is_empty() {
+                continue;
+            }
+            self.run(CommandBody::Store { sequence_set: uid_set(&[uid]), kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() })
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Moves a message from the open folder to `dest`: MOVE where the server has it, else a copy and a delete.
+    pub async fn move_to(&mut self, uid: u32, dest: &str) -> Result<(), ImapError> {
+        if self.has("MOVE") {
+            self.run(CommandBody::Move { sequence_set: uid_set(&[uid]), mailbox: mailbox(dest), uid: true }).await?;
+            return Ok(());
+        }
+        self.run(CommandBody::Copy { sequence_set: uid_set(&[uid]), mailbox: mailbox(dest), uid: true }).await?;
+        self.delete(uid).await
+    }
+
+    /// Deletes a message from the open folder for good: marks it deleted and expunges it (only it, where the server can).
+    pub async fn delete(&mut self, uid: u32) -> Result<(), ImapError> {
+        self.store_flags(uid, &["\\Deleted"], &[]).await?;
+        if self.has("UIDPLUS") {
+            self.run(CommandBody::ExpungeUid { sequence_set: uid_set(&[uid]) }).await?;
+        } else {
+            self.run(CommandBody::Expunge).await?;
+        }
+        Ok(())
     }
 
     /// The flags of every message (or, with `changed_since`, of those changed since that modseq).

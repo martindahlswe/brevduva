@@ -17,7 +17,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use brevduva_core::Core;
 use futures_util::stream;
@@ -64,6 +64,13 @@ pub fn router(core: Core, token: Option<String>) -> Router {
         .route("/api/sync/status", get(routes::sync_status))
         .route("/api/idle", get(routes::idle))
         .route("/api/folders/{id}/messages", get(routes::messages))
+        .route("/api/messages/{id}", get(routes::message).patch(routes::set_flags).delete(routes::delete_message))
+        .route("/api/messages/{id}/source", get(routes::message_source))
+        .route("/api/messages/{id}/attachments/{idx}", get(routes::message_attachment))
+        .route("/api/messages/{id}/move", post(routes::move_message))
+        .route("/api/messages/{id}/unsubscribe", post(routes::unsubscribe))
+        .route("/api/image-senders", get(routes::image_senders).post(routes::add_image_sender))
+        .route("/api/image-senders/{sender}", delete(routes::remove_image_sender))
         .route("/api/mail-presets", get(routes::mail_presets))
         .route("/api/mail-presets/lookup", get(routes::lookup_servers))
         .route(

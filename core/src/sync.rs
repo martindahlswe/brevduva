@@ -312,6 +312,7 @@ impl Core {
         if list_changed || inbox_changed {
             self.publish(Event::Sync { account_id: account_id.into(), folder_id: inbox.map(|p| p.id.to_string()) });
         }
+        self.prefetch_bodies(account_id);
         Ok(())
     }
 
@@ -327,6 +328,7 @@ impl Core {
             if changed? {
                 self.publish(Event::Sync { account_id: p.account_id.clone(), folder_id: Some(p.id.to_string()) });
             }
+            self.prefetch_bodies(&p.account_id);
             Ok(())
         })
         .await
@@ -933,6 +935,41 @@ impl Core {
         let n = rows.len();
         self.write(move |c| {
             let tx = c.transaction()?;
+            // people you write with come from your own folders only: a shared folder's senders would stay behind after
+            // the share ends
+            let (account_id, personal, in_sent): (String, bool, bool) = tx.query_row(
+                "select account_id, namespace = 'personal', coalesce(special_use, '') = '\\Sent' from folders where id = ?1",
+                [fid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let mut people: HashMap<String, (String, i64, i64, i64)> = HashMap::new();
+            {
+                let mut known = tx.prepare("select 1 from messages where folder_id = ?1 and uid = ?2")?;
+                for r in &rows {
+                    if !personal || known.exists(params![fid, r.uid])? {
+                        continue;
+                    }
+                    let mut bump = |email: &str, name: &str, sent: bool| {
+                        let email = email.trim().to_lowercase();
+                        if !email.contains('@') {
+                            return;
+                        }
+                        let p = people.entry(email).or_insert_with(|| (String::new(), 0, 0, r.date));
+                        if p.0.is_empty() && !name.is_empty() {
+                            p.0 = name.to_string();
+                        }
+                        if sent { p.2 += 1 } else { p.1 += 1 }
+                        p.3 = p.3.max(r.date);
+                    };
+                    if in_sent {
+                        for a in r.to.iter().chain(&r.cc) {
+                            bump(&a.address, &a.name, true);
+                        }
+                    } else {
+                        bump(&r.from_addr, &r.from_name, false);
+                    }
+                }
+            }
             {
                 let mut q = tx.prepare(
                     "insert into messages (folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr,
@@ -961,6 +998,17 @@ impl Core {
                         r.has_attachments,
                         r.search_text,
                     ])?;
+                }
+            }
+            if !people.is_empty() {
+                let mut q = tx.prepare(
+                    "insert into contacts (account_id, email, name, from_count, to_count, last_date) values (?1, ?2, ?3, ?4, ?5, ?6)
+                     on conflict (account_id, email) do update set from_count = from_count + excluded.from_count,
+                       to_count = to_count + excluded.to_count, last_date = max(last_date, excluded.last_date),
+                       name = case when name = '' then excluded.name else name end",
+                )?;
+                for (email, (name, from, to, date)) in people {
+                    q.execute(params![account_id, email, name, from, to, date])?;
                 }
             }
             tx.commit()?;

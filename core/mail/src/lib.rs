@@ -8,10 +8,16 @@
 //! Part of brevduva-core: no HTTP, Tauri or UI types here (`scripts/check-core.sh`).
 
 pub mod acl;
+pub mod auth;
+pub mod body;
 pub mod discover;
 pub mod headers;
 pub mod imap;
+pub mod listunsub;
 pub mod mailbox;
+pub mod mdn;
+pub mod parts;
+pub mod sanitize;
 pub mod signature;
 pub mod smtp;
 mod special_use;

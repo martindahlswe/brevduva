@@ -22,6 +22,7 @@ rustls-platform-verifier = { workspace = true }
 hickory-resolver = { workspace = true }
 ammonia = { workspace = true }
 reqwest = { workspace = true }
+url = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

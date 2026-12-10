@@ -366,7 +366,27 @@ Each step ends with the matching conformance tests passing against the Rust serv
    is refused in plain words). Two differences from NCMail, on purpose: a sync announced by IDLE runs on a new
    connection, not on the IDLE one; and the turns for big imports aren't reached by the comparison (it stays under
    1000 messages).
-4. Message reading: bodies, parts, sanitising, remote images, phishing banner, link check, unsubscribe
+4. Message reading ✅ (10 December 2026): bodies, parts, sanitising, remote images, phishing banner, link check,
+   unsubscribe: a message opens from its source, parsed with mailparser's rules (text and HTML put together
+   the same way, `cid:` pictures written in, attachments numbered the same) and kept sealed in the database, bound to
+   its message, so it opens again without the server; 30 days of bodies are kept ahead of opening after each sync, as
+   the desktop app had them. The HTML is cleaned with ammonia under NCMail's rules (the same tags, attributes, style
+   properties and link schemes; remote images held back by the page until allowed). The sender checks are NCMail's:
+   the receiving server's SPF, DKIM and DMARC results, look-alike domains, an address in the name, a known name from
+   another address; sync now records the people you write with for them (and for suggestions later). Unsubscribe
+   offers (one click only with a covering DKIM signature, else mail or the list's page), List-Post, read-receipt
+   offers, image senders, "View source" and `.eml`, attachments (download and safe preview), and marking read,
+   starring, moving and deleting (online; the offline queue is step 7). The link check is the page's own. Store
+   migration 5 also makes folders and messages again with ids that are never reused (as NCMail's sequences): a
+   removed account's folder id was handed to the next account's Archive, and a late sync of the old id synced it.
+   Large messages (over 2 MB) open part by part, as in NCMail: from the server's
+   structure, only the text, the MIME headers and the pictures the HTML shows are fetched, put back together and
+   parsed as usual (the other attachments' sizes are the server's, marked as estimates), and one attachment downloads
+   alone. Side by side with NCMail: 153 answers, all the same (a 4 MB message with both services limited to 3 MB opens,
+   and its files download, only that way), with two more known differences (the text made from HTML-only mail; a 500
+   for an id that isn't a number). Step 4 is done ✅. Waiting for later steps: unsubscribing by mail and sending read receipts
+   (step 6, with sending), signed and encrypted mail (step 10; shown as it arrives until then), saving attachments
+   to Nextcloud (step 11).
 5. Search (FTS5) and threads
 6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
 7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions
