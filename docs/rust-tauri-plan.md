@@ -326,7 +326,15 @@ Each step ends with the matching conformance tests passing against the Rust serv
    `X-Brevduva-Desktop` token, 10 streams at most, then a 429), run on its own as `brevduva-service`.
    `adapters/http/conformance/compare.mjs` sends the same requests to NCMail's service and the Rust one: all 11 answers
    the same. The conformance checks grow with each step.
-2. Accounts, identities, discovery, prefs, desktop settings
+2. Accounts, identities, discovery, prefs, desktop settings ✅ (10 December 2026): store migration 2 (accounts with
+   their passwords sealed, identities, prefs); the core's accounts and identities with NCMail's rules (a blank password
+   kept only for the same server and login, the login address following the account's email, one default identity, at
+   least one left, 20 accounts at most); signing in to test an account (IMAP on imap-next with TLS, STARTTLS or
+   neither; SMTP on lettre; rustls with ring and the system's certificates); server lookup (autoconfig, SRV records,
+   Thunderbird's list); signature cleaning on ammonia with sanitize-html's rules; the Nextcloud address checked against
+   its `status.php`. `compare.mjs` now runs step 2 as one story against the test stack's Dovecot and Mailpit: all 53
+   answers the same (`supportsAcl` is left out until the first sync, step 3). The core may now use an HTTP client
+   (reqwest); `scripts/check-core.sh` still bans axum and Tauri.
 3. **IMAP sync** (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
    important part, so it starts early
 4. Message reading: bodies, parts, sanitising, remote images, phishing banner, link check, unsubscribe
