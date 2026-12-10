@@ -48,7 +48,7 @@
 :root[data-ncmail-theme="macos"] .nav-count, :root[data-ncmail-theme="macos"] .nav-item.active .nav-count { color: var(--c-muted); font-weight: 400; }
 :root[data-ncmail-theme="macos"] .nav-footer, :root[data-ncmail-theme="macos"] .nav-views { border-color: var(--mac-hairline); }
 :root[data-ncmail-theme="macos"] .list-pane { border-right: .5px solid var(--mac-hairline); }
-:root[data-ncmail-theme="macos"] .list-head h2 { font-size: 15px; font-weight: 700; letter-spacing: -.2px; }
+:root[data-ncmail-theme="macos"] .list-head h2 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 :root[data-ncmail-theme="macos"] .list-head .hint { font-size: 11px; }
 :root[data-ncmail-theme="macos"] .list-scroll { border-top: .5px solid var(--mac-hairline); }
 
@@ -62,7 +62,9 @@
 :root[data-ncmail-theme="macos"] .msg-row .msg.active :is(.count, .folder-chip) { background: color-mix(in srgb, var(--c-primary-text) 22%, transparent); }
 :root[data-ncmail-theme="macos"] .msg-row .msg.active.unseen::after { background: var(--c-primary-text); }
 :root[data-ncmail-theme="macos"] .msg-row.checked .msg { background: var(--mac-select); }
-:root[data-ncmail-theme="macos"] .msg.unseen .msg-from, :root[data-ncmail-theme="macos"] .msg.unseen .msg-subject { font-weight: 600; }
+:root[data-ncmail-theme="macos"] .msg.unseen .msg-from { font-weight: 600; }
+/* the rows are inset cards here: the picture moves in with them, clear of the unread dot at the card's edge */
+:root[data-ncmail-theme="macos"] .msg-av { left: 24px; }
 
 /* controls */
 :root[data-ncmail-theme="macos"] .btn { height: 28px; padding: 0 12px; border: 0; border-radius: 6px; font-size: 13px; font-weight: 400; background: var(--mac-button); box-shadow: var(--mac-button-ring); }

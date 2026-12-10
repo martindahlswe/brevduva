@@ -6,6 +6,10 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Printing a message on a Mac**: Print showed nothing. The message now opens in a window of its own with the print
+  sheet over it.
+
 ## [0.12.2] - 2026-12-10
 
 ### Fixed
