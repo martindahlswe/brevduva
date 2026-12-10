@@ -6,6 +6,18 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-10
+
+### Added
+- **Invite people to a meeting:** New event and Edit event have a People field, which suggests people as you type,
+  as the To field does. When you save, your calendar server emails each of them the invitation (Nextcloud does; so
+  does any server with CalDAV scheduling), and later any changes to the event or its cancellation. Their answers show
+  in the event. People you take off an event may not be told.
+
+### Fixed
+- **macOS:** the window buttons (close, minimise, zoom) sit level with the header's text again, as they did in 0.11.
+- **macOS:** pasting a very long text into a message no longer holds the window up for about a second.
+
 ## [0.12.0] - 2026-12-10
 
 Brevduva now runs on [Tauri](https://tauri.app): a small Rust app around the system's own web view (Safari's engine on
@@ -285,6 +297,7 @@ The first release as Brevduva, a project of its own.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.0...HEAD
+[0.12.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.1
 [0.12.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.0
 [0.11.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.3
 [0.11.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.0
