@@ -27,7 +27,7 @@ export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
-  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what this browser keeps, and whose images load by themselves." },
+  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what is kept on this computer, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, list density, dates and times, and keyboard shortcuts." },
 ];
 
@@ -212,7 +212,7 @@ function Privacy() {
             setRemember(e.target.checked);
           }} />
           <span><b>Remember my last view so the app starts instantly</b>
-            <span className="field-hint">Keeps the senders and subjects of recently viewed lists in this browser. Turn it off on a shared computer; this also clears what was stored.</span></span>
+            <span className="field-hint">Keeps the senders and subjects of recently viewed lists on this computer. Turn it off on a shared computer; this also clears what was stored.</span></span>
         </label>
         <ImageSenders />
       </section>
@@ -227,7 +227,7 @@ function DateStyleField() {
   return (
     <Field label="Dates and times" hint="Used everywhere: the message list, the reader, the calendar and contacts.">
       <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
-        <option value="auto">As this browser shows them ({example("auto")})</option>
+        <option value="auto">As your system shows them ({example("auto")})</option>
         <option value="24h">24-hour clock, day first ({example("24h")})</option>
         <option value="12h">12-hour clock, month first ({example("12h")})</option>
       </select>
@@ -245,7 +245,7 @@ function Look() {
         <ThemePicker />
         <p className="hint">
           {themeId !== "auto"
-            ? <>The theme is kept in this browser. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.</>
+            ? <>The theme is kept on this computer. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.</>
             : theme.enabled
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}

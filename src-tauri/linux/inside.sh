@@ -52,6 +52,61 @@ case "${1:-}" in
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 \
       node src-tauri/stage.mjs --release --prebuilt --version "$version" "$@" 2>&1 | grep -vE "^\s+(Compiling|Downloaded|Downloading)"
     rm -rf /work/updates/files-$version && cp -R /work/release/tauri /work/updates/files-$version && ls -la /work/updates/files-$version ;;
+  certstore)
+    # People's certificates from the NSS database (~/.pki/nssdb, src/certstore.ts) reach trusted-certs.pem: read with
+    # certutil, and without it (straight from cert9.db), each on a fresh start of the spike (checks/started.js)
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    t=/work/certstore && rm -rf $t && mkdir -p $t/home/.pki/nssdb $t/bin
+    export HOME=$t/home NO_AT_BRIDGE=1
+    certutil -N -d sql:$HOME/.pki/nssdb --empty-password
+    openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Cert Check/emailAddress=certcheck@example.org" \
+      -addext "subjectAltName=email:certcheck@example.org" -keyout $t/key.pem -out $t/cert.pem 2>/dev/null
+    certutil -A -d sql:$HOME/.pki/nssdb -n "Cert Check" -t ",," -i $t/cert.pem
+    mark=$(sed -n 2p $t/cert.pem)
+    # the same programs, but no certutil
+    for f in /usr/local/bin/* /usr/bin/*; do [ "$(basename $f)" = certutil ] || ln -sf $f $t/bin/; done
+    for how in certutil direct; do
+      cp -a "/work/bench/seeded/Brevduva (development)" $t/data-$how
+      path=$PATH && [ $how = direct ] && path=$t/bin
+      PATH=$path BREVDUVA_SPIKE_DATA=$t/data-$how BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/started.js \
+        timeout 200 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
+          /work/target/release/brevduva > '$t'/app-'$how'.log 2>&1 &
+          for i in $(seq 1 150); do grep -q "\] done" '$t'/app-'$how'.log && break; sleep 1; done
+          kill $!; wait' || true
+      line=$(grep -o "certificates from.*\|could not read.*" $t/app-$how.log | head -1)
+      grep -qF "$mark" $t/data-$how/trusted-certs.pem 2>/dev/null && in=yes || in=no
+      echo "$how: $line; the test certificate in trusted-certs.pem: $in"
+    done ;;
+  default-mail)
+    # Make Brevduva the Default Mail App with an AppImage of "$2" (a version made by "release"), under GNOME and under KDE:
+    # mailto: is then Brevduva's (xdg-mime), and a link opened by xdg-open starts a new message (checks/default-mail.js)
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    t=/work/default-mail && rm -rf $t && mkdir -p $t
+    cp /work/updates/files-$2/*.AppImage $t/Brevduva.AppImage && chmod +x $t/Brevduva.AppImage
+    for desk in GNOME KDE; do
+      home=$t/home-$desk && mkdir -p $home && cp -a "/work/bench/seeded/Brevduva (development)" $t/data-$desk
+      # as a desktop session has them: Plasma says its version; the AppImage runtime names the image (it does under FUSE,
+      # which the container hasn't, so the image runs extracted)
+      kde=() && [ $desk = KDE ] && kde=(KDE_SESSION_VERSION=6)
+      env "${kde[@]}" BREVDUVA_SPIKE_SINGLE=1 APPIMAGE=$t/Brevduva.AppImage HOME=$home XDG_CURRENT_DESKTOP=$desk XDG_DATA_HOME=$home/.local/share XDG_CONFIG_HOME=$home/.config NO_AT_BRIDGE=1 \
+        APPIMAGE_EXTRACT_AND_RUN=1 BREVDUVA_SPIKE_DATA=$t/data-$desk BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/default-mail.js \
+        timeout 300 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
+          log='$t'/app-'$desk'.log
+          '$t'/Brevduva.AppImage > $log 2>&1 &
+          for i in $(seq 1 150); do grep -q "making it the default" $log && break; sleep 1; done
+          sleep 4; xdotool key Return; sleep 1
+          grep -o "\[shell\] mailto: opens.*" $log | sed "s/^/'$desk': app says /"
+          echo "'$desk': xdg-mime says mailto: opens $(xdg-mime query default x-scheme-handler/mailto)"
+          f=$HOME/.local/share/applications/brevduva-appimage.desktop
+          [ -f $f ] && echo "'$desk': $(grep -E "^(Exec|MimeType)=" $f | tr "\n" " ")"
+          echo "'$desk': mimeapps.list has $(grep -h "^x-scheme-handler/mailto=" $XDG_CONFIG_HOME/mimeapps.list)"
+          # the link as the desktop opens it: xdg-open, which under Plasma calls kde-open (not in the container): there it
+          # goes through gio, which reads the same mimeapps.list as Plasma
+          if [ '$desk' = KDE ]; then gio open "mailto:ann@example.org?subject=Hello%20there"; else xdg-open "mailto:ann@example.org?subject=Hello%20there"; fi > '$t'/open-'$desk'.log 2>&1
+          for i in $(seq 1 60); do grep -q "new message:" $log && break; sleep 1; done
+          grep -o "new message:.*" $log | head -1 | sed "s/^/'$desk': /"
+          pkill -f Brevduva.AppImage; pkill -f "brevduva"; true' || true
+    done ;;
   update)
     # the update path on Linux (docs/releasing-tauri.md), with the release files of "release 0.12.0" and "release 0.12.1"
     # (built with --bench): Electron 0.11's updater replaces an AppImage with 0.12.0, which then finds 0.12.1 through the

@@ -174,6 +174,9 @@ try {
     await new Promise((r) => setTimeout(r, 200));
   }
   say("the mail service is ready");
+  // the certificate store: now, then every ten minutes (and when the window comes to the front: "certs" on stdin)
+  refreshCerts();
+  setInterval(() => { if (service) refreshCerts(); }, 10 * 60_000).unref();
   process.stdout.write(JSON.stringify({ ready: true, origin, ...(keyForShell ? { key: keyForShell } : {}) }) + "\n");
 } catch (e) {
   say(`could not start: ${e?.stack ?? e}`);
