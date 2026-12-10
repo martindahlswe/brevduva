@@ -1,0 +1,12 @@
+[package]
+name = "brevduva-sieve"
+description = "Brevduva: the ManageSieve client, filters and out-of-office"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

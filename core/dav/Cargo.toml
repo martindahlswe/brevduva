@@ -1,0 +1,12 @@
+[package]
+name = "brevduva-dav"
+description = "Brevduva: CalDAV and CardDAV, iCalendar, vCard, invitations and TNEF"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

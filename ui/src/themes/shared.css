@@ -1,0 +1,22 @@
+/* What every theme shares: the theme picker in Settings, and the text colour of the header and the sidebar. */
+
+/* ---- the picker in Settings ---- */
+.theme-groups { display: grid; gap: 14px; }
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 10px; }
+.theme-option { display: grid; gap: 6px; padding: 6px; border: 0; border-radius: var(--r); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; box-shadow: 0 0 0 1px var(--c-border); }
+.theme-option:hover { box-shadow: 0 0 0 1px var(--c-border-strong); }
+.theme-option.on { box-shadow: 0 0 0 2px var(--c-primary); }
+.theme-option:focus-visible { outline: 2px solid var(--c-focus); outline-offset: 3px; }
+.theme-preview { display: flex; flex-direction: column; height: 62px; border-radius: var(--r-sm); overflow: hidden; box-shadow: inset 0 0 0 1px rgb(0 0 0 / .12); }
+.tp-header { height: 10px; flex: none; }
+.tp-body { flex: 1; display: flex; min-height: 0; }
+.tp-nav { width: 30%; display: flex; flex-direction: column; padding: 7px 5px; }
+.tp-nav span { height: 5px; border-radius: 3px; }
+.tp-main { flex: 1; display: flex; flex-direction: column; gap: 5px; padding: 7px 6px; }
+.tp-main span { height: 4px; border-radius: 2px; }
+.tp-main span:nth-child(2) { width: 70%; }
+.tp-main .tp-btn { margin-top: auto; align-self: flex-end; width: 18px; height: 8px; }
+.theme-name { font-size: 13px; font-weight: 600; }
+
+/* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
+.header, .nav, .settings-nav { color: var(--c-text); }

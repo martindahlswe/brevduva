@@ -1,0 +1,13 @@
+[package]
+name = "brevduva-migrate"
+description = "Brevduva: moving data over from PostgreSQL and from the Electron app"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# brevduva-store and the rest come with the first code (phase 2)

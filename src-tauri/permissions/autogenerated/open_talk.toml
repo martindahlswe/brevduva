@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-open-talk"
+description = "Enables the open_talk command without any pre-configured scope."
+commands.allow = ["open_talk"]
+
+[[permission]]
+identifier = "deny-open-talk"
+description = "Denies the open_talk command without any pre-configured scope."
+commands.deny = ["open_talk"]

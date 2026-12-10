@@ -1,9 +1,8 @@
 # Contributing
 
-Thanks for helping. Brevduva is the desktop shell; the mail and calendar app it runs is
-[NCMail](https://github.com/martindahlswe/ncmail), included as the `ncmail` git submodule. Changes to what you see in
-the window (mail, calendar, settings, themes) and to the service belong in NCMail; changes to the window, menus,
-packaging, notifications and anything else that only exists on the desktop belong here.
+Thanks for helping. Brevduva has three parts: the Rust shell (`src-tauri/`: windows, menus, notifications, updates,
+packaging), the UI (`ui/`: mail, calendar, contacts, settings, themes) and the mail service, whose source is the
+`ncmail` git submodule until the Rust core replaces it ([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)).
 
 ## Setting up
 
@@ -11,37 +10,40 @@ packaging, notifications and anything else that only exists on the desktop belon
 git clone --recurse-submodules https://github.com/martindahlswe/brevduva.git
 cd brevduva
 pnpm install
-pnpm dev          # bundle and run, without rebuilding the web app
+pnpm build
+node src-tauri/stage.mjs                    # stage the resources
+cargo run --manifest-path src-tauri/Cargo.toml   # a development build
 ```
 
-`pnpm start` also rebuilds NCMail's web app first. Development builds keep their data in `Brevduva (development)`,
-apart from an installed Brevduva.
+Development builds keep their data in `Brevduva (development)`, apart from an installed Brevduva.
 
 ## Before opening a pull request
 
 ```bash
 pnpm typecheck
 pnpm test
-pnpm build && pnpm test:app   # the app starts and checks for updates
-pnpm test:ncmail  # NCMail's API tests (needs Docker), when the submodule changed
-pnpm dist         # when packaging changed
+cargo test --manifest-path src-tauri/Cargo.toml
+pnpm test:ncmail  # the mail service's API tests (needs Docker), when the submodule changed
+node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
 
-Updating NCMail is a pull request that moves the submodule to a newer NCMail commit (`git -C ncmail checkout <commit>`
-and commit the change). CI builds the packages for macOS, Linux and Windows from every pull request.
+CI builds the packages for macOS, Linux and Windows from every pull request.
 
 ## Releasing
-
-A Brevduva release follows an NCMail release: move the submodule to NCMail's release first.
 
 1. Set the version (`node scripts/version.mjs 0.6.3`) and add a section to `CHANGELOG.md`; `pnpm version:check`
    checks both.
 2. Tag the commit on main (`git tag v0.6.3 && git push origin v0.6.3`). The Release workflow builds the packages for
-   each system and attaches them to a draft GitHub release, which a maintainer then publishes.
+   each system and attaches them to a draft GitHub release, with `latest.json`, which a maintainer then publishes.
 3. Publishing it is what installed copies see: they update to the latest published release (drafts and pre-releases
-   are never offered). Keep the package names electron-builder.config.cjs gives them, as the app looks for those.
+   are never offered). From 0.12 the packages are the Tauri app's, signed with the release key (the
+   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets). Keep the names `src-tauri/stage.mjs`
+   gives them, as 0.11's updater looks for those. See [docs/releasing-tauri.md](docs/releasing-tauri.md).
 
 ### Signing and notarizing the macOS app
+
+This is how the Electron app (0.11 and before) was signed. The Tauri app isn't signed with a Developer ID yet: the
+Release workflow signs it ad hoc whatever the secrets.
 
 Without these repository secrets the Release workflow signs the macOS app ad hoc, and macOS warns the first time it is
 opened. With them it signs the app with a Developer ID under the hardened runtime and has Apple notarize it, then

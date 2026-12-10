@@ -1,0 +1,12 @@
+[package]
+name = "brevduva-mail"
+description = "Brevduva: IMAP sync, SMTP, MIME, threads, search, the offline queue and the outbox"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

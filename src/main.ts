@@ -58,7 +58,7 @@ const saveConfig = () => { try { writeFileSync(CONFIG, JSON.stringify(config, nu
 // ---- where the bundled parts are: in the app's resources when packaged, in the build output and node_modules otherwise ----
 const RES = app.isPackaged ? process.resourcesPath : join(__dirname, "..");
 const API_ENTRY = app.isPackaged ? join(RES, "service", "server.mjs") : join(__dirname, "service", "server.mjs");
-const WEB_DIST = app.isPackaged ? join(RES, "web") : join(__dirname, "..", "ncmail", "apps", "web", "dist");
+const WEB_DIST = app.isPackaged ? join(RES, "web") : join(__dirname, "..", "ui", "dist");
 function postgresBin(): string {
   if (app.isPackaged) return join(RES, "postgres", "bin");
   const plat = process.platform === "win32" ? "windows" : process.platform;

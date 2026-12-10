@@ -1,0 +1,48 @@
+type Listener = (m: any) => void;
+const listeners = new Set<Listener>();
+/**
+ * The desktop app asks the page to open things (a mailto: link, a message from a notification, "New Message" in its
+ * menu) and gets told when the page is ready: its shell offers that as window.ncmailDesktop (src/preload.ts under
+ * Electron, src-tauri/src/bridge.js under Tauri).
+ */
+/**
+ * What a desktop app's menu-bar (tray) icon shows (built in menuBarState.ts): each account's Inbox unread count, and the timed
+ * events from now (ones going on included) to the end of tomorrow, soonest first, at most 20. Times are ISO with an offset.
+ * `where` is the meeting's service when it has a link ("Microsoft Teams meeting", "Google Meet", "Nextcloud Talk"), otherwise
+ * the location on one line.
+ */
+export type MenuBarState = {
+  mail: { accountId: string; name: string; unread: number }[];
+  events: { id: string; title: string; start: string; end: string; where?: string; joinable: boolean }[];
+};
+/** What was picked in that menu (the desktop app shows the window first). */
+export type MenuBarAction =
+  | { kind: "event"; id: string } // the event, in Calendar
+  | { kind: "join"; id: string } // its meeting, as Join meeting does
+  | { kind: "inbox"; accountId: string } // that account's Inbox, in Mail
+  | { kind: "compose" } // New message
+  | { kind: "new-event" }; // New event, in Calendar
+type DesktopBridge = {
+  onNavigate: (fn: (open: unknown) => void) => void; ready: () => void;
+  openTalk?: (url: string) => Promise<{ app: "hubbub" | "talk" | "web" | null; copied?: boolean }>;
+  talkApps?: () => Promise<{ hubbub: boolean; talk: string | null; choice: "hubbub" | "talk" | "web" | null } | null>;
+  setTalkApp?: (app: "hubbub" | "talk" | "web" | null) => Promise<void>;
+  /** The window as it was opened: native chrome (the macOS theme on a Mac, the GNOME theme on Linux), the system accent colour, the platform. */
+  native?: { chrome: boolean; accent: string | null; platform: string;
+    /** the desktop app's own name and icon (a data: URL), shown as the brand in its window's title bar */
+    appName?: string; appIcon?: string };
+  setNativeLook?: (on: boolean) => void;
+  onAccent?: (fn: (accent: string | null) => void) => void;
+  /** The menu bar's state: sent when it changes and at least every 5 minutes; null while there is nothing to show yet. Main window only. */
+  setMenuBar?: (state: MenuBarState | null) => void;
+  /** Called once, with what to do when something in the menu bar is picked. */
+  onMenuBarAction?: (fn: (a: MenuBarAction) => void) => void;
+  /** Brings this window to the front (a window of the app's own, asked to show something). */
+  focusWindow?: () => void;
+};
+export const desktop: DesktopBridge | undefined = (window as any).ncmailDesktop;
+desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "ncmail:navigate", open })));
+/** What the desktop app asked the page to do ("ncmail:navigate"). */
+export const onDesktop = (type: string, fn: (m: any) => void) => { const l: Listener = (m) => { if (m.type === type) fn(m); }; listeners.add(l); return () => { listeners.delete(l); }; };
+
+export const tellDesktopReady = () => { desktop?.ready(); };

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spike-menu"
+description = "Enables the spike_menu command without any pre-configured scope."
+commands.allow = ["spike_menu"]
+
+[[permission]]
+identifier = "deny-spike-menu"
+description = "Denies the spike_menu command without any pre-configured scope."
+commands.deny = ["spike_menu"]

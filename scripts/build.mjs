@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
 const api = join(root, "ncmail", "apps", "api");
-const web = join(root, "ncmail", "apps", "web", "dist");
+const web = join(root, "ui", "dist");
 const dist = join(root, "dist");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 rmSync(dist, { recursive: true, force: true });
@@ -109,7 +109,7 @@ if (process.argv.includes("--stage")) {
   // resources next to the app (see electron-builder.config.cjs extraResources)
   const res = join(root, "resources");
   rmSync(res, { recursive: true, force: true });
-  if (!existsSync(join(web, "index.html"))) throw new Error("The web app is not built: run pnpm --filter @ncmail/web build");
+  if (!existsSync(join(web, "index.html"))) throw new Error("The web app is not built: run pnpm --filter @brevduva/ui build");
   cpSync(web, join(res, "web"), { recursive: true });
   cpSync(join(dist, "service"), join(res, "service"), { recursive: true, filter: (p) => !p.endsWith(".map") });
   const plat = process.platform === "win32" ? "windows" : process.platform;
