@@ -1,5 +1,6 @@
 // The app started on its data folder: the page drew its header (with mail, or the first start's Add account), which says
-// the service came up on the folder's database with its key. For corpus-update.sh.
+// the service came up on the folder's database with its key. For corpus-update.sh and smoke.mjs; when the script
+// is run with window.__smokeQuit set (smoke.mjs does), the app then quits as from its menu.
 (async () => {
   if (window.__benchStarted || location.search) return;
   window.__benchStarted = true;
@@ -10,4 +11,5 @@
   await inv("spike_log", { msg: document.querySelector(".header") ? `started: ${me ? me.length : "?"} accounts` : "not started: no header after 2 minutes" });
   await sleep(4000); // the second start's cleanup runs once the service is up
   await inv("spike_log", { msg: "done" });
+  if (window.__smokeQuit) await inv("spike_menu", { id: "tray-quit" });
 })();
