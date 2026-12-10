@@ -6,9 +6,9 @@ hold a whole database each (about 56 MB) and, in your own copy, your mail.
 
 ## Made by script
 
-`scripts/corpus.ts` builds them with this repository's Electron app, whose service is NCMail 0.11.3's, against NCMail's
+`scripts/corpus.ts` builds them with this repository's Electron app (0.11.3), against the mail service's
 throwaway test servers. It does everything through the app's own API from inside its page, as the UI does, and quits the
-app the normal way so PostgreSQL shuts down cleanly. NCMail's test helpers put the mail on the server and make the keys
+app the normal way so PostgreSQL shuts down cleanly. The service's test helpers put the mail on the server and make the keys
 and certificates; a stand-in Nextcloud answers the login flow.
 
 ```bash

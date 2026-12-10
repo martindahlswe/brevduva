@@ -1,14 +1,14 @@
 # Brevduva feature checklist
 
 What "the same features" means for the move to Rust and Tauri ([rust-tauri-plan.md](rust-tauri-plan.md), phase 0 step 2):
-everything Brevduva 0.11.3 does, from its README, NCMail's [features.md](../ncmail/docs/features.md) (the parts a
-desktop user sees; the "From Nextcloud" section is NCMail inside Nextcloud and not Brevduva's) and `src/main.ts`.
+everything Brevduva 0.11.3 does, from its README, the mail service's feature list (the parts a desktop user sees) and
+`src/main.ts`.
 
 Each line says where the feature lives today, and so which phase has to carry it over:
 
 - **page**: the React UI. It moves into Brevduva's own `ui/` unchanged (phase 0 step 4), so it needs no port, only a
   check that it still works in each webview.
-- **service**: NCMail's Node service. Phase 2 rewrites it in the Rust core, on SQLite; until then (release A) the
+- **service**: the Node mail service. Phase 2 rewrites it in the Rust core, on SQLite; until then (release A) the
   service runs as it is.
 - **shell**: Electron's main process. Phase 1 rewrites it in Rust (the spike already has much of it).
 
@@ -106,7 +106,6 @@ working, ➖ the page loads it but nobody has tried it, ⏳ not tried yet.
 | Updates: check, download, verify, install on quit, the notice in the window | shell | ⏳ |
 | Keychain key (the stored secrets' key in the system keychain) | shell | ⏳ (the spike keeps it in a file) |
 | Data folder, logs, Help > Show Data Folder and Open Logs Folder | shell | ⏳ |
-| Moving data over from NCMail Desktop (older name) | shell | ⏳ |
 | Splash screen while starting | shell | ✅ |
 | Private by design: service on loopback with a token, PostgreSQL on a socket | shell + service | ✅ token and proxy; PostgreSQL goes in phase 2 |
 

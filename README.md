@@ -5,8 +5,7 @@
 **Mail, calendar and contacts on your desktop, for Nextcloud and any IMAP server.** *Brevduva* is Swedish for carrier
 pigeon.
 
-Brevduva is [NCMail](https://github.com/martindahlswe/ncmail) as a desktop app that runs on its own: no Nextcloud,
-server or Docker needed. Add your IMAP/SMTP accounts and go. If you use Nextcloud, connect it to attach and save files
+Brevduva is a desktop app that runs on its own: no Nextcloud, server or Docker needed. Add your IMAP/SMTP accounts and go. If you use Nextcloud, connect it to attach and save files
 there, use its contacts and calendars, and open Nextcloud Talk meetings in the Talk app you use.
 
 - **Mail** from any IMAP/SMTP server: fast search over a local copy of your headers, threads, labels, filters and
@@ -34,11 +33,10 @@ Packages for macOS, Windows and Linux (AppImage and deb) are attached to each
 right-click > Open the first time.
 
 Brevduva updates itself from the latest release here: it checks a minute after it starts and every six hours, downloads
-the package for your system, checks it against the SHA-256 GitHub reports for it, and installs it when you quit (or
-choose **Restart now** in the notice at the bottom of the window). On macOS keep the app in a folder you can write to,
-such as Applications. The .deb package (and a copy run straight from the disk image) only tells you about the new
-version, with a Download button. After an update the window says once what changed. Switch the checks off with **Check
-for Updates Automatically** in the Brevduva menu (Help on Windows and Linux).
+the package for your system, checks that it is signed with Brevduva's release key for that version, and installs it
+when you quit (or choose **Restart now** in the notice under the update button in the header). On macOS keep the app in
+a folder you can write to, such as Applications. After an update the window says once what changed. Switch the checks
+off with **Check for Updates Automatically** in the Brevduva menu (Help on Windows and Linux).
 
 ## Private by design
 
@@ -46,9 +44,10 @@ Everything runs on your computer and only for you:
 
 - **A private PostgreSQL** (bundled) keeps the searchable copy of your headers. On macOS and Linux it listens on no
   network port, only on a socket in the app's data folder.
-- **The NCMail service** runs in single-user mode in a child process, on a loopback port. It answers only requests that
+- **The mail service** runs in single-user mode in a child process, on a loopback port. It answers only requests that
   carry a random token the app hands it at each start, so other programs and web pages on the machine cannot use it.
-- **Passwords and cached mail** are encrypted with a key kept in the system keychain.
+- **Passwords and cached mail** are encrypted with a key kept in the system keychain (the login keychain on macOS, the
+  Credential Manager on Windows, the Secret Service on Linux).
 
 ## Nextcloud (optional)
 
@@ -65,43 +64,40 @@ Plain `http://` is accepted only for a Nextcloud on your own machine or local ne
 
 ## How it is built
 
-Brevduva is an Electron shell around its own UI (`ui/`, React, which started as NCMail's web app) and NCMail's service
-(`apps/api`, from the [`ncmail`](ncmail) git submodule), on the way to a Rust and Tauri app of its own
-([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)). The few places where the desktop differs are marked by the
-desktop token (`ncmail/apps/api/src/desktop.ts`) and the bridge in `ui/src/embed.ts`.
+Brevduva is a [Tauri](https://tauri.app) app: a Rust shell (`src-tauri/`) around its own UI (`ui/`, React) in the
+system's web view, with a bundled PostgreSQL and a Node mail service (`apps/api` in the `ncmail` git submodule, bundled
+by `scripts/build.mjs`) that a small launcher starts (`src-tauri/legacy/backend.mjs`). The service moves to a Rust core
+on SQLite next ([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)). The UI talks to the shell through the bridge in
+`ui/src/embed.ts`.
 
 | | |
 | --- | --- |
-| `src/main.ts` | starts PostgreSQL and the service, opens the window, menus, notifications, dock badge, `mailto:` |
-| `src/talk.ts` | finds Hubbub and Nextcloud Talk and opens meeting links in them |
-| `src/linuxlook.ts` | the KDE and GNOME accent colours |
-| `src/migrate.ts` | moves data over from the app's earlier name, NCMail Desktop |
-| `src/update.ts`, `src/updater.ts` | updates from the latest GitHub release |
-| `src/notice.ts`, `src/noticeview.ts` | the update notice in the window, drawn from `src/preload.ts` |
-| `scripts/build.mjs` | bundles the window scripts and the service; `--stage` prepares packaging |
-| `electron-builder.config.cjs` | the packages for each system |
+| `src-tauri/src/main.rs` | starts the launcher, opens the windows, menus, `mailto:` links, default mail app |
+| `src-tauri/src/proxy.rs` | serves the UI and the service on loopback, with the per-start token |
+| `src-tauri/src/notify.rs`, `tray.rs`, `menubar.rs` | notifications, the tray and menu bar icon, the dock badge |
+| `src-tauri/src/updater.rs` | updates from the latest GitHub release ([docs/releasing-tauri.md](docs/releasing-tauri.md)) |
+| `src-tauri/src/keystore.rs` | the data key in the system keychain |
+| `src-tauri/src/pagestore.rs`, `leftovers.rs`, `src-tauri/legacy/safestorage.mjs` | moving over from the Electron app (0.11 and earlier) |
+| `src-tauri/stage.mjs` | stages the resources and builds the app and its release files |
 
 ## Build
 
-You need Node.js 22 or later, pnpm and git.
+You need Node.js 22 or later, pnpm, git and Rust, plus what [Tauri needs on your
+system](https://tauri.app/start/prerequisites/).
 
 ```bash
 git clone --recurse-submodules https://github.com/martindahlswe/brevduva.git
 cd brevduva
 pnpm install
-pnpm start        # build and run
-pnpm dist         # package for this system, into release/
+pnpm build
+node src-tauri/stage.mjs --bundle   # a test build, "Brevduva Test", that sits beside the installed app
 ```
 
-`dist` builds for the system you run it on (a DMG and zip on macOS, AppImage and deb on Linux, an installer on Windows)
-with that system's PostgreSQL binaries. The macOS build is signed ad hoc; to sign it with a Developer ID and notarize it,
-see "Signing and notarizing the macOS app" in [CONTRIBUTING.md](CONTRIBUTING.md).
+`node src-tauri/stage.mjs --release` builds the real app and its release files into `release/tauri/`; it needs the
+release key ([docs/releasing-tauri.md](docs/releasing-tauri.md)). The macOS build is signed ad hoc.
 
-`pnpm test` runs Brevduva's own tests; `pnpm test:app` starts the built app in a data folder of its own and checks that
-it comes up and finds a newer release (from a stand-in for GitHub); `pnpm test:ncmail` starts NCMail's test servers
-(Docker) and runs its API tests, which include the desktop mode.
-
-To build against a newer NCMail, update the submodule (`git -C ncmail pull`) and commit the new submodule commit.
+`pnpm test` runs Brevduva's own tests, and `cargo test` the Rust ones; `pnpm test:ncmail` starts the mail service's test
+servers (Docker) and runs its API tests.
 
 ## Where things are
 
@@ -114,10 +110,6 @@ To build against a newer NCMail, update the submodule (`git -C ncmail pull`) and
 Back up the data folder to keep your settings. The mail itself stays on your mail servers; if the folder is lost, add
 the accounts again and they sync back. The key in the keychain is needed to read the stored passwords, so a copy of the
 folder on another computer asks for the passwords again.
-
-**Coming from NCMail Desktop?** The first start of Brevduva moves its data folder over (quit NCMail first). On macOS it
-then asks once for access to the keychain item "NCMail Safe Storage": choose **Allow** so your stored passwords and
-cached mail stay readable. After that you can delete the NCMail app.
 
 ## License
 
