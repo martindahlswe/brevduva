@@ -37,6 +37,20 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// Text in the order people expect (the order NCMail got from PostgreSQL's collation): accents and case come only
+/// after the letters, so "Åsa" sorts with "Asa", before "Doc". Use it as `collate text`.
+pub fn text_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let fold = |s: &str| -> String {
+        icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+            .normalize(s)
+            .chars()
+            .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    fold(a).cmp(&fold(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())).then_with(|| b.cmp(a))
+}
+
 impl Store {
     /// Opens (or creates) `brevduva.sqlite` in `data_dir` and brings its schema up to date.
     pub fn open(data_dir: &Path) -> Result<Store, StoreError> {
@@ -48,6 +62,7 @@ impl Store {
         conn.execute_batch(
             "pragma journal_mode = wal; pragma synchronous = normal; pragma foreign_keys = on; pragma busy_timeout = 5000;",
         )?;
+        conn.create_collation("text", text_order)?;
         migrations::run(&mut conn)?;
         Ok(Store { conn: Arc::new(Mutex::new(conn)), path })
     }
@@ -137,6 +152,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn text_sorts_accents_with_their_letters() {
+        let mut v = vec!["Doc", "Åsa", "asa", "Zed", "Émile", "bo"];
+        v.sort_by(|a, b| text_order(a, b));
+        assert_eq!(v, ["asa", "Åsa", "bo", "Doc", "Émile", "Zed"]);
+    }
 
     #[test]
     fn opens_migrates_once_and_keeps_settings() {

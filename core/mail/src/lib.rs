@@ -7,11 +7,17 @@
 //!
 //! Part of brevduva-core: no HTTP, Tauri or UI types here (`scripts/check-core.sh`).
 
+pub mod acl;
 pub mod discover;
+pub mod headers;
 pub mod imap;
+pub mod mailbox;
 pub mod signature;
 pub mod smtp;
+mod special_use;
+mod special_use_names;
 mod tls;
+mod utf7;
 
 use std::time::Duration;
 

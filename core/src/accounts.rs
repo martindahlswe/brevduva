@@ -274,8 +274,20 @@ impl Core {
         .map_err(store::StoreError::from)?)
     }
 
-    /// Adds an account, with its address as its first (default) identity. Sync starts in step 3.
+    /// Adds an account, with its address as its first (default) identity, and starts its first sync.
     pub async fn add_account(&self, a: AccountInput) -> Result<Account, Error> {
+        let account = self.add_account_now(a).await?;
+        let (core, id) = (self.clone(), account.id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = core.sync_account(&id).await {
+                eprintln!("brevduva: the first sync of an account failed: {e}");
+            }
+            core.reconcile_idle().await;
+        });
+        Ok(account)
+    }
+
+    async fn add_account_now(&self, a: AccountInput) -> Result<Account, Error> {
         let mut issues = Vec::new();
         if a.name.is_empty() {
             issues.push(issue(&["name"], "String must contain at least 1 character(s)"));
@@ -435,21 +447,33 @@ impl Core {
                     };
                     r.map_err(store::StoreError::from)?;
                 }
-                // (step 3: a changed mailbox drops the account's folders and messages here)
+                // another mailbox: the mirror belongs to the old one (messages cascade)
+                if resynced {
+                    tx.execute("delete from folders where account_id = ?1", [&id]).map_err(store::StoreError::from)?;
+                }
                 let account = account_by_id(&tx, &id).map_err(store::StoreError::from)?.expect("just edited");
                 tx.commit().map_err(store::StoreError::from)?;
                 Ok(account)
             })
         })
         .await??;
+        // its IDLE connection starts again with the new settings (as NCMail does on every edit)
+        let (core, id) = (self.clone(), account.id.clone());
+        tokio::spawn(async move {
+            core.restart_idle(&id).await;
+            if resynced {
+                let _ = core.sync_account(&id).await;
+            }
+        });
         Ok(Updated { account, resynced })
     }
 
-    /// Removes an account with everything of it (identities now; folders and messages from step 3). An unknown id is
-    /// already gone.
+    /// Removes an account with everything of it (identities, folders, messages), and stops its IDLE connection. An
+    /// unknown id is already gone.
     pub async fn remove_account(&self, id: &str) -> Result<(), Error> {
         let (store, id) = (self.store.clone(), id.to_string());
         blocking(move || store.with(|c| c.execute("delete from accounts where id = ?1", [&id]))).await?.map_err(store::StoreError::from)?;
+        self.reconcile_idle().await;
         Ok(())
     }
 

@@ -55,6 +55,15 @@ pub fn router(core: Core, token: Option<String>) -> Router {
             patch(routes::update_identity).delete(routes::remove_identity),
         )
         .route("/api/prefs", get(routes::prefs).patch(routes::set_prefs))
+        .route("/api/accounts/{id}/sync", post(routes::sync_account))
+        .route("/api/accounts/{id}/sync-window", get(routes::sync_window).put(routes::set_sync_window))
+        .route("/api/accounts/{id}/folders", get(routes::folders))
+        .route("/api/folders/{id}", get(routes::folder))
+        .route("/api/folders/{id}/sync", post(routes::sync_folder))
+        .route("/api/folders/{id}/sync-older", post(routes::sync_older))
+        .route("/api/sync/status", get(routes::sync_status))
+        .route("/api/idle", get(routes::idle))
+        .route("/api/folders/{id}/messages", get(routes::messages))
         .route("/api/mail-presets", get(routes::mail_presets))
         .route("/api/mail-presets/lookup", get(routes::lookup_servers))
         .route(

@@ -11,6 +11,7 @@ publish = false
 
 [dependencies]
 rusqlite = { workspace = true }
+icu_normalizer = { workspace = true }
 aes-gcm = { workspace = true }
 getrandom = { workspace = true }
 base64 = { workspace = true }
