@@ -52,8 +52,16 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
     // jumps up and down. The height counts what sticks out of the <html> box too (body.scrollHeight), plus room for a
     // horizontal scrollbar when the message is wider than the frame. (documentElement.scrollHeight would never go below the
     // frame's current height, so it cannot be used to shrink.)
+    // A message wider than the frame (a newsletter made 640 px wide, say) is shrunk to fit, as mail apps do, down to 60%;
+    // wider than that, it scrolls sideways. Measured at its own size, so the scale doesn't feed on itself.
+    const zoom = parseFloat(d.body.style.zoom || "1");
+    const natural = d.documentElement.scrollWidth / zoom, room = d.documentElement.clientWidth;
+    const z = natural > room + 1 ? Math.max(0.6, Math.floor((room / natural) * 100) / 100) : 1;
+    if (z !== zoom) d.body.style.zoom = z === 1 ? "" : String(z);
     const bs = w.getComputedStyle(d.body);
-    const content = Math.max(d.documentElement.getBoundingClientRect().height, d.body.scrollHeight + parseFloat(bs.marginTop) + parseFloat(bs.marginBottom));
+    const body = z === 1 ? d.body.scrollHeight + parseFloat(bs.marginTop) + parseFloat(bs.marginBottom)
+      : d.body.getBoundingClientRect().height + (parseFloat(bs.marginTop) + parseFloat(bs.marginBottom)) * z;
+    const content = Math.max(d.documentElement.getBoundingClientRect().height, body);
     const hScrollbar = Math.max(0, w.innerHeight - d.documentElement.clientHeight);
     let h = Math.max(40, Math.ceil(content + hScrollbar));
     // Should anything still flip between two heights, settle on the larger one instead of jumping.
