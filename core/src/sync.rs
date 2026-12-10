@@ -47,7 +47,13 @@ fn forget_mail(c: &rusqlite::Connection, id: i64) -> rusqlite::Result<bool> {
 
 /// What's running: syncs of an account ("a:<id>") or a folder ("f:<id>"), and whether another run was asked for.
 #[derive(Default)]
-pub(crate) struct Running(HashMap<String, bool>);
+pub(crate) struct Running {
+    runs: HashMap<String, bool>,
+    /// Folders whose sync lost its connection and is about to be tried again (they count as syncing).
+    retrying: HashSet<i64>,
+    /// How many syncs of a folder in a row lost their connection.
+    streak: HashMap<i64, u32>,
+}
 
 pub(crate) type Syncs = Arc<Mutex<Running>>;
 
@@ -149,6 +155,14 @@ fn sql(e: rusqlite::Error) -> Error {
     Error::Store(store::StoreError::from(e))
 }
 
+/// What's known of someone else's folder before a folder-list sync.
+struct Known {
+    /// The server refused its counts or opening it.
+    refused: bool,
+    rights: Option<String>,
+    quarantined: bool,
+}
+
 /// Where a folder's sync stands.
 #[derive(Debug, Clone)]
 struct Position {
@@ -164,7 +178,7 @@ struct Position {
 
 impl Core {
     fn is_syncing(&self, key: &str) -> bool {
-        self.syncs.lock().unwrap_or_else(|p| p.into_inner()).0.contains_key(key)
+        self.syncs.lock().unwrap_or_else(|p| p.into_inner()).runs.contains_key(key)
     }
 
     /// Runs `f` unless a run for `key` is already going; then that one runs once more when it's done (it can't have
@@ -176,21 +190,21 @@ impl Core {
     {
         {
             let mut r = self.syncs.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(again) = r.0.get_mut(&key) {
+            if let Some(again) = r.runs.get_mut(&key) {
                 *again = true;
                 return Ok(());
             }
-            r.0.insert(key.clone(), false);
+            r.runs.insert(key.clone(), false);
         }
         let mut result;
         loop {
             result = f().await;
             let mut r = self.syncs.lock().unwrap_or_else(|p| p.into_inner());
-            if r.0.get(&key) == Some(&true) {
-                r.0.insert(key.clone(), false);
+            if r.runs.get(&key) == Some(&true) {
+                r.runs.insert(key.clone(), false);
                 continue;
             }
-            r.0.remove(&key);
+            r.runs.remove(&key);
             break;
         }
         result
@@ -275,7 +289,14 @@ impl Core {
     /// The account's folder list and its Inbox, from the server.
     pub async fn sync_account(&self, account_id: &str) -> Result<(), Error> {
         let id = account_id.to_string();
-        self.once(format!("a:{id}"), || self.sync_account_now(&id)).await
+        // a connection lost on the way is tried once more at once, on a new one
+        self.once(format!("a:{id}"), || async {
+            match self.sync_account_now(&id).await {
+                Err(e) if is_lost(&e) => self.sync_account_now(&id).await,
+                r => r,
+            }
+        })
+        .await
     }
 
     async fn sync_account_now(&self, account_id: &str) -> Result<(), Error> {
@@ -309,6 +330,13 @@ impl Core {
             Ok(())
         })
         .await
+    }
+
+    /// [`Core::sync_folder`] as a boxed future: a sync that retries itself refers to its own future, which the
+    /// compiler can only see is thread-safe through a box.
+    fn sync_folder_later(&self, id: i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>> {
+        let core = self.clone();
+        Box::pin(async move { core.sync_folder(&id.to_string()).await })
     }
 
     /// Whether the folder was synced moments ago (opening it again needs no sync).
@@ -352,33 +380,72 @@ impl Core {
     /// Returns whether anything the list shows changed.
     async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
         let listed = s.list().await.map_err(refused)?;
-        let paths: Vec<String> = listed.iter().filter(|f| f.selectable).map(|f| f.path.clone()).collect();
-        let counts = s.counts(&paths).await.map_err(refused)?;
         let acl = s.has("ACL");
-        // what's known of someone else's folders: a folder that won't open isn't asked about
-        let known: HashMap<String, (Option<i64>, Option<i64>)> = {
+        let now = now_ms();
+        // what's known of someone else's folders: one that won't open isn't asked about, nor one in quarantine
+        let known: HashMap<String, Known> = {
             let id = account_id.to_string();
             self.write(move |c| {
-                let mut q = c.prepare("select path, open_refused_at, unavailable_at from folders where account_id = ?1 and namespace <> 'personal'")?;
-                q.query_map([&id], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?.collect()
+                let mut q = c.prepare(
+                    "select path, open_refused_at, unavailable_at, rights, drops, dropped_at from folders
+                     where account_id = ?1 and namespace <> 'personal'",
+                )?;
+                q.query_map([&id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        Known {
+                            refused: r.get::<_, Option<i64>>(1)?.is_some() || r.get::<_, Option<i64>>(2)?.is_some(),
+                            rights: r.get(3)?,
+                            quarantined: quarantined(r.get(4)?, r.get(5)?, now),
+                        },
+                    ))
+                })?
+                .collect()
             })
             .await?
         };
+        let is_quarantined = |path: &str| known.get(path).is_some_and(|k| k.quarantined);
+        // the connection went away while asking about this folder: what was read is saved, then the sync stops (and
+        // is tried again on a new connection)
+        let mut dropped_at: Option<String> = None;
+        // counts: your own folders all at once; someone else's one by one, so a server that hangs up on one is caught
+        let own: Vec<String> = listed.iter().filter(|f| f.selectable && f.namespace == Namespace::Personal).map(|f| f.path.clone()).collect();
+        let mut counts = s.counts(&own).await.map_err(refused)?;
+        for f in listed.iter().filter(|f| f.selectable && f.namespace != Namespace::Personal) {
+            if is_quarantined(&f.path) {
+                continue;
+            }
+            match s.counts(std::slice::from_ref(&f.path)).await {
+                Ok(c) => counts.extend(c),
+                Err(_) => {
+                    dropped_at = Some(f.path.clone());
+                    break;
+                }
+            }
+        }
         let mut rights: HashMap<String, Option<String>> = HashMap::new();
         let shared: Vec<&Listed> = listed.iter().filter(|f| f.namespace != Namespace::Personal && f.selectable).collect();
-        if acl && !shared.is_empty() {
+        if acl && !shared.is_empty() && dropped_at.is_none() {
             match AclSession::open(imap).await {
                 Ok(mut a) => {
                     for f in shared {
-                        if known.get(&f.path).is_some_and(|(refused, unavailable)| refused.is_some() || unavailable.is_some()) {
-                            continue;
+                        match known.get(&f.path) {
+                            Some(k) if k.quarantined => {
+                                rights.insert(f.path.clone(), Some(k.rights.clone().unwrap_or_else(|| QUARANTINE_RIGHTS.into())));
+                                continue;
+                            }
+                            Some(k) if k.refused => continue,
+                            _ => {}
                         }
                         match a.my_rights(&f.path).await {
                             Ok(r) => {
                                 rights.insert(f.path.clone(), r);
                             }
                             // the connection went: the rest keep their last known rights
-                            Err(_) => break,
+                            Err(_) => {
+                                dropped_at = Some(f.path.clone());
+                                break;
+                            }
                         }
                     }
                     a.logout().await;
@@ -386,8 +453,9 @@ impl Core {
                 Err(e) => eprintln!("brevduva: shared folders' rights not read: {e}"),
             }
         }
+        let quarantine: HashSet<String> = known.iter().filter(|(_, k)| k.quarantined).map(|(p, _)| p.clone()).collect();
         let (store, account_id) = (self.store.clone(), account_id.to_string());
-        let now = now_ms();
+        let account = account_id.clone();
         let (changed, probe) = blocking(move || {
             store.with(|c| -> rusqlite::Result<(bool, Vec<(i64, String)>)> {
                 let tx = c.transaction()?;
@@ -438,7 +506,8 @@ impl Core {
                             tx.last_insert_rowid()
                         }
                     };
-                    if personal {
+                    // in quarantine: nothing more is asked or decided about it
+                    if personal || quarantine.contains(&f.path) {
                         continue;
                     }
                     let rights_now: Option<String> = tx.query_row("select rights from folders where id = ?1", [id], |r| r.get(0))?;
@@ -471,10 +540,11 @@ impl Core {
                 let probe = {
                     let mut q = tx.prepare(
                         "select id, path from folders where account_id = ?1 and namespace <> 'personal' and selectable
+                           and not (drops >= 2 and dropped_at > ?4 - 7 * 86400000)
                            and (open_refused_at is not null or (last_synced_at is null and (open_checked_at is null or open_checked_at < ?2)))
                          order by open_checked_at asc nulls first limit ?3",
                     )?;
-                    q.query_map(params![account_id, now - 86_400_000, OPEN_PROBE_BUDGET], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    q.query_map(params![account_id, now - DAY_MS, OPEN_PROBE_BUDGET, now], |r| Ok((r.get(0)?, r.get(1)?)))?
                         .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
                 };
                 tx.commit()?;
@@ -484,6 +554,11 @@ impl Core {
         .await?
         .map_err(sql)?;
         let mut changed = changed;
+        if let Some(path) = dropped_at {
+            let account = account.clone();
+            self.write(move |c| note_drop(c, &account, &path, now_ms())).await?;
+            return Err(Error::Refused(Refusal::Lost, "The mail server closed the connection.".into()));
+        }
         for (id, path) in probe {
             let opened = match s.examine(&path).await {
                 Ok(()) => {
@@ -491,6 +566,11 @@ impl Core {
                     Some(true)
                 }
                 Err(ImapError::Refused(_)) => Some(false),
+                Err(e @ ImapError::Lost(_)) => {
+                    let account = account.clone();
+                    self.write(move |c| note_drop(c, &account, &path, now_ms())).await?;
+                    return Err(refused(e));
+                }
                 Err(_) => None,
             };
             let now = now_ms();
@@ -515,7 +595,33 @@ impl Core {
     /// Syncs a folder and records how it went; a failure becomes the folder's error. Returns whether anything a window
     /// shows changed.
     async fn sync_folder_safe(&self, s: &mut Session, p: Position) -> Result<bool, Error> {
-        match self.sync_folder_with(s, &p).await {
+        let result = self.sync_folder_with(s, &p).await;
+        {
+            let mut r = self.syncs.lock().unwrap_or_else(|p| p.into_inner());
+            match &result {
+                Err(e) if is_lost(e) => {
+                    let n = r.streak.entry(p.id).or_insert(0);
+                    *n += 1;
+                    if *n <= LOST_RETRIES {
+                        // not recorded: tried again shortly, on a new connection
+                        let (core, id, wait) = (self.clone(), p.id, LOST_RETRY_AFTER * *n);
+                        r.retrying.insert(id);
+                        drop(r);
+                        tokio::spawn(async move {
+                            tokio::time::sleep(wait).await;
+                            let run = core.sync_folder_later(id);
+                            core.syncs.lock().unwrap_or_else(|p| p.into_inner()).retrying.remove(&id);
+                            let _ = run.await;
+                        });
+                        return result;
+                    }
+                }
+                _ => {
+                    r.streak.remove(&p.id);
+                }
+            }
+        }
+        match result {
             Ok(changed) => {
                 // opened: whatever marked it unavailable is over
                 let id = p.id;
@@ -733,7 +839,8 @@ impl Core {
     fn folder_state(&self, f: &mut Folder) {
         f.syncing = self.is_syncing(&format!("f:{}", f.id))
             || self.is_syncing(&format!("a:{}", f.account_id))
-            || self.is_syncing(&format!("o:{}", f.id));
+            || self.is_syncing(&format!("o:{}", f.id))
+            || f.id.parse::<i64>().is_ok_and(|id| self.syncs.lock().unwrap_or_else(|p| p.into_inner()).retrying.contains(&id));
         f.queued = self.is_queued(&f.id);
     }
 
@@ -915,10 +1022,80 @@ fn imap_all() -> crate::mail::imap::SearchKey<'static> {
 }
 
 fn refused(e: ImapError) -> Error {
-    Error::Refused(Refusal::Unavailable, e.to_string())
+    match e {
+        ImapError::Lost(m) => Error::Refused(Refusal::Lost, m),
+        e => Error::Refused(Refusal::Unavailable, e.to_string()),
+    }
+}
+
+fn is_lost(e: &Error) -> bool {
+    matches!(e, Error::Refused(Refusal::Lost, _))
+}
+
+/// A lost sync is tried again this many times, 15 seconds apart and then 30, before it shows as the folder's error.
+const LOST_RETRIES: u32 = 2;
+const LOST_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Someone else's folder whose server closed the connection twice within a day while asked about it (MYRIGHTS,
+/// STATUS, opening it) isn't asked about again for a week: some servers crash on certain shared folders. Its rights
+/// stay the last known ones, or read-only.
+const QUARANTINE_RIGHTS: &str = "lr";
+const DAY_MS: i64 = 86_400_000;
+
+fn quarantined(drops: i64, dropped_at: Option<i64>, now: i64) -> bool {
+    drops >= 2 && dropped_at.is_some_and(|t| now - t < 7 * DAY_MS)
+}
+
+/// Records a dropped connection for a folder; returns whether it's now quarantined.
+fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, now: i64) -> rusqlite::Result<bool> {
+    let drops: Option<i64> = c
+        .query_row(
+            "update folders set drops = case when dropped_at > ?3 - 86400000 then drops + 1 else 1 end, dropped_at = ?3
+             where account_id = ?1 and path = ?2 returning drops",
+            params![account_id, path, now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if drops == Some(2) {
+        eprintln!("brevduva: the mail server closed the connection twice when asked about a shared folder; not asking again for a week");
+    }
+    Ok(drops.is_some_and(|d| d >= 2))
 }
 
 /// Orders paths as JavaScript's `localeCompare` roughly does: case-insensitively first, then lower case first.
 fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| b.cmp(a))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_drops_in_a_day_quarantine_a_folder_for_a_week() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store::Store::open(dir.path()).unwrap();
+        store.with(|c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'A', 'a@x', 'h', 993, 'tls', 'u', '', 'h', 465, 'tls', 'u', '', 0)",
+                [],
+            )
+            .unwrap();
+            c.execute("insert into folders (account_id, path, name, namespace) values ('a', 'Shared/b/X', 'X', 'other')", []).unwrap();
+            let t = 1_000 * DAY_MS;
+            // one drop: not yet; a second within a day: quarantined
+            assert!(!note_drop(c, "a", "Shared/b/X", t).unwrap());
+            assert!(note_drop(c, "a", "Shared/b/X", t + DAY_MS / 2).unwrap());
+            let (drops, at): (i64, Option<i64>) = c.query_row("select drops, dropped_at from folders", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert!(quarantined(drops, at, t + 6 * DAY_MS));
+            assert!(!quarantined(drops, at, t + 8 * DAY_MS));
+            // a drop more than a day after the last starts counting again
+            c.execute("update folders set drops = 1, dropped_at = ?1", [t]).unwrap();
+            assert!(!note_drop(c, "a", "Shared/b/X", t + 2 * DAY_MS).unwrap());
+            // an unknown folder is no one's
+            assert!(!note_drop(c, "a", "Nope", t).unwrap());
+        });
+    }
 }

@@ -67,6 +67,8 @@ pub enum Refusal {
     TooMany,
     /// The mail server refused or couldn't be reached (502).
     Unavailable,
+    /// The connection to the mail server went away in the middle (502); worth trying again.
+    Lost,
 }
 
 /// What the health check reports.

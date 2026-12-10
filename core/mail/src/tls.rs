@@ -7,6 +7,18 @@ use rustls::ClientConfig;
 use rustls_platform_verifier::BuilderVerifierExt;
 
 pub(crate) fn config() -> Result<Arc<ClientConfig>, String> {
+    // tests only: the throwaway authority of core/mail/tests/tls/run.sh, next to the system's
+    #[cfg(test)]
+    if let Some(roots) = TEST_ROOTS.get() {
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let verifier = rustls_platform_verifier::Verifier::new_with_extra_roots(roots.clone(), provider.clone())
+            .map_err(|e| format!("TLS could not be set up: {e}"))?;
+        return ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map(|b| Arc::new(b.dangerous().with_custom_certificate_verifier(Arc::new(verifier)).with_no_client_auth()))
+            .map_err(|e| format!("TLS could not be set up: {e}"));
+    }
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
@@ -32,3 +44,7 @@ pub(crate) fn handshake_error(what: &str, host: &str, e: &std::io::Error) -> Str
         format!("A secure connection to the {what} {host} could not be made ({inner}). Check the security setting and the port.")
     }
 }
+
+/// Extra certificate authorities, trusted in test builds only (set before the first connection).
+#[cfg(test)]
+pub(crate) static TEST_ROOTS: OnceLock<Vec<rustls::pki_types::CertificateDer<'static>>> = OnceLock::new();

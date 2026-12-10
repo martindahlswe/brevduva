@@ -46,7 +46,7 @@ fn fail(e: Error) -> Response {
                 Refusal::NotFound => StatusCode::NOT_FOUND,
                 Refusal::Conflict => StatusCode::CONFLICT,
                 Refusal::TooMany => StatusCode::TOO_MANY_REQUESTS,
-                Refusal::Unavailable => StatusCode::BAD_GATEWAY,
+                Refusal::Unavailable | Refusal::Lost => StatusCode::BAD_GATEWAY,
             };
             error(status, &message, None)
         }

@@ -97,7 +97,7 @@ impl AclSession {
             let mut raw = Vec::new();
             let n = self.io.read_until(b'\n', &mut raw).await.map_err(lost)?;
             if n == 0 {
-                return Err(ImapError::Connect(format!("The {WHAT} closed the connection.")));
+                return Err(ImapError::Lost(format!("The {WHAT} closed the connection.")));
             }
             let text = String::from_utf8_lossy(&raw);
             let text = text.trim_end_matches(['\r', '\n']);
@@ -162,7 +162,7 @@ impl AclSession {
             }
             if l.0.starts_with('*') {
                 if l.0.to_ascii_uppercase().starts_with("* BYE") {
-                    return Err(ImapError::Connect(format!("The {WHAT} closed the connection.")));
+                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection.")));
                 }
                 data.push(l);
             }
@@ -210,7 +210,7 @@ async fn bare_line(tcp: &mut TcpStream) -> Result<String, ImapError> {
 }
 
 fn lost(e: std::io::Error) -> ImapError {
-    ImapError::Connect(format!("The connection to the {WHAT} was lost ({e})."))
+    ImapError::Lost(format!("The connection to the {WHAT} was lost ({e})."))
 }
 
 #[cfg(test)]
