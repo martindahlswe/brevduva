@@ -335,8 +335,37 @@ Each step ends with the matching conformance tests passing against the Rust serv
    its `status.php`. `compare.mjs` now runs step 2 as one story against the test stack's Dovecot and Mailpit: all 53
    answers the same (`supportsAcl` is left out until the first sync, step 3). The core may now use an HTTP client
    (reqwest); `scripts/check-core.sh` still bans axum and Tauri.
-3. **IMAP sync** (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
-   important part, so it starts early
+3. **IMAP sync** ✅ (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
+   important part, so it starts early. First part ✅ (10 December 2026): store migration 3 (folders, messages); the
+   folder list with NCMail's roles (SPECIAL-USE flags, then imapflow's names in many languages, generated from
+   imapflow 2.12.2's `special-use.js` into `core/mail/src/special_use_names.rs`), modified UTF-7 names, namespaces,
+   counts by pipelined STATUS; each folder's mirror as NCMail's `syncFolderWith` does it (new UIDs newest first in
+   chunks of 500, flags by CHANGEDSINCE where the server has CONDSTORE, deletions by a count check then a UID diff, a
+   new UIDVALIDITY drops the copy, the first sync of a folder over 500 messages limited to the window of months);
+   headers decoded by mail-parser; an account's first sync starts when it's added; the routes for syncing, the folder
+   list, one folder, the sync window and the message list (orders, filters, keyset pages; text sorts by a collation
+   that puts accents with their letters, as PostgreSQL did). `compare.mjs` seeds a mailbox (u02), syncs it in both,
+   changes it on the server and syncs again: all 87 answers the same, two known differences reported apart
+   (conversations wait for step 5; a malformed cursor is a 400 where NCMail fails with a 500). Second part ✅
+   (10 December 2026): someone else's folders get your rights (MYRIGHTS, over a small line client of its own,
+   `core/mail/src/acl.rs`, because imap-next has no ACL commands; step 9's sharing will use it too), and those the
+   server refuses counts for or won't open are marked (migration 4) and left out of the list while nothing of them is
+   mirrored; mail of a folder you may no longer read is dropped. One IDLE connection per account on the Inbox, with
+   reconnects and a catch-up sync each time; the background cycle (folder list, counts and Inbox every 3 minutes while
+   IDLE is up, every minute otherwise, then Sent and Drafts); loading older mail (`sync-older`, the sync window's
+   `loadNow`); imports of over 1000 messages take turns, two at a time, ten minutes at most each (`/api/sync/status`);
+   `/api/idle`. The comparison adds a folder shared by another user (readable) and one only visible, new mail delivered
+   over IDLE with no sync asked for, and a folder of 520 messages whose first sync leaves 510 on the server, then loaded
+   in two goes: all 106 answers the same. Third part, step 3 done ✅ (10 December 2026): a sync whose connection drops
+   midway is tried again (a folder twice more, 15 and 30 seconds later, counting as syncing meanwhile, before its
+   error shows; an account's at once on a new connection); someone else's folder whose server closes the connection
+   twice in a day while asked about it (MYRIGHTS, STATUS, opening it) isn't asked again for a week, keeping its last
+   known rights or read-only (unit-tested; the test server can't be made to crash). Signing in over TLS and STARTTLS
+   is checked against a real Dovecot with TLS on (`core/mail/tests/tls/run.sh`: a throwaway certificate authority,
+   trusted by the test build only; both the IMAP session and the ACL client sign in both ways, an unknown authority
+   is refused in plain words). Two differences from NCMail, on purpose: a sync announced by IDLE runs on a new
+   connection, not on the IDLE one; and the turns for big imports aren't reached by the comparison (it stays under
+   1000 messages).
 4. Message reading: bodies, parts, sanitising, remote images, phishing banner, link check, unsubscribe
 5. Search (FTS5) and threads
 6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
@@ -353,7 +382,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
 - **Golden files:** a corpus of real-world messages (HTML newsletters, broken MIME, winmail.dat, signed, encrypted,
   calendar invites) goes through both services, and their JSON output (sanitised HTML, parts, text, invite data) is
   diffed. Sanitiser differences show up as visual differences in the reader, so this matters for parity.
-- **Rust unit tests** in each crate, `cargo test` in CI on all three systems (✅ the store, the core and adapter-http).
+- **Rust unit tests** in each crate, `cargo test` in CI on all three systems (✅ the store, the core, adapter-http, mail and nextcloud).
 - **Side by side** (`adapters/http/conformance/compare.mjs`): until NCMail's suite is ported to a base URL, each step's
   routes are asked of both services and their answers compared.
 
@@ -454,8 +483,8 @@ The webview spike decided first: **go** (9 December 2026), on macOS, Windows and
    2026): required data only; the caches resync.
 3. ~~**Version numbers:** 0.12 for the Tauri shell and 1.0 for the Rust service, or something else?~~ Settled (10
    December 2026): 0.12 for the Tauri shell, 1.0 for the Rust service.
-4. **Linux webview:** is WebKitGTK acceptable, or should Linux get extra time (or a later release) if it can't reach
-   parity?
+4. ~~**Linux webview:** is WebKitGTK acceptable, or should Linux get extra time (or a later release) if it can't reach
+   parity?~~ Settled (10 December 2026): WebKitGTK is acceptable; Linux ships with the others.
 5. ~~**macOS/GNOME/KDE themes in NCMail:** keep them in webmail, or move them to Brevduva only?~~ Settled: NCMail isn't
    changed any more, so they stay there as they are, and Brevduva keeps its own copy in `ui/`.
 6. ~~**Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names?~~

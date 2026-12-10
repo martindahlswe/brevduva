@@ -1,0 +1,379 @@
+//! The IMAP commands the mirror needs: the folder list (with namespaces and roles), counts, opening a folder (with
+//! CONDSTORE where the server has it), searching UIDs and fetching headers and flags.
+
+use std::collections::HashMap;
+use std::num::{NonZeroU32, NonZeroU64};
+
+use imap_next::imap_types::body::BodyStructure;
+use imap_next::imap_types::command::{CommandBody, FetchModifier, SelectParameter};
+use imap_next::imap_types::core::{AString, IString, Vec1};
+use imap_next::imap_types::fetch::{MacroOrMessageDataItemNames, MessageDataItem, MessageDataItemName, Section};
+use imap_next::imap_types::flag::{FlagFetch, FlagNameAttribute};
+use imap_next::imap_types::mailbox::{ListMailbox, Mailbox};
+use imap_next::imap_types::response::{Code, Data};
+use imap_next::imap_types::search::SearchKey;
+use imap_next::imap_types::sequence::SequenceSet;
+use imap_next::imap_types::status::{StatusDataItem, StatusDataItemName};
+
+use crate::headers::{FIELDS, Fetched, Row, to_row};
+use crate::imap::{ImapError, Session};
+use crate::{special_use, utf7};
+
+/// Which part of the server a folder is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Namespace {
+    Personal,
+    /// Another user's folders shared with you; the owner when the path says.
+    Other(Option<String>),
+    /// Public folders.
+    Shared,
+}
+
+impl Namespace {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Namespace::Personal => "personal",
+            Namespace::Other(_) => "other",
+            Namespace::Shared => "shared",
+        }
+    }
+}
+
+/// One folder of the list.
+#[derive(Debug, Clone)]
+pub struct Listed {
+    pub path: String,
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub selectable: bool,
+    pub special_use: Option<&'static str>,
+    pub namespace: Namespace,
+}
+
+/// A folder's counts.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Counts {
+    pub messages: u32,
+    pub unseen: u32,
+}
+
+/// An opened folder.
+#[derive(Debug, Clone, Copy)]
+pub struct Selected {
+    pub exists: u32,
+    pub uid_validity: u32,
+    pub uid_next: u32,
+    pub highest_modseq: Option<u64>,
+}
+
+fn mailbox(path: &str) -> Mailbox<'static> {
+    Mailbox::try_from(utf7::encode(path)).unwrap_or(Mailbox::Inbox)
+}
+
+fn mailbox_path(m: &Mailbox<'_>) -> String {
+    match m {
+        Mailbox::Inbox => "INBOX".into(),
+        Mailbox::Other(o) => utf7::decode(&String::from_utf8_lossy(o.inner().as_ref())),
+    }
+}
+
+fn istr(s: &IString<'_>) -> String {
+    String::from_utf8_lossy(s.as_ref()).into_owned()
+}
+
+fn uid_set(uids: &[u32]) -> SequenceSet {
+    let text = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    SequenceSet::try_from(text.as_str()).expect("UIDs make a valid set")
+}
+
+impl Session {
+    /// The namespaces' prefixes and delimiters: (personal, other users', shared).
+    async fn namespaces(&mut self) -> Vec<(String, Option<char>, Namespace)> {
+        if !self.has("NAMESPACE") {
+            return Vec::new();
+        }
+        let Ok((data, _)) = self.run(CommandBody::Namespace).await else { return Vec::new() };
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Namespace { other, shared, .. } = d {
+                for n in other {
+                    out.push((istr(&n.prefix), n.delimiter.map(|c| c.inner()), Namespace::Other(None)));
+                }
+                for n in shared {
+                    out.push((istr(&n.prefix), n.delimiter.map(|c| c.inner()), Namespace::Shared));
+                }
+            }
+        }
+        out
+    }
+
+    /// Every folder, with its role and namespace (LIST "" "*").
+    pub async fn list(&mut self) -> Result<Vec<Listed>, ImapError> {
+        let namespaces = self.namespaces().await;
+        let (data, _) = self
+            .run(CommandBody::List {
+                reference: Mailbox::try_from("").expect("an empty reference"),
+                mailbox_wildcard: ListMailbox::try_from("*").expect("a wildcard"),
+            })
+            .await?;
+        let mut rows: Vec<(String, String, Option<String>, Vec<String>)> = Vec::new();
+        for d in data {
+            if let Data::List { items, delimiter, mailbox } = d {
+                let flags: Vec<String> = items.iter().map(flag_name).collect();
+                let path = mailbox_path(&mailbox);
+                let delim = delimiter.map(|c| c.inner().to_string());
+                let mut path = path;
+                if let Some(dl) = &delim
+                    && path.starts_with(dl.as_str())
+                {
+                    path = path[dl.len()..].to_string();
+                }
+                let name = match &delim {
+                    Some(dl) => path.rsplit(dl.as_str()).next().unwrap_or(&path).to_string(),
+                    None => path.clone(),
+                };
+                rows.push((path, name, delim, flags));
+            }
+        }
+        let entries: Vec<special_use::Entry<'_>> = rows
+            .iter()
+            .map(|(path, name, delim, flags)| special_use::Entry {
+                path,
+                name,
+                flags,
+                depth: delim.as_ref().map_or(0, |d| path.matches(d.as_str()).count()),
+            })
+            .collect();
+        let roles = special_use::resolve(self.has("SPECIAL-USE") || self.has("XLIST"), &entries);
+        Ok(rows
+            .into_iter()
+            .zip(roles)
+            .map(|((path, name, delimiter, flags), role)| {
+                let has = |f: &str| flags.iter().any(|x| x.eq_ignore_ascii_case(f));
+                let selectable = !has("\\Noselect") && !has("\\NonExistent");
+                let namespace = namespace_of(&namespaces, &path);
+                // someone else's folders never act as your Inbox, Sent, Trash...
+                let special_use = if namespace != Namespace::Personal {
+                    None
+                } else if path.eq_ignore_ascii_case("INBOX") {
+                    Some("\\Inbox")
+                } else {
+                    role
+                };
+                Listed { path, name, delimiter, selectable, special_use, namespace }
+            })
+            .collect())
+    }
+
+    /// Each folder's counts, asked all at once (pipelined STATUS). A folder the server refuses is left out.
+    pub async fn counts(&mut self, paths: &[String]) -> Result<HashMap<String, Counts>, ImapError> {
+        let bodies = paths
+            .iter()
+            .map(|p| CommandBody::Status {
+                mailbox: mailbox(p),
+                item_names: vec![StatusDataItemName::Messages, StatusDataItemName::Unseen].into(),
+            })
+            .collect();
+        let mut out = HashMap::new();
+        for answer in self.run_many(bodies).await? {
+            for d in answer.unwrap_or_default() {
+                if let Data::Status { mailbox, items } = d {
+                    let mut c = Counts::default();
+                    for i in items.iter() {
+                        match i {
+                            StatusDataItem::Messages(n) => c.messages = *n,
+                            StatusDataItem::Unseen(n) => c.unseen = *n,
+                            _ => {}
+                        }
+                    }
+                    out.insert(mailbox_path(&mailbox), c);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Opens a folder (read-write), with CONDSTORE when the server has it.
+    pub async fn select(&mut self, path: &str) -> Result<Selected, ImapError> {
+        let condstore = self.has("CONDSTORE") || self.has("QRESYNC");
+        let parameters = if condstore { vec![SelectParameter::CondStore] } else { Vec::new() };
+        let (data, ok) = self.run(CommandBody::Select { mailbox: mailbox(path), parameters }).await?;
+        let mut s = Selected { exists: 0, uid_validity: 0, uid_next: 0, highest_modseq: None };
+        let mut note = |c: &Code<'_>| match c {
+            Code::UidValidity(v) => s.uid_validity = v.get(),
+            Code::UidNext(v) => s.uid_next = v.get(),
+            Code::HighestModSeq(v) => s.highest_modseq = Some(v.get()),
+            Code::NoModSeq => s.highest_modseq = None,
+            _ => {}
+        };
+        if let Some(c) = &ok.code {
+            note(c);
+        }
+        for d in &data {
+            if let Data::Exists(n) = d {
+                s.exists = *n;
+            }
+        }
+        for c in self.untagged_codes.drain(..) {
+            note(&c);
+        }
+        Ok(s)
+    }
+
+    /// Opens a folder read-only (EXAMINE): for watching it, and for checking someone else's folder can be opened.
+    pub async fn examine(&mut self, path: &str) -> Result<(), ImapError> {
+        self.run(CommandBody::Examine { mailbox: mailbox(path), parameters: Vec::new() }).await.map(|_| ())
+    }
+
+    /// Leaves the folder without expunging (UNSELECT where the server has it).
+    pub async fn unselect(&mut self) {
+        let body = if self.has("UNSELECT") { CommandBody::Unselect } else { return };
+        let _ = self.run(body).await;
+    }
+
+    /// UID SEARCH.
+    pub async fn uid_search(&mut self, key: SearchKey<'static>) -> Result<Vec<u32>, ImapError> {
+        let (data, _) = self.run(CommandBody::Search { charset: None, criteria: Vec1::from(key), uid: true }).await?;
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Search(uids, ..) = d {
+                out.extend(uids.into_iter().map(NonZeroU32::get));
+            }
+        }
+        Ok(out)
+    }
+
+    /// UIDs from `from` on (`from:*`), only those really above it (a server answers `n:*` with the last one).
+    pub async fn uids_from(&mut self, from: u32) -> Result<Vec<u32>, ImapError> {
+        let set = SequenceSet::try_from(format!("{}:*", from.max(1)).as_str()).expect("a valid set");
+        Ok(self.uid_search(SearchKey::Uid(set)).await?.into_iter().filter(|u| *u >= from).collect())
+    }
+
+    /// The headers, flags and size of these messages, for the mirror.
+    pub async fn fetch_rows(&mut self, uids: &[u32]) -> Result<Vec<Row>, ImapError> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fields: Vec<AString<'static>> = FIELDS.iter().map(|f| AString::try_from(*f).expect("a header name")).collect();
+        let items = vec![
+            MessageDataItemName::Uid,
+            MessageDataItemName::Flags,
+            MessageDataItemName::Rfc822Size,
+            MessageDataItemName::BodyStructure,
+            MessageDataItemName::InternalDate,
+            MessageDataItemName::BodyExt {
+                section: Some(Section::HeaderFields(None, Vec1::try_from(fields).expect("some fields"))),
+                partial: None,
+                peek: true,
+            },
+        ];
+        let (data, _) = self
+            .run(CommandBody::Fetch {
+                sequence_set: uid_set(uids),
+                macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(items),
+                uid: true,
+                modifiers: Vec::new(),
+            })
+            .await?;
+        let mut rows = Vec::new();
+        for d in data {
+            if let Data::Fetch { items, .. } = d {
+                let (mut uid, mut flags, mut size, mut att, mut date, mut block) = (0, Vec::new(), 0, false, None, Vec::new());
+                for i in items.into_iter() {
+                    match i {
+                        MessageDataItem::Uid(u) => uid = u.get(),
+                        MessageDataItem::Flags(f) => flags = f.iter().filter_map(fetch_flag).collect(),
+                        MessageDataItem::Rfc822Size(n) => size = n,
+                        MessageDataItem::BodyStructure(b) | MessageDataItem::Body(b) => att = has_attachment(&b),
+                        MessageDataItem::InternalDate(d) => date = Some(d.as_ref().timestamp_millis()),
+                        MessageDataItem::BodyExt { data, .. } => block = data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default(),
+                        _ => {}
+                    }
+                }
+                if uid > 0 {
+                    rows.push(to_row(Fetched { uid, flags, size, has_attachments: att, internal_date: date, header_block: &block }));
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    /// The flags of every message (or, with `changed_since`, of those changed since that modseq).
+    pub async fn fetch_flags(&mut self, changed_since: Option<u64>) -> Result<Vec<(u32, Vec<String>)>, ImapError> {
+        let modifiers = changed_since.and_then(NonZeroU64::new).map(FetchModifier::ChangedSince).into_iter().collect();
+        let (data, _) = self
+            .run(CommandBody::Fetch {
+                sequence_set: SequenceSet::try_from("1:*").expect("all"),
+                macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(vec![
+                    MessageDataItemName::Uid,
+                    MessageDataItemName::Flags,
+                ]),
+                uid: true,
+                modifiers,
+            })
+            .await?;
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Fetch { items, .. } = d {
+                let (mut uid, mut flags) = (0, None);
+                for i in items.into_iter() {
+                    match i {
+                        MessageDataItem::Uid(u) => uid = u.get(),
+                        MessageDataItem::Flags(f) => flags = Some(f.iter().filter_map(fetch_flag).collect()),
+                        _ => {}
+                    }
+                }
+                if let (true, Some(flags)) = (uid > 0, flags) {
+                    out.push((uid, flags));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn flag_name(f: &FlagNameAttribute<'_>) -> String {
+    f.to_string()
+}
+
+fn fetch_flag(f: &FlagFetch<'_>) -> Option<String> {
+    match f {
+        FlagFetch::Flag(f) => Some(f.to_string()),
+        FlagFetch::Recent => None,
+    }
+}
+
+/// A part is an attachment anywhere in the message (its disposition says so).
+fn has_attachment(b: &BodyStructure<'_>) -> bool {
+    let attachment = |d: Option<&imap_next::imap_types::body::Disposition<'_>>| {
+        d.and_then(|d| d.disposition.as_ref()).is_some_and(|(kind, _)| istr(kind).eq_ignore_ascii_case("attachment"))
+    };
+    match b {
+        BodyStructure::Single { extension_data, .. } => attachment(extension_data.as_ref().and_then(|e| e.tail.as_ref())),
+        BodyStructure::Multi { bodies, .. } => bodies.as_ref().iter().any(has_attachment),
+    }
+}
+
+/// The namespace a path is in: the longest matching prefix of the server's other-users' and shared namespaces.
+fn namespace_of(namespaces: &[(String, Option<char>, Namespace)], path: &str) -> Namespace {
+    let mut best: Option<&(String, Option<char>, Namespace)> = None;
+    for n in namespaces {
+        let p = &n.0;
+        if p.is_empty() {
+            continue;
+        }
+        let bare = p.trim_end_matches(['.', '/']);
+        if (path == bare || path.starts_with(p.as_str())) && best.is_none_or(|b| p.len() > b.0.len()) {
+            best = Some(n);
+        }
+    }
+    match best {
+        None => Namespace::Personal,
+        Some((prefix, delim, Namespace::Other(_))) => {
+            let rest = path.get(prefix.len()..).unwrap_or("");
+            let d = delim.unwrap_or('/');
+            Namespace::Other(rest.split(d).next().filter(|s| !s.is_empty() && path.len() > prefix.len()).map(str::to_string))
+        }
+        Some((_, _, ns)) => ns.clone(),
+    }
+}
