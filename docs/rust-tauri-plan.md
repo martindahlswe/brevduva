@@ -181,9 +181,9 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | Notifications that open the message on click | `tauri-plugin-notification` can't report clicks on every desktop, so `mac-notification-sys`, `notify-rust` or WinRT toasts directly (**risk**) |
 | `safeStorage` key | `keyring` crate (Keychain, Credential Manager, Secret Service) |
 | Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
-| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem` |
+| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front) ✅ on macOS |
 | Talk app detection (`talk.ts`) | ported as is |
-| Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)); ✅ on macOS, 0.12.0 → 0.12.1 checked on a copy of a real data folder |
+| Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)), built by the release workflow; ✅ 0.12.0 → 0.12.1 on all three systems |
 | Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script (`src/notice.js`) ✅ |
 | Downloads (`will-download`) | Tauri has no download hook: the UI's download links go through a command that opens the save dialog and writes the file |
 | Spellcheck context menu | WKWebView and WebView2 have native spellcheck; the custom menu (suggestions, "Copy Link") gets rebuilt where the webview allows (**risk**) |
@@ -202,8 +202,11 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
    - Safety net: a small **0.11.3 Electron release** first, which can recognise and install the Tauri packages, if the
      0.11.2 updater turns out not to handle them.
    - ✅ macOS, checked on 9 December 2026: the installed 0.11.3's own updater swapped a copy of itself for the Tauri
-     0.12.0 (`stage.mjs --release`), which started on a copy of a real data folder and said it was updated. Windows and
-     Linux files: still to do.
+     0.12.0 (`stage.mjs --release`), which started on a copy of a real data folder and said it was updated.
+   - ✅ Windows, checked on 10 December 2026: an installed 0.11.3 (x64, with IMAP and Nextcloud accounts) updated itself
+     to 0.12.0, whose installer removed the Electron app and kept the data; both accounts worked in 0.12.1.
+   - ✅ Linux, checked on 9 December 2026 in the container: an AppImage updated by 0.11's updater to 0.12.0, then by
+     the plugin to 0.12.1. The .deb is the same package name (`brevduva`), so it installs over the Electron one.
 2. **The data folder.** Tauri would normally use a folder named after the bundle ID. The app keeps the old path instead
    (`~/Library/Application Support/Brevduva`, `%APPDATA%\Brevduva`, `~/.config/Brevduva`), so `config.json`, `postgres/`,
    `uploads/`, `logs/` and `trusted-certs.pem` stay where they are.
@@ -214,7 +217,9 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
    - Windows: DPAPI-unprotect `os_crypt.encrypted_key` from `Local State` → AES-256-GCM `v10`.
    - Linux: Secret Service password (`v11`), or the fixed fallback key (`v10`).
    - `secret-key` (the plain file, no keychain) stays as it is.
-   Each path gets a test with blobs that the real Electron 45 wrote (made in Phase 0).
+   Each path gets a test with blobs that the real Electron 45 wrote (made in Phase 0). ✅ All three read by the
+   launcher (`legacy/safestorage.mjs`): macOS and Windows from real installs, Linux from keys the real Electron 45 wrote
+   in the container (GNOME Keyring and without one). Moving the key to its own `keyring` entry is still to do.
 4. **What the page remembered.** Layout, last folder and reader settings are in the page's `localStorage` (46 uses),
    inside Chromium's profile, and a new webview starts empty. Read `Local Storage/leveldb` from the old profile once and
    hand the entries to the new page on first load. The cache in IndexedDB is dropped; it refills by itself.

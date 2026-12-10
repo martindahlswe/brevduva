@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { certSource, syncCertStore } from "../../src/certstore.ts";
 import { Postgres, freePort } from "../../src/postgres.ts";
 import { readSafeStorage } from "./safestorage.mjs";
 
@@ -37,6 +38,15 @@ const log = (who) => {
   };
 };
 const say = log("backend");
+
+// People's certificates from the keychain or certificate store, for the service to trust their signed mail (src/certstore.ts,
+// as the Electron app does it): read at the start, every ten minutes and when the window comes to the front.
+const TRUSTED_CERTS = join(DATA, "trusted-certs.pem");
+function refreshCerts() {
+  syncCertStore(TRUSTED_CERTS)
+    .then((n) => { if (n !== null) say(`${n} certificates from ${certSource}`); })
+    .catch((e) => say(`could not read ${certSource}: ${String(e?.message ?? e).split("\n")[0]}`));
+}
 
 // Where the parts are. A bundled app says (BREVDUVA_PG_BIN, BREVDUVA_SERVICE, BREVDUVA_WEB, BREVDUVA_VERSION: the
 // app's resources); otherwise they're found in the repository, as built by scripts/build.mjs.
@@ -101,6 +111,13 @@ async function stop(code = 0) {
   await pg.stop().catch((e) => say(`stopping PostgreSQL: ${e}`));
   process.exit(code);
 }
+// lines from the shell: "certs" when the window comes to the front
+let stdinRest = "";
+process.stdin.on("data", (b) => {
+  const lines = (stdinRest + b.toString()).split("\n");
+  stdinRest = lines.pop();
+  for (const l of lines) if (l.trim() === "certs" && service) refreshCerts();
+});
 process.stdin.on("end", () => void stop());
 process.stdin.on("close", () => void stop());
 process.stdin.resume();
@@ -127,10 +144,14 @@ try {
     NCMAIL_BODY_CACHE_DAYS: "0",
     NCMAIL_OFFLINE_CHANGES: "1",
     NCMAIL_UPLOAD_DIR: join(DATA, "uploads"),
+    NCMAIL_TRUSTED_CERTS: TRUSTED_CERTS,
+    NCMAIL_TRUSTED_CERTS_SOURCE: certSource,
     WEB_DIST: process.env.BREVDUVA_WEB ?? join(root, "ui", "dist"),
   });
   const entry = process.env.BREVDUVA_SERVICE ?? join(root, "dist", "service", "server.mjs");
   if (!existsSync(entry)) throw new Error(`${entry} is missing: run node scripts/build.mjs first`);
+  refreshCerts();
+  setInterval(() => refreshCerts(), 10 * 60_000).unref();
   say(`starting the mail service on ${origin}`);
   service = fork(entry, [], { env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
   const out = log("service");

@@ -36,7 +36,7 @@ use tauri::{
     AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
 };
 
@@ -48,6 +48,8 @@ const MAIN: &str = "main";
 struct Shared {
     /// legacy/backend.mjs: PostgreSQL and the service. Closing its stdin stops both.
     backend: Mutex<Option<Child>>,
+    /// Lines for the launcher's stdin ("certs": read the certificate store again). Dropping it closes the stdin.
+    to_backend: Mutex<Option<tokio::sync::mpsc::UnboundedSender<&'static str>>>,
     /// The proxy's origin, once the app's page is up.
     origin: Mutex<Option<String>>,
     /// Requests to open something, held until the page says it is ready (as in src/main.ts).
@@ -422,6 +424,17 @@ async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("could not run node: {e}"))?;
     let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    // the stdin belongs to a task that writes what it's sent, and closes it when the sender goes (stop_backend)
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+    tauri::async_runtime::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            if stdin.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+        }
+    });
+    *app.state::<Shared>().to_backend.lock().unwrap() = Some(tx);
     *app.state::<Shared>().backend.lock().unwrap() = Some(child);
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
@@ -1042,9 +1055,9 @@ fn on_menu(app: &AppHandle, id: &str) {
 
 /// Stops the backend: closing its stdin makes it stop the service, then PostgreSQL (cleanly).
 fn stop_backend(app: &AppHandle) {
+    drop(app.state::<Shared>().to_backend.lock().unwrap().take());
     let child = app.state::<Shared>().backend.lock().unwrap().take();
     if let Some(mut child) = child {
-        drop(child.stdin.take());
         tauri::async_runtime::block_on(async {
             if tokio::time::timeout(Duration::from_secs(20), child.wait()).await.is_err() {
                 eprintln!("[spike] the backend did not stop in time: killing it");
@@ -1091,6 +1104,12 @@ fn main() {
             }
             match event {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => note_bounds(window),
+                // a certificate saved meanwhile counts at once, as under Electron (legacy/backend.mjs)
+                WindowEvent::Focused(true) => {
+                    if let Some(tx) = &*window.app_handle().state::<Shared>().to_backend.lock().unwrap() {
+                        let _ = tx.send("certs\n");
+                    }
+                }
                 WindowEvent::CloseRequested { api, .. } => {
                     remember_bounds(window.app_handle());
                     // On a Mac the app keeps running with the window closed, as under Electron; Cmd+Q quits.
