@@ -2,7 +2,10 @@
 //! doesn't change while the service underneath does (phase 2, docs/rust-tauri-plan.md). On loopback, for one person:
 //! every request has to carry the app's token.
 //!
-//! So far (step 1): the health check, who is asking (`/api/auth/me`) and the live updates (`/api/events`).
+//! So far: the health check, who is asking (`/api/auth/me`) and the live updates (`/api/events`) (step 1); accounts,
+//! identities, preferences, the add-account form's server lookup and the Nextcloud address (step 2, [`routes`]).
+
+mod routes;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -14,7 +17,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use brevduva_core::Core;
 use futures_util::stream;
@@ -26,8 +29,8 @@ pub const TOKEN_HEADER: &str = "x-brevduva-desktop";
 /// Open live-update streams at once (each window has one); more get a 429, as NCMail's `NCMAIL_MAX_EVENT_STREAMS`.
 pub const MAX_STREAMS: usize = 10;
 
-struct App {
-    core: Core,
+pub(crate) struct App {
+    pub(crate) core: Core,
     token: Option<String>,
     streams: AtomicUsize,
 }
@@ -43,6 +46,21 @@ pub fn router(core: Core, token: Option<String>) -> Router {
         .route("/api/health", get(health))
         .route("/api/auth/me", get(me))
         .route("/api/events", get(events))
+        .route("/api/accounts", get(routes::accounts).post(routes::add_account))
+        .route("/api/accounts/test", post(routes::test_servers))
+        .route("/api/accounts/{id}", patch(routes::update_account).delete(routes::remove_account))
+        .route("/api/accounts/{id}/identities", get(routes::identities).post(routes::add_identity))
+        .route(
+            "/api/accounts/{id}/identities/{identity}",
+            patch(routes::update_identity).delete(routes::remove_identity),
+        )
+        .route("/api/prefs", get(routes::prefs).patch(routes::set_prefs))
+        .route("/api/mail-presets", get(routes::mail_presets))
+        .route("/api/mail-presets/lookup", get(routes::lookup_servers))
+        .route(
+            "/api/desktop/nextcloud",
+            get(routes::nextcloud).put(routes::set_nextcloud).delete(routes::forget_nextcloud),
+        )
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(app.clone(), from_the_app))
         .with_state(app)
@@ -65,7 +83,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// An error as NCMail's service answers one: `{ "error": ..., "code"?: ... }`.
-fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
+pub(crate) fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
     let body = match code {
         Some(c) => json!({ "error": message, "code": c }),
         None => json!({ "error": message }),
