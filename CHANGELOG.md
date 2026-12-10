@@ -6,7 +6,14 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-10
+
+### Changed
+- **Lighter type:** fewer bold weights across the app (headings, buttons, the sidebar, Settings), so it reads calmer.
+  An unread message shows by its bold sender and the dot; its subject keeps the normal weight.
+
 ### Fixed
+- **macOS:** the unread dot no longer touches the sender's picture in the message list.
 - **Printing a message on a Mac**: Print showed nothing. The message now opens in a window of its own with the print
   sheet over it.
 
@@ -313,7 +320,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.3...HEAD
+[0.12.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.3
 [0.12.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.2
 [0.12.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.1
 [0.12.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.0
