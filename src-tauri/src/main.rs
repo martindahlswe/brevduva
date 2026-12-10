@@ -16,6 +16,7 @@
 mod accent;
 mod menubar;
 mod notify;
+mod leftovers;
 mod pagestore;
 mod proxy;
 mod tray;
@@ -482,6 +483,8 @@ async fn start(app: AppHandle) {
                 let _ = w.navigate(url);
             }
             tray::start(&app, upstream, token.clone());
+            let data = data_dir(&app);
+            tauri::async_runtime::spawn_blocking(move || leftovers::after_clean_start(&data));
         }
         Err(e) => {
             eprintln!("[spike] could not start: {e}");

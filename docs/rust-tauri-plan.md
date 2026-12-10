@@ -224,7 +224,10 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
    inside Chromium's profile, and a new webview starts empty. Read `Local Storage/leveldb` from the old profile once and
    hand the entries to the new page on first load. The cache in IndexedDB is dropped; it refills by itself.
 5. **Cleanup.** Once the Tauri app has started cleanly twice, the Chromium profile folders (`Cache`, `GPUCache`,
-   `Local Storage`, `Session Storage` and so on) are deleted.
+   `Local Storage`, `Session Storage` and so on) are deleted. ✅ `leftovers.rs`: on the second start whose mail service came
+   up, only names Chromium writes are deleted, and not while an Electron Brevduva holds the folder (its `SingletonLock`
+   points at a live process, or on Windows its `lockfile` is open). Windows keeps `Local State` until the key has its
+   own entry (item 3). Checked by unit tests and in the Linux container (`run.sh leftovers`).
 
 ### Visual parity in the webview (the biggest risk in phase 1)
 

@@ -91,6 +91,23 @@ case "${1:-}" in
     dunstctl action 0; sleep 3
     grep -E "notif|navigate|spike\] (new mail|could)" $run/app.log | head -20
     pkill -f /work/target/release/brevduva || true ;;
+  leftovers)
+    # Electron's leftovers in the data folder (leftovers.rs): a seeded folder gets some of Chromium's files, the app
+    # starts twice, and the folder is listed after each start; the second should have taken them away
+    run=/work/bench/run && rm -rf $run && mkdir -p $run && cp -a "/work/bench/seeded/Brevduva (development)" $run/
+    data="$run/Brevduva (development)"
+    mkdir -p "$data/Cache/Cache_Data" "$data/GPUCache" "$data/Local Storage/leveldb" "$data/Session Storage"
+    touch "$data/Cookies" "$data/Preferences" "$data/Local State" "$data/Network Persistent State"
+    ln -s somehost-999999 "$data/SingletonLock"
+    Xvfb :81 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:81
+    eval "$(dbus-launch --sh-syntax)"
+    for n in 1 2; do
+      BREVDUVA_SPIKE_DATA="$data" NO_AT_BRIDGE=1 /work/target/release/brevduva > $run/app-$n.log 2>&1 &
+      for i in $(seq 1 120); do grep -q "the app is at" $run/app-$n.log && break; sleep 1; done
+      sleep 3; pkill -f /work/target/release/brevduva || true; sleep 3
+      echo "--- after start $n ($(grep -c "the app is at" $run/app-$n.log) ready):"; grep "Electron" $run/app-$n.log || true
+      ls -A "$data" | tr '\n' ' '; echo; echo "mark: $(cat "$data/tauri-starts")"
+    done ;;
   context-menu)
     # right-clicks (xdotool) on the message list, a link and a misspelled word in a composer, and logs what the
     # right-click menu offered and kept (trim_context_menu in main.rs; a bench build logs both)
