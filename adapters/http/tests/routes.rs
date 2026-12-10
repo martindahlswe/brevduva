@@ -1,0 +1,110 @@
+//! The routes answer as NCMail's service does (its desktop.test.ts, limits.test.ts and the health check).
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use brevduva_core::{Core, Event};
+use brevduva_http::{MAX_STREAMS, TOKEN_HEADER, router};
+use http_body_util::BodyExt;
+use tower::ServiceExt;
+
+const TOKEN: &str = "desktop-test-token-0123456789abcdefghijklmnopqrstuvwxyz";
+
+async fn core() -> (Core, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    (Core::open(dir.path(), [7; 32]).await.unwrap(), dir)
+}
+
+fn get(path: &str, token: Option<&str>) -> Request<Body> {
+    let mut r = Request::get(path);
+    if let Some(t) = token {
+        r = r.header(TOKEN_HEADER, t);
+    }
+    r.body(Body::empty()).unwrap()
+}
+
+async fn json(r: axum::response::Response) -> serde_json::Value {
+    serde_json::from_slice(&r.into_body().collect().await.unwrap().to_bytes()).unwrap()
+}
+
+#[tokio::test]
+async fn refuses_requests_without_the_token_or_with_another() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let wrong = format!("{}!", &TOKEN[..TOKEN.len() - 1]);
+    for token in [None, Some("wrong"), Some(wrong.as_str())] {
+        for path in ["/api/health", "/api/auth/me", "/api/events", "/api/accounts"] {
+            let r = app.clone().oneshot(get(path, token)).await.unwrap();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{path} with {token:?}");
+            assert_eq!(json(r).await, serde_json::json!({ "error": "This request did not come from the app", "code": "desktop" }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn answers_with_it_and_says_it_is_the_desktop_app() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let r = app.clone().oneshot(get("/api/health", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let h = json(r).await;
+    assert_eq!(h["ok"], true);
+    assert_eq!(h["minAppVersion"], "0.1.0");
+    assert_eq!(h["version"], brevduva_core::VERSION);
+    let me = json(app.clone().oneshot(get("/api/auth/me", Some(TOKEN))).await.unwrap()).await;
+    assert_eq!(me, serde_json::json!({ "authRequired": false, "user": null, "desktop": true }));
+    // a route that isn't there yet is a 404, behind the token like the rest
+    let r = app.oneshot(get("/api/accounts", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn without_a_token_nothing_needs_one() {
+    let (core, _dir) = core().await;
+    let app = router(core, None);
+    assert_eq!(app.clone().oneshot(get("/api/health", None)).await.unwrap().status(), StatusCode::OK);
+    assert_eq!(json(app.oneshot(get("/api/auth/me", None)).await.unwrap()).await["desktop"], false);
+}
+
+/// The next text frame of a streamed body.
+async fn frame(body: &mut Body) -> String {
+    loop {
+        let f = tokio::time::timeout(std::time::Duration::from_secs(5), body.frame()).await.expect("a frame in time");
+        if let Ok(data) = f.expect("the stream goes on").unwrap().into_data() {
+            return String::from_utf8(data.to_vec()).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn streams_events_as_ncmail_does() {
+    let (core, _dir) = core().await;
+    let app = router(core.clone(), Some(TOKEN.into()));
+    let r = app.oneshot(get("/api/events", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "text/event-stream");
+    assert_eq!(r.headers()["cache-control"], "no-cache, no-transform");
+    let mut body = r.into_body();
+    assert_eq!(frame(&mut body).await, "retry: 3000\n\n");
+    core.publish(Event::Sync { account_id: "4".into(), folder_id: Some("12".into()) });
+    assert_eq!(frame(&mut body).await, "data: {\"type\":\"sync\",\"accountId\":\"4\",\"folderId\":\"12\"}\n\n");
+    core.publish(Event::Outbox { account_id: "4".into() });
+    assert_eq!(frame(&mut body).await, "data: {\"type\":\"outbox\",\"accountId\":\"4\"}\n\n");
+}
+
+#[tokio::test]
+async fn too_many_windows_get_a_429_until_one_closes() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let mut open = Vec::new();
+    for _ in 0..MAX_STREAMS {
+        let r = app.clone().oneshot(get("/api/events", Some(TOKEN))).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        open.push(r);
+    }
+    let r = app.clone().oneshot(get("/api/events", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(r.headers()["retry-after"], "60");
+    assert!(json(r).await["error"].as_str().unwrap().starts_with("Too many open Mail windows"));
+    drop(open.pop()); // a window closes
+    assert_eq!(app.oneshot(get("/api/events", Some(TOKEN))).await.unwrap().status(), StatusCode::OK);
+}

@@ -32,6 +32,22 @@ brevduva-dav = { path = "core/dav" }
 brevduva-secure = { path = "core/secure" }
 brevduva-sieve = { path = "core/sieve" }
 brevduva-nextcloud = { path = "core/nextcloud" }
+brevduva-core = { path = "core" }
+
+# phase 2 (docs/rust-tauri-plan.md): SQLite compiled in (bundled), so every system runs the same SQLite
+rusqlite = { version = "0.37", features = ["bundled"] }
+aes-gcm = "0.11"
+getrandom = "0.3"
+base64 = "0.22"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+axum = "0.8"
+futures-util = "0.3"
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
 
 # the app's release build: small and fast (profiles only count here, at the workspace root)
 [profile.release]

@@ -118,8 +118,8 @@ function MailApp() {
   const [calendarDay, setCalendarDay] = useState<string | null>(null);
   useEffect(() => {
     const h = (e: Event) => { const d = String((e as CustomEvent).detail ?? ""); if (views && /^\d{4}-\d{2}-\d{2}$/.test(d)) { setCalendarDay(`${d}#${Date.now()}`); setMode("calendar"); } };
-    window.addEventListener("ncmail:show-date", h);
-    return () => window.removeEventListener("ncmail:show-date", h);
+    window.addEventListener("brevduva:show-date", h);
+    return () => window.removeEventListener("brevduva:show-date", h);
   }, [setMode, views]);
   const [help, setHelp] = useState(false);
   const [allFolders, setAllFolders] = useState<Folder[]>([]); // every account's folders, for the unified inbox
@@ -173,7 +173,7 @@ function MailApp() {
 
   // ---- the desktop app tells us what to open (a mailto: link, a notification, its menu) and that we are ready ----
   useEffect(() => {
-    const off = onDesktop("ncmail:navigate", async ({ open }) => {
+    const off = onDesktop("brevduva:navigate", async ({ open }) => {
       // "" is a new message to no one yet (the menu's New Message), an address one from a mailto: link
       if (typeof open?.compose === "string") setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
       // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
@@ -230,9 +230,9 @@ function MailApp() {
       es.onmessage = (m) => {
         const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string };
         const cur = live.current;
-        window.dispatchEvent(new CustomEvent("ncmail:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
+        window.dispatchEvent(new CustomEvent("brevduva:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
-        if (e.type === "search") { window.dispatchEvent(new CustomEvent("ncmail:search-done", { detail: e })); return; } // the open results may grow
+        if (e.type === "search") { window.dispatchEvent(new CustomEvent("brevduva:search-done", { detail: e })); return; } // the open results may grow
         if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
         if (e.accountId === cur.accountId) {
           clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => live.current.loadFolders(), 300); // counts / folder list (bursts coalesce)
@@ -273,7 +273,7 @@ function MailApp() {
         }
       }
       await live.current.loadFolders();
-      window.dispatchEvent(new Event("ncmail:refresh"));
+      window.dispatchEvent(new Event("brevduva:refresh"));
     } finally { setRechecking(false); }
   };
   useEffect(() => {
@@ -287,8 +287,8 @@ function MailApp() {
     const onAsk = () => recheck.current(); // "Try again" on a folder's warning
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", onOnline);
-    window.addEventListener("ncmail:recheck", onAsk);
-    return () => { document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("online", onOnline); window.removeEventListener("ncmail:recheck", onAsk); };
+    window.addEventListener("brevduva:recheck", onAsk);
+    return () => { document.removeEventListener("visibilitychange", onVisible); window.removeEventListener("online", onOnline); window.removeEventListener("brevduva:recheck", onAsk); };
   }, []);
 
   // Unread count in the tab title.
@@ -308,7 +308,7 @@ function MailApp() {
   const account = accounts.find((a) => a.id === accountId);
 
   // "Find messages from this sender" and similar ask the search box to run a query
-  useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); setMode("mail"); }; window.addEventListener("ncmail:search", h); return () => window.removeEventListener("ncmail:search", h); }, [runSearch, setMode]);
+  useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); setMode("mail"); }; window.addEventListener("brevduva:search", h); return () => window.removeEventListener("brevduva:search", h); }, [runSearch, setMode]);
   const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
   const openAccountSettings = useCallback(() => { const id = live.current.accountId; if (id) setSettingsPage({ kind: "account", id, tab: "account" }); setView("settings"); }, []);

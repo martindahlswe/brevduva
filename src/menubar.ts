@@ -1,5 +1,5 @@
 // The menu bar icon (a Mac) and the tray icon (Windows, Linux): what they show, worked out from what the page tells the
-// app (NCMail 0.11.2 and later: window.ncmailDesktop.setMenuBar). The page sends each Inbox's unread count and the
+// app (NCMail 0.11.2 and later: window.brevduvaDesktop.setMenuBar). The page sends each Inbox's unread count and the
 // meetings from now to the end of tomorrow; the countdown is worked out here every minute, so the page needs no timer.
 // Nothing here uses Electron, so it can be tested on its own (test/menubar.test.ts); src/main.ts draws it.
 

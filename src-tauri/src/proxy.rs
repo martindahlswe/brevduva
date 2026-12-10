@@ -26,7 +26,7 @@ pub const AUTH_PATH: &str = "/__brevduva/auth";
 struct Proxy {
     /// The service, e.g. http://127.0.0.1:51228
     upstream: String,
-    /// The service's token (X-Ncmail-Desktop)
+    /// The service's token (X-Brevduva-Desktop)
     token: String,
     /// The proxy's own secret: in the cookie the window carries
     secret: String,
@@ -138,7 +138,7 @@ async fn forward(State(p): State<Arc<Proxy>>, req: Request) -> Response {
         }
         headers.append(name.clone(), value.clone());
     }
-    headers.insert("x-ncmail-desktop", HeaderValue::from_str(&p.token).expect("a token in plain ASCII"));
+    headers.insert("x-brevduva-desktop", HeaderValue::from_str(&p.token).expect("a token in plain ASCII"));
 
     let upstream = p
         .client

@@ -16,7 +16,7 @@
   log(`download: the page is still ${location.pathname} (a download, not a navigation)`);
 
   // what the page receives from the app, to tell "not delivered" from "delivered but not shown"
-  try { await window.__TAURI__.event.listen("ncmail:navigate", (e) => log(`menu path: the page got ncmail:navigate ${JSON.stringify(e.payload)}`)); log("listen: ok"); }
+  try { await window.__TAURI__.event.listen("brevduva:navigate", (e) => log(`menu path: the page got brevduva:navigate ${JSON.stringify(e.payload)}`)); log("listen: ok"); }
   catch (e) { log(`listen: refused: ${e}`); }
   log(`before: settings open=${!!document.querySelector(".settings, [class*=settings]")} composers=${document.querySelectorAll(".ProseMirror").length}`);
   await window.__TAURI_INTERNALS__.invoke("spike_menu", { id: "view-mail" });

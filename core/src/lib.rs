@@ -11,3 +11,126 @@ pub use brevduva_nextcloud as nextcloud;
 pub use brevduva_secure as secure;
 pub use brevduva_sieve as sieve;
 pub use brevduva_store as store;
+
+mod events;
+
+use std::path::Path;
+
+pub use events::Event;
+use store::{Secrets, Store};
+use tokio::sync::broadcast;
+
+/// The service's version, as `GET /api/health` gives it.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The oldest app this service works with (NCMail's `MIN_APP_VERSION`).
+pub const MIN_APP_VERSION: &str = "0.1.0";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Store(#[from] store::StoreError),
+    #[error(transparent)]
+    Secret(#[from] store::SecretError),
+    #[error("the core stopped while working: {0}")]
+    Stopped(String),
+}
+
+/// What the health check reports.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Health {
+    pub version: &'static str,
+    pub min_app_version: &'static str,
+}
+
+/// Brevduva for one person: their data folder, opened with the key from the system keychain. Cheap to clone; every
+/// clone is the same core.
+#[derive(Clone)]
+pub struct Core {
+    store: Store,
+    secrets: Secrets,
+    events: broadcast::Sender<Event>,
+}
+
+impl Core {
+    /// Opens the data folder's database (creating it and bringing its schema up to date) with the folder's key.
+    pub async fn open(data_dir: &Path, key: [u8; 32]) -> Result<Core, Error> {
+        let dir = data_dir.to_path_buf();
+        let store = blocking(move || Store::open(&dir)).await??;
+        // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
+        let (events, _) = broadcast::channel(256);
+        Ok(Core { store, secrets: Secrets::new(&key), events })
+    }
+
+    /// The database answers.
+    pub async fn health(&self) -> Result<Health, Error> {
+        let store = self.store.clone();
+        blocking(move || store.with(|c| c.query_row("select 1", [], |r| r.get::<_, i64>(0)))).await?.map_err(store::StoreError::from)?;
+        Ok(Health { version: VERSION, min_app_version: MIN_APP_VERSION })
+    }
+
+    /// What happens from now on: a sync finished, the outbox changed, a search pulled in older mail.
+    pub fn events(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    /// Tells every open window (nobody listening is fine).
+    pub fn publish(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    /// The desktop app's own setting `key`.
+    pub async fn setting(&self, key: &str) -> Result<Option<String>, Error> {
+        let (store, key) = (self.store.clone(), key.to_string());
+        Ok(blocking(move || store.setting(&key)).await??)
+    }
+
+    /// Sets (or with `None` removes) the desktop app's own setting `key`.
+    pub async fn set_setting(&self, key: &str, value: Option<&str>) -> Result<(), Error> {
+        let (store, key, value) = (self.store.clone(), key.to_string(), value.map(str::to_string));
+        Ok(blocking(move || store.set_setting(&key, value.as_deref())).await??)
+    }
+
+    /// The data folder's secrets (for the parts of the core that store passwords and keys).
+    pub fn secrets(&self) -> &Secrets {
+        &self.secrets
+    }
+}
+
+/// Runs blocking work (SQLite) off the async threads.
+async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, Error> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| Error::Stopped(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn opens_answers_and_tells_every_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert_eq!(core.health().await.unwrap(), Health { version: VERSION, min_app_version: "0.1.0" });
+        assert!(dir.path().join(store::FILE).exists());
+
+        let (mut a, mut b) = (core.events(), core.clone().events());
+        core.publish(Event::Sync { account_id: "1".into(), folder_id: Some("5".into()) });
+        for rx in [&mut a, &mut b] {
+            assert_eq!(rx.recv().await.unwrap(), Event::Sync { account_id: "1".into(), folder_id: Some("5".into()) });
+        }
+        core.publish(Event::Outbox { account_id: "1".into() }); // and nobody listening is fine
+        drop((a, b));
+        core.publish(Event::Outbox { account_id: "1".into() });
+    }
+
+    #[tokio::test]
+    async fn keeps_settings_and_secrets_with_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.set_setting("nextcloud_url", Some("https://cloud.example.com")).await.unwrap();
+        let sealed = core.secrets().seal("pw").unwrap();
+        drop(core);
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert_eq!(core.setting("nextcloud_url").await.unwrap().as_deref(), Some("https://cloud.example.com"));
+        assert_eq!(core.secrets().open(&sealed).unwrap(), "pw");
+    }
+}

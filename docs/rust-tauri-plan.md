@@ -139,6 +139,8 @@ written twice. The core is better built against SQLite from day one, and checked
    - Remove the code only NCMail needs: the Nextcloud iframe handoff (`inFrame`, `setParentOrigin`, the parent-window
      messages), the multi-user login and session screens.
    - Keep `window.ncmailDesktop` as the bridge (renaming it to `brevduva` can happen later; there's no need to now).
+     ✅ Renamed on 10 December 2026 (decision 6): `window.brevduvaDesktop`, the `X-Brevduva-Desktop` header (the Node
+     service reads it through a build-time patch, `scripts/build.mjs`) and `brevduva:*` events.
 5. **Repository layout** (Cargo workspace next to the UI). ✅ The workspace is at the root (`Cargo.toml`, one `target/`),
    with every crate below as a stub that says what it's for; `adapters/uniffi` and `testing/` come when they're needed.
    The `core/` crates know nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks it). Only `adapters/` and
@@ -317,7 +319,13 @@ as PostgreSQL. That's the case to prove in the first weeks of phase 2 (see "Orde
 
 Each step ends with the matching conformance tests passing against the Rust service:
 
-1. `store` (schema, migrations, secrets) + the core's skeleton + adapter-http with health, token, events stream
+1. `store` (schema, migrations, secrets) + the core's skeleton + adapter-http with health, token, events stream ✅
+   (10 December 2026): `core/store` (`brevduva.sqlite` in WAL mode, numbered migrations on `user_version`, a newer
+   schema refused; secrets in NCMail's `v1:` form, read back from a value NCMail wrote), `Core::open(data_dir, key)` with
+   `health()`, settings and `events()`, and `adapters/http` (`/api/health`, `/api/auth/me`, `/api/events` behind the
+   `X-Brevduva-Desktop` token, 10 streams at most, then a 429), run on its own as `brevduva-service`.
+   `adapters/http/conformance/compare.mjs` sends the same requests to NCMail's service and the Rust one: all 11 answers
+   the same. The conformance checks grow with each step.
 2. Accounts, identities, discovery, prefs, desktop settings
 3. **IMAP sync** (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
    important part, so it starts early
@@ -337,7 +345,9 @@ Each step ends with the matching conformance tests passing against the Rust serv
 - **Golden files:** a corpus of real-world messages (HTML newsletters, broken MIME, winmail.dat, signed, encrypted,
   calendar invites) goes through both services, and their JSON output (sanitised HTML, parts, text, invite data) is
   diffed. Sanitiser differences show up as visual differences in the reader, so this matters for parity.
-- **Rust unit tests** in each crate, `cargo test` in CI on all three systems.
+- **Rust unit tests** in each crate, `cargo test` in CI on all three systems (✅ the store, the core and adapter-http).
+- **Side by side** (`adapters/http/conformance/compare.mjs`): until NCMail's suite is ported to a base URL, each step's
+  routes are asked of both services and their answers compared.
 
 ## Moving data from PostgreSQL to SQLite (release B)
 
@@ -346,7 +356,8 @@ mail. Approach: **release B still carries the PostgreSQL binaries**, starts the 
 on its socket, and copies with `tokio-postgres`. No exporter has to be shipped in advance, and nothing depends on the
 user having run a particular version before.
 
-The copy happens in two tiers:
+Only the user's data is copied (decided on 10 December 2026: required data only). Caches are not: the mail, contacts
+and calendars resync from their servers, and the user sees the mailboxes fill again.
 
 1. **Required: the user's data.** If any of it fails, the migration stops, PostgreSQL's data stays untouched, and the
    app says so and offers to send the log.
@@ -354,17 +365,19 @@ The copy happens in two tiers:
    `nextcloud_links`, `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`,
    `labels`, `saved_searches`, `templates`, `snoozes`, `image_senders`, `mail_server_config`, and everything waiting to be
    sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `invite_queue`, `calendar_imports`**.
-2. **Best effort: caches.** `folders`, `messages`, `thread_keys`, `message_bodies` (sealed bodies copied as is),
-   `message_text`, `contacts`, `nc_contacts`, `dav_contacts`, `dav_objects`. If a table fails, it starts empty and resyncs
-   from the server. The user sees the mail list fill again, and loses nothing.
+2. ~~**Best effort: caches.**~~ Not copied: `folders`, `messages`, `thread_keys`, `message_bodies`, `message_text`,
+   `contacts`, `nc_contacts`, `dav_contacts`, `dav_objects` start empty and resync from the servers. The required tier
+   still points into them by ID (the outbox, pending changes and snoozes name messages and folders), so those rows are
+   matched again after the first sync by what identifies them on the server (folder path, UIDVALIDITY and UID,
+   Message-ID); a pending change whose message is gone is dropped and logged.
 
 Rules:
 
 - The secret key stays the same (it moved to the new keychain entry in release A), so encrypted columns move without
   being decrypted.
-- IDs are kept (bigint → integer), so pending changes, the outbox and threads still point to the right rows.
-- Progress shows in the splash ("Moving your mail to the new storage… 40%"). A mailbox with 500,000 headers should take
-  under a minute; measure it on the corpus.
+- IDs of the copied rows are kept (bigint → integer); rows that point into the caches are matched again as above.
+- Progress shows in the splash ("Moving your settings to the new storage…"). With only the required data it takes
+  seconds; the resync afterwards is the long part, shown as the first sync is.
 - When it's done, `postgres/` is renamed `postgres-before-1.0/`, and SQLite records the migration.
 - **Downgrading:** 0.12 still starts from `postgres-before-1.0/` if renamed back, but without what changed since. The
   release notes say so, and the folder is deleted automatically in 1.2 (or after 90 days).
@@ -427,17 +440,19 @@ For one developer working with Claude. These are ranges to plan around, not prom
 The webview spike decided first: **go** (9 December 2026), on macOS, Windows and Linux; see
 [webview-spike.md](webview-spike.md). After that:
 
-1. **Release A (Tauri + Node service + PostgreSQL): ship it to users, keep it internal, or skip it for one bigger 1.0?**
-   Recommended: ship it. It takes the Electron → Tauri move out of the 1.0 release.
-2. **Migration fidelity:** required data plus best-effort caches, as above (recommended), or required data only, with
-   caches always resynced (simpler, but users see empty mailboxes refill)?
-3. **Version numbers:** 0.12 for the Tauri shell and 1.0 for the Rust service, or something else?
+1. ~~**Release A (Tauri + Node service + PostgreSQL): ship it to users, keep it internal, or skip it for one bigger 1.0?**~~
+   Settled: shipped, as 0.12.0 (10 December 2026).
+2. ~~**Migration fidelity:** required data plus best-effort caches, or required data only?~~ Settled (10 December
+   2026): required data only; the caches resync.
+3. ~~**Version numbers:** 0.12 for the Tauri shell and 1.0 for the Rust service, or something else?~~ Settled (10
+   December 2026): 0.12 for the Tauri shell, 1.0 for the Rust service.
 4. **Linux webview:** is WebKitGTK acceptable, or should Linux get extra time (or a later release) if it can't reach
    parity?
 5. ~~**macOS/GNOME/KDE themes in NCMail:** keep them in webmail, or move them to Brevduva only?~~ Settled: NCMail isn't
    changed any more, so they stay there as they are, and Brevduva keeps its own copy in `ui/`.
-6. **Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names: during
-   phase 1, or leave them alone?
+6. ~~**Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names?~~
+   Settled (10 December 2026): renamed (`window.brevduvaDesktop`, `X-Brevduva-Desktop`, `brevduva:*`). The Rust
+   service takes `X-Brevduva-Desktop` from the start.
 7. ~~**Signing:** a paid Apple Developer ID (and a Windows code-signing certificate)?~~ Settled (10 December 2026): no
    paid accounts for now. Releases go to GitHub signed ad hoc on macOS (right-click > Open the first time) and unsigned
    on Windows (SmartScreen warns), as 0.11 was; a Developer ID may come later if an employer pays for one.

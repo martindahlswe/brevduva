@@ -8,7 +8,7 @@ import { DialogProvider, ToastProvider } from "./ui.tsx";
 import { ContextMenuProvider } from "./ContextMenu.tsx";
 import { installModalFocus } from "./modalFocus.ts";
 
-performance.mark("ncmail:start");
+performance.mark("brevduva:start");
 installModalFocus();
 
 // "Open in a new window" (popout.ts): this page is the composer only, or Settings only

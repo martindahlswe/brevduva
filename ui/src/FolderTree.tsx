@@ -91,7 +91,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   const msgs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "message" : "messages"}`;
   /** Said as the message list says it: "Archived 3 messages", "Moved 1 message to Clients/Acme", with Undo. */
   const moved = (n: number, to: Folder, token: string | null, what = to.specialUse === "\\Archive" ? `Archived ${msgs(n)}` : `Moved ${msgs(n)} to ${to.specialUse === "\\Inbox" ? "Inbox" : folderPath(to)}`) => {
-    toast({ message: what, action: token ? { label: "Undo", run: () => undoMove(token).then(() => { window.dispatchEvent(new Event("ncmail:bulkmoved")); onMoved(); }).catch((e) => toast({ message: e.message, kind: "error" })) } : undefined });
+    toast({ message: what, action: token ? { label: "Undo", run: () => undoMove(token).then(() => { window.dispatchEvent(new Event("brevduva:bulkmoved")); onMoved(); }).catch((e) => toast({ message: e.message, kind: "error" })) } : undefined });
   };
   const filtersPage = settingsPath(heading, "Filters and vacation");
 
@@ -113,7 +113,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     localStorage.setItem(storeKey, JSON.stringify([...next]));
     return next;
   });
-  const changed = () => { onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); };
+  const changed = () => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); };
   // A folder that becomes the open one (clicked, or opened from a search result or a link) has its branches opened once;
   // after that they open and close as the person chooses, also while the open folder is inside them.
   const openedFor = useRef<string | null>(null);
@@ -189,9 +189,9 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     const items: MenuItem[] = [];
     if (f?.selectable) {
       items.push({ label: "Open", icon: "folderOpen", hint: GO_HINT[f.specialUse ?? ""], onClick: () => onSelect(f.id) });
-      items.push({ label: "Refresh", icon: "refresh", onClick: async () => { await api(`/folders/${f.id}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }, 800); } });
+      items.push({ label: "Refresh", icon: "refresh", onClick: async () => { await api(`/folders/${f.id}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }, 800); } });
       if (f.unseen > 0) items.push({ label: `Mark all ${f.unseen.toLocaleString()} as read`, icon: "mailOpen", onClick: async () => {
-        try { await bulk({ action: "read", scope: "folder", folderId: f.id, unreadOnly: true }); toast({ kind: "success", message: `Marked everything in ${f.name} as read` }); onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }
+        try { await bulk({ action: "read", scope: "folder", folderId: f.id, unreadOnly: true }); toast({ kind: "success", message: `Marked everything in ${f.name} as read` }); onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }
         catch (e: any) { toast({ kind: "error", message: e.message }); } } });
       if ((f.specialUse === "\\Trash" || f.specialUse === "\\Junk") && f.total > 0) {
         const trash = f.specialUse === "\\Trash";
@@ -205,7 +205,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
             const r = await bulk({ action: "delete", scope: "folder", folderId: f.id });
             if (trash) toast({ kind: "success", message: `Emptied Trash: deleted ${msgs(r.affected)} forever` });
             else moved(r.affected, f, r.undo, `Moved ${msgs(r.affected)} to Trash`);
-            onMoved(); window.dispatchEvent(new Event("ncmail:bulkmoved"));
+            onMoved(); window.dispatchEvent(new Event("brevduva:bulkmoved"));
           } catch (e: any) { toast({ kind: "error", message: e.message }); } } });
       }
     }
@@ -256,13 +256,13 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
               const bulk = e.dataTransfer.getData("text/ncmail-bulk");
               if (bulk && selectable && can(f, "i") && f!.id !== activeId) {
                 const r = await bulkMove({ ...JSON.parse(bulk), action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
-                if (r) { moved(r.affected, f!, r.undo); window.dispatchEvent(new Event("ncmail:bulkmoved")); onMoved(); }
+                if (r) { moved(r.affected, f!, r.undo); window.dispatchEvent(new Event("brevduva:bulkmoved")); onMoved(); }
                 return;
               }
               const id = e.dataTransfer.getData("text/ncmail-message");
               if (!id || !selectable || !can(f, "i") || f!.id === activeId) return;
               const r = await bulkMove({ messageIds: [id], action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
-              if (r) { moved(1, f!, r.undo); window.dispatchEvent(new CustomEvent("ncmail:moved", { detail: id })); onMoved(); }
+              if (r) { moved(1, f!, r.undo); window.dispatchEvent(new CustomEvent("brevduva:moved", { detail: id })); onMoved(); }
             }}>
             <Icon name={isShared(f) && !selectable ? "user" : !f?.specialUse && n.name === "Snoozed" ? "clock" : folderIcon(f?.specialUse ?? null)} size={16} />
             <span className={`nav-name${selectable ? "" : " dim"}`}>{f?.specialUse === "\\Inbox" ? "Inbox" : rootLabel(f, selectable) ?? n.name}</span>
@@ -277,7 +277,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
 
   const newFolderMenu: MenuItem[] = [
     { label: "New folder…", icon: "plus", onClick: () => createFolder() },
-    { label: "Refresh all folders", icon: "refresh", onClick: async () => { await api(`/accounts/${accountId}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("ncmail:refresh")); }, 1500); } },
+    { label: "Refresh all folders", icon: "refresh", onClick: async () => { await api(`/accounts/${accountId}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }, 1500); } },
     ...(onAccountSettings ? [{ divider: true, label: "" }, { label: "Account settings", icon: "settings" as const, onClick: onAccountSettings }] : []),
   ];
   return <>

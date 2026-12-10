@@ -30,6 +30,8 @@ const UA = JSON.stringify(`Brevduva/${pkg.version}`);
 const IDENTITY = [
   ...INVITES,
   { file: "mail.ts", from: `clientInfo: { name: "NCMail",`, to: `clientInfo: { name: "Brevduva",` },
+  // the app's token comes in Brevduva's header (proxy.rs, the launcher), as the Rust service (adapters/http) takes it
+  { file: "desktop.ts", from: `req.headers["x-ncmail-desktop"]`, to: `req.headers["x-brevduva-desktop"]` },
   { file: "mail.ts", from: `"support-url": "https://github.com/martindahlswe/ncmail/issues"`, to: `"support-url": ${JSON.stringify(`${pkg.homepage.replace(/#.*$/, "")}/issues`)}` },
   { file: "dav/client.ts", from: `"user-agent": "NCMail"`, to: `"user-agent": ${UA}` },
   { file: "unsubscribe.ts", from: `"user-agent": "NCMail"`, to: `"user-agent": ${UA}` },

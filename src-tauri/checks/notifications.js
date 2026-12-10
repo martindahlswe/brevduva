@@ -7,7 +7,7 @@
   const log = (msg) => invoke("spike_log", { msg: String(msg) });
   if (window.__spikeRan) return; window.__spikeRan = true;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  await window.__TAURI__.event.listen("ncmail:navigate", (e) => log(`notify: the page was asked to open ${JSON.stringify(e.payload)}`));
+  await window.__TAURI__.event.listen("brevduva:navigate", (e) => log(`notify: the page was asked to open ${JSON.stringify(e.payload)}`));
   await sleep(3000); // time to answer macOS's permission prompt the first time
   await invoke("spike_notify", { id: "spike-test-1", title: "Anna Svensson", subtitle: "Work", body: "Lunch on Friday?" });
   log("notify: shown");

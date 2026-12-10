@@ -30,7 +30,7 @@ export function SecurityBanner({ message, accountId }: { message: MessageFull; a
       const r = await api<{ emails: string[] }>(`/messages/${message.id}/security/save-key`, { method: "POST" });
       setSaved(true);
       toast({ kind: "success", message: `Trusted this certificate for ${r.emails.join(", ")} only. Messages from that address signed with it will show as trusted.` });
-      window.dispatchEvent(new Event("ncmail:refresh"));
+      window.dispatchEvent(new Event("brevduva:refresh"));
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
 

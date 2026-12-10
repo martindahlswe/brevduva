@@ -1,2 +1,143 @@
-//! The HTTP adapter: NCMail's `/api` routes, JSON and event stream, served over axum by calling brevduva-core, on
-//! loopback with the same token check. First for the UI (release B), later only for the tests.
+//! The core behind the routes NCMail's service has (`/api/...`): the same paths, JSON and event stream, so the page
+//! doesn't change while the service underneath does (phase 2, docs/rust-tauri-plan.md). On loopback, for one person:
+//! every request has to carry the app's token.
+//!
+//! So far (step 1): the health check, who is asking (`/api/auth/me`) and the live updates (`/api/events`).
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use brevduva_core::Core;
+use futures_util::stream;
+use serde_json::json;
+use tokio::sync::broadcast::error::RecvError;
+
+/// The header the app's own requests carry its token in.
+pub const TOKEN_HEADER: &str = "x-brevduva-desktop";
+/// Open live-update streams at once (each window has one); more get a 429, as NCMail's `NCMAIL_MAX_EVENT_STREAMS`.
+pub const MAX_STREAMS: usize = 10;
+
+struct App {
+    core: Core,
+    token: Option<String>,
+    streams: AtomicUsize,
+}
+
+/// The routes, over `core`. With a `token` (at least 32 characters) every request must carry it in
+/// [`TOKEN_HEADER`]; without one (tests of the routes themselves) none needs to.
+pub fn router(core: Core, token: Option<String>) -> Router {
+    if let Some(t) = &token {
+        assert!(t.len() >= 32, "the app's token must be at least 32 characters");
+    }
+    let app = Arc::new(App { core, token, streams: AtomicUsize::new(0) });
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/me", get(me))
+        .route("/api/events", get(events))
+        .fallback(not_found)
+        .layer(middleware::from_fn_with_state(app.clone(), from_the_app))
+        .with_state(app)
+}
+
+/// Refuses requests without the app's token, as NCMail does (its `desktopAllowed`).
+async fn from_the_app(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
+    if let Some(want) = &app.token {
+        let got = req.headers().get(TOKEN_HEADER).map(HeaderValue::as_bytes).unwrap_or_default();
+        if !same(got, want.as_bytes()) {
+            return error(StatusCode::FORBIDDEN, "This request did not come from the app", Some("desktop"));
+        }
+    }
+    next.run(req).await
+}
+
+/// Compares in time that doesn't depend on where they differ (only on the length, which isn't secret).
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// An error as NCMail's service answers one: `{ "error": ..., "code"?: ... }`.
+fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
+    let body = match code {
+        Some(c) => json!({ "error": message, "code": c }),
+        None => json!({ "error": message }),
+    };
+    (status, Json(body)).into_response()
+}
+
+async fn not_found() -> Response {
+    error(StatusCode::NOT_FOUND, "Not Found", None)
+}
+
+async fn health(State(app): State<Arc<App>>) -> Response {
+    match app.core.health().await {
+        Ok(h) => Json(json!({ "ok": true, "version": h.version, "minAppVersion": h.min_app_version })).into_response(),
+        Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string(), None),
+    }
+}
+
+/// One person on their own computer: no sign-in.
+async fn me(State(app): State<Arc<App>>) -> Json<serde_json::Value> {
+    Json(json!({ "authRequired": false, "user": null, "desktop": app.token.is_some() }))
+}
+
+/// Counts an open stream for as long as it lives.
+struct Open(Arc<App>);
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0.streams.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The live updates, as server-sent events: `retry: 3000` first, then each event as `data: <json>`, and a comment every
+/// 25 seconds so nothing in between closes a quiet connection. A window that falls too far behind is disconnected,
+/// reconnects and reloads (as NCMail's service does with a slow reader).
+async fn events(State(app): State<Arc<App>>) -> Response {
+    if app.streams.fetch_add(1, Ordering::SeqCst) >= MAX_STREAMS {
+        app.streams.fetch_sub(1, Ordering::SeqCst);
+        let mut r = error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many open Mail windows. Close some to get live updates in this one.",
+            None,
+        );
+        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return r;
+    }
+    let open = Open(app.clone());
+    let rx = app.core.events();
+    let first = stream::once(async { Ok::<_, Infallible>(SseEvent::default().retry(Duration::from_secs(3))) });
+    let rest = stream::unfold((rx, open), |(mut rx, open)| async move {
+        match rx.recv().await {
+            Ok(e) => {
+                let data = serde_json::to_string(&e).expect("events serialise");
+                Some((Ok::<_, Infallible>(SseEvent::default().data(data)), (rx, open)))
+            }
+            Err(RecvError::Lagged(_) | RecvError::Closed) => None,
+        }
+    });
+    let mut r = Sse::new(stream::StreamExt::chain(first, rest))
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(25)).text("keep-alive"))
+        .into_response();
+    // as NCMail: no caching or transforming, and no buffering in a proxy
+    r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
+    r.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
+    r
+}
+
+/// Serves `router` on `listener` until `stop` finishes.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, router).with_graceful_shutdown(stop).await
+}
+

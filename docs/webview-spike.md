@@ -13,7 +13,7 @@ webview as in Electron? The spike is in [`src-tauri/`](../src-tauri).
 - [`src/proxy.rs`](../src-tauri/src/proxy.rs), a loopback proxy that adds the service's token. A system webview has no
   equivalent of Electron's `onBeforeSendHeaders`. Only the window can use it (a secret cookie, HttpOnly,
   SameSite=Strict), and bodies stream both ways (uploads, the event stream).
-- [`src/bridge.js`](../src-tauri/src/bridge.js): `window.ncmailDesktop` for the page, the same shape as
+- [`src/bridge.js`](../src-tauri/src/bridge.js): `window.ncmailDesktop` (since renamed `window.brevduvaDesktop`) for the page, the same shape as
   `src/preload.ts`, backed by Tauri commands and events.
 - Menus: Settings (Cmd+,), New Message (Cmd+N), View > Mail/Calendar/Contacts (Cmd+1/2/3), Reload, Developer Tools.
 - **Compose in a window of its own:** `window.open` from the page gets a Tauri window made with the opener's webview

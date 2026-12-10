@@ -1,0 +1,46 @@
+//! What the core tells the windows, as NCMail's service sends it on `/api/events` (its `ServerEvent`): the same JSON,
+//! so the page doesn't change.
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Event {
+    /// A sync of this account (and folder) finished: from IDLE, polling or something the user did.
+    Sync {
+        account_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder_id: Option<String>,
+    },
+    /// The account's outbox changed (sent, failed, scheduled).
+    Outbox { account_id: String },
+    /// The older-mail pull of this search is done: ask again for the added matches and its notes.
+    Search {
+        account_id: String,
+        q: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        folder_id: Option<String>,
+        text: bool,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_same_json_as_ncmail() {
+        let j = |e: Event| serde_json::to_value(e).unwrap();
+        assert_eq!(j(Event::Sync { account_id: "1".into(), folder_id: None }), json!({ "type": "sync", "accountId": "1" }));
+        assert_eq!(
+            j(Event::Sync { account_id: "1".into(), folder_id: Some("9".into()) }),
+            json!({ "type": "sync", "accountId": "1", "folderId": "9" })
+        );
+        assert_eq!(j(Event::Outbox { account_id: "2".into() }), json!({ "type": "outbox", "accountId": "2" }));
+        assert_eq!(
+            j(Event::Search { account_id: "3".into(), q: "from:ann".into(), folder_id: None, text: true }),
+            json!({ "type": "search", "accountId": "3", "q": "from:ann", "text": true })
+        );
+    }
+}

@@ -319,10 +319,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       setSelection((s) => (s && s.messageId === id ? null : s));
     };
     const onBulkMoved = () => { clearSel(); setSelection(null); setReloadTick((t) => t + 1); };
-    window.addEventListener("ncmail:refresh", onRefresh);
-    window.addEventListener("ncmail:moved", onMoved);
-    window.addEventListener("ncmail:bulkmoved", onBulkMoved);
-    return () => { window.removeEventListener("ncmail:refresh", onRefresh); window.removeEventListener("ncmail:moved", onMoved); window.removeEventListener("ncmail:bulkmoved", onBulkMoved); };
+    window.addEventListener("brevduva:refresh", onRefresh);
+    window.addEventListener("brevduva:moved", onMoved);
+    window.addEventListener("brevduva:bulkmoved", onBulkMoved);
+    return () => { window.removeEventListener("brevduva:refresh", onRefresh); window.removeEventListener("brevduva:moved", onMoved); window.removeEventListener("brevduva:bulkmoved", onBulkMoved); };
   }, []);
 
   // The server finished looking for older mail for a search: ask again if it is the one on screen and it was still waiting for that.
@@ -336,8 +336,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       // (a request on its way may have read the list before the pull ended; a server text search waits for the pull itself)
       if (pulling || (searchReq.current && !s.text)) runSearch.current();
     };
-    window.addEventListener("ncmail:search-done", onDone);
-    return () => window.removeEventListener("ncmail:search-done", onDone);
+    window.addEventListener("brevduva:search-done", onDone);
+    return () => window.removeEventListener("brevduva:search-done", onDone);
   }, []);
   // (and without live updates, look again now and then until it is done)
   useEffect(() => {
@@ -357,7 +357,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       await new Promise((r) => setTimeout(r, 400));
       for (let i = 0; i < 20 && !isUnified; i++) { const f = await api<Folder>(`/folders/${folder.id}`).catch(() => null); if (!f?.syncing) break; await new Promise((r) => setTimeout(r, 400)); }
       await refreshRef.current();
-      window.dispatchEvent(new Event("ncmail:refresh-folders"));
+      window.dispatchEvent(new Event("brevduva:refresh-folders"));
       onFolderUpdate();
     } finally { setRefreshing(false); }
   };
@@ -415,7 +415,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   });
 
   // Diagnostics: performance.getEntriesByType("mark") shows when the first list was painted.
-  useEffect(() => { if (items.length && !performance.getEntriesByName("ncmail:first-list").length) performance.mark("ncmail:first-list"); }, [items.length]);
+  useEffect(() => { if (items.length && !performance.getEntriesByName("brevduva:first-list").length) performance.mark("brevduva:first-list"); }, [items.length]);
 
   const anyChecked = checked.size > 0 || wholeFolder;
   const selectedItems = useMemo(() => items.filter((i) => checked.has(keyOf(i))), [items, checked, keyOf]);
@@ -601,7 +601,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
       if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
     }
-    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${one.fromAddr}` })) });
+    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${one.fromAddr}` })) });
     if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
     return items;
   };
@@ -680,7 +680,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       return { clientX: (r?.left ?? 0) + 24, clientY: (r?.top ?? 0) + Math.min(r?.height ?? 0, 40), preventDefault() {} };
     };
     const canArchive = mayRemove && (isUnified || (archive && folder.id !== archive.id));
-    const cmd = (name: string) => window.dispatchEvent(new CustomEvent("ncmail:cmd", { detail: name }));
+    const cmd = (name: string) => window.dispatchEvent(new CustomEvent("brevduva:cmd", { detail: name }));
     switch (e.key) {
       case "j": case "ArrowDown": if (!(e.key === "ArrowDown" && (e.target as HTMLElement).closest?.(".reader"))) { e.preventDefault(); openRowByKey(Math.min(items.length - 1, curIndex + 1)); } break;
       case "k": case "ArrowUp": if (!(e.key === "ArrowUp" && (e.target as HTMLElement).closest?.(".reader"))) { e.preventDefault(); openRowByKey(Math.max(0, curIndex - 1)); } break;
@@ -828,7 +828,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           // shown only once a fresh attempt failed too (App checks again when you come back to the tab)
           <div className="note warning sync-warning" role="status" style={{ margin: "0 12px 8px" }}>
             <span>This folder could not be updated. {folder.syncError}</span>
-            <button className="btn sm" onClick={() => window.dispatchEvent(new Event("ncmail:recheck"))}>Try again</button>
+            <button className="btn sm" onClick={() => window.dispatchEvent(new Event("brevduva:recheck"))}>Try again</button>
           </div>
         )}
         <div className={`list-scroll${search && searchBusy && items.length ? " stale" : ""}`} aria-busy={search ? searchBusy : undefined} ref={scroller} onContextMenu={onListContext}>

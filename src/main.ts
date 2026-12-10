@@ -185,7 +185,7 @@ async function start() {
 
   // 3. the window: every request it makes to the service carries the token
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (d, cb) => {
-    d.requestHeaders["X-Ncmail-Desktop"] = TOKEN;
+    d.requestHeaders["X-Brevduva-Desktop"] = TOKEN;
     cb({ requestHeaders: d.requestHeaders });
   });
   await win!.loadURL(`${origin}/`);
@@ -232,7 +232,7 @@ async function startService(): Promise<void> {
     while (Date.now() < until) {
       if (!service) throw new Error(`The mail service did not start. Details are in ${join(LOGS, "service.log")}.`);
       try {
-        const r = await fetch(`${origin}/api/health`, { headers: { "x-ncmail-desktop": TOKEN } });
+        const r = await fetch(`${origin}/api/health`, { headers: { "x-brevduva-desktop": TOKEN } });
         if (r.ok) { up = true; log("the mail service is ready"); return; }
       } catch { /* not listening yet */ }
       await new Promise((r) => setTimeout(r, 200));
@@ -273,12 +273,12 @@ const appWindowOptions = (): BrowserWindowConstructorOptions => ({
   ...(winNative && process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 18, y: 18 } } : {}),
   webPreferences: { preload: join(__dirname, "preload.cjs"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: true },
 });
-ipcMain.on("ncmail:native-info", (e) => {
+ipcMain.on("brevduva:native-info", (e) => {
   const main = !!win && e.sender === win.webContents;
   const chrome = winNative && (main || (process.platform === "darwin" && appWindows.has(e.sender)));
   e.returnValue = { chrome, accent: accentColor(), platform: process.platform, appName: APP_NAME, appIcon: BREVDUVA_ICON };
 });
-ipcMain.on("ncmail:set-native-look", (e, on: unknown) => {
+ipcMain.on("brevduva:set-native-look", (e, on: unknown) => {
   if (!win || e.sender !== win.webContents || !nativePlatform) return;
   config.nativeLook = !!on;
   saveConfig();
@@ -286,9 +286,9 @@ ipcMain.on("ncmail:set-native-look", (e, on: unknown) => {
   if (wantNative() !== winNative) rebuildWindow().catch((err) => log(`could not rebuild the window: ${err}`));
 });
 // the accent colour changed in System Settings: the page follows at once
-if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", () => win?.webContents.send("ncmail:accent", accentColor()));
-else if (process.platform === "linux") watchLinuxAccent(() => win?.webContents.send("ncmail:accent", accentColor()));
-else systemPreferences.on?.("accent-color-changed" as any, () => win?.webContents.send("ncmail:accent", accentColor()));
+if (process.platform === "darwin") systemPreferences.subscribeNotification("AppleColorPreferencesChangedNotification", () => win?.webContents.send("brevduva:accent", accentColor()));
+else if (process.platform === "linux") watchLinuxAccent(() => win?.webContents.send("brevduva:accent", accentColor()));
+else systemPreferences.on?.("accent-color-changed" as any, () => win?.webContents.send("brevduva:accent", accentColor()));
 nativeTheme.on("updated", () => { if (winNative && process.platform === "linux") win?.setTitleBarOverlay(gnomeOverlay()); });
 
 /** Opens a new window made the way the look now wants, at the same place, and closes the old one once the new one shows. */
@@ -345,26 +345,26 @@ function showWindow() {
 
 /** Ask the page to open something: { compose, subject, body } or { message }. Held until the page says it is ready. */
 function navigate(open: unknown) {
-  if (win && rendererReady) win.webContents.send("ncmail:navigate", open);
+  if (win && rendererReady) win.webContents.send("brevduva:navigate", open);
   else pendingNav.push(open);
   showWindow();
 }
-ipcMain.on("ncmail:ready", (e) => {
+ipcMain.on("brevduva:ready", (e) => {
   if (!win || e.sender !== win.webContents || !e.senderFrame?.url.startsWith(`${origin}/`)) return;
   rendererReady = true;
-  for (const n of pendingNav.splice(0)) win.webContents.send("ncmail:navigate", n);
+  for (const n of pendingNav.splice(0)) win.webContents.send("brevduva:navigate", n);
 });
 
 // ---- Nextcloud Talk conversations: in Hubbub, Nextcloud Talk or the browser (talk.ts) ----
 const fromPage = (e: Electron.IpcMainInvokeEvent) => !!win && e.sender === win.webContents && !!e.senderFrame?.url.startsWith(`${origin}/`);
-ipcMain.handle("ncmail:open-talk", async (e, link: unknown) => {
+ipcMain.handle("brevduva:open-talk", async (e, link: unknown) => {
   if (!fromPage(e)) return { app: null };
   const url = talkUrl(link);
   if (!url) return { app: null };
   return openTalk(win, url, config.talkApp, (a) => { config.talkApp = a; saveConfig(); });
 });
-ipcMain.handle("ncmail:talk-apps", async (e) => (fromPage(e) ? { ...(await detectTalkApps()), choice: config.talkApp ?? null } : null));
-ipcMain.handle("ncmail:set-talk-app", (e, a: unknown) => {
+ipcMain.handle("brevduva:talk-apps", async (e) => (fromPage(e) ? { ...(await detectTalkApps()), choice: config.talkApp ?? null } : null));
+ipcMain.handle("brevduva:set-talk-app", (e, a: unknown) => {
   if (!fromPage(e)) return;
   config.talkApp = a === "hubbub" || a === "talk" || a === "web" ? a : undefined;
   saveConfig();
@@ -428,7 +428,7 @@ app.on("ready", () => {
 // ---- new mail: the dock badge and notifications, refreshed when the service says something changed ----
 const shown = new Map<string, Notification>();
 async function service_<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const r = await fetch(`${origin}${path}`, { ...init, headers: { ...(init.headers as any), "x-ncmail-desktop": TOKEN } });
+  const r = await fetch(`${origin}${path}`, { ...init, headers: { ...(init.headers as any), "x-brevduva-desktop": TOKEN } });
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   return r.json() as Promise<T>;
 }
@@ -459,7 +459,7 @@ function watchMail() {
   const follow = async () => {
     while (!quitting) {
       try {
-        const r = await fetch(`${origin}/api/events`, { headers: { "x-ncmail-desktop": TOKEN, accept: "text/event-stream" } });
+        const r = await fetch(`${origin}/api/events`, { headers: { "x-brevduva-desktop": TOKEN, accept: "text/event-stream" } });
         if (!r.ok || !r.body) throw new Error(`events: ${r.status}`);
         const dec = new TextDecoder();
         for await (const chunk of r.body as any as AsyncIterable<Uint8Array>) if (dec.decode(chunk, { stream: true }).includes("data:")) refreshSoon();
@@ -500,7 +500,7 @@ ipcMain.on("brevduva:notice-action", (e, a: { action?: unknown; kind?: unknown; 
 });
 
 // ---- the menu bar icon (a Mac) or the tray icon (Windows, Linux): unread mail and the next meeting (menubar.ts says
-// what; the page sends what it knows with window.ncmailDesktop.setMenuBar, NCMail 0.11.2 and later) ----
+// what; the page sends what it knows with window.brevduvaDesktop.setMenuBar, NCMail 0.11.2 and later) ----
 let tray: Tray | null = null;
 let trayState: MenuBarState | null = null;
 let totalUnread: number | undefined;
@@ -516,7 +516,7 @@ function trayImage(unread: number) {
   // Linux trays take the picture at its size: the sharper one, which they scale to the panel
   return nativeImage.createFromPath(join(TRAY, process.platform === "linux" ? `${file}@2x.png` : `${file}.png`));
 }
-ipcMain.on("ncmail:menubar", (e, state: unknown) => {
+ipcMain.on("brevduva:menubar", (e, state: unknown) => {
   if (!fromApp(e)) return; // the main window's page only (not a message written in a window of its own)
   const next = state === null ? null : parseMenuBarState(state);
   if (JSON.stringify(next) === JSON.stringify(trayState)) return;
@@ -525,7 +525,7 @@ ipcMain.on("ncmail:menubar", (e, state: unknown) => {
 });
 function trayAction(a: MenuBarAction) {
   showWindow();
-  win?.webContents.send("ncmail:menubar-action", a);
+  win?.webContents.send("brevduva:menubar-action", a);
 }
 /** Draws the icon and its menu as things are now, and again when they change by themselves (a countdown, a meeting starting). */
 function refreshTray() {

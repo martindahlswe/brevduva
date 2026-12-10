@@ -18,6 +18,11 @@ test("the service names itself Brevduva to mail servers and web sites, not NCMai
   assert.doesNotMatch(service, /name: "NCMail"|"user-agent": "(NCMail|Mail)"|\/\/NCMail\/\/|\?\? "NCMail"/);
 });
 
+test("the service takes the app's token in Brevduva's header", () => {
+  assert.match(service, /req\.headers\["x-brevduva-desktop"\]/);
+  assert.doesNotMatch(service, /x-ncmail-desktop/);
+});
+
 test("the service takes the people invited to an event", () => {
   assert.match(service, /function setAttendees\(/);
   assert.match(service, /async function organizerOf\(/);

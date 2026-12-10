@@ -202,8 +202,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       const name = (e as CustomEvent<string>).detail;
       compose.current[name]?.();
     };
-    window.addEventListener("ncmail:cmd", h);
-    return () => window.removeEventListener("ncmail:cmd", h);
+    window.addEventListener("brevduva:cmd", h);
+    return () => window.removeEventListener("brevduva:cmd", h);
   }, [primary]);
 
   if (!expanded) {
@@ -249,7 +249,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const personMenu = (p: { name: string; address: string }, sender = false): MenuItem[] => {
     const who = p.name || p.address;
     const copy = (text: string) => { navigator.clipboard.writeText(text); toast({ message: `Copied ${text}` }); };
-    const find = (q: string) => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: q }));
+    const find = (q: string) => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: q }));
     return [
       { label: `Write to ${who}`, icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
       ...(sender && !isDraft ? [{ label: "Reply", icon: "reply" as const, hint: "r", onClick: () => reply(false) }] : []),
@@ -498,8 +498,8 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   useEffect(() => { seenIds.current = new Set(); setItems(null); setErr(""); load(true); }, [threadId]);
   useEffect(() => { // a new reply arriving while the conversation is open
     const h = () => load(false);
-    window.addEventListener("ncmail:refresh", h);
-    return () => window.removeEventListener("ncmail:refresh", h);
+    window.addEventListener("brevduva:refresh", h);
+    return () => window.removeEventListener("brevduva:refresh", h);
   }, [threadId, folder.id]);
 
   if (err) return <div className="reader-empty"><div className="note error">{err}</div></div>;

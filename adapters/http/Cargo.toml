@@ -10,4 +10,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# brevduva-core and the rest come with the first code (phase 2)
+brevduva-core = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+futures-util = { workspace = true }
+base64 = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+http-body-util = { workspace = true }
+tempfile = { workspace = true }

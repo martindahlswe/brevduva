@@ -1,4 +1,4 @@
-// What the shell asks the page to do (ncmail:navigate: a notification's message, a mailto: link, the menu's views and
+// What the shell asks the page to do (brevduva:navigate: a notification's message, a mailto: link, the menu's views and
 // Settings), sent the way the shell sends it, and checked in the page. Tauri only (it emits the event as the Rust side
 // does); the page's side is the same under Electron. Needs a data folder from legacy/seed.mjs. From src-tauri/:
 //   BENCH_ONLY=tauri node checks/bench-heavy.mjs <dir> 1 navigate.js
@@ -16,7 +16,7 @@
       await sleep(50);
     }
   };
-  const send = (open) => window.__TAURI__.event.emit("ncmail:navigate", open);
+  const send = (open) => window.__TAURI__.event.emit("brevduva:navigate", open);
   const text = () => document.body.innerText;
   const fieldsHave = (v) => [...document.querySelectorAll("input, textarea")].some((e) => e.value.includes(v)) || text().includes(v);
   try {
