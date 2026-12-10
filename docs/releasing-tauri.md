@@ -100,4 +100,6 @@ replace an AppImage with 0.12.0, which then updates itself to 0.12.1 and restart
 
 On Windows, build the two versions the same way, run `old-updater.ts` on an installed 0.11 (`...\Programs\brevduva\Brevduva.exe`),
 and then start the new `%LOCALAPPDATA%\Brevduva\brevduva.exe` with the variables above. A Windows app's output goes
-nowhere unless it's redirected (`Start-Process -RedirectStandardError`).
+nowhere unless it's redirected (`Start-Process -RedirectStandardError`). Last run on 10 December 2026, on Windows 11 on Arm, from an installed
+0.11.3 (x64) with IMAP and Nextcloud accounts: the Electron app was removed with its data kept, 0.12.0 read its key
+(DPAPI), and 0.12.0 updated itself to 0.12.1.
