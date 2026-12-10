@@ -72,6 +72,19 @@ pub fn router(core: Core, token: Option<String>) -> Router {
         .route("/api/messages/{id}/attachments/{idx}", get(routes::message_attachment))
         .route("/api/messages/{id}/move", post(routes::move_message))
         .route("/api/messages/{id}/unsubscribe", post(routes::unsubscribe))
+        .route("/api/messages/{id}/receipt", post(routes::receipt))
+        .route("/api/messages/{id}/draft", get(routes::load_draft))
+        .route("/api/accounts/{id}/send", post(routes::send))
+        .route("/api/accounts/{id}/drafts", post(routes::save_draft))
+        .route("/api/accounts/{id}/drafts/{uid}", delete(routes::remove_draft))
+        .route("/api/outbox", get(routes::outbox))
+        .route("/api/outbox/{id}", delete(routes::remove_outbox))
+        .route("/api/outbox/{id}/cancel", post(routes::cancel_outbox))
+        .route("/api/outbox/{id}/send-now", post(routes::send_outbox_now))
+        .route("/api/templates", get(routes::templates).post(routes::add_template))
+        .route("/api/templates/{id}", patch(routes::update_template).delete(routes::remove_template))
+        .route("/api/uploads", post(routes::upload).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/api/uploads/{id}", get(routes::get_upload).delete(routes::remove_upload))
         .route("/api/image-senders", get(routes::image_senders).post(routes::add_image_sender))
         .route("/api/image-senders/{sender}", delete(routes::remove_image_sender))
         .route("/api/mail-presets", get(routes::mail_presets))
@@ -81,6 +94,8 @@ pub fn router(core: Core, token: Option<String>) -> Router {
             get(routes::nextcloud).put(routes::set_nextcloud).delete(routes::forget_nextcloud),
         )
         .fallback(not_found)
+        // JSON bodies (a message with pictures in its text included); uploads read their own, larger, limit
+        .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), from_the_app))
         .with_state(app)
 }

@@ -405,7 +405,19 @@ Each step ends with the matching conformance tests passing against the Rust serv
    differences by design: SQLite tokenises text a little differently from PostgreSQL's `simple` configuration (an
    address is several words, not one), and a quoted phrase in the text index needs its words together but not in
    order.
-6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
+6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates ✅ (10 December 2026): messages are built
+   as NCMail builds them (one canonical address per recipient; rich text as multipart/alternative with its plain text
+   made from it, the signature's own plain text while unchanged; pictures in the text as inline parts, the same one
+   once; attachments as multipart/mixed; Bcc only in drafts), sent over SMTP with lettre (Bcc in the envelope only),
+   then a copy in Sent unless the provider files one. Undo send and send later wait in the outbox, sealed for their
+   account in NCMail's own form (`seal_for("outbox")`, HKDF subkeys), so the migration copies waiting mail as it is;
+   one delivery per account at a time, two minutes each, an interrupted one marked failed with a word to check Sent.
+   Drafts live in the server's Drafts folder (saved, replaced, opened again with their attachments, removed when
+   sent). Uploads wait encrypted with a key kept only in memory, for a day. Templates, read receipts (sent by hand)
+   and unsubscribing by mail are here too. Store migration 7: `outbox`, `templates`. Side by side with NCMail: 289
+   answers, all the same, the mail itself compared as Mailpit reads it (headers, text, HTML, pictures, attachments,
+   Bcc, read-receipt requests, receipts). Not yet: signing and encrypting (step 10; a message that asks for it is
+   refused with a plain sentence).
 7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions
 8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups
 9. Sieve filters and vacation, ACL sharing

@@ -442,3 +442,141 @@ pub(crate) async fn add_image_sender(State(app): Shared, Body(s): Body<SenderInp
 pub(crate) async fn remove_image_sender(State(app): Shared, Path(sender): Path<String>) -> Response {
     gone(app.core.remove_image_sender(&sender).await)
 }
+
+// ---- writing mail (step 6) ----
+
+type JsonBody = Body<serde_json::Value>;
+
+pub(crate) async fn send(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.send(&id, input).await)
+}
+
+pub(crate) async fn save_draft(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.save_draft(&id, input).await)
+}
+
+pub(crate) async fn remove_draft(State(app): Shared, Path((id, uid)): Path<(String, String)>) -> Response {
+    gone(app.core.remove_draft(&id, &uid).await)
+}
+
+pub(crate) async fn load_draft(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.load_draft(&id).await)
+}
+
+pub(crate) async fn receipt(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.answer_receipt(&id, input).await)
+}
+
+pub(crate) async fn outbox(State(app): Shared) -> Response {
+    answer(app.core.outbox().await)
+}
+
+pub(crate) async fn cancel_outbox(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.cancel_outbox(&id).await)
+}
+
+pub(crate) async fn send_outbox_now(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.send_outbox_now(&id).await)
+}
+
+pub(crate) async fn remove_outbox(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_outbox(&id).await)
+}
+
+pub(crate) async fn templates(State(app): Shared) -> Response {
+    answer(app.core.templates().await)
+}
+
+pub(crate) async fn add_template(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_template(input).await)
+}
+
+pub(crate) async fn update_template(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_template(&id, input).await)
+}
+
+pub(crate) async fn remove_template(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_template(&id).await)
+}
+
+/// The first file of a multipart/form-data body: (name, type, content).
+fn multipart_file(content_type: &str, body: &[u8]) -> Option<(String, String, Vec<u8>)> {
+    let boundary = content_type
+        .split(';')
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix("boundary=").or_else(|| p.strip_prefix("BOUNDARY=")))?
+        .trim_matches('"');
+    let delim = format!("--{boundary}");
+    let find = |hay: &[u8], needle: &[u8], from: usize| hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from);
+    let mut at = find(body, delim.as_bytes(), 0)? + delim.len();
+    loop {
+        if body.get(at..at + 2) == Some(b"--") {
+            return None;
+        }
+        let head_start = find(body, b"\r\n", at)? + 2;
+        let head_end = find(body, b"\r\n\r\n", head_start)?;
+        let head = String::from_utf8_lossy(&body[head_start..head_end]).into_owned();
+        let content_start = head_end + 4;
+        let next = find(body, format!("\r\n{delim}").as_bytes(), content_start)?;
+        let mut filename = None;
+        let mut ctype = String::new();
+        for line in head.split("\r\n") {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-disposition") {
+                filename = v.split(';').map(str::trim).find_map(|p| p.strip_prefix("filename=")).map(|f| f.trim_matches('"').replace("\\\"", "\""));
+            } else if k.trim().eq_ignore_ascii_case("content-type") {
+                ctype = v.trim().to_string();
+            }
+        }
+        if let Some(name) = filename {
+            return Some((name, ctype, body[content_start..next].to_vec()));
+        }
+        at = next + 2 + delim.len();
+    }
+}
+
+pub(crate) async fn upload(State(app): Shared, req: Request) -> Response {
+    let ct = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let max = brevduva_core::uploads::MAX_FILE_BYTES;
+    let too_big = || error(StatusCode::PAYLOAD_TOO_LARGE, &format!("Files can be at most {} MB", max / 1024 / 1024), None);
+    let Ok(body) = axum::body::to_bytes(req.into_body(), max + 64 * 1024).await else { return too_big() };
+    if !ct.to_ascii_lowercase().starts_with("multipart/") {
+        return error(StatusCode::NOT_ACCEPTABLE, "the request is not multipart", None);
+    }
+    let Some((name, ctype, content)) = multipart_file(&ct, &body) else { return error(StatusCode::BAD_REQUEST, "No file", None) };
+    if content.len() > max {
+        return too_big();
+    }
+    created(app.core.stage_upload(&name, &ctype, content).await)
+}
+
+pub(crate) async fn get_upload(State(app): Shared, Path(id): Path<String>) -> Response {
+    match app.core.upload(&id).await {
+        Ok(Some((info, content))) => file(
+            StatusCode::OK,
+            vec![
+                ("content-type", "application/octet-stream".into()),
+                ("content-disposition", content_disposition("attachment", &info.filename)),
+                ("x-content-type-options", "nosniff".into()),
+            ],
+            content,
+        ),
+        Ok(None) => error(StatusCode::NOT_FOUND, "Not found", None),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn remove_upload(State(app): Shared, Path(id): Path<String>) -> Response {
+    app.core.drop_upload(&id);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg(test)]
+mod multipart_tests {
+    #[test]
+    fn first_file() {
+        let body = b"--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r\xc3\xa4.txt\"\r\nContent-Type: text/plain\r\n\r\nhej\r\nd\xc3\xa5\r\n--XX--\r\n";
+        let (n, t, c) = super::multipart_file("multipart/form-data; boundary=XX", body).unwrap();
+        assert_eq!((n.as_str(), t.as_str(), c.as_slice()), ("rä.txt", "text/plain", "hej\r\ndå".as_bytes()));
+    }
+}

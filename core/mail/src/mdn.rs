@@ -1,5 +1,5 @@
-//! Read receipts (RFC 8098): reading a request and deciding whether to offer an answer. As NCMail's `mdn.ts`; sending the
-//! answer comes with sending mail.
+//! Read receipts (RFC 8098): reading a request and deciding whether to offer an answer. As NCMail's `mdn.ts`; the answer
+//! itself is built by [`crate::compose::build_mdn`].
 
 use serde::{Deserialize, Serialize};
 

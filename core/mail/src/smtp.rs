@@ -1,4 +1,4 @@
-//! SMTP (lettre): signing in to the outgoing server. Sending comes in step 6.
+//! SMTP (lettre): signing in to the outgoing server, and sending finished messages as they are (the envelope apart).
 
 use lettre::AsyncSmtpTransport;
 use lettre::Tokio1Executor;
@@ -47,6 +47,23 @@ pub async fn check(server: &Server) -> Result<(), SmtpError> {
         Ok(Ok(false)) => Err(SmtpError(format!("The {WHAT} {} closed the connection.", server.host))),
         Ok(Err(e)) => Err(SmtpError(words(server, &e))),
     }
+}
+
+/// Sends `raw` (a finished message) from `from` to `to` (the envelope: Bcc recipients included, nothing read from the
+/// message's own headers). A server that offers no sign-in is used without one, as in [`check`].
+pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Result<(), SmtpError> {
+    use lettre::AsyncTransport;
+    use lettre::address::{Address, Envelope};
+    let addr = |a: &str| a.parse::<Address>().map_err(|_| SmtpError(format!("\"{a}\" is not an address the {WHAT} can be given.")));
+    let to: Vec<Address> = to.iter().map(|a| addr(a)).collect::<Result<_, _>>()?;
+    let envelope = Envelope::new(Some(addr(from)?), to).map_err(|e| SmtpError(format!("The message has no recipients ({e}).")))?;
+    let mut r = transport(server, true)?.send_raw(&envelope, raw).await;
+    if let Err(e) = &r
+        && offers_no_login(e)
+    {
+        r = transport(server, false)?.send_raw(&envelope, raw).await;
+    }
+    r.map(|_| ()).map_err(|e| SmtpError(words(server, &e)))
 }
 
 /// The server advertised no AUTH mechanism lettre knows (nodemailer then goes on without signing in).

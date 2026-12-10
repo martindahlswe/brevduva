@@ -4,8 +4,8 @@
 //! source and the attachments. Marking read, flagging, moving and deleting are here too (the offline queue for them comes
 //! with step 7).
 //!
-//! Not yet: signed and encrypted mail is shown as it arrives (S/MIME and OpenPGP come with step 10); unsubscribing by mail
-//! and sending read receipts come with sending mail (step 6); large messages are always downloaded whole.
+//! Not yet: signed and encrypted mail is shown as it arrives (S/MIME and OpenPGP come with step 10). Sending read receipts
+//! and unsubscribing by mail are in [`crate::compose`].
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
@@ -217,7 +217,7 @@ impl Core {
     }
 
     /// Runs `f` on a connection with the message's folder open (read-only unless `write`).
-    async fn in_folder<T>(
+    pub(crate) async fn in_folder<T>(
         &self,
         m: &Msg,
         write: bool,
@@ -281,7 +281,7 @@ impl Core {
     }
 
     /// The parsed body: the cached copy, else the source downloaded and parsed (and cached, unless signed or encrypted).
-    async fn body_of(&self, m: &Msg) -> Result<(Cached, Option<Vec<u8>>), Error> {
+    pub(crate) async fn body_of(&self, m: &Msg) -> Result<(Cached, Option<Vec<u8>>), Error> {
         if let Some(b) = self.cached_body(m.id).await? {
             return Ok((b, None));
         }
@@ -638,7 +638,12 @@ impl Core {
                 listunsub::one_click(&url).await.map_err(|e| Error::Refused(Refusal::Unavailable, e))?;
                 Ok(Unsubscribed { done: true, method: offer.method, target: offer.target })
             }
-            "mail" => Err(refused(Refusal::BadInput, "Unsubscribing by mail isn't possible in this version yet. Open the list's page instead, or write to the list.")),
+            "mail" => {
+                // one address, and our own fixed words: the header's subject, body and other recipients aren't used
+                let to = h.unsubscribe.as_ref().and_then(|u| listunsub::mailto_address(u.mailto.as_deref())).ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
+                self.unsubscribe_by_mail(&m, &to).await?;
+                Ok(Unsubscribed { done: true, method: offer.method, target: to })
+            }
             _ => Ok(Unsubscribed { done: false, method: offer.method, target: offer.target }),
         }
     }

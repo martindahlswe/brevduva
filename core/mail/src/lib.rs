@@ -2,14 +2,17 @@
 //! SMTP sending, MIME parsing and building, conversations, search, the offline queue and the outbox (undo send, send
 //! later).
 //!
-//! So far (phase 2, step 2): signing in to a mail server to test an account ([`imap`], [`smtp`], [`test_servers`]),
-//! finding a domain's servers ([`discover`]) and cleaning a pasted HTML signature ([`signature`]).
+//! So far (phase 2, step 6): signing in to a mail server to test an account ([`imap`], [`smtp`], [`test_servers`]),
+//! finding a domain's servers ([`discover`]), cleaning a pasted HTML signature ([`signature`]), syncing ([`mailbox`],
+//! [`headers`]), reading ([`body`], [`parts`], [`sanitize`], [`auth`], [`listunsub`], [`mdn`]) and writing mail
+//! ([`compose`], [`smtp::send`]).
 //!
 //! Part of brevduva-core: no HTTP, Tauri or UI types here (`scripts/check-core.sh`).
 
 pub mod acl;
 pub mod auth;
 pub mod body;
+pub mod compose;
 pub mod discover;
 pub mod headers;
 pub mod imap;

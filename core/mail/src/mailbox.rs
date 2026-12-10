@@ -365,6 +365,24 @@ impl Session {
         Ok(())
     }
 
+    /// Adds a message to `path` with `flags`; its new UID when the server says (UIDPLUS), else None.
+    pub async fn append(&mut self, path: &str, flags: &[&str], raw: &[u8]) -> Result<Option<u32>, ImapError> {
+        let flags: Vec<Flag<'static>> = flags.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+        let body = CommandBody::append(mailbox(path), flags, None, raw.to_vec())
+            .map_err(|_| ImapError::Refused("The message could not be saved on the mail server (it isn't valid mail).".into()))?;
+        let (_, status) = self.run(body.into_static()).await?;
+        Ok(match status.code {
+            Some(Code::AppendUid { uid, .. }) => Some(uid.get()),
+            _ => None,
+        })
+    }
+
+    /// The UIDs in the open folder whose Message-ID header contains `id`.
+    pub async fn uids_with_message_id(&mut self, id: &str) -> Result<Vec<u32>, ImapError> {
+        let value = AString::try_from(id.to_string()).map_err(|_| ImapError::Refused("Not a Message-ID".into()))?;
+        self.uid_search(SearchKey::Header(AString::try_from("Message-ID").expect("an atom"), value)).await
+    }
+
     /// Moves a message from the open folder to `dest`: MOVE where the server has it, else a copy and a delete.
     pub async fn move_to(&mut self, uid: u32, dest: &str) -> Result<(), ImapError> {
         if self.has("MOVE") {

@@ -58,10 +58,15 @@ const rust = await start("Rust", join(root, "target", "debug", "brevduva-service
 }, (log) => log.match(/listening on (http:\/\/\S+)/)?.[1], "x-brevduva-desktop");
 
 /** One request to a service, with the token (`ok`), another token, or none. */
-async function ask(svc, path, token, method = "GET", body) {
+async function ask(svc, path, token, method = "GET", body, upload) {
   const headers = token === "ok" ? { [svc.header]: TOKEN } : token === "wrong" ? { [svc.header]: TOKEN.slice(0, -1) + "!" } : {};
   if (body !== undefined) headers["content-type"] = "application/json";
-  const r = await fetch(`${svc.url}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+  let payload = body === undefined ? undefined : JSON.stringify(body);
+  if (upload) {
+    payload = new FormData();
+    payload.append("file", new Blob([upload.content], { type: upload.type }), upload.name);
+  }
+  const r = await fetch(`${svc.url}${path}`, { method, headers, body: payload, signal: AbortSignal.timeout(30000) });
   if (r.headers.get("content-type")?.startsWith("text/event-stream")) {
     const reader = r.body.getReader();
     const { value } = await reader.read();
@@ -97,17 +102,18 @@ function strip(a, ids) {
     if (key === "createdAt" && typeof v === "string") return "(time)";
     if (key === "lastSyncedAt" && typeof v === "string") return "(time)";
     if (key === "lastEvent" && typeof v === "string") return "(time)";
+    if (key === "sendAt" && typeof v === "string") return "(time)";
     // the background cycle may be syncing at any moment, in either service (the waits below look at the real values)
     if (key === "syncing" || key === "queued") return "(timing)";
     // folder and message ids are numbers each service counts on its own
-    if ((key === "id" || key === "folderId" || key === "threadId") && typeof v === "string" && /^\d+$/.test(v)) {
-      const k = `${key === "folderId" ? "f" : key === "threadId" ? "t" : kind}${v}`;
+    if ((key === "id" || key === "folderId" || key === "threadId" || key === "outboxId") && typeof v === "string" && /^\d+$/.test(v)) {
+      const k = `${key === "folderId" ? "f" : key === "threadId" ? "t" : key === "outboxId" ? "o" : kind}${v}`;
       if (!ids.has(k)) ids.set(k, `(n ${ids.size + 1})`);
       return ids.get(k);
     }
     if (key === "issues" && Array.isArray(v)) return "(issues)";
     // sanitize-html writes empty elements as <img ... />, ammonia as <img ...>: the same HTML
-    if (key === "html" && typeof v === "string") return v.replace(/\s*\/>/g, ">");
+    if ((key === "html" || key === "signatureHtml") && typeof v === "string") return v.replace(/\s*\/>/g, ">");
     // found by the first sync, which both start as soon as an account is added: it may not have run yet
     if (key === "supportsAcl") return "(after the first sync)";
     if (Array.isArray(v)) return v.map((x) => walk(x));
@@ -278,11 +284,53 @@ await onServer(async (c) => {
   await c.mailboxCreate("Läsa");
   for (const m of [rich, lookalike, forged, plain, large]) await c.append("Läsa", m, []);
 });
+// step 6: read-receipt requests (one for each service, since answering one marks it on the server) and a list to leave by mail
+const asking = (who) => crlf([
+  "Return-Path: <boss@example.test>", "Date: Mon, 07 Dec 2026 10:00:00 +0000", "From: Boss <boss@example.test>",
+  "To: u02@example.test", `Subject: Kvitto ${who}`, `Message-ID: <kvitto-${who}@example.test>`,
+  "Disposition-Notification-To: Boss <boss@example.test>", "", "Läs detta.", "",
+]);
+const listMail = crlf([
+  "Date: Mon, 07 Dec 2026 11:00:00 +0000", "From: Lista <list@example.test>", "To: u02@example.test", "Subject: Veckobrev",
+  "Message-ID: <lista@example.test>", "List-Unsubscribe: <mailto:leave@example.test?subject=bye>", "", "Nytt i veckan.", "",
+]);
+await onServer(async (c) => {
+  await c.mailboxDelete("Kvitto").catch(() => {});
+  await c.mailboxCreate("Kvitto");
+  for (const m of [asking("node"), asking("rust"), listMail]) await c.append("Kvitto", m, []);
+});
 const u2 = { ...account, name: "Sync", email: "u02@example.test", imap: { ...imap(), username: "u02@example.test" }, smtp: { ...smtp(), username: "u02@example.test" } };
 /** Until the account's Inbox has been synced (and nothing is syncing). */
 const synced = (b) => Array.isArray(b) && b.some((f) => f.specialUse === "\\Inbox" && f.lastSyncedAt) && !b.some((f) => f.syncing);
 /** Until the Inbox lists `n` messages. */
 const listing = (n) => (b) => Array.isArray(b?.items) && b.items.length === n;
+
+const MAILPIT = "http://127.0.0.1:18025";
+/** The `n` messages Mailpit caught (waiting up to 20 seconds for them), as it parsed them: no ids, times or boundaries. */
+async function caught(n) {
+  let list = [];
+  for (let i = 0; i < 100; i++) {
+    list = (await (await fetch(`${MAILPIT}/api/v1/messages`)).json()).messages ?? [];
+    if (list.length >= n) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const out = [];
+  for (const s of list.reverse()) {
+    const m = await (await fetch(`${MAILPIT}/api/v1/message/${s.ID}`)).json();
+    const h = await (await fetch(`${MAILPIT}/api/v1/message/${s.ID}/headers`)).json();
+    const head = (k) => h[k]?.map((v) => v.replace(/\s+/g, " ").trim());
+    const files = (l) => (l ?? []).map((a) => ({ name: a.FileName, type: a.ContentType, size: a.Size, cid: a.ContentID || undefined }));
+    out.push({
+      from: m.From, to: m.To, cc: m.Cc, bcc: m.Bcc, replyTo: m.ReplyTo, subject: m.Subject,
+      // the plain-text version, words only (html-to-text and mail-parser break lines differently)
+      text: (m.Text ?? "").replace(/\s+/g, " ").trim(),
+      html: m.HTML || undefined, attachments: files(m.Attachments), inline: files(m.Inline),
+      inReplyTo: head("In-Reply-To"), references: head("References"), receiptTo: head("Disposition-Notification-To"),
+      contentType: (head("Content-Type")?.[0] ?? "").split(";")[0],
+    });
+  }
+  return out;
+}
 
 // [path, token] or { method, path, body, save, compare }; `{acct}`, `{first}`, `{alias}` are that service's own ids
 const checks = [
@@ -524,28 +572,120 @@ const checks = [
   { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen" },
   { path: "/api/accounts/nope/index", known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
   { method: "PATCH", path: "/api/accounts/nope/index", body: { enabled: true }, known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
+  // step 6: writing mail; what each service sent is read back from Mailpit
+  { method: "PATCH", path: "/api/prefs", body: { readReceipts: "ask" } },
+  { method: "POST", path: "/api/accounts/{u2}/identities", save: (b) => ({ two: b.id }),
+    body: { name: "Sync Två", email: "two@example.test", signatureHtml: "<p>Hälsningar<br>Sync</p>", signatureText: "Hälsningar\nSync", replyTo: "svar@example.test" } },
+  // plain text, Cc and Bcc, a reply
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["Bo <bo@example.test>"], cc: ["\"Berg, Eva\" <eva@example.test>"],
+    bcc: ["dold@example.test"], subject: "Räkning 12", text: "Hej Bo,\n\nhär är den.\n", inReplyTo: "<m1@example.test>", references: ["<m1@example.test>", "<m2@example.test>"] } },
+  // rich text with the same picture twice, the signature, Reply-To, a read receipt and a file given as its content
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { identityId: "{two}", to: ["bo@example.test"], subject: "Bild", readReceipt: true,
+    html: '<p>Se <img src="data:image/png;base64,iVBORw0KGgo="> och <img src="data:image/png;base64,iVBORw0KGgo="></p><div data-signature="true"><p>Hälsningar<br>Sync</p></div>',
+    attachments: [{ filename: "a.txt", contentType: "text/plain", contentBase64: "aGVq" }] } },
+  // a message forwarded as an attachment
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Fwd: Rik", text: "Se bifogat.", attachments: [{ messageId: "{rik}" }] } },
+  // uploads
+  { method: "POST", path: "/api/uploads", upload: { name: "lista.txt", type: "text/plain", content: "köp mjölk" }, save: (b) => ({ up: b.id }) },
+  { path: "/api/uploads/{up}" },
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Med fil", text: "Fil.", attachments: [{ uploadId: "{up}", filename: "inköp.txt" }] } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Två", text: "x", attachments: [{ uploadId: "{up}" }, { uploadId: "{up}" }] } },
+  { method: "DELETE", path: "/api/uploads/{up}" },
+  { path: "/api/uploads/{up}" },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Borta", text: "x", attachments: [{ uploadId: "{up}" }] } },
+  // refused
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: [] } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { subject: "x" } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["x <evil@x.test> <friend@y.test>"] } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], delaySeconds: 61 } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], identityId: "00000000-0000-4000-8000-000000000000" } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], sendAt: "2031-01-01T00:00:00Z" } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], sendAt: "tomorrow" } },
+  { method: "POST", path: "/api/accounts/00000000-0000-4000-8000-000000000000/send", body: { to: ["bo@example.test"] } },
+  // the outbox: undo send, send later, send now
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Ångra", text: "x", delaySeconds: 60 }, save: (b) => ({ ob: b.outboxId }) },
+  { path: "/api/outbox" },
+  { method: "POST", path: "/api/outbox/{ob}/cancel" },
+  { method: "POST", path: "/api/outbox/{ob}/cancel" },
+  { path: "/api/outbox" },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Senare", text: "Sedan.", sendAt: new Date(Date.now() + 86_400_000).toISOString() },
+    save: (b) => ({ ob2: b.outboxId }) },
+  { path: "/api/outbox" },
+  { method: "POST", path: "/api/outbox/{ob2}/send-now", mail: true },
+  { path: "/api/outbox", until: (b) => Array.isArray(b) && b.length === 0 },
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Snart", text: "Om en sekund.", delaySeconds: 1 } },
+  { path: "/api/outbox", until: (b) => Array.isArray(b) && b.length === 0 },
+  { method: "DELETE", path: "/api/outbox/{ob}" },
+  // drafts: saved, replaced, opened again, sent (which removes it)
+  { method: "POST", path: "/api/accounts/{u2}/sync" },
+  { path: "/api/accounts/{u2}/folders", until: (b) => synced(b) && b.some((f) => f.path === "Kvitto"), compare: (a) => ({ status: a.status }),
+    save: (b) => ({ drafts: b.find((f) => f.specialUse === "\\Drafts").id, kvitto: b.find((f) => f.path === "Kvitto").id }) },
+  { method: "POST", path: "/api/accounts/{u2}/drafts", save: (b) => ({ d1: b.uid }), compare: (a) => ({ ...a, body: a.body && { ...a.body, uid: typeof a.body.uid } }),
+    body: { to: ["Bo <bo@example.test>"], bcc: ["dold@example.test"], subject: "Utkast", text: "Första", attachments: [{ filename: "u.txt", contentType: "text/plain", contentBase64: "dXRrYXN0" }] } },
+  { method: "POST", path: "/api/accounts/{u2}/drafts", save: (b) => ({ d2: b.uid }), compare: (a) => ({ ...a, body: a.body && { ...a.body, uid: typeof a.body.uid } }),
+    body: { to: ["Bo <bo@example.test>", "eva@example.test"], bcc: ["dold@example.test"], subject: "Utkast", html: "<p>Andra <b>versionen</b></p>", readReceipt: true,
+      inReplyTo: "<m1@example.test>", references: ["<m1@example.test>"], replacesUid: "{d1}", attachments: [{ filename: "u.txt", contentType: "text/plain", contentBase64: "dXRrYXN0" }] } },
+  { method: "POST", path: "/api/folders/{drafts}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{drafts}/messages", until: (b, v) => b?.items?.some((i) => i.uid === String(v.d2)), compare: (a) => ({ status: a.status }),
+    save: (b, v) => ({ dm: b.items.find((i) => i.uid === String(v.d2)).id }) },
+  { path: "/api/messages/{dm}/draft", compare: (a) => ({ ...a, body: a.body && { ...a.body, uid: typeof a.body.uid, text: a.body.text?.replace(/\s+/g, " ").trim() } }) },
+  { path: "/api/messages/{rik}/draft" },
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Utkast", text: "Klart.", draftUid: "{d2}" } },
+  // both services' drafts were sent, so Drafts empties
+  { method: "POST", path: "/api/folders/{drafts}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{drafts}/messages", until: (b) => Array.isArray(b?.items) && b.items.length === 0 },
+  { method: "DELETE", path: "/api/accounts/{u2}/drafts/999999" },
+  // templates
+  { path: "/api/templates" },
+  { method: "POST", path: "/api/templates", body: { name: "Tack", subject: "Tack!", html: "<p>Tack</p>" }, save: (b) => ({ tpl: b.id }) },
+  { method: "POST", path: "/api/templates", body: { name: "  " } },
+  { method: "POST", path: "/api/templates", body: { name: "Ärende" } },
+  { method: "PATCH", path: "/api/templates/{tpl}", body: { name: "Tack så mycket" } },
+  { path: "/api/templates" },
+  { method: "DELETE", path: "/api/templates/{tpl}" },
+  { method: "DELETE", path: "/api/templates/{tpl}" },
+  { method: "PATCH", path: "/api/templates/{tpl}", body: { name: "x" } },
+  // read receipts (each service answers its own request) and leaving a list by mail
+  { method: "POST", path: "/api/folders/{kvitto}/sync" },
+  { path: "/api/folders/{kvitto}/messages", until: listing(3), compare: (a) => ({ status: a.status }),
+    save: (b, v) => ({ kv: b.items.find((i) => i.subject === `Kvitto ${v.who}`).id, lista: b.items.find((i) => i.subject === "Veckobrev").id }) },
+  { path: "/api/messages/{kv}", compare: (a) => ({ status: a.status, receiptTo: a.body?.receiptTo }) },
+  { method: "PATCH", path: "/api/prefs", body: { readReceipts: "never" } },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true } },
+  { method: "PATCH", path: "/api/prefs", body: { readReceipts: "ask" } },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: {} },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true }, mail: true,
+    // the report names the program that sent it (NCMail, Brevduva), so its size differs by that much
+    compare: (a) => JSON.parse(JSON.stringify({ ...a, mail: a.mail?.map((m) => ({ ...m, attachments: m.attachments.map(({ size, ...f }) => f) })) }).replace(/node|rust/g, "(who)")) },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true } },
+  { method: "POST", path: "/api/messages/{lista}/unsubscribe", mail: true },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: {} }], [rust, { ids: new Map(), vars: {} }]]);
+const state = new Map([[node, { ids: new Map(), vars: { who: "node" } }], [rust, { ids: new Map(), vars: { who: "rust" } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }
-    const { method = "GET", path, body, save, compare = (x) => x, token = "ok", until, known } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
+    const { method = "GET", path, body, save, compare = (x) => x, token = "ok", until, known, mail, upload, before } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
     const answers = [];
     for (const svc of [node, rust]) {
       const st = state.get(svc);
       const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => st.vars[k] ?? `{${k}}`);
-      const filled = body === undefined ? undefined : JSON.parse(fill(JSON.stringify(body)));
-      let a = await ask(svc, fill(path), token, method, filled);
+      const filled = body === undefined ? undefined
+        : JSON.parse(fill(JSON.stringify(body).replace(/"\{(\w+)\}"/g, (m, k) => (typeof st.vars[k] === "number" ? String(st.vars[k]) : m))));
+      if (before) await before(st.vars);
+      if (mail) await fetch(`${MAILPIT}/api/v1/messages`, { method: "DELETE" });
+      let a = await ask(svc, fill(path), token, method, filled, upload);
       // a sync runs in the background: ask again until it is done (at most 30 seconds)
-      for (let i = 0; until && !until(a.body) && i < 150; i++) {
+      for (let i = 0; until && !until(a.body, st.vars) && i < 150; i++) {
         await new Promise((r) => setTimeout(r, 200));
-        a = await ask(svc, fill(path), token, method, filled);
+        a = await ask(svc, fill(path), token, method, filled, upload);
       }
-      if (save && a.status < 300) Object.assign(st.vars, save(a.body));
+      if (save && a.status < 300) Object.assign(st.vars, save(a.body, st.vars));
+      // what reached the mail server (Mailpit, the test stack's catch-all), as Mailpit reads it
+      if (mail) a = { ...a, mail: await caught(mail === true ? 1 : mail) };
       answers.push(compare(strip(a, st.ids)));
     }
     const [a, b] = answers;
@@ -558,7 +698,7 @@ try {
     const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  NCMail: ${JSON.stringify(a)}\n  Rust:   ${JSON.stringify(b)}`}`);
     // SHOW=<text>: print the (matching) answer of checks whose label contains it
-    if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${JSON.stringify(a).slice(0, 600)}`);
+    if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${JSON.stringify(a).slice(0, Number(process.env.SHOW_CHARS) || 600)}`);
   }
 } finally {
   node.child.kill();

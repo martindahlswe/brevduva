@@ -18,6 +18,9 @@ pub mod messages;
 pub mod reading;
 pub mod search;
 pub mod bodyindex;
+pub mod compose;
+pub mod outbox;
+pub mod uploads;
 pub mod threads;
 pub mod settings;
 pub mod sync;
@@ -97,6 +100,8 @@ pub struct Core {
     watchers: background::Watchers,
     searches: Arc<search::Searches>,
     index: Arc<bodyindex::Indexer>,
+    uploads: Arc<uploads::Uploads>,
+    outbox: Arc<outbox::Outbox>,
     /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
     background: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -108,7 +113,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), background: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), background: Arc::default() })
     }
 
     /// The database answers.

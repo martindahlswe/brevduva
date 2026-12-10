@@ -194,6 +194,33 @@ const MIGRATIONS: &[&str] = &[
      create trigger messages_text_gone after delete on messages begin
        delete from message_text where rowid = old.id;
      end;",
+    // 7: sending (phase 2 step 6). The outbox holds finished messages until they go: a few seconds (undo send) or until a
+    // set time (send later). raw is sealed for the account (`Secrets::seal_for("outbox", …)`), as NCMail stores it;
+    // copies are separately encrypted Bcc copies, [{to, raw (base64)}]. Times are milliseconds. Templates are reusable
+    // messages (a name, a subject, a rich-text body).
+    "create table outbox (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       from_addr text not null,
+       to_addrs text not null,
+       subject text not null default '',
+       raw blob,
+       copies text,
+       send_at integer not null,
+       status text not null default 'pending' check (status in ('pending', 'sending', 'sent', 'failed', 'cancelled')),
+       error text,
+       draft_uid integer,
+       claimed_at integer,
+       created_at integer not null
+     ) strict;
+     create index outbox_due on outbox (status, send_at);
+     create table templates (
+       id text primary key,
+       name text not null,
+       subject text not null default '',
+       html text not null default '',
+       created_at integer not null
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {
