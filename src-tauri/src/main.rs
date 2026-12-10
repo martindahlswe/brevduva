@@ -16,6 +16,7 @@
 mod accent;
 mod menubar;
 mod notify;
+mod keystore;
 mod leftovers;
 mod pagestore;
 mod proxy;
@@ -423,6 +424,11 @@ async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
             .env("BREVDUVA_WEB", res.join("web"))
             .env("BREVDUVA_VERSION", app.package_info().version.to_string());
     }
+    // the key that encrypts stored passwords, once the app keeps it itself (keystore.rs); else the launcher reads Electron's
+    let data_for_key = data.clone();
+    if let Some(key) = tauri::async_runtime::spawn_blocking(move || keystore::get(&data_for_key)).await.ok().flatten() {
+        cmd.env("BREVDUVA_SECRET_KEY", key);
+    }
     let mut child = cmd
         .arg(&script)
         .env("BREVDUVA_DATA", &data)
@@ -450,6 +456,11 @@ async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         if msg["ready"] == true {
+            // Electron's key, read once: kept in the app's own entry from now on
+            if let Some(key) = msg["key"].as_str().map(str::to_owned) {
+                let data = data.clone();
+                tauri::async_runtime::spawn_blocking(move || keystore::set(&data, &key));
+            }
             return msg["origin"].as_str().map(str::to_owned).ok_or_else(|| "no origin".into());
         }
         return Err(msg["error"].as_str().unwrap_or("the backend did not start").to_owned());

@@ -65,19 +65,23 @@ function socketDir() {
 }
 
 /**
- * The key that encrypts stored passwords, found where the Electron app keeps it (src/main.ts):
+ * The key that encrypts stored passwords. The shell hands it over (BREVDUVA_SECRET_KEY) once it keeps it in its own
+ * keychain entry (keystore.rs); until then it's found where the Electron app keeps it (src/main.ts):
  * - `secret-key`: a plain file (no keychain).
  * - `secret-key.enc`: encrypted by Electron's safeStorage (safestorage.mjs: the keychain on macOS, the Windows user's
  *   DPAPI key in Local State, the keyring or Chromium's fixed key on Linux). Read only: nothing is written back, so the
  *   Electron app keeps working with the same folder. (Stage 1 moves this into the Rust shell and its own keychain item.)
  * - neither: a new folder, and a new key in a plain file, as Electron does when the keychain can't be used.
  */
+/** Set when the key was read from Electron's safeStorage: the ready line hands it to the shell to keep (never a log). */
+let keyForShell = null;
 function secretKey() {
   const plain = join(DATA, "secret-key");
   const enc = join(DATA, "secret-key.enc");
   let key;
-  if (existsSync(plain)) key = readFileSync(plain, "utf8").trim();
-  else if (existsSync(enc)) key = safeStorageKey(enc);
+  if (process.env.BREVDUVA_SECRET_KEY) { key = process.env.BREVDUVA_SECRET_KEY; say("the key came from the app's own keychain entry"); }
+  else if (existsSync(plain)) key = readFileSync(plain, "utf8").trim();
+  else if (existsSync(enc)) key = keyForShell = safeStorageKey(enc);
   else {
     key = randomBytes(32).toString("base64");
     writeFileSync(plain, key, { mode: 0o600 });
@@ -170,7 +174,7 @@ try {
     await new Promise((r) => setTimeout(r, 200));
   }
   say("the mail service is ready");
-  process.stdout.write(JSON.stringify({ ready: true, origin }) + "\n");
+  process.stdout.write(JSON.stringify({ ready: true, origin, ...(keyForShell ? { key: keyForShell } : {}) }) + "\n");
 } catch (e) {
   say(`could not start: ${e?.stack ?? e}`);
   process.stdout.write(JSON.stringify({ ready: false, error: String(e?.message ?? e) }) + "\n");

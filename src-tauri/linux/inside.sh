@@ -91,6 +91,30 @@ case "${1:-}" in
     dunstctl action 0; sleep 3
     grep -E "notif|navigate|spike\] (new mail|could)" $run/app.log | head -20
     pkill -f /work/target/release/brevduva || true ;;
+  keystore)
+    # the key moves from Electron's safeStorage to the app's own Secret Service entry (keystore.rs): a seeded folder's key
+    # is kept by the real Electron in GNOME Keyring instead of in a plain file, then the app starts three times: it
+    # reads Electron's key and keeps it, then uses its own entry, then (the folder's check changed) refuses the entry
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    run=/work/bench/run && rm -rf $run && mkdir -p $run && cp -a "/work/bench/seeded/Brevduva (development)" $run/
+    export data="$run/Brevduva (development)" run NO_AT_BRIDGE=1
+    Xvfb :83 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:83
+    eval "$(dbus-launch --sh-syntax)"
+    echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+    key=$(cat "$data/secret-key")
+    BD_KEY="$key" /opt/electron/node_modules/electron/dist/electron --no-sandbox /work/src-tauri/checks/updates/write-key.cjs "$data" --password-store=gnome-libsecret 2>/dev/null | grep wrote
+    rm "$data/secret-key" "$data/expected.json"
+    for n in 1 2 3; do
+      [ $n = 3 ] && echo 0000 > "$data/secret-key.check"
+      BREVDUVA_SPIKE_DATA="$data" BREVDUVA_KEYSTORE=1 /work/target/release/brevduva > $run/app-$n.log 2>&1 &
+      for i in $(seq 1 120); do grep -q "the app is at\|could not start" $run/app-$n.log && break; sleep 1; done
+      sleep 3; pkill -f /work/target/release/brevduva || true; sleep 3
+      echo "--- start $n: $(grep -c "the app is at" $run/app-$n.log) ready"
+      grep -iE "the key|keychain|could not start" $run/app-$n.log || true
+      kept=$(secret-tool lookup application brevduva-data-key folder "$data" 2>/dev/null || true)
+      echo "own entry: $([ -z "$kept" ] && echo none || ([ "$kept" = "$key" ] && echo "the folder's key" || echo "ANOTHER key"))"
+      (grep -c "$key" $run/app-$n.log || true) | sed 's/^/lines in the log with the key in them: /'
+    done ;;
   leftovers)
     # Electron's leftovers in the data folder (leftovers.rs): a seeded folder gets some of Chromium's files, the app
     # starts twice, and the folder is listed after each start; the second should have taken them away

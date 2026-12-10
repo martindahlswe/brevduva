@@ -4,8 +4,9 @@
 //! under Electron (pagestore.rs) on a start before.
 //!
 //! Only names Chromium writes are deleted; the app's own files (`config.json`, `postgres`, `uploads`, `logs`, `run`,
-//! `secret-key*`, `trusted-certs.pem`) and anything unknown stay. Windows keeps `Local State` too: the key's DPAPI copy
-//! is in it (legacy/safestorage.mjs). Nothing is deleted while an Electron Brevduva runs on the same folder.
+//! `secret-key*`, `trusted-certs.pem`) and anything unknown stay. Windows keeps `Local State` until the app keeps the key
+//! in its own entry (keystore.rs, which writes `secret-key.check`): the key's DPAPI copy is in it. Nothing is deleted
+//! while an Electron Brevduva runs on the same folder.
 
 use std::path::Path;
 
@@ -47,7 +48,7 @@ pub fn after_clean_start(data: &Path) {
 fn remove(data: &Path) -> Vec<String> {
     let mut removed = vec![];
     for name in CHROMIUM {
-        if cfg!(windows) && *name == "Local State" {
+        if cfg!(windows) && *name == "Local State" && !data.join("secret-key.check").exists() {
             continue;
         }
         let path = data.join(name);

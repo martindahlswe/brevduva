@@ -219,7 +219,9 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
    - `secret-key` (the plain file, no keychain) stays as it is.
    Each path gets a test with blobs that the real Electron 45 wrote (made in Phase 0). ✅ All three read by the
    launcher (`legacy/safestorage.mjs`): macOS and Windows from real installs, Linux from keys the real Electron 45 wrote
-   in the container (GNOME Keyring and without one). Moving the key to its own `keyring` entry is still to do.
+   in the container (GNOME Keyring and without one). ✅ The key then moves to the app's own entry (`keystore.rs`: the login
+   keychain, the Credential Manager, the Secret Service through `secret-tool`), with `secret-key.check` so a stale
+   entry is never used; `secret-key.enc` stays for Electron. Checked in the Linux container (`run.sh keystore`).
 4. **What the page remembered.** Layout, last folder and reader settings are in the page's `localStorage` (46 uses),
    inside Chromium's profile, and a new webview starts empty. Read `Local Storage/leveldb` from the old profile once and
    hand the entries to the new page on first load. The cache in IndexedDB is dropped; it refills by itself.
