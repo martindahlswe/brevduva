@@ -1,0 +1,12 @@
+[package]
+name = "brevduva-store"
+description = "Brevduva: the SQLite store, its migrations and the encryption of stored secrets"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

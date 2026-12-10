@@ -17,7 +17,7 @@ if (args[0] === "--check") {
   if (!new RegExp(`^## \\[${esc}\\] - \\d{4}-\\d{2}-\\d{2}$`, "m").test(log)) problems.push(`CHANGELOG.md has no "## [${v}] - <date>" section`);
   if (!new RegExp(`^\\[${esc}\\]: https://github\\.com/martindahlswe/brevduva/releases/tag/v${esc}$`, "m").test(log)) problems.push(`CHANGELOG.md has no link for [${v}]`);
   if (problems.length) { console.error(problems.map((p) => `- ${p}`).join("\n")); process.exit(1); }
-  console.log(`Version ${v} (NCMail ${JSON.parse(read("ncmail/package.json")).version}).`);
+  console.log(`Version ${v}.`);
 } else {
   const v = args[0];
   if (!/^\d+\.\d+\.\d+$/.test(v ?? "")) { console.error("Usage: node scripts/version.mjs <major.minor.patch>"); process.exit(1); }

@@ -2,14 +2,38 @@
 
 All notable changes to Brevduva are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
-[Semantic Versioning](https://semver.org/). Changes to the mail and calendar app itself are in
-[NCMail's changelog](https://github.com/martindahlswe/ncmail/blob/main/CHANGELOG.md).
+[Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.11.3] - 2026-12-09
+## [0.12.0] - 2026-12-10
 
-Built on [NCMail 0.11.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.11.3).
+Brevduva now runs on [Tauri](https://tauri.app): a small Rust app around the system's own web view (Safari's engine on
+a Mac, Edge's on Windows, WebKitGTK on Linux) instead of a bundled copy of Chromium. Mail, calendar and contacts work as in
+0.11.3.
+
+### Changed
+- **0.11 updates itself to 0.12 as usual, and keeps everything:** accounts, passwords, mail, settings, layout, theme
+  and the folder you had open. On Windows the new installer replaces the old app in place. After the second start,
+  the files only the old app used (its browser caches and the like) are removed from the data folder.
+- **The key that protects your stored passwords moves to Brevduva's own keychain entry** (the login keychain on a Mac,
+  the Credential Manager on Windows, the Secret Service on Linux). On a Mac, the first start may ask once whether
+  Brevduva may use "Brevduva Safe Storage", and may ask again after an update while the app isn't notarized.
+- **Settings and the composer open in windows of their own**, from the toolbar and from the menu.
+- **The right-click menu** offers spelling suggestions, Copy Link, and Cut, Copy and Paste, without a browser's items
+  such as Back, Reload or Inspect. Spelling is checked as you type on Linux too.
+- **Updates from 0.12 on** are checked against the release's signature before they are installed.
+
+### Fixed
+- **File > New Message and Ctrl+N (Cmd+N)** did nothing; they open a new message.
+- **Windows:** a click on a new-mail notification opens the message, also from the notification centre; and **Make
+  Brevduva the Default Mail App** lists Brevduva in Settings' choice for email links.
+
+### Known issues
+- The app isn't notarized by Apple or signed for Windows. A copy downloaded by hand needs, on a Mac, right-click >
+  Open the first time, and on Windows "More info" > "Run anyway". Updates from inside the app aren't affected.
+
+## [0.11.3] - 2026-12-09
 
 ### Added
 - **A menu bar icon on a Mac, a tray icon on Windows and Linux,** with your unread mail and your next meeting: "4 ·
@@ -26,8 +50,6 @@ Built on [NCMail 0.11.3](https://github.com/martindahlswe/ncmail/releases/tag/v0
   away as before.
 
 ## [0.11.0] - 2026-12-08
-
-Built on [NCMail 0.11.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.11.0).
 
 ### Added
 - **Compose in a window of its own:** "Open in a new window" in the composer's header carries on with the message in a
@@ -48,8 +70,6 @@ Built on [NCMail 0.11.0](https://github.com/martindahlswe/ncmail/releases/tag/v0
 
 ## [0.10.2] - 2026-12-08
 
-Built on [NCMail 0.10.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.2).
-
 ### Added
 - **Teams and Google Meet meetings in Calendar** look and work like Talk meetings: the event shows a camera, and its
   right-click menu and panel have **Join meeting**, which opens the link in the browser (and from there the Teams app,
@@ -61,8 +81,6 @@ Built on [NCMail 0.10.2](https://github.com/martindahlswe/ncmail/releases/tag/v0
 - A cancelled event no longer offers Join meeting in its right-click menu.
 
 ## [0.10.1] - 2026-12-08
-
-Built on [NCMail 0.10.1](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.1).
 
 ### Changed
 - **Your own groups with anyone in them:** a new group is saved on the server at once, in an address book you can
@@ -78,8 +96,6 @@ Built on [NCMail 0.10.1](https://github.com/martindahlswe/ncmail/releases/tag/v0
 
 ## [0.10.0] - 2026-12-08
 
-Built on [NCMail 0.10.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.10.0).
-
 ### Added
 - **Contact groups:** Nextcloud Contacts' groups are listed under their address book with how many are in each. A
   group narrows the list, and search works inside it. A contact shows its groups, and the editor adds and removes
@@ -94,8 +110,6 @@ Built on [NCMail 0.10.0](https://github.com/martindahlswe/ncmail/releases/tag/v0
 
 ## [0.9.3] - 2026-12-07
 
-Built on [NCMail 0.9.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.3).
-
 ### Changed
 - **Contacts in the macOS look** matches Mail there: Mac font sizes, rounded rows with a solid accent-coloured
   selection, hairline dividers, a quiet "Choose a contact" hint, a Mac-style contact card, and smaller address book
@@ -108,8 +122,6 @@ Built on [NCMail 0.9.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.
   "Choose a contact".
 
 ## [0.9.2] - 2026-12-07
-
-Built on [NCMail 0.9.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.2).
 
 ### Added
 - **Search in Calendar:** "Search events" in the header finds events by title, place or notes.
@@ -133,8 +145,6 @@ Built on [NCMail 0.9.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.
 
 ## [0.9.1] - 2026-12-07
 
-Built on [NCMail 0.9.1](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.1).
-
 ### Added
 - **Update notices in the window:** a new version that is ready shows "Restart now" in the window itself, and one that
   this copy cannot install (a .deb, or an app outside the Applications folder) shows Download and Release notes. Later
@@ -147,8 +157,6 @@ Built on [NCMail 0.9.1](https://github.com/martindahlswe/ncmail/releases/tag/v0.
 - Check for Updates brings the window forward with its notice instead of opening a dialog when it finds a new version.
 
 ## [0.9.0] - 2026-12-07
-
-Built on [NCMail 0.9.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.9.0).
 
 ### Added
 - **Right-click menus in Calendar and Contacts:** open, join, edit, email the attendees or delete an event, make a new
@@ -169,8 +177,6 @@ Built on [NCMail 0.9.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.
 
 ## [0.8.5] - 2026-12-06
 
-Built on [NCMail 0.8.5](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.5).
-
 ### Changed
 - **Simpler account setup:** adding an account asks only for the address, password and your name; the servers are looked
   up and tested for you, and "Set up servers manually" opens only when needed.
@@ -186,8 +192,6 @@ Built on [NCMail 0.8.5](https://github.com/martindahlswe/ncmail/releases/tag/v0.
 
 ## [0.8.4] - 2026-12-05
 
-Built on [NCMail 0.8.4](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.4).
-
 ### Changed
 - **Messages follow the look.** A message is shown in the look's colours instead of always on white; in a dark look, a
   message's own colours are turned around (pictures and strong colours stay as they are). **Show original** shows it as
@@ -196,8 +200,6 @@ Built on [NCMail 0.8.4](https://github.com/martindahlswe/ncmail/releases/tag/v0.
   on/off settings are switches in the accent colour, and the menu is clearer, with section headings and icons.
 
 ## [0.8.3] - 2026-12-05
-
-Built on [NCMail 0.8.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.3).
 
 ### Fixed
 - Large address books, such as Nextcloud's "Accounts" book of every user with photos, could not be read and showed 0
@@ -208,20 +210,14 @@ Built on [NCMail 0.8.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.
 
 ## [0.8.2] - 2026-12-05
 
-Built on [NCMail 0.8.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.2).
-
 ### Changed
-- NCMail now shows Calendar and Contacts only in the desktop app (in a browser and inside Nextcloud it is mail, with
-  calendars and address books used for invitations and address suggestions). Brevduva keeps the Mail, Calendar and
-  Contacts switch and the View menu for them.
+- Brevduva keeps the Mail, Calendar and Contacts switch and the View menu for them.
 
 ### Fixed
 - The Mail, Calendar and Contacts switch no longer overlaps the sidebar's edge with the macOS and GNOME looks, and in
   narrow windows those headers no longer keep a sidebar-coloured part.
 
 ## [0.8.0] - 2026-12-04
-
-Built on [NCMail 0.8.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.8.0), which includes NCMail 0.7.0.
 
 ### Added
 - **Contacts.** A Contacts view next to Mail and Calendar: the people in your Nextcloud's address books or any CardDAV
@@ -235,13 +231,10 @@ Built on [NCMail 0.8.0](https://github.com/martindahlswe/ncmail/releases/tag/v0.
   Edit > Preferences on Linux (Ctrl+,). View > Mail, Calendar and Contacts switch between them (Cmd/Ctrl+1, 2, 3).
 
 ### Changed
-- **NCMail 0.7.0**: settings regrouped, invitations answered from the message, recipients dragged between To, Cc and
-  Bcc, your Nextcloud calendars and address books connected by themselves, and a fix for mail that arrived during a sync
-  being skipped. See [NCMail's changelog](https://github.com/martindahlswe/ncmail/blob/main/CHANGELOG.md#070---2026-12-04).
+- Settings regrouped, invitations answered from the message, recipients dragged between To, Cc and Bcc, your Nextcloud
+  calendars and address books connected by themselves, and a fix for mail that arrived during a sync being skipped.
 
 ## [0.6.3] - 2026-12-04
-
-Built on [NCMail 0.6.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.6.3).
 
 ### Changed
 - **Calendar invitations are added without setting anything up.** An invitation that arrives by mail goes into your
@@ -254,12 +247,11 @@ Built on [NCMail 0.6.3](https://github.com/martindahlswe/ncmail/releases/tag/v0.
 
 ## [0.6.2] - 2026-12-03
 
-Built on [NCMail 0.6.2](https://github.com/martindahlswe/ncmail/releases/tag/v0.6.2), the NCMail release with the
-calendar, offline and desktop work Brevduva 0.6.1 was built from. It also stops reconnecting at once, again and again,
-to a mail server whose process crashes on a request for a shared folder's access rights.
+Brevduva no longer reconnects at once, again and again, to a mail server whose process crashes on a request for a
+shared folder's access rights.
 
 ### Changed
-- **Brevduva names itself as Brevduva, not NCMail**: in the IMAP ID command (what mail server logs show as the
+- **Brevduva names itself as Brevduva**: in the IMAP ID command (what mail server logs show as the
   client), calendar and contacts requests, one-click unsubscribe requests, read receipts and the events it writes.
   Nextcloud now lists the app password made when you connect it as "Brevduva" (it said "Mail").
 - The release workflow can sign the macOS app with a Developer ID and have Apple notarize it (see CONTRIBUTING.md); it
@@ -267,12 +259,11 @@ to a mail server whose process crashes on a request for a shared folder's access
 
 ## [0.6.1] - 2026-12-03
 
-The first release as Brevduva, the desktop app that was NCMail Desktop (`apps/desktop` in the NCMail repository),
-now a project of its own that builds NCMail from a git submodule.
+The first release as Brevduva, a project of its own.
 
 ### Added
-- **NCMail as a desktop app** that runs on its own, with no Nextcloud, server or Docker. It bundles NCMail's service,
-  its web app and a private PostgreSQL (reachable only through a socket in the app's data folder), keeps the
+- **A desktop mail app** that runs on its own, with no Nextcloud, server or Docker. It bundles its mail service, its
+  web app and a private PostgreSQL (reachable only through a socket in the app's data folder), keeps the
   encryption key in the system keychain, and adds a dock badge, notifications for new mail, `mailto:` links and native
   save dialogs. A Nextcloud is optional: connect it with Nextcloud's login flow in the browser to attach files from
   it, save attachments to it, and use its contacts and calendars.
@@ -285,8 +276,6 @@ now a project of its own that builds NCMail from a git submodule.
 - **Native looks**: with the macOS theme the window uses the inset title bar with the traffic lights over a translucent
   sidebar; with the GNOME theme on Linux the header becomes the window's title bar. The macOS, KDE and GNOME themes
   follow the system's accent colour (on Linux read from Plasma's kdeglobals or GNOME's settings) as it changes.
-- **Moving over from NCMail Desktop**: the first start moves its data folder to Brevduva's (when NCMail is not
-  running) and, on macOS, its key from the "NCMail Safe Storage" keychain item to Brevduva's, after asking once.
 - **Automatic updates** from the latest release on GitHub: Brevduva checks a minute after it starts and every six
   hours (Brevduva > Check for Updates…, or Help on Windows and Linux; switch it off with Check for Updates
   Automatically). The package for your system is downloaded, checked against the SHA-256 GitHub reports for it, and
@@ -295,7 +284,8 @@ now a project of its own that builds NCMail from a git submodule.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.0
 [0.11.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.3
 [0.11.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.0
 [0.10.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.10.2

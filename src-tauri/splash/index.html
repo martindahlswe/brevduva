@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Brevduva</title>
+<style>
+  :root { color-scheme: light dark }
+  body { margin: 0; height: 100vh; display: grid; place-items: center; font: 15px -apple-system, system-ui, sans-serif; color: #666; background: #fff; -webkit-user-select: none; user-select: none }
+  @media (prefers-color-scheme: dark) { body { background: #171717; color: #aaa } }
+  .s { width: 22px; height: 22px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: r .8s linear infinite; margin: 0 auto 14px }
+  @keyframes r { to { transform: rotate(360deg) } }
+</style>
+<div data-tauri-drag-region style="position:fixed;inset:0 0 auto 0;height:40px"></div>
+<div><div class="s"></div><span id="t">Starting Mail…</span></div>

@@ -1,0 +1,442 @@
+# Brevduva on Rust and Tauri: plan
+
+Status: proposal, December 2026. Work starts after Brevduva 0.11.2 ships.
+
+## Goal
+
+- **Brevduva** becomes a desktop app of its own, built on Rust and Tauri, with the **same look and the same features** as
+  the Electron build (0.11.2 is the reference).
+- **No PostgreSQL** in the desktop app. Local data lives in SQLite in the data folder.
+- **NCMail** stays a webmail component (Nextcloud app, Docker), with no desktop code in it.
+- **Updating is seamless**: someone on an NCMail-based Brevduva updates as usual and finds their accounts, settings,
+  passwords, pending changes and outbox in place, without being asked to do anything.
+
+## Why Rust and Tauri
+
+The stack is open. The bar is a lightweight, fast, good-looking app that fits in cleanly on macOS, Linux and Windows.
+What decides it is that **mail is HTML**: message bodies, and a rich composer, need a web engine whatever draws the rest
+of the window. Apple Mail, Outlook and Thunderbird all embed one.
+
+| Stack | Size and memory | Looks | Fits each OS | HTML mail | Reuses today's work | Effort |
+| --- | --- | --- | --- | --- | --- | --- |
+| Electron + Rust core | heavy (~150 MB+, several hundred MB RAM) | identical everywhere | medium | built in | the whole UI | low |
+| **Tauri + Rust core** (chosen) | light (~15–30 MB, low RAM) | good; small differences between engines | good | system web view | the whole UI and themes | medium |
+| Native UI per OS + shared Rust core (SwiftUI, GTK4/libadwaita, WinUI 3) | lightest | best: truly native | best | an embedded web view per OS | none of the UI | very high: three mail, calendar and contacts apps |
+| Qt/QML + Rust (cxx-qt) | medium; QtWebEngine is Chromium | native-ish; best on KDE | good | QtWebEngine | none of the UI | high |
+| Rust GUI toolkit (Slint, iced, gpui) | light, very fast | custom, not native | weak (menus, accessibility, input methods still maturing) | still needs a web view, which these toolkits embed awkwardly | none | high, and immature for a rich composer |
+| Flutter + Rust | medium | polished but not native | medium | web views on desktop are the weak spot | none | high |
+
+Tauri wins because most of today's weight (Chromium, a bundled PostgreSQL, Node) goes away. The heavy work (sync, search,
+MIME parsing) moves into native code. The finished UI and its macOS, GNOME and KDE themes are kept. Its cost is small
+rendering differences in Safari's engine (macOS) and WebKitGTK (Linux). That's a CSS-and-testing problem, and a
+**webview spike** (Phase 0) checks it before anything big is built.
+
+### The core is a library, not a server
+
+The Rust code is **`brevduva-core`**, a library with a typed API: accounts, sync, search, send, calendars, contacts,
+events. It has no HTTP, no Tauri and no UI inside it. Thin adapters sit on top:
+
+```text
+              ┌──────────────── React UI (ui/) ────────────────┐
+              │  today's fetch('/api/…')  │   Tauri invoke/events │
+              └─────────────┬─────────────┴───────────┬──────────┘
+                    adapter-http (axum)        adapter-tauri (commands, channels)
+                            └──────────┬───────────────┘
+                                 brevduva-core (Rust library)
+                     store · mail · dav · secure · sieve · nextcloud
+                                       │
+                                SQLite + keychain
+              (later, optional: adapter-uniffi → SwiftUI / GTK / WinUI front ends)
+```
+
+- **adapter-http** serves today's routes and JSON, so the UI works unchanged at first and ncmail's API tests can check
+  the Rust side.
+- **adapter-tauri** replaces it route by route with Tauri commands and event channels: no loopback port, no token, typed
+  calls. Once every route has moved, adapter-http stays only for tests.
+- **adapter-uniffi** (optional, later): UniFFI bindings let a native front end, such as a SwiftUI Mac app, use the same
+  core. Mozilla's Firefox apps are built this way. Nothing commits to it now, but nothing rules it out.
+
+The large investment, the core, doesn't depend on the UI decision. If WebKitGTK falls short on Linux, or a native Mac app
+is wanted one day, only the layer on top changes.
+
+## Where things are today
+
+| Part | What it is | Size |
+| --- | --- | --- |
+| `src/*.ts` (Brevduva) | Electron shell: window, menus, tray, notifications, badge, `mailto:`, updater, keychain key, cert store, Talk, accent colours | ~1,900 lines |
+| `ncmail/apps/api` | Fastify service: IMAP sync, SMTP, search, threads, CalDAV/CardDAV, Sieve, OpenPGP, S/MIME, Nextcloud, offline queue | ~13,400 dense lines, ~156 routes, 39 tables |
+| `ncmail/apps/web` | React 19 UI (TipTap editor, virtual lists), macOS/GNOME/KDE themes | ~10,000 lines + 1,500 lines CSS |
+| `ncmail/apps/api/test` | Vitest suite against Dovecot, Mailpit, Radicale (Docker) | ~9,900 lines, mostly over HTTP |
+| Bundled PostgreSQL 17 | `pg_trgm` for search, `tsvector` for body index, arrays, `jsonb`, partial indexes | — |
+
+Useful facts the plan relies on:
+
+- The UI talks to the service only through `fetch('/api/...')` (`apps/web/src/api.ts`) and a server-sent event stream,
+  plus the small `window.ncmailDesktop` bridge (`src/preload.ts` ↔ `apps/web/src/embed.ts`). The UI never needs to know
+  what language the service is written in.
+- The API tests use `fetch` against a running service, and none query the database directly. They can become a
+  **conformance suite** for the Rust service, with small changes.
+- No `LISTEN/NOTIFY`, and no other PostgreSQL feature that SQLite can't replace (see "Storage").
+- Secrets are stored as `v1:` + AES-256-GCM, under a 32-byte key kept in the system keychain through Electron's
+  `safeStorage`. Rust can read and write the same format (`aes-gcm`), so encrypted values move over byte for byte.
+
+## Strategy: two releases, one risk each
+
+Swapping the shell, the service, the storage engine and the update path in one release would make every bug ambiguous.
+The plan splits the work in two, and each release carries one migration:
+
+| Release | Shell | Service | Storage | Migration it carries |
+| --- | --- | --- | --- | --- |
+| 0.11.2 (now) | Electron | NCMail (Node) | PostgreSQL | — |
+| **A: 0.12** | **Tauri** | NCMail (Node, as a sidecar) | PostgreSQL | Electron → Tauri: app bundle, installer, data folder, keychain key, page storage |
+| **B: 1.0** | Tauri | **Rust** | **SQLite** | PostgreSQL → SQLite |
+
+Release A proves the Tauri shell (webview rendering, windows, tray, updater, keychain) on real machines while the service
+underneath stays exactly the same. Release B then swaps the service and storage, and the shell stays put.
+
+**Release A is optional** (decision 1). It keeps the Electron → Tauri move out of 1.0. The price is packaging the Node
+service as a single executable for one interim release. Without it there is a single, bigger 1.0, carrying both
+migrations, with a longer beta. The rest of the plan is the same either way.
+
+**The alternative I don't recommend:** porting route by route behind a proxy while the Node service stays alive. The Rust
+code would have to talk to PostgreSQL during the transition and then be rewritten for SQLite, so the storage layer gets
+written twice. The core is better built against SQLite from day one, and checked against the conformance suite.
+
+---
+
+## Phase 0: groundwork (right after 0.11.2)
+
+1. **Freeze a reference.** ✅ The release tag `v0.11.3` and the `ncmail` commit it builds (`064ef03`, NCMail 0.11.3).
+   That pair defines "same visuals and features".
+2. **Record baselines.**
+   - Playwright screenshots of the Electron app in every theme (light/dark, macOS, GNOME, KDE, default) and every main
+     view (mail list, reader, compose window, calendar day/week/month/agenda, contacts, every Settings page). They become
+     the visual-regression baseline.
+   - A **feature checklist** made from the README, `ncmail/docs/features.md` and the desktop extras in `src/main.ts`
+     (badge, notifications with click-to-open, tray lines, `mailto:`, default mail app, Talk, accent colour, downloads,
+     spellcheck menu, Cmd/Ctrl+1/2/3, window position, close-to-hide on macOS, updater notice).
+   - A **data-folder corpus** (✅ made by `scripts/corpus.ts`, see [test-data-folders.md](test-data-folders.md); a real
+     one still to be copied): data folders from 0.11.2 with several accounts, pending offline changes, a scheduled
+     message in the outbox, snoozes, labels, templates, PGP/S/MIME keys, Nextcloud connected, on each OS. The migration
+     tests run against them.
+3. **Webview spike (one week, the first gate).** Before anything else gets built, run the current UI in a bare Tauri
+   window, talking to today's Node service, on macOS (WKWebView), Windows (WebView2), and Linux (WebKitGTK on GNOME and
+   KDE). Compare it against the baselines on the heaviest screens:
+   - mail list scrolling 50,000 messages (virtual list), the reader with a heavy HTML newsletter
+   - calendar week view with many events, the composer (TipTap: typing, IME, paste, drag-and-drop of attachments)
+   - each theme in light and dark, the macOS inset title bar and vibrancy, the GNOME header bar drawn by the UI
+
+   Measure memory, cold start, scroll smoothness and frame time next to Electron. The outcome is one of three:
+   - **go:** differences can be fixed with CSS
+   - **go, but Linux later:** macOS and Windows are fine, WebKitGTK isn't. Linux stays on Electron, around the same
+     Rust core, until WebKitGTK catches up. That's possible because the core is a library (see "The core is a library").
+   - **stop:** revisit the stack choice before investing in the core
+4. **Bring the UI into Brevduva.** ✅ Brought in with its history (`ui/` from `apps/web`, `ui/shared/` from
+   `packages/shared` as `@brevduva/shared`, at NCMail 0.11.3); the build was byte-for-byte the one NCMail makes. The
+   NCMail-only code is gone (the Nextcloud frame's handoff, the sign-in gate and "Signed in as", attaching from
+   Nextcloud Files); `checks/navigate.js` checks what the shell asks of the page. Copy `ncmail/apps/web` and `ncmail/packages/shared` into `ui/` and `ui/shared/`,
+   keeping their history (`git subtree` or `git filter-repo`). From then on Brevduva builds its UI from its own tree.
+   - Remove the code only NCMail needs: the Nextcloud iframe handoff (`inFrame`, `setParentOrigin`, the parent-window
+     messages), the multi-user login and session screens.
+   - Keep `window.ncmailDesktop` as the bridge (renaming it to `brevduva` can happen later; there's no need to now).
+5. **Repository layout** (Cargo workspace next to the UI). ✅ The workspace is at the root (`Cargo.toml`, one `target/`),
+   with every crate below as a stub that says what it's for; `adapters/uniffi` and `testing/` come when they're needed.
+   The `core/` crates know nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks it). Only `adapters/` and
+   `src-tauri/` do:
+
+   ```text
+   brevduva/
+     ui/                    React UI (from ncmail/apps/web), built by Vite
+     src-tauri/             the Tauri app: windows, menus, tray, notifications, updater, keychain
+     core/                  brevduva-core: the public API (crate `brevduva-core`), re-exporting:
+       store/               SQLite schema, migrations, encryption of stored secrets
+       mail/                IMAP sync, SMTP, MIME, threads, search, offline queue, outbox
+       dav/                 CalDAV/CardDAV, iCalendar, vCard, invitations, TNEF
+       secure/              OpenPGP, S/MIME, certificate trust
+       sieve/               ManageSieve client and scripts
+       nextcloud/           login flow, files, Talk links
+     adapters/
+       http/                today's /api routes and JSON over axum (first for the UI, later for tests only)
+       tauri/               Tauri commands and event channels (replaces http, route by route)
+       uniffi/              (later, optional) bindings for native front ends
+     migrate/               PostgreSQL importer, Electron profile and keychain importer
+     testing/               Docker test servers (from ncmail/testing)
+   ```
+
+## Phase 1: the Tauri shell (release A, 0.12)
+
+**What runs:** a Tauri v2 app. It starts the same bundled PostgreSQL, and runs NCMail's service as a sidecar: the
+esbuild bundle `scripts/build.mjs` already makes, packaged as a Node single-executable app. The window loads the service
+on loopback with the token, as today. Everything in `src/*.ts` gets ported to Rust in `src-tauri/`:
+
+| Electron today | Tauri / Rust |
+| --- | --- |
+| `BrowserWindow`, `hiddenInset`, traffic-light position, vibrancy | `WebviewWindow` with `titleBarStyle: Overlay`, `trafficLightPosition`, `window-vibrancy` |
+| GNOME header bar (`titleBarOverlay`) | no equivalent: `decorations: false`, and the UI's GNOME theme draws the window buttons (**risk**, see below) |
+| Window position and size | `tauri-plugin-window-state`, or our own `config.json` code (same file, same keys) |
+| Single instance, `mailto:` | `tauri-plugin-single-instance`, `tauri-plugin-deep-link` |
+| Make default mail app | `LSSetDefaultHandlerForURLScheme` (macOS), the registry and Settings' default apps (Windows), `xdg-mime` (Linux; the .deb's desktop file lists `mailto`) ✅ Windows (chosen in Settings); Linux written, not tried on a desktop yet |
+| Tray / menu bar with title and count | Tauri `TrayIcon` (`set_title` on macOS), the same PNGs from `build/tray` |
+| Dock badge, Windows overlay icon | `set_badge_count`, `set_overlay_icon` |
+| Notifications that open the message on click | UNUserNotificationCenter (macOS), `notify-rust` (Linux), WinRT toasts that open a `brevduva:message/<id>` link (Windows; the toast's own click event fires only while the app holds it); ✅ click checked on all three, and withdrawn when read |
+| `safeStorage` key | `keyring` crate (Keychain, Credential Manager, Secret Service) |
+| Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
+| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front) ✅ on macOS |
+| Talk app detection (`talk.ts`) | ported as is |
+| Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)), built by the release workflow; ✅ 0.12.0 → 0.12.1 on all three systems |
+| Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script (`src/notice.js`) ✅ |
+| Downloads (`will-download`) | Tauri has no download hook: the UI's download links go through a command that opens the save dialog and writes the file |
+| Spellcheck context menu | ✅ The webview's own menu, trimmed to Electron's items (spelling suggestions, Copy Link, editing): macOS keeps WebKit's (no browser items); WebView2's `ContextMenuRequested` and WebKitGTK's `context-menu` drop Back, Reload, Print, Inspect and the like (`trim_context_menu`). WebKitGTK checks spelling only once turned on, in the user's language. Checked on Linux (`run.sh context-menu`) and by hand on Windows |
+| Splash screen | a local HTML page in the bundle |
+
+### Moving people over from Electron (in release A)
+
+1. **The update itself.** The last Electron updater (0.11.x) downloads whatever is attached to the release. Release A
+   ships, next to the Tauri packages, assets the old updater understands:
+   - macOS: a zip of `Brevduva.app` (the Tauri bundle, with the same bundle ID `io.github.martindahlswe.brevduva`). The
+     old updater swaps the bundle as before.
+   - Windows: Tauri's NSIS installer, set to install per user in the same folder as electron-builder's installer, with an
+     installer hook that removes the old uninstall entry and shortcuts. Test before shipping: an old install updates in
+     place, and a new install leaves nothing behind.
+   - AppImage: swapped as before. .deb: same package name, `Replaces/Conflicts` set.
+   - Safety net: a small **0.11.3 Electron release** first, which can recognise and install the Tauri packages, if the
+     0.11.2 updater turns out not to handle them.
+   - ✅ macOS, checked on 9 December 2026: the installed 0.11.3's own updater swapped a copy of itself for the Tauri
+     0.12.0 (`stage.mjs --release`), which started on a copy of a real data folder and said it was updated.
+   - ✅ Windows, checked on 10 December 2026: an installed 0.11.3 (x64, with IMAP and Nextcloud accounts) updated itself
+     to 0.12.0, whose installer removed the Electron app and kept the data; both accounts worked in 0.12.1.
+   - ✅ Linux, checked on 9 December 2026 in the container: an AppImage updated by 0.11's updater to 0.12.0, then by
+     the plugin to 0.12.1. The .deb is the same package name (`brevduva`), so it installs over the Electron one.
+2. **The data folder.** Tauri would normally use a folder named after the bundle ID. The app keeps the old path instead
+   (`~/Library/Application Support/Brevduva`, `%APPDATA%\Brevduva`, `~/.config/Brevduva`), so `config.json`, `postgres/`,
+   `uploads/`, `logs/` and `trusted-certs.pem` stay where they are.
+3. **The keychain key.** `secret-key.enc` is encrypted with Chromium's `os_crypt`. The Rust shell decrypts it once and
+   stores the key under its own `keyring` entry:
+   - macOS: "Brevduva Safe Storage" item → PBKDF2 → AES-128-CBC `v10`. `migrate.ts` already does this for the NCMail
+     name, so it's a port.
+   - Windows: DPAPI-unprotect `os_crypt.encrypted_key` from `Local State` → AES-256-GCM `v10`.
+   - Linux: Secret Service password (`v11`), or the fixed fallback key (`v10`).
+   - `secret-key` (the plain file, no keychain) stays as it is.
+   Each path gets a test with blobs that the real Electron 45 wrote (made in Phase 0). ✅ All three read by the
+   launcher (`legacy/safestorage.mjs`): macOS and Windows from real installs, Linux from keys the real Electron 45 wrote
+   in the container (GNOME Keyring and without one). ✅ The key then moves to the app's own entry (`keystore.rs`: the login
+   keychain, the Credential Manager, the Secret Service through `secret-tool`), with `secret-key.check` so a stale
+   entry is never used; `secret-key.enc` stays for Electron. Checked in the Linux container (`run.sh keystore`).
+4. **What the page remembered.** Layout, last folder and reader settings are in the page's `localStorage` (46 uses),
+   inside Chromium's profile, and a new webview starts empty. Read `Local Storage/leveldb` from the old profile once and
+   hand the entries to the new page on first load. The cache in IndexedDB is dropped; it refills by itself.
+5. **Cleanup.** Once the Tauri app has started cleanly twice, the Chromium profile folders (`Cache`, `GPUCache`,
+   `Local Storage`, `Session Storage` and so on) are deleted. ✅ `leftovers.rs`: on the second start whose mail service came
+   up, only names Chromium writes are deleted, and not while an Electron Brevduva holds the folder (its `SingletonLock`
+   points at a live process, or on Windows its `lockfile` is open). Windows keeps `Local State` until the key has its
+   own entry (item 3). Checked by unit tests and in the Linux container (`run.sh leftovers`).
+
+### Visual parity in the webview (the biggest risk in phase 1)
+
+Tauri uses the system's webview, not Chromium:
+
+- **Windows: WebView2** is Chromium, so nearly the same as today.
+- **macOS: WKWebView** is Safari's engine. Check fonts and anti-aliasing, `backdrop-filter`, scrollbars, `<dialog>`,
+  focus rings, the TipTap editor (selection, IME, paste), print, and drag and drop of attachments.
+- **Linux: WebKitGTK** is the weakest: slower on long virtual lists, and with CSS gaps. The GNOME and KDE themes need
+  real testing on both desktops.
+
+Visual regression: the same screens as the Phase 0 baselines, captured from the Tauri build. On Windows and Linux,
+`tauri-driver` (WebDriver) can drive the app. macOS has no WebDriver for WKWebView, so there the screenshots come from
+a debug-only capture command, plus a manual pass. Differences get fixed in `ui/` CSS (scoped to the engine if needed),
+never by redesigning.
+
+**Exit criteria for release A:** every item on the feature checklist works on all three systems, the screenshots match
+within agreed tolerances, the corpus data folders update and keep all their data, and a beta channel ran for at least two
+weeks.
+
+## Phase 2: brevduva-core on SQLite, and its adapters (release B, 1.0)
+
+Built in the background while release A is in users' hands.
+
+### Core API and adapters
+
+`brevduva-core` exposes plain Rust types and async functions (`Core::open(data_dir, key)`, `core.accounts()`,
+`core.sync()`, `core.search(query)`, `core.send(draft)`, and `core.events()` as a stream). It takes no HTTP request and
+returns no HTTP response. The JSON types the UI uses are defined once, with `serde` and `ts-rs` (or `specta`), so the
+TypeScript types in `ui/` are generated from Rust instead of written by hand.
+
+1. **adapter-http first.** axum serves **the same routes, JSON and event stream** as NCMail's service, by calling the
+   core, on loopback with the same token check. The UI doesn't change, and the conformance suite runs against it.
+2. **adapter-tauri next, route by route.** `ui/src/api.ts` gets a transport switch: a route that has a Tauri command
+   goes through `invoke`, the rest through `fetch`. Events move to a Tauri `Channel`. When the last route has moved, 1.0
+   loads the UI from the app bundle, and has no loopback port and no token. adapter-http stays, used only by the tests.
+3. **adapter-uniffi** is not part of 1.0. Keeping the core free of HTTP and Tauri is what keeps it possible.
+
+Rule for the core: no `axum`, `tauri`, `http` or UI types in any `core/` crate's public API. A CI check
+(`scripts/check-core.sh`, on `cargo tree -e normal`) enforces it.
+
+What a single-user desktop app no longer needs, and doesn't get ported: multi-user `owner` scoping, `sessions`,
+`handoff_used`, `deleted_owners`, `service_instances`, admin presets, metrics, and the Nextcloud iframe auth.
+
+### Libraries
+
+| Area | Today (Node) | Rust |
+| --- | --- | --- |
+| HTTP server | Fastify | `axum`, `tower-http` (compression, ETag) |
+| IMAP (IDLE, CONDSTORE/QRESYNC, ACL, namespaces) | imapflow | `imap-next`/`imap-codec` (fullest extension coverage) or `async-imap`; check QRESYNC/VANISHED first (`sync.ts` relies on them) |
+| SMTP | nodemailer | `lettre` |
+| MIME parse / build | mailparser, nodemailer | `mail-parser`, `mail-builder` (Stalwart) |
+| HTML sanitising | sanitize-html | `ammonia`, configured to the same allow-list (**golden tests**) |
+| HTML → text | html-to-text | `html2text` |
+| iCalendar / vCard | ical.js, own code | `calcard` (Stalwart) or `icalendar` + own vCard code |
+| CalDAV / CardDAV | own client + fast-xml-parser | own client on `reqwest` + `quick-xml` (today's is ~230 lines) |
+| OpenPGP | openpgp.js | `pgp` (rPGP, pure Rust) or `sequoia-openpgp` |
+| S/MIME | node-forge | `cms` + `x509-cert` (RustCrypto), or `openssl` if CMS coverage falls short (**risk**) |
+| ManageSieve | own (~160 lines) | own, on tokio |
+| TNEF (winmail.dat) | own (~240 lines) | own port |
+| Stored secrets | node:crypto AES-GCM | `aes-gcm`, `hkdf`: the same `v1:` format |
+| SQLite | — | `sqlx` (async, compile-checked queries) or `rusqlite` + a writer thread |
+
+### Storage: from PostgreSQL to SQLite
+
+One `brevduva.sqlite` in the data folder, in WAL mode. Schema changes are numbered migrations in `core/store`.
+
+| PostgreSQL feature | SQLite |
+| --- | --- |
+| `pg_trgm` GIN index on `search_text`, contact names | FTS5 table with the `trigram` tokenizer (the same substring matching) |
+| `tsvector` body index (`message_text`) | FTS5 with `unicode61` (+ prefix indexes) |
+| `text[]` (`flags`, `phones`, `categories`, `members`) | JSON columns, or a join table where they're filtered (flags: `\Seen`, `\Flagged`) |
+| `jsonb` (outbox copies, dav data, threads) | JSON text + `json_extract` |
+| partial indexes (unseen, flagged, due) | supported as they are |
+| `timestamptz` | integer milliseconds UTC |
+| `uuid` | text |
+| `bytea` (sealed bodies) | blob |
+| autovacuum tuning | `PRAGMA optimize`, incremental vacuum |
+
+Performance check before going further: search and list queries on a corpus of 500,000 headers must be at least as fast
+as PostgreSQL. That's the case to prove in the first weeks of phase 2 (see "Order of work").
+
+### Order of work inside phase 2
+
+Each step ends with the matching conformance tests passing against the Rust service:
+
+1. `store` (schema, migrations, secrets) + the core's skeleton + adapter-http with health, token, events stream
+2. Accounts, identities, discovery, prefs, desktop settings
+3. **IMAP sync** (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
+   important part, so it starts early
+4. Message reading: bodies, parts, sanitising, remote images, phishing banner, link check, unsubscribe
+5. Search (FTS5) and threads
+6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
+7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions
+8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups
+9. Sieve filters and vacation, ACL sharing
+10. OpenPGP, S/MIME, trusted certificates
+11. Nextcloud: login flow, files, attach and save, Talk
+
+### Testing the Rust service
+
+- **Conformance:** `testing/` (Dovecot, Mailpit, Radicale) and the ported API suite, pointed at a base URL, run against
+  the Node service (to prove the tests) and the Rust service. The Node service is the oracle until 1.0.
+- **Golden files:** a corpus of real-world messages (HTML newsletters, broken MIME, winmail.dat, signed, encrypted,
+  calendar invites) goes through both services, and their JSON output (sanitised HTML, parts, text, invite data) is
+  diffed. Sanitiser differences show up as visual differences in the reader, so this matters for parity.
+- **Rust unit tests** in each crate, `cargo test` in CI on all three systems.
+
+## Moving data from PostgreSQL to SQLite (release B)
+
+The first start of 1.0 finds `postgres/` in the data folder and moves its data into SQLite, before the window shows the
+mail. Approach: **release B still carries the PostgreSQL binaries**, starts the old database one last time, read-only,
+on its socket, and copies with `tokio-postgres`. No exporter has to be shipped in advance, and nothing depends on the
+user having run a particular version before.
+
+The copy happens in two tiers:
+
+1. **Required: the user's data.** If any of it fails, the migration stops, PostgreSQL's data stays untouched, and the
+   app says so and offers to send the log.
+   `accounts` (with `password_enc`, copied as is), `identities` and signatures, `desktop_settings`, `user_prefs`,
+   `nextcloud_links`, `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`,
+   `labels`, `saved_searches`, `templates`, `snoozes`, `image_senders`, `mail_server_config`, and everything waiting to be
+   sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `invite_queue`, `calendar_imports`**.
+2. **Best effort: caches.** `folders`, `messages`, `thread_keys`, `message_bodies` (sealed bodies copied as is),
+   `message_text`, `contacts`, `nc_contacts`, `dav_contacts`, `dav_objects`. If a table fails, it starts empty and resyncs
+   from the server. The user sees the mail list fill again, and loses nothing.
+
+Rules:
+
+- The secret key stays the same (it moved to the new keychain entry in release A), so encrypted columns move without
+  being decrypted.
+- IDs are kept (bigint → integer), so pending changes, the outbox and threads still point to the right rows.
+- Progress shows in the splash ("Moving your mail to the new storage… 40%"). A mailbox with 500,000 headers should take
+  under a minute; measure it on the corpus.
+- When it's done, `postgres/` is renamed `postgres-before-1.0/`, and SQLite records the migration.
+- **Downgrading:** 0.12 still starts from `postgres-before-1.0/` if renamed back, but without what changed since. The
+  release notes say so, and the folder is deleted automatically in 1.2 (or after 90 days).
+- **Users skipping versions:** a 0.11.x user updating straight to 1.0 goes through both migrations in one start
+  (Electron profile and keychain, then PostgreSQL). The corpus tests cover that path.
+- PostgreSQL binaries leave the bundle in **1.2**. Someone updating from 0.x after that keeps the required tier through a
+  small JSON export path: `migrate` can also read a `brevduva-export.json` that 1.0–1.1 can write. Otherwise they add
+  their accounts again. Decide in 1.1 whether that path is worth keeping.
+
+## NCMail after the split
+
+**Brevduva makes no further changes to NCMail** (decided 2026-12-09, after NCMail 0.11.4). Its last release with
+Brevduva's fixes is 0.11.4; from then on Brevduva only reads NCMail's code, and the decoupling happens entirely on
+Brevduva's side:
+
+- Bugs found in NCMail's code are fixed in Brevduva's own copy (`ui/`, and the Rust core in phase 2), not upstream.
+- What NCMail keeps for the desktop (`apps/api/src/desktop.ts`, `/api/desktop/*`, `NCMAIL_DESKTOP_TOKEN`, the
+  `window.ncmailDesktop` bridge in `embed.ts`, the macOS/GNOME/KDE themes, the README's mentions of Brevduva) stays
+  there. Whether NCMail ever removes it is up to NCMail, not part of this plan.
+- Until release B, Brevduva builds from the `ncmail` submodule pinned at 0.11.4 (or Brevduva's `ui/` fork once phase 0
+  step 4 is done).
+
+Brevduva removes the `ncmail` submodule, the `@ncmail/*` workspace packages, `pg`, `@embedded-postgres/*` (in 1.2),
+Electron and electron-builder.
+
+From then on, improvements don't flow between the two by themselves. Changes are ported by hand when both want them. The
+UIs are free to drift apart.
+
+## Risks and how to handle them
+
+| Risk | Impact | Handling |
+| --- | --- | --- |
+| WKWebView and WebKitGTK render differently from Chromium | visual parity | webview spike as the first gate, baselines in phase 0, engine-scoped CSS fixes, beta channel; fallback: Linux on Electron around the same core |
+| The core picks up UI or transport concerns | lose the option of other front ends | adapters only; CI check on the core's dependencies |
+| GNOME header bar has no Tauri equivalent | Linux GNOME theme | window buttons drawn by the UI; test on GNOME 46+; accept KDE/server-side decorations as fallback |
+| Notification click → open message | desktop feature | per-OS notification crates instead of the plugin |
+| Spellcheck suggestions in the context menu | editor feature | native webview menu where the custom one can't be rebuilt; noted in release notes if it differs |
+| Electron updater can't install the Tauri package | users stuck on 0.11 | 0.11.3 bridge release; test the update on all OSes before 0.12 |
+| IMAP QRESYNC/CONDSTORE coverage in Rust crates | sync correctness | evaluate crates in week 1 of phase 2; contribute upstream or wrap `imap-codec` |
+| S/MIME in pure Rust | signed/encrypted mail | `openssl` crate as fallback |
+| Sanitiser differences | message rendering, security | golden-file diffs, same allow-list, security review before 1.0 |
+| SQLite search slower than pg_trgm on large mailboxes | speed | benchmark early, FTS5 trigram + covering indexes |
+| Migration fails for someone | data loss fear | required/best-effort tiers, old data kept, log + clear message |
+| Scope: ~13k dense lines of service code in a new language | timeline | Node service stays the oracle; release A ships value early; no new features until 1.0 |
+
+## Rough effort
+
+For one developer working with Claude. These are ranges to plan around, not promises:
+
+| Phase | Effort |
+| --- | --- |
+| 0. Baselines, webview spike, UI fork, workspace | 2–3 weeks |
+| 1. Tauri shell, Electron migration, release A | 4–6 weeks |
+| 2. Rust service (steps 1–11) | 4–6 months |
+| Migration PostgreSQL → SQLite + corpus tests | 3–4 weeks (overlaps phase 2) |
+| Beta of 1.0, fixes, NCMail cleanup | 3–4 weeks |
+
+## Decisions for you
+
+The webview spike decided first: **go** (9 December 2026), on macOS, Windows and Linux; see
+[webview-spike.md](webview-spike.md). After that:
+
+1. **Release A (Tauri + Node service + PostgreSQL): ship it to users, keep it internal, or skip it for one bigger 1.0?**
+   Recommended: ship it. It takes the Electron → Tauri move out of the 1.0 release.
+2. **Migration fidelity:** required data plus best-effort caches, as above (recommended), or required data only, with
+   caches always resynced (simpler, but users see empty mailboxes refill)?
+3. **Version numbers:** 0.12 for the Tauri shell and 1.0 for the Rust service, or something else?
+4. **Linux webview:** is WebKitGTK acceptable, or should Linux get extra time (or a later release) if it can't reach
+   parity?
+5. ~~**macOS/GNOME/KDE themes in NCMail:** keep them in webmail, or move them to Brevduva only?~~ Settled: NCMail isn't
+   changed any more, so they stay there as they are, and Brevduva keeps its own copy in `ui/`.
+6. **Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names: during
+   phase 1, or leave them alone?
+7. ~~**Signing:** a paid Apple Developer ID (and a Windows code-signing certificate)?~~ Settled (10 December 2026): no
+   paid accounts for now. Releases go to GitHub signed ad hoc on macOS (right-click > Open the first time) and unsigned
+   on Windows (SmartScreen warns), as 0.11 was; a Developer ID may come later if an employer pays for one.

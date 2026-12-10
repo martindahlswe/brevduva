@@ -1,7 +1,9 @@
-# Brevduva builds NCMail's service and web app from the ncmail submodule (git submodule update --init).
+# Brevduva builds its UI from ui/ (with its shared types in ui/shared/), and, until the Rust core replaces it, NCMail's
+# service from the ncmail submodule (git submodule update --init).
 packages:
+  - ui
+  - ui/shared
   - ncmail/apps/api
-  - ncmail/apps/web
   - ncmail/packages/*
 allowBuilds:
   esbuild: true

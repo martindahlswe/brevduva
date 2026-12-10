@@ -2,6 +2,9 @@ name: Release
 
 # Push a tag like v0.6.3 on a commit on main (see CONTRIBUTING.md). This creates a DRAFT GitHub release with the
 # packages for macOS, Linux and Windows attached; a maintainer publishes it.
+# From 0.12 the packages are the Tauri app's (docs/releasing-tauri.md): each system's under the names Electron
+# Brevduva 0.11's updater looks for, signed for Tauri's updater with the release key (the TAURI_SIGNING_PRIVATE_KEY and
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets; its public half is src-tauri/updater.pub), and latest.json for it.
 
 on:
   push:
@@ -26,17 +29,15 @@ jobs:
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
-          MAC_SIGNED: ${{ secrets.MAC_CERTIFICATE != '' && '1' || '' }}
         run: |
           v="${GITHUB_REF_NAME#v}"
           {
             echo "Brevduva ${v}: see the [changelog](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md)."
             echo
             echo "Download the package for your system below."
-            if [ -z "$MAC_SIGNED" ]; then
-              echo
-              echo "The macOS app is not notarized yet: open it with right-click > Open the first time."
-            fi
+            # the Tauri build isn't signed with a Developer ID yet (docs/rust-tauri-plan.md)
+            echo
+            echo "The macOS app is not notarized yet: open it with right-click > Open the first time."
           } > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Brevduva ${v}" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
 
@@ -44,12 +45,17 @@ jobs:
     name: Package (${{ matrix.os }})
     needs: draft
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 75
     permissions:
       contents: write
     strategy:
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        # the systems 0.11 was released for (macOS arm64, Windows x64, Linux x64), which its updater looks for; Linux
+        # on the oldest supported Ubuntu, so the AppImage runs on systems as old as it
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,43 +67,64 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: macOS signing and notarizing, when the repository has the secrets for it
-        if: runner.os == 'macOS'
+      - name: The release key is there
+        shell: bash
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo "::error::no TAURI_SIGNING_PRIVATE_KEY secret (docs/releasing-tauri.md)"; exit 1; }
+          test -s src-tauri/updater.pub || { echo "::error::no src-tauri/updater.pub"; exit 1; }
+      - name: Linux packages Tauri builds with
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev file
+      - name: Rust and Tauri's command-line tool
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.13.0
+          bin="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
+          if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -w "$bin").cmd"; fi
+          echo "BREVDUVA_TAURI=$bin" >> "$GITHUB_ENV"
+      - run: pnpm build
+      - name: The app and its release files
+        shell: bash
         env:
-          MAC_CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
-          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: |
-          if [ -z "$MAC_CERTIFICATE" ]; then
-            echo "::warning::No MAC_CERTIFICATE secret: the macOS app is signed ad hoc and not notarized (see CONTRIBUTING.md)"
-            exit 0
-          fi
-          key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
-          (umask 077; printf '%s\n' "$APPLE_API_KEY_P8" > "$key")
-          {
-            echo "BREVDUVA_MAC_SIGN=1"
-            echo "CSC_LINK=$MAC_CERTIFICATE"
-            echo "CSC_KEY_PASSWORD=$MAC_CERTIFICATE_PASSWORD"
-            echo "APPLE_API_KEY=$key"
-            echo "APPLE_API_KEY_ID=$APPLE_API_KEY_ID"
-            echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
-          } >> "$GITHUB_ENV"
-      - run: pnpm dist
-      - name: The macOS app is notarized
-        if: runner.os == 'macOS' && env.BREVDUVA_MAC_SIGN == '1'
-        run: |
-          app=$(ls -d release/mac*/Brevduva.app | head -1)
-          codesign --verify --deep --strict "$app"
-          xcrun stapler validate "$app"
-          spctl --assess --type execute --verbose "$app"
+          # the AppImage tool is an AppImage itself; runners have no FUSE
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: node src-tauri/stage.mjs --release
       - name: Add the packages to the draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
-          files=(release/*.dmg release/*.zip release/*.AppImage release/*.deb release/*.exe)
+          files=(release/tauri/*)
           test ${#files[@]} -gt 0 || { echo "::error::no packages were built"; exit 1; }
+          ls -la release/tauri
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+
+  latest:
+    name: latest.json
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Put the systems' entries together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir parts
+          gh release download "$GITHUB_REF_NAME" --pattern "latest-*.json" --dir parts --repo "$GITHUB_REPOSITORY"
+          node scripts/latest-json.mjs parts > latest.json
+          for key in darwin-aarch64 windows-x86_64 linux-x86_64; do
+            jq -e --arg k "$key" '.platforms[$k].signature' latest.json > /dev/null || { echo "::error::latest.json has no $key"; exit 1; }
+          done
+          cat latest.json
+          gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+          for f in parts/*; do gh release delete-asset "$GITHUB_REF_NAME" "$(basename "$f")" --yes --repo "$GITHUB_REPOSITORY"; done

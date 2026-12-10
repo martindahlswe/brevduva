@@ -1,0 +1,13 @@
+[package]
+name = "brevduva-http"
+description = "Brevduva: the core behind today's /api routes, over axum"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# brevduva-core and the rest come with the first code (phase 2)

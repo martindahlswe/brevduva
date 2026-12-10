@@ -1,0 +1,73 @@
+/* =====================================================================================================
+   Colour themes (Settings > Appearance and keyboard). "Automatic", the default, sets nothing here: colours come from Nextcloud's
+   theme inside Nextcloud and from the fallbacks in styles.css (following the system's light or dark mode) elsewhere.
+   A chosen theme sets the same base colours on <html data-ncmail-theme="…">; everything else (borders, hover, the soft
+   accent) is derived from them in styles.css. Most themes also give the folder sidebar and the header colours of their own:
+   the derived tokens are declared on .nav and .header too, so overriding the base colours there recolours everything inside.
+   Denim, Sapphire, Quartz, Indigo and Onyx follow Hubbub's themes (github.com/tobberydberg/hubbub), so
+   the two apps look alike side by side. Where a colour is used as text on a dark ground it is lightened to stay readable.
+   ===================================================================================================== */
+
+/* ---- ncmail's own colours, without following the system ---- */
+:root[data-ncmail-theme="light"] {
+  color-scheme: light;
+  --color-primary-element: #0b6bcb; --color-primary-element-text: #ffffff;
+  --color-main-background: #ffffff; --color-main-text: #1a1d21; --color-text-maxcontrast: #5f6672;
+  --color-error: #c9302c; --color-success: #2d7b41; --color-warning: #a37200;
+}
+:root[data-ncmail-theme="dark"] {
+  color-scheme: dark;
+  --color-primary-element: #5aa9f0; --color-primary-element-text: #06213a;
+  --color-main-background: #16181b; --color-main-text: #eceff3; --color-text-maxcontrast: #a3abb7;
+  --color-error: #ff7b72; --color-success: #56d364; --color-warning: #e3b341;
+}
+
+/* ---- light themes with a coloured sidebar ---- */
+:root[data-ncmail-theme="denim"], :root[data-ncmail-theme="sapphire"], :root[data-ncmail-theme="quartz"] {
+  color-scheme: light;
+  --color-primary-element: #1c58d9; --color-primary-element-text: #ffffff;
+  --color-main-background: #ffffff; --color-main-text: #3f4350; --color-text-maxcontrast: #62666f;
+  --color-error: #c43a3d; --color-success: #2d7b41; --color-warning: #a37200;
+}
+
+/* ---- dark themes ---- */
+:root[data-ncmail-theme="indigo"], :root[data-ncmail-theme="onyx"] {
+  color-scheme: dark;
+  --color-error: #f07a7c; --color-success: #56d364; --color-warning: #e3b341;
+}
+:root[data-ncmail-theme="indigo"] {
+  --color-primary-element: #7a9ff0; --color-primary-element-text: #0b1121;
+  --color-main-background: #111827; --color-main-text: #dddfe4; --color-text-maxcontrast: #9ca2af;
+}
+:root[data-ncmail-theme="onyx"] {
+  --color-primary-element: #3aa5ea; --color-primary-element-text: #04192a;
+  --color-main-background: #191b1f; --color-main-text: #e3e4e8; --color-text-maxcontrast: #a2a5ae;
+}
+
+/* ---- the folder sidebar ---- */
+:root[data-ncmail-theme="denim"] :is(.nav, .settings-nav) {
+  --color-main-background: #1e325c; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0;
+  --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e;
+}
+:root[data-ncmail-theme="sapphire"] :is(.nav, .settings-nav) {
+  --color-main-background: #174ab5; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1;
+  --color-primary-element: #ffffff; --color-primary-element-text: #133a91;
+}
+:root[data-ncmail-theme="quartz"] :is(.nav, .settings-nav) {
+  --color-main-background: #f4f4f6; --color-main-text: #090a0b; --color-text-maxcontrast: #585c66;
+}
+:root[data-ncmail-theme="indigo"] :is(.nav, .settings-nav) {
+  --color-main-background: #151e32; --color-main-text: #ffffff; --color-text-maxcontrast: #a9b0c0;
+  --color-primary-element: #8fb1ff; --color-primary-element-text: #0b1121;
+}
+:root[data-ncmail-theme="onyx"] :is(.nav, .settings-nav) {
+  --color-main-background: #202228; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3;
+  --color-primary-element: #6cc0f5; --color-primary-element-text: #04192a;
+}
+
+/* ---- the header ---- */
+:root[data-ncmail-theme="denim"] .header { --color-main-background: #192a4d; --color-main-text: #ffffff; --color-text-maxcontrast: #b4bdd0; --color-primary-element: #a9c4ff; --color-primary-element-text: #14213e; }
+:root[data-ncmail-theme="sapphire"] .header { --color-main-background: #1542a2; --color-main-text: #ffffff; --color-text-maxcontrast: #c6d4f1; --color-primary-element: #ffffff; --color-primary-element-text: #133a91; }
+:root[data-ncmail-theme="quartz"] .header { --color-main-background: #e8e9ed; --color-main-text: #2d3039; --color-text-maxcontrast: #555963; }
+:root[data-ncmail-theme="indigo"] .header { --color-main-background: #11192a; --color-main-text: #dddfe4; --color-text-maxcontrast: #a9b0c0; }
+:root[data-ncmail-theme="onyx"] .header { --color-main-background: #24272d; --color-main-text: #ffffff; --color-text-maxcontrast: #a8abb3; }

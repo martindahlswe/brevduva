@@ -1,0 +1,40 @@
+# Brevduva's Rust workspace (docs/rust-tauri-plan.md, "Repository layout"). The core/ crates know nothing about HTTP,
+# Tauri or the UI (scripts/check-core.sh); only adapters/ and src-tauri/ do.
+[workspace]
+resolver = "3"
+members = [
+  "src-tauri",
+  "core",
+  "core/store",
+  "core/mail",
+  "core/dav",
+  "core/secure",
+  "core/sieve",
+  "core/nextcloud",
+  "adapters/http",
+  "adapters/tauri",
+  "migrate",
+]
+default-members = ["src-tauri"]
+
+[workspace.package]
+version = "0.12.0-dev"
+authors = ["Martin Dahl"]
+license = "Apache-2.0"
+edition = "2024"
+rust-version = "1.85"
+repository = "https://github.com/martindahlswe/brevduva"
+
+[workspace.dependencies]
+brevduva-store = { path = "core/store" }
+brevduva-mail = { path = "core/mail" }
+brevduva-dav = { path = "core/dav" }
+brevduva-secure = { path = "core/secure" }
+brevduva-sieve = { path = "core/sieve" }
+brevduva-nextcloud = { path = "core/nextcloud" }
+
+# the app's release build: small and fast (profiles only count here, at the workspace root)
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

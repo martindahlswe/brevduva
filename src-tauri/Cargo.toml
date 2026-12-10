@@ -1,0 +1,61 @@
+[package]
+name = "brevduva"
+version = "0.12.0"
+description = "Brevduva on Tauri: the webview spike (docs/rust-tauri-plan.md, Phase 0 step 3)"
+authors = ["Martin Dahl"]
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.80"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "devtools", "tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+reqwest = { version = "0.13", default-features = false, features = ["stream"] }
+futures-util = "0.3"
+rand = "0.9"
+base64 = "0.22"
+sha2 = "0.11"
+open = "5"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rfd = "0.18"
+rusty-leveldb = "4.0.2"
+tauri-plugin-single-instance = "2"
+# with the system's TLS (Security.framework, SChannel, OpenSSL on Linux) instead of rustls, which would need a crypto
+# provider of its own chosen
+tauri-plugin-updater = { version = "2.12.0", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# the app's own keychain entry for the data key (keystore.rs)
+security-framework = "3"
+window-vibrancy = "0.8"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSError", "block2"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSImage"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKPreferences"] }
+block2 = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# the webview's settings (let_page_open_windows); the version wry uses
+webkit2gtk = "3"
+# new-mail notifications that report clicks (the desktop's notification service, over D-Bus)
+notify-rust = "4"
+# to take a notification away again (notify-rust can't while it waits for the click); the version notify-rust uses
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+# new-mail notifications (toasts) whose click opens a brevduva: link, and the default mail app's registration; the
+# version webview2-com uses
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation_Collections", "Win32_UI_Shell", "Win32_System_Com", "Win32_Security_Credentials"] }
+# WebView2 itself, for its right-click menu (trim_context_menu); the version wry uses
+webview2-com = "0.39"
+
+[features]
+# the test hook (BREVDUVA_SPIKE_SCRIPT, spike_log) in a release build, to time the heavy screens without debug overhead
+bench = []
