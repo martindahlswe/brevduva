@@ -41,6 +41,14 @@ block2 = "0.6"
 [target.'cfg(target_os = "linux")'.dependencies]
 # the webview's settings (let_page_open_windows); the version wry uses
 webkit2gtk = "3"
+# new-mail notifications that report clicks (the desktop's notification service, over D-Bus)
+notify-rust = "4"
+# to take a notification away again (notify-rust can't while it waits for the click); the version notify-rust uses
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+# new-mail notifications that report clicks (toasts), as tauri-plugin-notification shows them
+tauri-winrt-notification = "0.7"
 
 [features]
 # the test hook (BREVDUVA_SPIKE_SCRIPT, spike_log) in a release build, to time the heavy screens without debug overhead

@@ -30,6 +30,12 @@
   // in those windows, the page closes its own window through the app (WebKit closes only windows a script opened)
   // (the app ignores it from the main window, as WebKit does)
   window.close = () => { invoke("close_window"); };
+  // Alt pressed and let go on its own shows or hides the menu bar of the app's own windows on Windows and Linux, as
+  // Electron's autoHideMenuBar (the app ignores it elsewhere)
+  let altAlone = false;
+  addEventListener("keydown", (e) => { altAlone = e.key === "Alt" && !e.repeat ? true : (e.key === "Alt" && altAlone); }, true);
+  addEventListener("mousedown", () => { altAlone = false; }, true);
+  addEventListener("keyup", (e) => { if (e.key === "Alt" && altAlone) invoke("toggle_menu"); altAlone = false; }, true);
   Object.defineProperty(window, "ncmailDesktop", {
     configurable: false,
     writable: false,

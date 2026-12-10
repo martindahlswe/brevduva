@@ -175,10 +175,10 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | GNOME header bar (`titleBarOverlay`) | no equivalent: `decorations: false`, and the UI's GNOME theme draws the window buttons (**risk**, see below) |
 | Window position and size | `tauri-plugin-window-state`, or our own `config.json` code (same file, same keys) |
 | Single instance, `mailto:` | `tauri-plugin-single-instance`, `tauri-plugin-deep-link` |
-| Make default mail app | `LSSetDefaultHandlerForURLScheme` (macOS), the registry or `xdg-mime` elsewhere |
+| Make default mail app | `LSSetDefaultHandlerForURLScheme` (macOS), the registry and Settings' default apps (Windows), `xdg-mime` (Linux; the .deb's desktop file lists `mailto`) ✅ written, not tried on Windows or Linux yet |
 | Tray / menu bar with title and count | Tauri `TrayIcon` (`set_title` on macOS), the same PNGs from `build/tray` |
 | Dock badge, Windows overlay icon | `set_badge_count`, `set_overlay_icon` |
-| Notifications that open the message on click | `tauri-plugin-notification` can't report clicks on every desktop, so `mac-notification-sys`, `notify-rust` or WinRT toasts directly (**risk**) |
+| Notifications that open the message on click | UNUserNotificationCenter (macOS), `notify-rust` (Linux), WinRT toasts with `tauri-winrt-notification` (Windows); ✅ click checked on macOS and Linux. Windows toasts can't be withdrawn yet |
 | `safeStorage` key | `keyring` crate (Keychain, Credential Manager, Secret Service) |
 | Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
 | Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front) ✅ on macOS |
@@ -432,3 +432,6 @@ The webview spike decided first: **go** (9 December 2026), on macOS, Windows and
    changed any more, so they stay there as they are, and Brevduva keeps its own copy in `ui/`.
 6. **Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names: during
    phase 1, or leave them alone?
+7. ~~**Signing:** a paid Apple Developer ID (and a Windows code-signing certificate)?~~ Settled (10 December 2026): no
+   paid accounts for now. Releases go to GitHub signed ad hoc on macOS (right-click > Open the first time) and unsigned
+   on Windows (SmartScreen warns), as 0.11 was; a Developer ID may come later if an employer pays for one.

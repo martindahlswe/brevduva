@@ -76,6 +76,21 @@ case "${1:-}" in
     echo "--- desktop.log"; grep -E "starting|update|install|restart" "$t/data/logs/desktop.log" | tail -20
     echo "--- server"; cat $t/server.log
     echo "--- the AppImage now"; ls -la $t/Brevduva.AppImage; cmp -s $t/Brevduva.AppImage $u/files-0.12.1/Brevduva-0.12.1-*.AppImage && echo "is 0.12.1" ;;
+  notify)
+    # a notification for new mail shown through the desktop's notification service (dunst here), clicked (dunstctl:
+    # its default action), and the message it names asked of the page (checks/notifications.js)
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    run=/work/bench/run && rm -rf $run && mkdir -p $run && cp -a "/work/bench/seeded/Brevduva (development)" $run/
+    Xvfb :78 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:78
+    eval "$(dbus-launch --sh-syntax)"
+    dunst >/dev/null 2>&1 & sleep 1
+    BREVDUVA_SPIKE_DATA="$run/Brevduva (development)" BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/notifications.js NO_AT_BRIDGE=1 \
+      /work/target/release/brevduva > $run/app.log 2>&1 &
+    for i in $(seq 1 120); do grep -q "notify: shown" $run/app.log && break; sleep 1; done
+    sleep 2; echo "dunst has: $(dunstctl count displayed) shown"
+    dunstctl action 0; sleep 3
+    grep -E "notif|navigate|spike\] (new mail|could)" $run/app.log | head -20
+    pkill -f /work/target/release/brevduva || true ;;
   safestorage)
     # the real Electron keeps a key with safeStorage (GNOME Keyring, and Chromium's fixed key without one), and the Tauri
     # app's reader reads it back (checks/updates/write-key.cjs, read-key.mjs)

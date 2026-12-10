@@ -202,7 +202,7 @@ fn spike_menu(app: AppHandle, id: String) {
 /// Development builds only: shows a notification as one for new mail would be (a click opens message `id`), for checks.
 #[tauri::command]
 fn spike_notify(id: String, title: String, subtitle: String, body: String) {
-    if cfg!(debug_assertions) {
+    if cfg!(any(debug_assertions, feature = "bench")) {
         notify::show(&id, &title, &subtitle, &body);
     }
 }
@@ -210,7 +210,7 @@ fn spike_notify(id: String, title: String, subtitle: String, body: String) {
 /// Development builds only: logs which notifications are in Notification Centre now.
 #[tauri::command]
 fn spike_delivered() {
-    if cfg!(debug_assertions) {
+    if cfg!(any(debug_assertions, feature = "bench")) {
         notify::delivered(|ids| eprintln!("[spike] notifications in Notification Centre: {ids:?}"));
     }
 }
@@ -291,6 +291,16 @@ fn set_native_look(app: AppHandle, webview: tauri::WebviewWindow, on: bool) {
     }
     write_config(&app, "nativeLook", json!(on));
     apply_look(&app);
+}
+
+/// Alt on its own in one of the app's own windows (bridge.js) shows or hides its menu bar (Windows, Linux). The main
+/// window keeps its menu bar showing, as under Electron.
+#[tauri::command]
+fn toggle_menu(webview: tauri::WebviewWindow) {
+    if webview.label() == MAIN || cfg!(target_os = "macos") {
+        return;
+    }
+    let _ = if webview.is_menu_visible().unwrap_or(true) { webview.hide_menu() } else { webview.show_menu() };
 }
 
 /// What the menu bar icon shows: each Inbox's unread count and the meetings until the end of tomorrow (the main
@@ -510,12 +520,82 @@ fn make_default(app: &AppHandle) {
     if status != 0 {
         eprintln!("[shell] could not become the default mail app (status {status})");
     }
-    let ok = status == 0;
+    default_said(status == 0, OPENS_LINKS, "Clicking an email address in a browser or another app starts a new message here.");
+}
+
+/// Windows: registers the app as one that can open mailto: links (for this user: its URL handler, its capabilities and
+/// RegisteredApplications), then opens Settings at its default apps, as Windows lets only the user choose the default.
+/// The installer's hooks remove the keys (windows/hooks.nsh).
+#[cfg(windows)]
+fn make_default(_app: &AppHandle) {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe().map(plain_path).unwrap_or_default();
+    let command = format!("\"{}\" \"%1\"", exe.display());
+    let keys: [(&str, &str, &str); 7] = [
+        (r"HKCU\Software\Classes\Brevduva.mailto", "", "Brevduva mail link"),
+        (r"HKCU\Software\Classes\Brevduva.mailto", "URL Protocol", ""),
+        (r"HKCU\Software\Classes\Brevduva.mailto\shell\open\command", "", &command),
+        (r"HKCU\Software\Brevduva\Capabilities", "ApplicationName", APP_NAME),
+        (r"HKCU\Software\Brevduva\Capabilities", "ApplicationDescription", "Mail, calendar and contacts for Nextcloud and any IMAP server"),
+        (r"HKCU\Software\Brevduva\Capabilities\URLAssociations", "mailto", "Brevduva.mailto"),
+        (r"HKCU\Software\RegisteredApplications", APP_NAME, r"Software\Brevduva\Capabilities"),
+    ];
+    let mut ok = true;
+    for (key, name, value) in keys {
+        let mut cmd = std::process::Command::new("reg");
+        cmd.args(["add", key]);
+        if name.is_empty() { cmd.arg("/ve"); } else { cmd.args(["/v", name]); }
+        cmd.args(["/t", "REG_SZ", "/d", value, "/f"]).creation_flags(0x0800_0000);
+        ok &= cmd.output().map(|o| o.status.success()).unwrap_or(false);
+    }
+    if ok {
+        let _ = open::that_detached("ms-settings:defaultapps?registeredAppUser=Brevduva");
+    }
+    default_said(ok, "Choose Brevduva in Settings.", "Windows lets only you choose it: in the Settings window that opened, choose Brevduva for MAILTO.");
+}
+
+/// Linux: makes the app's desktop file the one for mailto: links (xdg-mime). An AppImage has none installed, so it gets
+/// one in ~/.local/share/applications that starts it where it is; the .deb's lists mailto: (stage.mjs).
+#[cfg(target_os = "linux")]
+fn make_default(_app: &AppHandle) {
+    let desktop = match std::env::var_os("APPIMAGE") {
+        Some(image) => {
+            let dir = dirs_home().join(".local/share/applications");
+            let entry = format!(
+                "[Desktop Entry]\nType=Application\nName={APP_NAME}\nComment=Mail, calendar and contacts\nExec=\"{}\" %u\nTerminal=false\nCategories=Network;Email;\nMimeType=x-scheme-handler/mailto;\n",
+                std::path::Path::new(&image).display()
+            );
+            let written = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("brevduva-appimage.desktop"), entry));
+            if let Err(e) = written {
+                eprintln!("[shell] could not write a desktop file: {e}");
+            }
+            let _ = std::process::Command::new("update-desktop-database").arg(&dir).output();
+            "brevduva-appimage.desktop"
+        }
+        None => "Brevduva.desktop",
+    };
+    let ok = std::process::Command::new("xdg-mime")
+        .args(["default", desktop, "x-scheme-handler/mailto"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    default_said(ok, OPENS_LINKS, "Clicking an email address in a browser or another app starts a new message here.");
+}
+
+#[cfg(target_os = "linux")]
+fn dirs_home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+const OPENS_LINKS: &str = "Brevduva now opens mail links.";
+
+/// How making the app the default went, as in src/main.ts.
+fn default_said(ok: bool, title: &str, how: &str) {
     rfd::MessageDialog::new()
         .set_level(if ok { rfd::MessageLevel::Info } else { rfd::MessageLevel::Warning })
-        .set_title(if ok { "Brevduva now opens mail links." } else { "Brevduva could not be made the default mail app." })
+        .set_title(if ok { title } else { "Brevduva could not be made the default mail app." })
         .set_description(if ok {
-            "Clicking an email address in a browser or another app starts a new message here."
+            how
         } else {
             "Choose it in your system's default apps settings instead."
         })
@@ -626,6 +706,9 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(18.0, 27.0));
     let window = builder.build()?;
+    // Windows, Linux: the menu bar out of the way until Alt (toggle_menu), as Electron's autoHideMenuBar
+    #[cfg(not(target_os = "macos"))]
+    let _ = window.hide_menu();
     if !name.is_empty() {
         app.state::<Shared>().named.lock().unwrap().insert(name.to_string(), label);
     }
@@ -1005,7 +1088,10 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         help.append(&PredefinedMenuItem::separator(app)?)?;
         help.append(&update_action)?;
         help.append(&update_auto)?;
+        // as src/main.ts: in File on Windows and Linux
         file.append(&settings)?;
+        file.append(&item("make-default", "Make Brevduva the Default Mail App", None)?)?;
+        file.append(&PredefinedMenuItem::separator(app)?)?;
         file.append(&PredefinedMenuItem::quit(app, None)?)?;
         Menu::with_items(app, &[&file, &edit, &view, &window, &help])
     }
@@ -1025,7 +1111,6 @@ fn on_menu(app: &AppHandle, id: &str) {
         "view-mail" => navigate(app, json!({ "view": "mail" })),
         "view-calendar" => navigate(app, json!({ "view": "calendar" })),
         "view-contacts" => navigate(app, json!({ "view": "contacts" })),
-        #[cfg(target_os = "macos")]
         "make-default" => make_default(app),
         "open-logs" => {
             let logs = data_dir(app).join("logs");
@@ -1084,7 +1169,7 @@ fn main() {
         .manage(Shared::default())
         .manage(updater::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {

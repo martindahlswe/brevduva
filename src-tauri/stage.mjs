@@ -82,6 +82,9 @@ if (process.argv.includes("--bundle") || release) {
   // from the Electron app, so it has that one's (and the version)
   const overrides = release ? { productName: "Brevduva", identifier: "io.github.martindahlswe.brevduva", version } : { version };
   // PostgreSQL among the resources where links don't matter (see the top)
+  // Linux: the desktop file says the app opens mailto: links (and passes them on, %u), so it can be chosen for them.
+  // Not on Windows, where the installer would then take every mailto: link for itself (main.rs make_default instead)
+  if (os === "linux") overrides.plugins = { "deep-link": { desktop: { schemes: ["mailto"] } } };
   if (os !== "darwin") overrides.bundle = { resources: { "../resources/web": "web", "../resources/service": "service", "../resources/node": "node", "../resources/backend": "backend", "../resources/postgres": "postgres" } };
   const extra = join(root, "target", "tauri.stage.conf.json");
   mkdirSync(dirname(extra), { recursive: true });

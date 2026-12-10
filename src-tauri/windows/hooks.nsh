@@ -57,3 +57,13 @@
     nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
   ${EndIf}
 !macroend
+
+; what "Make Brevduva the Default Mail App" registered for this user (main.rs make_default)
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${IfNot} $UpdateMode = 1
+    DeleteRegKey HKCU "Software\Classes\Brevduva.mailto"
+    DeleteRegKey HKCU "Software\Brevduva\Capabilities"
+    DeleteRegKey /ifempty HKCU "Software\Brevduva"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "Brevduva"
+  ${EndIf}
+!macroend
