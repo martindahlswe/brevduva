@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spike-buttons"
+description = "Enables the spike_buttons command without any pre-configured scope."
+commands.allow = ["spike_buttons"]
+
+[[permission]]
+identifier = "deny-spike-buttons"
+description = "Denies the spike_buttons command without any pre-configured scope."
+commands.deny = ["spike_buttons"]

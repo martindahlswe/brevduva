@@ -217,6 +217,90 @@ fn spike_delivered() {
     }
 }
 
+/// macOS: the traffic lights where Electron put them (src/main.ts, trafficLightPosition: { x: 20, y: 19 } in the main
+/// window, { x: 18, y: 18 } in the others, here y 19), so they sit level with the header's text. Tao's own inset (Tauri's
+/// traffic_light_position) is applied when its view draws, which a window that is all web view never does, so the
+/// buttons stayed where AppKit puts them, 10 points too high. As Electron does: the strip that holds them is their
+/// height plus y above and below, and each button is placed in it. AppKit puts them back on a title change, a resize
+/// and the like, so this runs again then (on_window_event, the title handlers). On the main thread. Checked with
+/// checks/traffic-lights.js.
+#[cfg(target_os = "macos")]
+fn place_traffic_lights(ns_window: usize, main: bool) {
+    use objc2_app_kit::{NSWindow, NSWindowButton};
+    use objc2_foundation::NSPoint;
+    // y 19 in every window: the composer's header is as tall as the main window's (Electron's 18 left its title 1 pt low)
+    let (x, y) = if main { (20.0, 19.0) } else { (18.0, 19.0) };
+    // SAFETY: ns_window is a live NSWindow of this app, and this runs on the main thread.
+    let win = unsafe { &*(ns_window as *const NSWindow) };
+    let buttons: Vec<_> = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
+        .into_iter()
+        .filter_map(|b| win.standardWindowButton(b))
+        .collect();
+    let [close, mini, ..] = buttons.as_slice() else { return };
+    let Some(strip) = (unsafe { close.superview() }).and_then(|v| unsafe { v.superview() }) else { return };
+    let (size, space) = (close.frame().size, mini.frame().origin.x - close.frame().origin.x);
+    let height = size.height + 2.0 * y;
+    let mut frame = strip.frame();
+    frame.size.height = height;
+    frame.origin.y = win.frame().size.height - height;
+    strip.setFrame(frame);
+    for (i, b) in buttons.iter().enumerate() {
+        b.setFrameOrigin(NSPoint::new(x + i as f64 * space, (height - size.height) / 2.0));
+    }
+}
+
+/// place_traffic_lights for a window, from any thread.
+fn traffic_lights_for(window: &tauri::Window) {
+    #[cfg(target_os = "macos")]
+    if let Ok(ptr) = window.ns_window() {
+        let (ptr, main) = (ptr as usize, window.label() == MAIN);
+        let _ = window.run_on_main_thread(move || place_traffic_lights(ptr, main));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+/// Development and bench builds, macOS: where the window's traffic-light buttons are, as [x, y] of the close button's
+/// centre in the page's points from its top left, so a check can hold the header's text against them
+/// (checks/traffic-lights.js). Null elsewhere.
+#[tauri::command]
+fn spike_buttons(webview: tauri::WebviewWindow) -> Option<(f64, f64)> {
+    if !cfg!(any(debug_assertions, feature = "bench")) {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSWindow, NSWindowButton};
+        let ptr = webview.ns_window().ok()?;
+        // SAFETY: ns_window is the window's NSWindow, and commands that take a window run on the main thread on macOS.
+        let win = unsafe { &*(ptr as *const NSWindow) };
+        let button = win.standardWindowButton(NSWindowButton::CloseButton)?;
+        let content = win.contentView()?;
+        let r = button.convertRect_toView(button.bounds(), Some(&content));
+        let h = content.frame().size.height;
+        let y = if content.isFlipped() { r.origin.y + r.size.height / 2.0 } else { h - (r.origin.y + r.size.height / 2.0) };
+        Some((r.origin.x + r.size.width / 2.0, y))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = webview;
+        None
+    }
+}
+
+/// Development and bench builds: every window light or dark ("light", "dark", or "" for the system's), as the system's
+/// setting would make them, for pictures of the themes that follow it (macOS, GNOME, KDE).
+#[tauri::command]
+fn spike_theme(app: AppHandle, scheme: String) {
+    if !cfg!(any(debug_assertions, feature = "bench")) {
+        return;
+    }
+    let theme = match scheme.as_str() { "dark" => Some(tauri::Theme::Dark), "light" => Some(tauri::Theme::Light), _ => None };
+    for w in app.webview_windows().values() {
+        let _ = w.set_theme(theme);
+    }
+}
+
 /// Development and bench builds: saves a picture of the window's page as <BREVDUVA_SPIKE_SHOTS>/<name>.tiff, for
 /// comparing themes with Electron (checks/capture-themes.mjs). WebKit draws it, so it needs no screen-recording
 /// permission; it has the page only, not the window's frame or the translucency behind it. Logs "snapshot <name>" when
@@ -747,6 +831,7 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
         })
         .on_document_title_changed(|w, title| {
             let _ = w.set_title(if title.trim().is_empty() { APP_NAME } else { title.as_str() });
+            traffic_lights_for(&w.as_ref().window());
         });
     // the checks' script runs in these windows too (it tells them apart by their address)
     if cfg!(any(debug_assertions, feature = "bench")) {
@@ -765,9 +850,9 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
     #[cfg(target_os = "macos")]
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(18.0, 27.0));
+        .hidden_title(true);
     let window = builder.build()?;
+    traffic_lights_for(&window.as_ref().window());
     trim_context_menu(&window);
     // Windows, Linux: the menu bar out of the way until Alt (toggle_menu), as Electron's autoHideMenuBar
     #[cfg(not(target_os = "macos"))]
@@ -1024,6 +1109,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         // the window's title is the page's (the Window menu, the Dock's list of windows, Mission Control), as under Electron
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(if title.trim().is_empty() { APP_NAME } else { title.as_str() });
+            traffic_lights_for(&window.as_ref().window());
         });
     if let Some((x, y)) = bounds.position {
         builder = builder.position(x, y);
@@ -1035,11 +1121,9 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        // Electron's { x: 20, y: 19 } puts the buttons' centre level with the header's logo; Tauri counts y differently and
-        // needs 9 points more for the same place
-        .traffic_light_position(tauri::LogicalPosition::new(20.0, 28.0))
         .transparent(true);
     let window = builder.build()?;
+    traffic_lights_for(&window.as_ref().window());
     let_page_open_windows(&window);
     trim_context_menu(&window);
     apply_look(app);
@@ -1360,10 +1444,14 @@ fn main() {
         .manage(Shared::default())
         .manage(updater::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme])
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
+            // AppKit puts the traffic lights back where it wants them on these
+            if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::ThemeChanged(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                traffic_lights_for(window);
+            }
             if window.label() != MAIN {
                 // the page's handle on it (bridge.js) learns it closed: Settings opens a new one next time
                 if let WindowEvent::Destroyed = event {

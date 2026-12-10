@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-spike-theme"
+description = "Enables the spike_theme command without any pre-configured scope."
+commands.allow = ["spike_theme"]
+
+[[permission]]
+identifier = "deny-spike-theme"
+description = "Denies the spike_theme command without any pre-configured scope."
+commands.deny = ["spike_theme"]

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api } from "./api.ts";
+import { api, parseRecipients } from "./api.ts";
+import { RecipientInput } from "./RecipientInput.tsx";
 import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -643,6 +644,11 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   const [scope, setScope] = useState<"occurrence" | "series">("occurrence");
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
+  // the people invited: those of the event (but its organizer), as "Name <address>" for the address field
+  const invitedAt = useMemo(() => (event?.attendees ?? []).filter((a) => a.email.toLowerCase() !== event?.organizer.toLowerCase())
+    .map((a) => a.name && a.name !== a.email ? `${a.name.replace(/[",;<>]/g, "")} <${a.email}>` : a.email).join(", "), [event]);
+  const [people, setPeople] = useState(invitedAt);
+  const removedSome = parseRecipients(invitedAt).some((a) => !parseRecipients(people).some((p) => p.address.toLowerCase() === a.address.toLowerCase()));
   const title = useRef<HTMLInputElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); onClose(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
@@ -681,6 +687,10 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     if (!d.allDay && new Date(end) <= new Date(start)) { setErr("The event ends before it starts."); return; }
     const name = d.title.trim() || "New event";
     const body: Record<string, unknown> = { title: name, allDay: d.allDay, start, end };
+    const invited = parseRecipients(people);
+    if (invited.some((p) => !p.valid)) { setErr(`Not an email address: ${invited.find((p) => !p.valid)!.raw}`); return; }
+    // sent only when changed here, so an event from another app keeps its list as that app wrote it
+    if (mine && people !== invitedAt) body.attendees = invited.map((p) => ({ email: p.address, ...(p.label !== p.address ? { name: p.label } : {}) }));
     if (d.repeat !== "custom" && (!event || !event.recurring || scope === "series")) body.repeat = d.repeat;
     const unix = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
     const startUnix = d.allDay ? undefined : unix(start), endUnix = d.allDay ? undefined : unix(end);
@@ -776,6 +786,14 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
           {loadingInfo && <MeetingOptionsLoading />}
           {meeting && edit && info && <MeetingOptions value={edit} onChange={setEdit} options={topts} lobbyAt={lobbyAt} exists hasPassword={info.hasPassword} knownPassword={knownPassword} />}
           {!meeting && plan && <MeetingOptions value={plan} onChange={setPlan} options={topts} lobbyAt={lobbyAt} />}
+          {mine && (
+            <div className="field cal-people">
+              <span className="field-label">People</span>
+              <RecipientInput label="People" value={people} onChange={setPeople} />
+              {people.trim() && <span className="hint">Your calendar server emails them the invitation when you save, and later any changes.</span>}
+              {removedSome && <span className="hint">The people you take off may not be told: let them know yourself.</span>}
+            </div>
+          )}
           <div className="field">
             <label className="field"><span className="field-label">Notes</span><textarea rows={4} value={d.description} onChange={(e) => set({ description: e.target.value })} /></label>
             {(meeting || plan) && <span className="hint">The meeting link and password go into the invitation when you save.</span>}
