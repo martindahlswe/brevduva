@@ -186,7 +186,7 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)), built by the release workflow; ✅ 0.12.0 → 0.12.1 on all three systems |
 | Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script (`src/notice.js`) ✅ |
 | Downloads (`will-download`) | Tauri has no download hook: the UI's download links go through a command that opens the save dialog and writes the file |
-| Spellcheck context menu | WKWebView and WebView2 have native spellcheck; the custom menu (suggestions, "Copy Link") gets rebuilt where the webview allows (**risk**) |
+| Spellcheck context menu | ✅ The webview's own menu, trimmed to Electron's items (spelling suggestions, Copy Link, editing): macOS keeps WebKit's (no browser items); WebView2's `ContextMenuRequested` and WebKitGTK's `context-menu` drop Back, Reload, Print, Inspect and the like (`trim_context_menu`). WebKitGTK checks spelling only once turned on, in the user's language. Checked on Linux (`run.sh context-menu`) and by hand on Windows |
 | Splash screen | a local HTML page in the bundle |
 
 ### Moving people over from Electron (in release A)

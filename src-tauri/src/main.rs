@@ -754,6 +754,7 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(18.0, 27.0));
     let window = builder.build()?;
+    trim_context_menu(&window);
     // Windows, Linux: the menu bar out of the way until Alt (toggle_menu), as Electron's autoHideMenuBar
     #[cfg(not(target_os = "macos"))]
     let _ = window.hide_menu();
@@ -1026,6 +1027,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .transparent(true);
     let window = builder.build()?;
     let_page_open_windows(&window);
+    trim_context_menu(&window);
     apply_look(app);
     Ok(())
 }
@@ -1049,6 +1051,128 @@ fn let_page_open_windows(window: &tauri::WebviewWindow) {
             settings.set_javascript_can_open_windows_automatically(true);
         }
     });
+}
+
+/// The right-click menu as Electron's was (src/main.ts): spelling suggestions, Copy Link, and Cut, Copy, Paste and Select
+/// All, without the browser's own items (Back, Reload, Save Page, Inspect and so on). macOS keeps WebKit's own menu,
+/// which has nothing of a browser's. On Linux it also turns on spelling as you type, which WebKitGTK leaves off, in the
+/// user's language (the system's dictionaries, through Enchant).
+fn trim_context_menu(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    let _ = window.with_webview(|pw| {
+        use webkit2gtk::{ContextMenuAction as A, ContextMenuExt, ContextMenuItemExt, WebContextExt, WebViewExt};
+        if let Some(context) = pw.inner().context() {
+            if !context.is_spell_checking_enabled() {
+                // "sv_SE.UTF-8" → "sv_SE"; English when the system names none
+                let langs: Vec<String> = webkit2gtk::glib::language_names()
+                    .iter()
+                    .map(|l| l.split(['.', '@']).next().unwrap_or_default().to_string())
+                    .filter(|l| l.len() >= 2 && l != "C" && l != "POSIX")
+                    .collect();
+                let mut langs: Vec<&str> = langs.iter().map(String::as_str).collect();
+                langs.dedup();
+                if langs.is_empty() {
+                    langs.push("en_US");
+                }
+                context.set_spell_checking_languages(&langs);
+                context.set_spell_checking_enabled(true);
+            }
+        }
+        pw.inner().connect_context_menu(|_, menu, _, _| {
+            if cfg!(feature = "bench") {
+                let all: Vec<String> = menu.items().iter().map(|i| format!("{:?}", i.stock_action())).collect();
+                eprintln!("[spike] context menu offered: {}", all.join(" "));
+            }
+            for item in menu.items() {
+                let keep = item.is_separator()
+                    || matches!(
+                        item.stock_action(),
+                        A::SpellingGuess | A::NoGuessesFound | A::IgnoreSpelling | A::LearnSpelling | A::CopyLinkToClipboard
+                            | A::CopyImageToClipboard | A::Cut | A::Copy | A::Paste | A::Delete | A::SelectAll
+                    );
+                if !keep {
+                    menu.remove(&item);
+                }
+            }
+            // no separator first, last or twice
+            let mut last_sep = true;
+            for item in menu.items() {
+                if item.is_separator() && last_sep {
+                    menu.remove(&item);
+                } else {
+                    last_sep = item.is_separator();
+                }
+            }
+            if let Some(item) = menu.items().last().filter(|i| i.is_separator()) {
+                menu.remove(item);
+            }
+            if cfg!(feature = "bench") {
+                let kept: Vec<String> = menu.items().iter().map(|i| format!("{:?}", i.stock_action())).collect();
+                eprintln!("[spike] context menu kept: {}", kept.join(" "));
+            }
+            menu.n_items() == 0 // true: handled, so no (empty) menu
+        });
+    });
+    #[cfg(windows)]
+    let _ = window.with_webview(|pw| unsafe {
+        use webview2_com::{Microsoft::Web::WebView2::Win32::*, ContextMenuRequestedEventHandler};
+        use windows::core::{Interface, PWSTR};
+        let Ok(core) = pw.controller().CoreWebView2() else { return };
+        let Ok(core) = core.cast::<ICoreWebView2_11>() else { return };
+        // WebView2's names for the browser's items; anything else (spelling, editing, Copy Link) stays
+        const DROP: &[&str] = &[
+            "back", "forward", "reload", "saveAs", "print", "createQrCode", "inspectElement", "share", "webCapture",
+            "openLinkInNewWindow", "saveLinkAs", "saveImageAs", "copyImageLocation", "copyLinkToHighlight", "other", "magnify",
+        ];
+        let handler = ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let items = args.MenuItems()?;
+            let count = || -> windows::core::Result<u32> {
+                let mut n = 0;
+                items.Count(&mut n)?;
+                Ok(n)
+            };
+            let is_separator = |i: u32| -> windows::core::Result<bool> {
+                let mut kind = COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND::default();
+                items.GetValueAtIndex(i)?.Kind(&mut kind)?;
+                Ok(kind == COREWEBVIEW2_CONTEXT_MENU_ITEM_KIND_SEPARATOR)
+            };
+            let mut i = count()?;
+            while i > 0 {
+                i -= 1;
+                let mut name = PWSTR::null();
+                items.GetValueAtIndex(i)?.Name(&mut name)?;
+                let n = name.to_string().unwrap_or_default();
+                windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+                if DROP.contains(&n.as_str()) {
+                    items.RemoveValueAtIndex(i)?;
+                }
+            }
+            // no separator first, last or twice
+            let (mut i, mut last_sep) = (0, true);
+            while i < count()? {
+                let sep = is_separator(i)?;
+                if sep && last_sep {
+                    items.RemoveValueAtIndex(i)?;
+                } else {
+                    last_sep = sep;
+                    i += 1;
+                }
+            }
+            let n = count()?;
+            if n > 0 && is_separator(n - 1)? {
+                items.RemoveValueAtIndex(n - 1)?;
+            }
+            if count()? == 0 {
+                args.SetHandled(true)?;
+            }
+            Ok(())
+        }));
+        let mut token = Default::default();
+        let _ = core.add_ContextMenuRequested(&handler, &mut token);
+    });
+    #[cfg(target_os = "macos")]
+    let _ = window;
 }
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {

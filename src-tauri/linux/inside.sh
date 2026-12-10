@@ -91,6 +91,22 @@ case "${1:-}" in
     dunstctl action 0; sleep 3
     grep -E "notif|navigate|spike\] (new mail|could)" $run/app.log | head -20
     pkill -f /work/target/release/brevduva || true ;;
+  context-menu)
+    # right-clicks (xdotool) on the message list, a link and a misspelled word in a composer, and logs what the
+    # right-click menu offered and kept (trim_context_menu in main.rs; a bench build logs both)
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    run=/work/bench/run && rm -rf $run && mkdir -p $run && cp -a "/work/bench/seeded/Brevduva (development)" $run/
+    Xvfb :79 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:79
+    eval "$(dbus-launch --sh-syntax)"
+    BREVDUVA_SPIKE_DATA="$run/Brevduva (development)" BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/context-menu.js NO_AT_BRIDGE=1 \
+      /work/target/release/brevduva > $run/app.log 2>&1 &
+    for i in $(seq 1 180); do grep -q "RIGHT-CLICKS READY" $run/app.log && break; sleep 1; done
+    while read -r line; do
+      set -- ${line##*RIGHT-CLICK }
+      echo "right-click at $1,$2: ${*:3}"; xdotool mousemove "$1" "$2" click 3; sleep 2; xdotool key Escape; sleep 1
+    done < <(grep "RIGHT-CLICK [0-9]" $run/app.log)
+    sleep 1; grep -E "context menu|\[test" $run/app.log | head -30
+    pkill -f /work/target/release/brevduva || true ;;
   safestorage)
     # the real Electron keeps a key with safeStorage (GNOME Keyring, and Chromium's fixed key without one), and the Tauri
     # app's reader reads it back (checks/updates/write-key.cjs, read-key.mjs)

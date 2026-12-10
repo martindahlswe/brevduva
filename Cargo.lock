@@ -375,8 +375,9 @@ dependencies = [
  "tauri-plugin-updater",
  "tokio",
  "webkit2gtk",
+ "webview2-com",
  "window-vibrancy",
- "windows 0.61.3",
+ "windows 0.62.2",
  "zbus",
 ]
 
