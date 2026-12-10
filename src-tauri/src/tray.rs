@@ -1,7 +1,7 @@
 //! The menu bar icon (a Mac) or the tray icon (Windows, Linux), and the dock badge: unread mail and the next meeting.
 //! menubar.rs says what they show; this draws it, as refreshTray() and refresh() in src/main.ts do:
 //!  - the page sends what it knows (each Inbox's unread count, the meetings until the end of tomorrow) with
-//!    window.ncmailDesktop.setMenuBar;
+//!    window.brevduvaDesktop.setMenuBar;
 //!  - the service's own unread count comes from /api/desktop/unread, read every minute and whenever the service's event
 //!    stream says something changed, so the icon is right before the page has said anything;
 //!  - the view is drawn again by itself when it changes (a minute of a countdown, a meeting starting, midnight).
@@ -83,7 +83,7 @@ pub fn picked(app: &AppHandle, id: &str) -> bool {
     let action = tray(app).actions.lock().unwrap().get(index).cloned();
     if let Some(action) = action {
         crate::show(app);
-        let _ = app.emit_to(crate::MAIN, "ncmail:menubar-action", action);
+        let _ = app.emit_to(crate::MAIN, "brevduva:menubar-action", action);
     }
     true
 }
@@ -278,7 +278,7 @@ fn badge(app: &AppHandle, unread: u64) {
 async fn read_unread(app: &AppHandle, client: &reqwest::Client) {
     let Some((origin, token)) = tray(app).service.lock().unwrap().clone() else { return };
     let got = async {
-        let r = client.get(format!("{origin}/api/desktop/unread")).header("x-ncmail-desktop", &token).send().await.ok()?;
+        let r = client.get(format!("{origin}/api/desktop/unread")).header("x-brevduva-desktop", &token).send().await.ok()?;
         serde_json::from_slice::<Value>(&r.bytes().await.ok()?).ok()?["unread"].as_u64()
     }
     .await;
@@ -333,7 +333,7 @@ pub fn start(app: &AppHandle, origin: String, token: String) {
         loop {
             let res = client
                 .get(format!("{origin}/api/events"))
-                .header("x-ncmail-desktop", &token)
+                .header("x-brevduva-desktop", &token)
                 .header("accept", "text/event-stream")
                 .send()
                 .await;

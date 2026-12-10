@@ -341,7 +341,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     return [
       ...(email ? [
         { label: `Write to ${who}`, icon: "mail" as const, hint: "Enter", onClick: () => writeTo(r.name, email) },
-        { label: `Find messages from ${who}`, icon: "search" as const, onClick: () => window.dispatchEvent(new CustomEvent("ncmail:search", { detail: `from:${email}` })) },
+        { label: `Find messages from ${who}`, icon: "search" as const, onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${email}` })) },
         { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(email); toast({ message: `Copied ${email}` }); } },
       ] : []),
       ...groupItems(r, !!email),

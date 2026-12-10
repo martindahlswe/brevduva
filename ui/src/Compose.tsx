@@ -64,7 +64,7 @@ let attSeq = 0;
 const signatureOf = (i?: Identity) => (i?.signatureHtml?.trim() ? i.signatureHtml : i?.signatureText?.trim() ? textToHtml(i.signatureText) : "");
 /** The signature was entered as HTML and is kept as it is in the message (see htmlSignature.ts). */
 const sigAsHtml = (i?: Identity) => !!(i?.signatureIsHtml && i.signatureHtml?.trim());
-const refresh = (delay = 1500) => setTimeout(() => window.dispatchEvent(new Event("ncmail:refresh")), delay);
+const refresh = (delay = 1500) => setTimeout(() => window.dispatchEvent(new Event("brevduva:refresh")), delay);
 const addrs = (s: string) => parseRecipients(s).map((r) => r.raw);
 
 export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChanged, popOut = false, solo = false }: {
@@ -420,7 +420,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       fetch(`/api/accounts/${l.sender!.account.id}/drafts`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body }).catch(() => {});
     };
     // too large to save on the way out: a browser asks first (the desktop app's windows do not ask)
-    const ask = (e: BeforeUnloadEvent) => { if (!(window as any).ncmailDesktop && unsaved() && draftBody(latest.current, draftUid.current).length > 63_000) e.preventDefault(); };
+    const ask = (e: BeforeUnloadEvent) => { if (!(window as any).brevduvaDesktop && unsaved() && draftBody(latest.current, draftUid.current).length > 63_000) e.preventDefault(); };
     window.addEventListener("pagehide", save);
     window.addEventListener("beforeunload", ask);
     return () => { window.removeEventListener("pagehide", save); window.removeEventListener("beforeunload", ask); };

@@ -108,7 +108,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       const r = await api<{ events: CalEvent[]; errors: CalError[]; pending?: number; failed?: string[] }>(`/calendar/events?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}${refresh ? "&refresh=1" : ""}`);
       if (n !== seq.current) return;
       setEvents(r.events); setErrors(r.errors); setPending(r.pending ?? 0);
-      window.dispatchEvent(new Event("ncmail:calendar-loaded")); // (what a desktop app's menu bar shows may have changed)
+      window.dispatchEvent(new Event("brevduva:calendar-loaded")); // (what a desktop app's menu bar shows may have changed)
       for (const f of r.failed ?? []) toast({ kind: "error", ttl: 15000, message: f });
       setSelected((s) => (s ? r.events.find((e) => e.id === s.id) ?? null : s));
     } catch (e: any) { if (n === seq.current) toast({ kind: "error", message: e.message }); }

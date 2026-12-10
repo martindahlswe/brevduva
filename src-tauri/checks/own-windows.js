@@ -39,7 +39,7 @@
     button("Account & settings").click();
     await sleep(2500);
     expect("Account & settings opens Settings in a window of its own", !document.querySelector(".settings-modal"));
-    window.__TAURI__.event.emit("ncmail:navigate", { compose: "own-windows@example.org", subject: "From the menu" });
+    window.__TAURI__.event.emit("brevduva:navigate", { compose: "own-windows@example.org", subject: "From the menu" });
     await sleep(2500);
     expect("a composer asked for by the shell (no click) opens in a window too", !document.querySelector(".compose-win"));
     // the menu's New Message (and Ctrl+N), which asks for a message to no one yet: { compose: "" }
@@ -47,7 +47,7 @@
     await window.__TAURI_INTERNALS__.invoke("spike_menu", { id: "new-message" });
     await sleep(2500);
     expect("the menu's New Message keeps out of the main window", !document.querySelector(".compose-win"));
-    window.__TAURI__.event.emit("ncmail:navigate", { settings: true });
+    window.__TAURI__.event.emit("brevduva:navigate", { settings: true });
     await sleep(2500);
     expect("Settings asked for again by the shell stays out of the main window", !document.querySelector(".settings-modal"));
     await sleep(2000);
