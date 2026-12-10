@@ -42,6 +42,11 @@
     window.__TAURI__.event.emit("ncmail:navigate", { compose: "own-windows@example.org", subject: "From the menu" });
     await sleep(2500);
     expect("a composer asked for by the shell (no click) opens in a window too", !document.querySelector(".compose-win"));
+    // the menu's New Message (and Ctrl+N), which asks for a message to no one yet: { compose: "" }
+    // (counted below: a third composer; the others close themselves meanwhile, so counting windows here proves nothing)
+    await window.__TAURI_INTERNALS__.invoke("spike_menu", { id: "new-message" });
+    await sleep(2500);
+    expect("the menu's New Message keeps out of the main window", !document.querySelector(".compose-win"));
     window.__TAURI__.event.emit("ncmail:navigate", { settings: true });
     await sleep(2500);
     expect("Settings asked for again by the shell stays out of the main window", !document.querySelector(".settings-modal"));
@@ -54,7 +59,8 @@
     expect("the composer from the menu shows the message handed to it", composers.some(([, v]) => v.fields.includes("From the menu")));
     // (dragging by the header can't be done from a script: being its own window to the app, above, is what it needed)
     const open = await window.__TAURI_INTERNALS__.invoke("plugin:window|get_all_windows");
-    expect(`the composers closed themselves with window.close() (${composers.length} opened; open now: ${open.join(", ")})`, composers.length === 2 && open.length === 2);
+    expect(`the menu's New Message opened a composer too (${composers.length} composers, 3 asked for)`, composers.length === 3);
+    expect(`the composers closed themselves with window.close() (open now: ${open.join(", ")})`, open.length === 2);
   } catch (e) { ok = false; say(`FAIL: ${e?.message ?? e}`); }
   say(ok ? "done: all passed" : "done: some failed");
 })();

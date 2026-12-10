@@ -174,7 +174,8 @@ function MailApp() {
   // ---- the desktop app tells us what to open (a mailto: link, a notification, its menu) and that we are ready ----
   useEffect(() => {
     const off = onDesktop("ncmail:navigate", async ({ open }) => {
-      if (open?.compose) setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
+      // "" is a new message to no one yet (the menu's New Message), an address one from a mailto: link
+      if (typeof open?.compose === "string") setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
       // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
       if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts") setMode(open.view);
       if (open?.settings) setView("settings");

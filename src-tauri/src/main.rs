@@ -587,6 +587,7 @@ fn dirs_home() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
+#[cfg(not(windows))]
 const OPENS_LINKS: &str = "Brevduva now opens mail links.";
 
 /// How making the app the default went, as in src/main.ts.
@@ -716,9 +717,10 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
 }
 
 /// The page's `window.open` for one of the app's own pages (bridge.js): a window of its own, or the open one of that
-/// name brought to the front.
+/// name brought to the front. Async: on Windows a window built in a synchronous command never draws (WebView2 waits
+/// for the main thread the command holds), and stays white.
 #[tauri::command]
-fn open_app_window(app: AppHandle, url: String, name: String, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
+async fn open_app_window(app: AppHandle, url: String, name: String, width: Option<f64>, height: Option<f64>) -> Result<(), String> {
     let url = Url::parse(&url).map_err(|e| e.to_string())?;
     if !is_own(&app, &url) {
         return Err("not one of the app's pages".into());
@@ -754,9 +756,13 @@ fn close_window(window: tauri::WebviewWindow) {
 /// address still gets a proper window of its own, anything else opens in the browser.
 fn open_window(app: &AppHandle, url: Url, _features: tauri::webview::NewWindowFeatures) -> tauri::webview::NewWindowResponse<tauri::Wry> {
     if is_own(app, &url) {
-        if let Err(e) = build_app_window(app, url.clone(), "", None) {
-            eprintln!("[spike] could not open a window for {url}: {e}");
-        }
+        // not inside WebView2's own callback, which would hold it up (see open_app_window)
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = build_app_window(&app, url.clone(), "", None) {
+                eprintln!("[spike] could not open a window for {url}: {e}");
+            }
+        });
     } else if matches!(url.scheme(), "http" | "https") {
         let _ = open::that_detached(url.as_str());
     }
