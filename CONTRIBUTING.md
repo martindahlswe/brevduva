@@ -37,11 +37,16 @@ A Brevduva release follows an NCMail release: move the submodule to NCMail's rel
 1. Set the version (`node scripts/version.mjs 0.6.3`) and add a section to `CHANGELOG.md`; `pnpm version:check`
    checks both.
 2. Tag the commit on main (`git tag v0.6.3 && git push origin v0.6.3`). The Release workflow builds the packages for
-   each system and attaches them to a draft GitHub release, which a maintainer then publishes.
+   each system and attaches them to a draft GitHub release, with `latest.json`, which a maintainer then publishes.
 3. Publishing it is what installed copies see: they update to the latest published release (drafts and pre-releases
-   are never offered). Keep the package names electron-builder.config.cjs gives them, as the app looks for those.
+   are never offered). From 0.12 the packages are the Tauri app's, signed with the release key (the
+   `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets). Keep the names `src-tauri/stage.mjs`
+   gives them, as 0.11's updater looks for those. See [docs/releasing-tauri.md](docs/releasing-tauri.md).
 
 ### Signing and notarizing the macOS app
+
+This is how the Electron app (0.11 and before) was signed. The Tauri app isn't signed with a Developer ID yet: the
+Release workflow signs it ad hoc whatever the secrets.
 
 Without these repository secrets the Release workflow signs the macOS app ad hoc, and macOS warns the first time it is
 opened. With them it signs the app with a Developer ID under the hardened runtime and has Apple notarize it, then

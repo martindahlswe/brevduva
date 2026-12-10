@@ -68,7 +68,10 @@ and attach everything to the release.
 - `--prebuilt` takes the web app, the service and the launcher as they are (built once, on another machine) and adds
   only this system's PostgreSQL and Node.
 
-Still to do before 0.12 ships: the release workflow building all of it.
+The Release workflow (`.github/workflows/release.yml`) does all of this for a tag: each system's job runs
+`stage.mjs --release` on macOS arm64, Windows x64 and Linux x64 (Ubuntu 22.04, so the AppImage runs on systems that
+old), with the key from the secrets, and uploads the files to the draft release. A last job joins the
+`latest-*.json` into `latest.json`, checks it has all three systems, and replaces them with it.
 
 ## Checking an update before a release
 

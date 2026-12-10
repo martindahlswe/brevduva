@@ -9,6 +9,7 @@
 //       the real app (the Electron app's name and bundle ID, package.json's version unless given) and its release files
 //       in release/tauri/ (docs/releasing-tauri.md):
 //         macOS    Brevduva-<v>-<arch>-mac.zip              what Electron's Brevduva (0.11) downloads and swaps itself for
+//                  Brevduva-<v>-<arch>-mac.dmg              for a first install
 //                  Brevduva-<v>-<arch>-mac.app.tar.gz(.sig) what this app's updater (updater.rs) takes from 0.12 on
 //         Windows  Brevduva-<v>-<arch>-setup.exe(.sig)      both: 0.11 runs it silently, and so does the plugin; it takes
 //                                                           over the Electron install (windows/hooks.nsh)
@@ -25,7 +26,7 @@
 // and the app is signed again. Windows has no links, and Linux packages get the copies.
 // Phase 1 later replaces the plain Node with a Node single-executable app, and Phase 2 drops Node and PostgreSQL.
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -144,6 +145,15 @@ function releaseFiles(bundleDir, productName) {
     // the .app at the top of the archive, as the updater plugin unpacks it; no AppleDouble files
     execFileSync("tar", ["-czf", tgz, "-C", dirname(app), basename(app)], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
     offer(tgz, `darwin-${arch}-app`, `darwin-${arch}`);
+    // for a first install, as the Electron releases had: made here, as Tauri's own would lack PostgreSQL (see the top)
+    const dmg = join(out, `Brevduva-${version}-${electronArch}-mac.dmg`);
+    const folder = join(root, "target", "dmg");
+    rmSync(folder, { recursive: true, force: true });
+    mkdirSync(folder, { recursive: true });
+    execFileSync("/usr/bin/ditto", [app, join(folder, basename(app))]);
+    symlinkSync("/Applications", join(folder, "Applications"));
+    execFileSync("hdiutil", ["create", "-quiet", "-volname", productName, "-srcfolder", folder, "-ov", "-format", "UDZO", dmg]);
+    rmSync(folder, { recursive: true, force: true });
   } else if (os === "win32") {
     const exe = join(out, `Brevduva-${version}-${electronArch}-setup.exe`);
     copyFileSync(one(join(bundleDir, "nsis"), "-setup.exe"), exe);
