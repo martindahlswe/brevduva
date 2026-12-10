@@ -1,4 +1,4 @@
-// window.ncmailDesktop for the Tauri window: what src/preload.ts gives the page under Electron (see
+// window.brevduvaDesktop for the Tauri window: what src/preload.ts gives the page under Electron (see
 // ui/src/embed.ts for the page's side). Injected before the page's own scripts; __NATIVE__ is filled in by
 // the Rust side with how the window was made. Only the app's own page (on the loopback proxy) gets it.
 (() => {
@@ -9,7 +9,7 @@
   // its own channel to the app; the page gets a handle that can close it and knows when it has closed. Other addresses
   // go to the webview as before (the app sends them to the browser).
   const handles = new Map();
-  listen("ncmail:window-closed", (p) => { const h = handles.get(p && p.name); if (h) { h.closed = true; handles.delete(p.name); } });
+  listen("brevduva:window-closed", (p) => { const h = handles.get(p && p.name); if (h) { h.closed = true; handles.delete(p.name); } });
   const browserOpen = window.open.bind(window);
   window.open = (url, target, features) => {
     let u;
@@ -36,20 +36,20 @@
   addEventListener("keydown", (e) => { altAlone = e.key === "Alt" && !e.repeat ? true : (e.key === "Alt" && altAlone); }, true);
   addEventListener("mousedown", () => { altAlone = false; }, true);
   addEventListener("keyup", (e) => { if (e.key === "Alt" && altAlone) invoke("toggle_menu"); altAlone = false; }, true);
-  Object.defineProperty(window, "ncmailDesktop", {
+  Object.defineProperty(window, "brevduvaDesktop", {
     configurable: false,
     writable: false,
     value: Object.freeze({
-      onNavigate: (fn) => listen("ncmail:navigate", fn),
+      onNavigate: (fn) => listen("brevduva:navigate", fn),
       ready: () => { invoke("bridge_ready"); },
       openTalk: (url) => invoke("open_talk", { url }),
       talkApps: () => invoke("talk_apps"),
       setTalkApp: (app) => invoke("set_talk_app", { app }),
       native: __NATIVE__,
       setNativeLook: (on) => { invoke("set_native_look", { on: !!on }); },
-      onAccent: (fn) => listen("ncmail:accent", fn),
+      onAccent: (fn) => listen("brevduva:accent", fn),
       setMenuBar: (state) => { invoke("set_menubar", { state }); },
-      onMenuBarAction: (fn) => listen("ncmail:menubar-action", fn),
+      onMenuBarAction: (fn) => listen("brevduva:menubar-action", fn),
       focusWindow: () => { invoke("focus_window"); },
     }),
   });

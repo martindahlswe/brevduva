@@ -125,7 +125,7 @@ export const RichEditor = forwardRef<EditorHandle, {
       insertPictures(view, files, view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos);
       return true;
     },
-    handleKeyDown: (_v, e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); window.dispatchEvent(new Event("ncmail:editor-link")); return true; } return false; },
+    handleKeyDown: (_v, e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); window.dispatchEvent(new Event("brevduva:editor-link")); return true; } return false; },
   }), []);
   const editor = useEditor({
     extensions,
@@ -170,7 +170,7 @@ export const RichEditor = forwardRef<EditorHandle, {
   }), [editor]);
 
   const openLinkRef = useRef(() => {});
-  useEffect(() => { const h = () => openLinkRef.current(); window.addEventListener("ncmail:editor-link", h); return () => window.removeEventListener("ncmail:editor-link", h); }, []);
+  useEffect(() => { const h = () => openLinkRef.current(); window.addEventListener("brevduva:editor-link", h); return () => window.removeEventListener("brevduva:editor-link", h); }, []);
   if (!editor || !s) return <div className="editor" />;
 
   const run = () => editor.chain().focus();

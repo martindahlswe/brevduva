@@ -74,8 +74,8 @@ export function useMenuBar(accounts: AccountSummary[], loaded: boolean, current:
       clearTimeout(timers.get(id));
       timers.set(id, setTimeout(() => loadInboxes.current(id), 500)); // bursts of syncs: once
     };
-    window.addEventListener("ncmail:live", synced);
-    return () => { window.removeEventListener("ncmail:live", synced); timers.forEach(clearTimeout); };
+    window.addEventListener("brevduva:live", synced);
+    return () => { window.removeEventListener("brevduva:live", synced); timers.forEach(clearTimeout); };
   }, [on]);
 
   // the events: at start, after the calendar loaded or changed something, every few minutes and when the window comes back
@@ -90,11 +90,11 @@ export function useMenuBar(accounts: AccountSummary[], loaded: boolean, current:
     const changed = () => { clearTimeout(soon); soon = setTimeout(() => loadEvents.current(), 1000); };
     const every = setInterval(() => loadEvents.current(), EVENTS_EVERY);
     const tick = setInterval(() => send.current(), 60_000); // an event that ended goes, and the state is sent again now and then
-    window.addEventListener("ncmail:calendar-loaded", changed);
+    window.addEventListener("brevduva:calendar-loaded", changed);
     window.addEventListener("focus", changed);
     return () => {
       clearTimeout(soon); clearInterval(every); clearInterval(tick);
-      window.removeEventListener("ncmail:calendar-loaded", changed); window.removeEventListener("focus", changed);
+      window.removeEventListener("brevduva:calendar-loaded", changed); window.removeEventListener("focus", changed);
       desktop?.setMenuBar?.(null); sent.current = { json: "", at: 0 }; // signed out (the page shows no mail any more)
     };
   }, [on]);

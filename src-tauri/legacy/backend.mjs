@@ -167,7 +167,7 @@ try {
   for (;;) {
     if (!service) throw new Error("the mail service did not start");
     try {
-      const r = await fetch(`${origin}/api/health`, { headers: { "x-ncmail-desktop": TOKEN } });
+      const r = await fetch(`${origin}/api/health`, { headers: { "x-brevduva-desktop": TOKEN } });
       if (r.ok) break;
     } catch { /* not listening yet */ }
     if (Date.now() > until) throw new Error("the mail service did not answer in time");

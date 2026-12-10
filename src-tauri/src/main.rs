@@ -4,7 +4,7 @@
 //!  1. opens the window on a splash page, with the page's header as the title bar on a Mac (inset traffic lights, vibrancy);
 //!  2. starts the bundled PostgreSQL and NCMail's service through legacy/backend.mjs (Node), in a data folder of its own;
 //!  3. starts the loopback proxy that adds the service's token (proxy.rs), and loads the app through it;
-//!  4. gives the page window.ncmailDesktop (bridge.js) and the menus that drive it (View > Mail, Calendar, Contacts…).
+//!  4. gives the page window.brevduvaDesktop (bridge.js) and the menus that drive it (View > Mail, Calendar, Contacts…).
 //!
 //!  5. draws the menu bar icon and the dock badge (tray.rs, menubar.rs) and passes on the system accent colour (accent.rs).
 //!
@@ -110,7 +110,7 @@ fn repo_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."))
 }
 
-/// window.ncmailDesktop, with how this window was made filled in.
+/// window.brevduvaDesktop, with how this window was made filled in.
 fn bridge_script() -> String {
     let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../../build/icon.svg"));
     let native = json!({
@@ -132,8 +132,8 @@ fn navigate(app: &AppHandle, open: Value) {
         eprintln!("[spike] navigate {open} (page ready: {})", nav.ready);
     }
     if nav.ready {
-        if let Err(e) = app.emit_to(MAIN, "ncmail:navigate", open) {
-            eprintln!("[spike] could not send ncmail:navigate: {e}");
+        if let Err(e) = app.emit_to(MAIN, "brevduva:navigate", open) {
+            eprintln!("[spike] could not send brevduva:navigate: {e}");
         }
     } else {
         nav.pending.push(open);
@@ -150,14 +150,14 @@ fn show(app: &AppHandle) {
     }
 }
 
-// ---- requests from the page (window.ncmailDesktop) ----
+// ---- requests from the page (window.brevduvaDesktop) ----
 
 #[tauri::command]
 fn bridge_ready(app: AppHandle, shared: State<'_, Shared>) {
     let mut nav = shared.nav.lock().unwrap();
     nav.ready = true;
     for open in nav.pending.drain(..) {
-        let _ = app.emit_to(MAIN, "ncmail:navigate", open);
+        let _ = app.emit_to(MAIN, "brevduva:navigate", open);
     }
     drop(nav);
     run_test_script(&app);
@@ -1467,7 +1467,7 @@ fn main() {
                     let gone: Vec<String> = named.iter().filter(|(_, l)| l.as_str() == window.label()).map(|(n, _)| n.clone()).collect();
                     for n in gone {
                         named.remove(&n);
-                        let _ = app.emit("ncmail:window-closed", json!({ "name": n }));
+                        let _ = app.emit("brevduva:window-closed", json!({ "name": n }));
                     }
                 }
                 return;
