@@ -62,8 +62,9 @@
 !macro NSIS_HOOK_POSTUNINSTALL
   ${IfNot} $UpdateMode = 1
     DeleteRegKey HKCU "Software\Classes\Brevduva.mailto"
-    DeleteRegKey HKCU "Software\Brevduva\Capabilities"
-    DeleteRegKey /ifempty HKCU "Software\Brevduva"
+    DeleteRegKey HKCU "Software\Clients\Mail\Brevduva"
+    DeleteRegValue HKCU "Software\Classes\mailto\OpenWithProgids" "Brevduva.mailto"
+    DeleteRegKey HKCU "Software\Brevduva"
     DeleteRegValue HKCU "Software\RegisteredApplications" "Brevduva"
   ${EndIf}
 !macroend

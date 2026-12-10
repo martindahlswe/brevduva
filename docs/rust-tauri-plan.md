@@ -175,10 +175,10 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | GNOME header bar (`titleBarOverlay`) | no equivalent: `decorations: false`, and the UI's GNOME theme draws the window buttons (**risk**, see below) |
 | Window position and size | `tauri-plugin-window-state`, or our own `config.json` code (same file, same keys) |
 | Single instance, `mailto:` | `tauri-plugin-single-instance`, `tauri-plugin-deep-link` |
-| Make default mail app | `LSSetDefaultHandlerForURLScheme` (macOS), the registry and Settings' default apps (Windows), `xdg-mime` (Linux; the .deb's desktop file lists `mailto`) ✅ written, not tried on Windows or Linux yet |
+| Make default mail app | `LSSetDefaultHandlerForURLScheme` (macOS), the registry and Settings' default apps (Windows), `xdg-mime` (Linux; the .deb's desktop file lists `mailto`) ✅ Windows (chosen in Settings); Linux written, not tried on a desktop yet |
 | Tray / menu bar with title and count | Tauri `TrayIcon` (`set_title` on macOS), the same PNGs from `build/tray` |
 | Dock badge, Windows overlay icon | `set_badge_count`, `set_overlay_icon` |
-| Notifications that open the message on click | UNUserNotificationCenter (macOS), `notify-rust` (Linux), WinRT toasts with `tauri-winrt-notification` (Windows); ✅ click checked on macOS and Linux. Windows toasts can't be withdrawn yet |
+| Notifications that open the message on click | UNUserNotificationCenter (macOS), `notify-rust` (Linux), WinRT toasts that open a `brevduva:message/<id>` link (Windows; the toast's own click event fires only while the app holds it); ✅ click checked on all three, and withdrawn when read |
 | `safeStorage` key | `keyring` crate (Keychain, Credential Manager, Secret Service) |
 | Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
 | Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front) ✅ on macOS |

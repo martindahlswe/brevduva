@@ -373,10 +373,10 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "tauri-winrt-notification",
  "tokio",
  "webkit2gtk",
  "window-vibrancy",
+ "windows 0.61.3",
  "zbus",
 ]
 

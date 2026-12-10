@@ -499,8 +499,34 @@ fn open_link(app: &AppHandle, link: &str) {
     if let Ok(u) = Url::parse(link) {
         if u.scheme().eq_ignore_ascii_case("mailto") {
             navigate(app, mailto(&u));
+        } else if u.scheme() == "brevduva" {
+            // a click on a Windows notification (notify.rs): brevduva:message/<id> opens the message, anything else
+            // just shows the window
+            match u.path().strip_prefix("message/") {
+                Some(id) => notify::clicked(app, &percent_decode(id)),
+                None => show(app),
+            }
         }
     }
+}
+
+/// %XX → the byte, for ids in brevduva: links.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Makes this app the one that opens mailto: links (File or app menu), and says how it went, as in src/main.ts. macOS
@@ -523,30 +549,51 @@ fn make_default(app: &AppHandle) {
     default_said(status == 0, OPENS_LINKS, "Clicking an email address in a browser or another app starts a new message here.");
 }
 
-/// Windows: registers the app as one that can open mailto: links (for this user: its URL handler, its capabilities and
-/// RegisteredApplications), then opens Settings at its default apps, as Windows lets only the user choose the default.
-/// The installer's hooks remove the keys (windows/hooks.nsh).
+/// Windows: registers the app, for this user, as a mail app that can open mailto: links (its link type, its entry
+/// among the mail apps with what it can open, and RegisteredApplications), tells Windows the associations changed,
+/// then opens Settings at its default apps, as Windows lets only the user choose the default. The installer's hooks
+/// remove the keys (windows/hooks.nsh).
 #[cfg(windows)]
 fn make_default(_app: &AppHandle) {
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe().map(plain_path).unwrap_or_default();
     let command = format!("\"{}\" \"%1\"", exe.display());
-    let keys: [(&str, &str, &str); 7] = [
-        (r"HKCU\Software\Classes\Brevduva.mailto", "", "Brevduva mail link"),
-        (r"HKCU\Software\Classes\Brevduva.mailto", "URL Protocol", ""),
-        (r"HKCU\Software\Classes\Brevduva.mailto\shell\open\command", "", &command),
-        (r"HKCU\Software\Brevduva\Capabilities", "ApplicationName", APP_NAME),
-        (r"HKCU\Software\Brevduva\Capabilities", "ApplicationDescription", "Mail, calendar and contacts for Nextcloud and any IMAP server"),
-        (r"HKCU\Software\Brevduva\Capabilities\URLAssociations", "mailto", "Brevduva.mailto"),
-        (r"HKCU\Software\RegisteredApplications", APP_NAME, r"Software\Brevduva\Capabilities"),
+    let icon = format!("\"{}\",0", exe.display());
+    let client = r"HKCU\Software\Clients\Mail\Brevduva";
+    let caps = r"HKCU\Software\Clients\Mail\Brevduva\Capabilities";
+    let link = r"HKCU\Software\Classes\Brevduva.mailto";
+    let keys: Vec<(String, &str, &str, String)> = vec![
+        (link.into(), "", "REG_SZ", "Brevduva mail link".into()),
+        (link.into(), "URL Protocol", "REG_SZ", String::new()),
+        (link.into(), "EditFlags", "REG_DWORD", "2".into()),
+        (format!(r"{link}\DefaultIcon"), "", "REG_SZ", icon.clone()),
+        (format!(r"{link}\shell\open\command"), "", "REG_SZ", command),
+        (caps.into(), "ApplicationName", "REG_SZ", APP_NAME.into()),
+        (caps.into(), "ApplicationDescription", "REG_SZ", "Mail, calendar and contacts for Nextcloud and any IMAP server".into()),
+        (caps.into(), "ApplicationIcon", "REG_SZ", icon),
+        (format!(r"{caps}\URLAssociations"), "mailto", "REG_SZ", "Brevduva.mailto".into()),
+        (format!(r"{client}\shell\open\command"), "", "REG_SZ", format!("\"{}\"", exe.display())),
+        (r"HKCU\Software\RegisteredApplications".into(), APP_NAME, "REG_SZ", r"Software\Clients\Mail\Brevduva\Capabilities".into()),
+        (r"HKCU\Software\Classes\mailto\OpenWithProgids".into(), "Brevduva.mailto", "REG_NONE", String::new()),
     ];
     let mut ok = true;
-    for (key, name, value) in keys {
+    for (key, name, kind, value) in &keys {
         let mut cmd = std::process::Command::new("reg");
         cmd.args(["add", key]);
         if name.is_empty() { cmd.arg("/ve"); } else { cmd.args(["/v", name]); }
-        cmd.args(["/t", "REG_SZ", "/d", value, "/f"]).creation_flags(0x0800_0000);
+        cmd.args(["/t", kind]);
+        if *kind != "REG_NONE" {
+            cmd.args(["/d", value]);
+        }
+        cmd.arg("/f").creation_flags(0x0800_0000);
         ok &= cmd.output().map(|o| o.status.success()).unwrap_or(false);
+    }
+    // what an earlier build registered instead
+    let _ = std::process::Command::new("reg").args(["delete", r"HKCU\Software\Brevduva", "/f"]).creation_flags(0x0800_0000).output();
+    // without this, Settings may go on with what it read before
+    unsafe {
+        use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
     if ok {
         let _ = open::that_detached("ms-settings:defaultapps?registeredAppUser=Brevduva");
@@ -1260,6 +1307,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(super::percent_decode("12%3Aab%2Fc"), "12:ab/c");
+        assert_eq!(super::percent_decode("plain"), "plain");
+        assert_eq!(super::percent_decode("odd%2"), "odd%2");
+        assert_eq!(super::percent_decode("%zz"), "%zz");
+    }
+
     #[test]
     fn plain_paths() {
         use std::path::PathBuf;

@@ -47,8 +47,9 @@ notify-rust = "4"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(windows)'.dependencies]
-# new-mail notifications that report clicks (toasts), as tauri-plugin-notification shows them
-tauri-winrt-notification = "0.7"
+# new-mail notifications (toasts) whose click opens a brevduva: link, and the default mail app's registration; the
+# version tauri's own crates use
+windows = { version = "0.61", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation_Collections", "Win32_UI_Shell"] }
 
 [features]
 # the test hook (BREVDUVA_SPIKE_SCRIPT, spike_log) in a release build, to time the heavy screens without debug overhead

@@ -5,8 +5,10 @@
 //! bundle identifier, and the framework then throws instead of failing): run the spike as an .app (see
 //! docs/webview-spike.md).
 //! Linux: the desktop's notification service (notify-rust), with a default action for the click.
-//! Windows: toasts (tauri-winrt-notification), whose activation is the click. They need the app's ID registered, which
-//! the installer's Start menu shortcut does; toasts can't be withdrawn yet, so read messages stay in the Action Center.
+//! Windows: toasts that open a brevduva:message/<id> link when clicked (the installer registers the scheme): Windows starts
+//! the app with it, and the copy already running gets it (single instance), also from the notification centre after a
+//! restart. A toast's own click event only fires while the app still holds the toast. They go under the app's ID, which
+//! the installer's Start menu shortcut registers, tagged with the message's id so they can be withdrawn.
 
 use serde_json::Value;
 use tauri::AppHandle;
@@ -60,7 +62,7 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, origin: &str, toke
 }
 
 /// A click on a notification: its message opens (a summary just brings the window up).
-fn clicked(app: &AppHandle, id: &str) {
+pub(crate) fn clicked(app: &AppHandle, id: &str) {
     eprintln!("[spike] notification clicked: {id}");
     // the updater's own notification is macOS only (updater.rs)
     #[cfg(target_os = "macos")]
@@ -82,129 +84,6 @@ pub use mac::{delivered, setup, show, withdraw};
 pub use linux::{delivered, setup, show, withdraw};
 #[cfg(windows)]
 pub use win::{delivered, setup, show, withdraw};
-
-#[cfg(target_os = "linux")]
-mod linux {
-    use std::{
-        collections::HashMap,
-        sync::{Mutex, OnceLock},
-    };
-
-    use tauri::AppHandle;
-
-    static APP: OnceLock<AppHandle> = OnceLock::new();
-    /// What is on screen: the message's id → the notification service's id for it.
-    static SHOWN: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
-    fn shown() -> std::sync::MutexGuard<'static, HashMap<String, u32>> {
-        SHOWN.get_or_init(Default::default).lock().unwrap()
-    }
-
-    pub fn setup(app: &AppHandle) {
-        let _ = APP.set(app.clone());
-    }
-
-    /// Shows it and, on a thread of its own, waits for its click (or for it to go).
-    pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
-        let Some(app) = APP.get().cloned() else { return };
-        let (id, title) = (id.to_string(), title.to_string());
-        // the account under the subject, as there is no subtitle
-        let body = if subtitle.is_empty() { body.to_string() } else { format!("{body}\n{subtitle}") };
-        std::thread::spawn(move || {
-            let shown_now = notify_rust::Notification::new()
-                .appname(crate::APP_NAME)
-                .summary(&title)
-                .body(&body)
-                .icon("mail-unread")
-                .hint(notify_rust::Hint::DesktopEntry("Brevduva".into()))
-                .hint(notify_rust::Hint::Category("email.arrived".into()))
-                .action("default", "Open")
-                .show();
-            match shown_now {
-                Ok(handle) => {
-                    shown().insert(id.clone(), handle.id());
-                    handle.wait_for_action(|action| {
-                        if action == "default" {
-                            super::clicked(&app, &id);
-                        }
-                    });
-                    shown().remove(&id);
-                }
-                Err(e) => eprintln!("[spike] notification {id} was not shown: {e}"),
-            }
-        });
-    }
-
-    /// Takes away the notifications of messages read since.
-    pub fn withdraw(ids: &[String]) {
-        let gone: Vec<u32> = {
-            let shown = shown();
-            ids.iter().filter_map(|i| shown.get(i).copied()).collect()
-        };
-        if gone.is_empty() {
-            return;
-        }
-        let Ok(bus) = zbus::blocking::Connection::session() else { return };
-        for n in gone {
-            let _ = bus.call_method(
-                Some("org.freedesktop.Notifications"),
-                "/org/freedesktop/Notifications",
-                Some("org.freedesktop.Notifications"),
-                "CloseNotification",
-                &(n,),
-            );
-        }
-    }
-
-    /// The ids of the notifications on screen now (for checks).
-    pub fn delivered(done: impl FnOnce(Vec<String>) + Send + 'static) {
-        done(shown().keys().cloned().collect())
-    }
-}
-
-#[cfg(windows)]
-mod win {
-    use std::sync::{Mutex, OnceLock};
-
-    use tauri::AppHandle;
-    use tauri_winrt_notification::Toast;
-
-    static APP: OnceLock<AppHandle> = OnceLock::new();
-    /// What was shown, for checks (toasts can't be asked for or taken away here).
-    static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    pub fn setup(app: &AppHandle) {
-        let _ = APP.set(app.clone());
-    }
-
-    pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
-        let Some(app) = APP.get().cloned() else { return };
-        // the installed app's ID (its Start menu shortcut carries it); a build run from the repository has none
-        // registered, so its toasts go under PowerShell's
-        let app_id = if crate::bundled(&app).is_some() { app.config().identifier.clone() } else { Toast::POWERSHELL_APP_ID.to_string() };
-        let clicked_id = id.to_string();
-        let on = app.clone();
-        let mut toast = Toast::new(&app_id).title(title).text1(body);
-        if !subtitle.is_empty() {
-            toast = toast.text2(subtitle);
-        }
-        let result = toast
-            .on_activated(move |_| {
-                super::clicked(&on, &clicked_id);
-                Ok(())
-            })
-            .show();
-        match result {
-            Ok(()) => SHOWN.lock().unwrap().push(id.to_string()),
-            Err(e) => eprintln!("[spike] notification {id} was not shown: {e}"),
-        }
-    }
-
-    pub fn withdraw(_ids: &[String]) {}
-
-    pub fn delivered(done: impl FnOnce(Vec<String>) + Send + 'static) {
-        done(SHOWN.lock().unwrap().clone())
-    }
-}
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -339,5 +218,167 @@ mod mac {
             }
         });
         center.getDeliveredNotificationsWithCompletionHandler(&block);
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, OnceLock},
+    };
+
+    use tauri::AppHandle;
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    /// What is on screen: the message's id → the notification service's id for it.
+    static SHOWN: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
+    fn shown() -> std::sync::MutexGuard<'static, HashMap<String, u32>> {
+        SHOWN.get_or_init(Default::default).lock().unwrap()
+    }
+
+    pub fn setup(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+    }
+
+    /// Shows it and, on a thread of its own, waits for its click (or for it to go).
+    pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
+        let Some(app) = APP.get().cloned() else { return };
+        let (id, title) = (id.to_string(), title.to_string());
+        // the account under the subject, as there is no subtitle
+        let body = if subtitle.is_empty() { body.to_string() } else { format!("{body}\n{subtitle}") };
+        std::thread::spawn(move || {
+            let shown_now = notify_rust::Notification::new()
+                .appname(crate::APP_NAME)
+                .summary(&title)
+                .body(&body)
+                .icon("mail-unread")
+                .hint(notify_rust::Hint::DesktopEntry("Brevduva".into()))
+                .hint(notify_rust::Hint::Category("email.arrived".into()))
+                .action("default", "Open")
+                .show();
+            match shown_now {
+                Ok(handle) => {
+                    shown().insert(id.clone(), handle.id());
+                    handle.wait_for_action(|action| {
+                        if action == "default" {
+                            super::clicked(&app, &id);
+                        }
+                    });
+                    shown().remove(&id);
+                }
+                Err(e) => eprintln!("[spike] notification {id} was not shown: {e}"),
+            }
+        });
+    }
+
+    /// Takes away the notifications of messages read since.
+    pub fn withdraw(ids: &[String]) {
+        let gone: Vec<u32> = {
+            let shown = shown();
+            ids.iter().filter_map(|i| shown.get(i).copied()).collect()
+        };
+        if gone.is_empty() {
+            return;
+        }
+        let Ok(bus) = zbus::blocking::Connection::session() else { return };
+        for n in gone {
+            let _ = bus.call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "CloseNotification",
+                &(n,),
+            );
+        }
+    }
+
+    /// The ids of the notifications on screen now (for checks).
+    pub fn delivered(done: impl FnOnce(Vec<String>) + Send + 'static) {
+        done(shown().keys().cloned().collect())
+    }
+}
+
+#[cfg(windows)]
+mod win {
+    use std::sync::{Mutex, OnceLock};
+
+    use tauri::AppHandle;
+    use windows::{
+        core::HSTRING,
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+    };
+
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+    /// What was shown, for checks.
+    static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    const GROUP: &str = "mail";
+    /// PowerShell's, for a build run from the repository, which has no app ID registered
+    const POWERSHELL: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+    pub fn setup(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+    }
+
+    fn app_id(app: &AppHandle) -> String {
+        if crate::bundled(app).is_some() { app.config().identifier.clone() } else { POWERSHELL.to_string() }
+    }
+
+    fn xml(s: &str) -> String {
+        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+    }
+
+    /// The toast's tag (at most 64 characters): the message's id, or a hash of a longer one.
+    fn tag(id: &str) -> String {
+        if id.len() <= 64 {
+            return id.to_string();
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut h);
+        format!("{:016x}", h.finish())
+    }
+
+    pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
+        let Some(app) = APP.get() else { return };
+        let link = if id.starts_with("more-") {
+            "brevduva:show".to_string()
+        } else {
+            let enc: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+            format!("brevduva:message/{enc}")
+        };
+        let account = if subtitle.is_empty() { String::new() } else { format!(r#"<text placement="attribution">{}</text>"#, xml(subtitle)) };
+        let toast = format!(
+            r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual></toast>"#,
+            xml(&link), xml(title), xml(body)
+        );
+        let shown = (|| -> windows::core::Result<()> {
+            let doc = XmlDocument::new()?;
+            doc.LoadXml(&HSTRING::from(toast))?;
+            let note = ToastNotification::CreateToastNotification(&doc)?;
+            note.SetTag(&HSTRING::from(tag(id)))?;
+            note.SetGroup(&HSTRING::from(GROUP))?;
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id(app)))?.Show(&note)
+        })();
+        match shown {
+            Ok(()) => SHOWN.lock().unwrap().push(id.to_string()),
+            Err(e) => eprintln!("[spike] notification {id} was not shown: {e}"),
+        }
+    }
+
+    /// Takes away the notifications of messages read since.
+    pub fn withdraw(ids: &[String]) {
+        let Some(app) = APP.get() else { return };
+        let Ok(history) = ToastNotificationManager::History() else { return };
+        let (group, app_id) = (HSTRING::from(GROUP), HSTRING::from(app_id(app)));
+        for id in ids {
+            let _ = history.RemoveGroupedTagWithId(&HSTRING::from(tag(id)), &group, &app_id);
+            SHOWN.lock().unwrap().retain(|s| s != id);
+        }
+    }
+
+    pub fn delivered(done: impl FnOnce(Vec<String>) + Send + 'static) {
+        done(SHOWN.lock().unwrap().clone())
     }
 }

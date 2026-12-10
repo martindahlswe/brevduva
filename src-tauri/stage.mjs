@@ -85,6 +85,9 @@ if (process.argv.includes("--bundle") || release) {
   // Linux: the desktop file says the app opens mailto: links (and passes them on, %u), so it can be chosen for them.
   // Not on Windows, where the installer would then take every mailto: link for itself (main.rs make_default instead)
   if (os === "linux") overrides.plugins = { "deep-link": { desktop: { schemes: ["mailto"] } } };
+  // Windows: the app's own brevduva: links, which a click on its notifications opens (notify.rs); the installer
+  // registers them, and the uninstaller removes them
+  if (os === "win32") overrides.plugins = { "deep-link": { desktop: { schemes: ["brevduva"] } } };
   if (os !== "darwin") overrides.bundle = { resources: { "../resources/web": "web", "../resources/service": "service", "../resources/node": "node", "../resources/backend": "backend", "../resources/postgres": "postgres" } };
   const extra = join(root, "target", "tauri.stage.conf.json");
   mkdirSync(dirname(extra), { recursive: true });
