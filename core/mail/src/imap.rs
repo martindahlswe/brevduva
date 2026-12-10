@@ -12,6 +12,11 @@ use crate::{CONNECT_TIMEOUT, Capabilities, Security, Server, tls};
 
 pub use imap_next::imap_types::search::SearchKey;
 
+/// SEARCH BEFORE a day.
+pub fn before(day: chrono::NaiveDate) -> SearchKey<'static> {
+    SearchKey::Before(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
+}
+
 /// SEARCH SINCE a day.
 pub fn since(day: chrono::NaiveDate) -> SearchKey<'static> {
     SearchKey::Since(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
@@ -168,6 +173,72 @@ impl Session {
     }
 }
 
+/// What ended an IDLE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleEnd {
+    /// The server announced a change (new mail, a deletion, a flag).
+    Changed,
+    /// Nothing happened within the time asked for (servers end IDLE after 30 minutes; renew before).
+    Quiet,
+    /// Asked to stop.
+    Stopped,
+}
+
+impl Session {
+    /// Waits in IDLE on the selected folder until the server announces a change, `max` passes, or `stop` is
+    /// notified; then ends IDLE (DONE) and waits for the server's OK, so the session can be used again.
+    pub async fn idle(&mut self, max: std::time::Duration, stop: &tokio::sync::Notify) -> Result<IdleEnd, ImapError> {
+        let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
+        self.next_tag += 1;
+        let handle = self.client.enqueue_command(Command { tag: tag.clone(), body: CommandBody::Idle });
+        // until the server says go ahead
+        loop {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::IdleAccepted { handle: h, .. } if h == handle => break,
+                Event::IdleRejected { handle: h, status } if h == handle => {
+                    let body = match status {
+                        Status::Tagged(t) => t.body,
+                        Status::Untagged(b) => b,
+                        Status::Bye(b) => StatusBody { kind: StatusKind::Bad, code: b.code, text: b.text },
+                    };
+                    return Err(refused(&body, "wait for new mail"));
+                }
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Connect(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                _ => {}
+            }
+        }
+        let deadline = tokio::time::sleep(max);
+        tokio::pin!(deadline);
+        let mut end = IdleEnd::Quiet;
+        loop {
+            tokio::select! {
+                e = self.stream.next(&mut self.client) => match e.map_err(lost)? {
+                    Event::DataReceived { .. } => { end = IdleEnd::Changed; break; }
+                    Event::StatusReceived { status: Status::Bye(b) } => {
+                        return Err(ImapError::Connect(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    }
+                    _ => {}
+                },
+                _ = &mut deadline => break,
+                _ = stop.notified() => { end = IdleEnd::Stopped; break; }
+            }
+        }
+        self.client.set_idle_done();
+        loop {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::DataReceived { .. } if end == IdleEnd::Quiet => end = IdleEnd::Changed,
+                Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => return Ok(end),
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Connect(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 impl Session {
     /// Whether the server has `cap` (upper case, as CONDSTORE).
     pub fn has(&self, cap: &str) -> bool {
@@ -214,7 +285,7 @@ impl Session {
     }
 }
 
-async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStream<TcpStream>, ImapError> {
+pub(crate) async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStream<TcpStream>, ImapError> {
     let config = tls::config().map_err(ImapError::Connect)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| ImapError::Connect(format!("\"{host}\" is not a server address.")))?;

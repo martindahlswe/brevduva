@@ -94,6 +94,13 @@ const MIGRATIONS: &[&str] = &[
      ) strict;
      create index messages_folder_date on messages (folder_id, date desc, id desc);
      create index messages_unseen_date on messages (folder_id, date desc, id desc) where not seen;",
+    // 4: someone else's folders the server lists but refuses (STATUS refused: unavailable; opening refused: open refused),
+    // when opening was last tried, and dropped connections (phase 2 step 3)
+    "alter table folders add column unavailable_at integer;
+     alter table folders add column open_refused_at integer;
+     alter table folders add column open_checked_at integer;
+     alter table folders add column drops integer not null default 0;
+     alter table folders add column dropped_at integer;",
 ];
 
 pub(crate) const fn latest() -> i64 {

@@ -1,0 +1,230 @@
+//! Access control lists (RFC 4314) on a plain line connection of their own: imap-next doesn't know the ACL commands
+//! (its parser would fail on their answers), so MYRIGHTS (and, with sharing in step 9, GETACL, SETACL, DELETEACL) go
+//! over this small client. It signs in as [`crate::imap::Session`] does and reads answers line by line, literals
+//! included.
+
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+
+use crate::imap::ImapError;
+use crate::{CONNECT_TIMEOUT, Security, Server, utf7};
+
+const WHAT: &str = "mail server";
+
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+pub struct AclSession {
+    io: BufReader<Box<dyn Io>>,
+    next_tag: u32,
+}
+
+/// One answer line, with its literals put in place (as quoted strings would be).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line(pub String);
+
+/// An argument: an atom-safe string goes as it is, others quoted, and anything with CR, LF or 8-bit text as a literal.
+fn arg(s: &str) -> Vec<u8> {
+    let plain = !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&'+,-./:;<=>?@[]^_`|~".contains(&b));
+    if plain {
+        return s.as_bytes().to_vec();
+    }
+    if s.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")).into_bytes();
+    }
+    // a literal: {n}\r\n then the bytes (the caller waits for the server's go-ahead)
+    let mut v = format!("{{{}}}\r\n", s.len()).into_bytes();
+    v.extend_from_slice(s.as_bytes());
+    v
+}
+
+impl AclSession {
+    pub async fn open(server: &Server) -> Result<AclSession, ImapError> {
+        tokio::time::timeout(CONNECT_TIMEOUT, Self::open_now(server))
+            .await
+            .map_err(|_| ImapError::Connect(format!("The {WHAT} {} did not answer in time.", server.host)))?
+    }
+
+    async fn open_now(server: &Server) -> Result<AclSession, ImapError> {
+        let mut tcp = TcpStream::connect((server.host.as_str(), server.port))
+            .await
+            .map_err(|e| ImapError::Connect(crate::connect_error(WHAT, &server.host, server.port, &e)))?;
+        let (mut s, greeting) = match server.security {
+            Security::Tls => {
+                let mut s = AclSession::wrap(Box::new(crate::imap::upgrade(tcp, &server.host).await?));
+                let g = s.line().await?;
+                (s, g.0)
+            }
+            Security::Starttls => {
+                // greeting and STARTTLS straight on the socket, a byte at a time, so nothing is read past the OK and
+                // the TLS handshake starts on a clean stream
+                let g = bare_line(&mut tcp).await?;
+                tcp.write_all(b"S STARTTLS\r\n").await.map_err(lost)?;
+                loop {
+                    let l = bare_line(&mut tcp).await?;
+                    if let Some(rest) = l.strip_prefix("S ") {
+                        if !rest.to_ascii_uppercase().starts_with("OK") {
+                            return Err(ImapError::Refused(format!("The {WHAT} refused STARTTLS: {rest}")));
+                        }
+                        break;
+                    }
+                }
+                (AclSession::wrap(Box::new(crate::imap::upgrade(tcp, &server.host).await?)), g)
+            }
+            Security::None => {
+                let mut s = AclSession::wrap(Box::new(tcp));
+                let g = s.line().await?;
+                (s, g.0)
+            }
+        };
+        if !greeting.to_ascii_uppercase().starts_with("* PREAUTH") {
+            s.run(&["LOGIN", &server.username, &server.password]).await.map_err(|e| match e {
+                ImapError::Refused(_) => ImapError::Refused("The mail server refused the user name or password.".into()),
+                e => e,
+            })?;
+        }
+        Ok(s)
+    }
+
+    fn wrap(io: Box<dyn Io>) -> AclSession {
+        AclSession { io: BufReader::new(io), next_tag: 1 }
+    }
+
+    /// One answer line, literals included.
+    async fn line(&mut self) -> Result<Line, ImapError> {
+        let mut out = String::new();
+        loop {
+            let mut raw = Vec::new();
+            let n = self.io.read_until(b'\n', &mut raw).await.map_err(lost)?;
+            if n == 0 {
+                return Err(ImapError::Connect(format!("The {WHAT} closed the connection.")));
+            }
+            let text = String::from_utf8_lossy(&raw);
+            let text = text.trim_end_matches(['\r', '\n']);
+            // a literal at the end of the line: {n} then n bytes, then the line goes on
+            if let Some(open) = text.rfind('{')
+                && text.ends_with('}')
+                && let Ok(len) = text[open + 1..text.len() - 1].trim_end_matches('+').parse::<usize>()
+            {
+                out.push_str(&text[..open]);
+                let mut buf = vec![0; len];
+                self.io.read_exact(&mut buf).await.map_err(lost)?;
+                let lit = String::from_utf8_lossy(&buf);
+                out.push('"');
+                out.push_str(&lit.replace('\\', "\\\\").replace('"', "\\\""));
+                out.push('"');
+                continue;
+            }
+            out.push_str(text);
+            return Ok(Line(out));
+        }
+    }
+
+    /// Sends a command and collects its untagged answers until the tagged one: OK gives them, NO or BAD refuses.
+    pub async fn run(&mut self, parts: &[&str]) -> Result<Vec<Line>, ImapError> {
+        let tag = format!("C{}", self.next_tag);
+        self.next_tag += 1;
+        let mut chunks: Vec<Vec<u8>> = vec![tag.clone().into_bytes()];
+        for (i, p) in parts.iter().enumerate() {
+            chunks.push(if i == 0 { p.as_bytes().to_vec() } else { arg(p) });
+        }
+        // write piece by piece: after each literal's announcement, wait for the go-ahead
+        let mut pending: Vec<u8> = Vec::new();
+        for (i, c) in chunks.iter().enumerate() {
+            if i > 0 {
+                pending.push(b' ');
+            }
+            if let Some(at) = c.windows(2).position(|w| w == b"\r\n") {
+                pending.extend_from_slice(&c[..at + 2]);
+                self.io.get_mut().write_all(&pending).await.map_err(lost)?;
+                pending.clear();
+                let go = self.line().await?;
+                if !go.0.starts_with('+') {
+                    return Err(ImapError::Refused(format!("The {WHAT} refused: {}", go.0)));
+                }
+                pending.extend_from_slice(&c[at + 2..]);
+            } else {
+                pending.extend_from_slice(c);
+            }
+        }
+        pending.extend_from_slice(b"\r\n");
+        self.io.get_mut().write_all(&pending).await.map_err(lost)?;
+        self.io.get_mut().flush().await.map_err(lost)?;
+        let mut data = Vec::new();
+        loop {
+            let l = self.line().await?;
+            if let Some(rest) = l.0.strip_prefix(&format!("{tag} ")) {
+                let up = rest.to_ascii_uppercase();
+                if up.starts_with("OK") {
+                    return Ok(data);
+                }
+                return Err(ImapError::Refused(format!("The {WHAT} refused: {}", rest.get(3..).unwrap_or(rest).trim())));
+            }
+            if l.0.starts_with('*') {
+                if l.0.to_ascii_uppercase().starts_with("* BYE") {
+                    return Err(ImapError::Connect(format!("The {WHAT} closed the connection.")));
+                }
+                data.push(l);
+            }
+        }
+    }
+
+    /// Your rights in a folder ("lrs": look up, read, keep seen...), or None when the server says nothing.
+    /// A refusal is `Ok(None)`; only a lost connection is an error.
+    pub async fn my_rights(&mut self, path: &str) -> Result<Option<String>, ImapError> {
+        match self.run(&["MYRIGHTS", &utf7::encode(path)]).await {
+            Ok(lines) => Ok(lines.iter().find_map(|l| rights_of(&l.0))),
+            Err(ImapError::Refused(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub async fn logout(mut self) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.run(&["LOGOUT"])).await;
+    }
+}
+
+/// The rights in `* MYRIGHTS <mailbox> <rights>`: the last word.
+fn rights_of(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("* ")?;
+    if !rest.get(..9)?.eq_ignore_ascii_case("MYRIGHTS ") {
+        return None;
+    }
+    let last = rest.rsplit(' ').next()?.trim_matches('"');
+    Some(last.to_string())
+}
+
+/// One line read a byte at a time (only before STARTTLS).
+async fn bare_line(tcp: &mut TcpStream) -> Result<String, ImapError> {
+    let mut v = Vec::new();
+    loop {
+        let b = tcp.read_u8().await.map_err(lost)?;
+        if b == b'\n' {
+            return Ok(String::from_utf8_lossy(&v).trim_end_matches('\r').to_string());
+        }
+        v.push(b);
+        if v.len() > 8192 {
+            return Err(ImapError::Connect(format!("The {WHAT} sent a line too long to read.")));
+        }
+    }
+}
+
+fn lost(e: std::io::Error) -> ImapError {
+    ImapError::Connect(format!("The connection to the {WHAT} was lost ({e})."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arguments_and_rights() {
+        assert_eq!(arg("INBOX"), b"INBOX");
+        assert_eq!(arg("Shared/u03/My Team"), b"\"Shared/u03/My Team\"");
+        assert_eq!(arg("pa\"ss"), b"\"pa\\\"ss\"");
+        assert_eq!(arg("lösen"), b"{6}\r\nl\xc3\xb6sen");
+        assert_eq!(rights_of("* MYRIGHTS \"Shared/u03/Team\" lrs"), Some("lrs".into()));
+        assert_eq!(rights_of("* MYRIGHTS INBOX \"\""), Some("".into()));
+        assert_eq!(rights_of("* OK whatever"), None);
+    }
+}

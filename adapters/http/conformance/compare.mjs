@@ -7,6 +7,7 @@
 // stack (pnpm --dir ncmail test:up) and a build of the Rust service (cargo build -p brevduva-http). Run from the
 // repository:
 //   node adapters/http/conformance/compare.mjs
+// (SHOW=<part of a check's label> also prints the answers that match.)
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -86,6 +87,9 @@ function strip(a, ids) {
     if (key === "version" && typeof v === "string") return "(version)";
     if (key === "createdAt" && typeof v === "string") return "(time)";
     if (key === "lastSyncedAt" && typeof v === "string") return "(time)";
+    if (key === "lastEvent" && typeof v === "string") return "(time)";
+    // the background cycle may be syncing at any moment, in either service (the waits below look at the real values)
+    if (key === "syncing" || key === "queued") return "(timing)";
     // folder and message ids are numbers each service counts on its own
     if ((key === "id" || key === "folderId") && typeof v === "string" && /^\d+$/.test(v)) {
       const k = `${kind}${v}`;
@@ -142,6 +146,7 @@ const attached = [
 ].join("\r\n");
 await onServer(async (c) => {
   for (const f of await c.list()) if (!f.specialUse && f.path !== "INBOX" && !/^(Shared|Public)\b/.test(f.path)) await c.mailboxDelete(f.path).catch(() => {});
+  await c.mailboxDelete("Gammal").catch(() => {});
   for (const f of ["INBOX", "Sent", "Trash", "Junk", "Drafts", "Archive"]) {
     const lock = await c.getMailboxLock(f);
     try { if (c.mailbox.exists) await c.messageDelete("1:*"); } finally { lock.release(); }
@@ -153,6 +158,33 @@ await onServer(async (c) => {
   await c.append("INBOX", mail(3), []);
   await c.append("INBOX", attached, ["\\Answered"]);
   await c.append("Skräp", mail(5), []);
+});
+// u03 shares two folders with u02: one readable, one only visible (rights "l"); and u02 gets a folder of old mail,
+// big enough (over 500) that the first sync leaves most of it on the server
+const U3 = { ...U2, auth: { user: "u03@example.test", pass: "test" } };
+{
+  const c = new ImapFlow(U3);
+  await c.connect();
+  try {
+    for (const f of ["Team", "Peek"]) await c.mailboxDelete(f).catch(() => {});
+    for (const [f, rights] of [["Team", "lrs"], ["Peek", "l"]]) {
+      await c.mailboxCreate(f);
+      const r = await c.exec("SETACL", [{ type: "STRING", value: f }, { type: "STRING", value: "u02@example.test" }, { type: "STRING", value: rights }]);
+      r.next();
+    }
+    await c.append("Team", mail(7), []);
+  } finally { await c.logout(); }
+}
+const OLD = 510, RECENT = 10;
+await onServer(async (c) => {
+  await c.mailboxCreate("Gammal");
+  // (SEARCH SINCE goes by the date the server got a message, so the old ones are appended with an old one)
+  for (let i = 0; i < OLD; i++) {
+    const day = 1 + (i % 28);
+    await c.append("Gammal", mail(1).replace("Thu, 01 Dec 2026", `Mon, ${String(day).padStart(2, "0")} Jan 2018`).replace("<m1@", `<old${i}@`),
+      ["\\Seen"], new Date(Date.UTC(2018, 0, day, 9)));
+  }
+  for (let i = 0; i < RECENT; i++) await c.append("Gammal", mail(1).replace("<m1@", `<new${i}@`), []);
 });
 const u2 = { ...account, name: "Sync", email: "u02@example.test", imap: { ...imap(), username: "u02@example.test" }, smtp: { ...smtp(), username: "u02@example.test" } };
 /** Until the account's Inbox has been synced (and nothing is syncing). */
@@ -213,7 +245,8 @@ const checks = [
   { path: "/api/accounts/{acct}/identities" },
   // step 3: the mirror
   { method: "POST", path: "/api/accounts", body: u2, save: (b) => ({ u2: b.id }) },
-  { path: "/api/accounts/{u2}/folders", until: synced, save: (b) => ({ inbox: b.find((f) => f.specialUse === "\\Inbox").id, skrap: b.find((f) => f.path === "Skräp").id }) },
+  { path: "/api/accounts/{u2}/folders", until: synced, save: (b) => ({ inbox: b.find((f) => f.specialUse === "\\Inbox").id, skrap: b.find((f) => f.path === "Skräp").id,
+    team: b.find((f) => f.path === "Shared/u03/Team")?.id, gammal: b.find((f) => f.path === "Gammal").id }) },
   { path: "/api/folders/{inbox}" },
   { path: "/api/folders/999999999" },
   { path: "/api/folders/{inbox}/messages" },
@@ -249,8 +282,32 @@ const checks = [
   { method: "POST", path: "/api/folders/{skrap}/sync" },
   { path: "/api/folders/{skrap}", until: (b) => !!b?.lastSyncedAt && !b.syncing },
   { path: "/api/folders/{skrap}/messages" },
+  // someone else's folders: rights, and mail only where you may read
+  { method: "POST", path: "/api/folders/{team}/sync" },
+  { path: "/api/folders/{team}", until: (b) => !!b?.lastSyncedAt && !b.syncing },
+  { path: "/api/folders/{team}/messages" },
+  // Peek (rights "l": visible, not readable) is left out: the server refuses its counts and nothing of it is mirrored
+  { path: "/api/accounts/{u2}/folders", compare: (a) => ({ status: a.status, shared: a.body?.filter((f) => f.namespace !== "personal").map((f) => [f.path, f.rights, f.total]) }) },
+  // new mail announced over IDLE, with no sync asked for
+  { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 1 && b[0].state === "idle" },
+  { run: () => onServer((c) => c.append("INBOX", mail(11), [])) },
+  { path: "/api/folders/{inbox}/messages", until: listing(5) },
+  { path: "/api/accounts/{u2}/folders", until: (b) => synced(b) && b.find((f) => f.specialUse === "\\Inbox")?.total === 5 },
+  // older mail: the first sync of a big folder leaves what's older than the window on the server
+  { method: "POST", path: "/api/folders/{gammal}/sync" },
+  { path: "/api/folders/{gammal}", until: (b) => !!b?.lastSyncedAt && !b.syncing },
+  { path: "/api/folders/{gammal}/messages?limit=300", compare: (a) => ({ status: a.status, count: a.body?.items?.length }) },
+  { path: "/api/accounts/{u2}/sync-window" },
+  { method: "POST", path: "/api/folders/{gammal}/sync-older", body: { count: 7 } },
+  { path: "/api/folders/{gammal}" },
+  { method: "POST", path: "/api/folders/{gammal}/sync-older", body: { count: "all" } },
+  { path: "/api/folders/{gammal}" },
+  { path: "/api/accounts/{u2}/sync-window" },
+  { method: "POST", path: "/api/folders/{gammal}/sync-older", body: {} },
+  { path: "/api/sync/status", compare: (a) => ({ status: a.status, limit: a.body?.limit, running: a.body?.running, waiting: a.body?.waiting }) },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
+  { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
 const state = new Map([[node, { ids: new Map(), vars: {} }], [rust, { ids: new Map(), vars: {} }]]);
@@ -281,6 +338,8 @@ try {
     if (!same) failed++;
     const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  NCMail: ${JSON.stringify(a)}\n  Rust:   ${JSON.stringify(b)}`}`);
+    // SHOW=<text>: print the (matching) answer of checks whose label contains it
+    if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${JSON.stringify(a).slice(0, 600)}`);
   }
 } finally {
   node.child.kill();

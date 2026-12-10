@@ -220,6 +220,11 @@ impl Session {
         Ok(s)
     }
 
+    /// Opens a folder read-only (EXAMINE): for watching it, and for checking someone else's folder can be opened.
+    pub async fn examine(&mut self, path: &str) -> Result<(), ImapError> {
+        self.run(CommandBody::Examine { mailbox: mailbox(path), parameters: Vec::new() }).await.map(|_| ())
+    }
+
     /// Leaves the folder without expunging (UNSELECT where the server has it).
     pub async fn unselect(&mut self) {
         let body = if self.has("UNSELECT") { CommandBody::Unselect } else { return };

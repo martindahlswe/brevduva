@@ -14,7 +14,9 @@ use serde::Serialize;
 
 use crate::mail::headers::Row;
 use crate::mail::imap::{ImapError, Session};
-use crate::mail::mailbox::Selected;
+use crate::mail::Server;
+use crate::mail::acl::AclSession;
+use crate::mail::mailbox::{Listed, Namespace, Selected};
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::store::{self, now_ms};
 use crate::{Core, Error, Event, Refusal, blocking};
@@ -24,12 +26,67 @@ pub const DEFAULT_MONTHS: i64 = 24;
 /// A folder with more messages than this has its first sync limited to the recent months.
 const CAP_MIN_MESSAGES: u32 = 500;
 const CHUNK: usize = 500;
+/// Someone else's folders tried for opening per folder-list sync.
+const OPEN_PROBE_BUDGET: i64 = 10;
+
+/// A folder's rights say you may not read it (unknown rights don't).
+fn lacks_read(rights: Option<&str>) -> bool {
+    rights.is_some_and(|r| !r.contains('r'))
+}
+
+/// Drops a folder's mirrored mail and its sync position, so it's mirrored afresh if access comes back. Returns whether
+/// mail went.
+fn forget_mail(c: &rusqlite::Connection, id: i64) -> rusqlite::Result<bool> {
+    c.execute(
+        "update folders set uidvalidity = null, uidnext = null, highestmodseq = null, window_start = null, unsynced_older = 0, unseen = 0
+         where id = ?1",
+        [id],
+    )?;
+    Ok(c.execute("delete from messages where folder_id = ?1", [id])? > 0)
+}
 
 /// What's running: syncs of an account ("a:<id>") or a folder ("f:<id>"), and whether another run was asked for.
 #[derive(Default)]
 pub(crate) struct Running(HashMap<String, bool>);
 
 pub(crate) type Syncs = Arc<Mutex<Running>>;
+
+/// Imports of more than this many messages take turns: at most [`HEAVY_LIMIT`] at once, so a big mailbox being
+/// brought in doesn't starve every other folder's sync of the server's attention (and the machine's).
+const HEAVY_ROWS: usize = 1000;
+const HEAVY_LIMIT: usize = 2;
+/// How long one big import may hold its turn. A server that trickles its answer never trips a timeout; past this the
+/// import stops, what came stays, and the next sync goes on from there.
+const HEAVY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The turns for big imports.
+pub(crate) struct Heavy {
+    turns: tokio::sync::Semaphore,
+    counts: Mutex<HeavyCounts>,
+}
+
+#[derive(Default)]
+struct HeavyCounts {
+    running: usize,
+    waiting: usize,
+    peak: usize,
+    queued: HashSet<i64>,
+}
+
+impl Default for Heavy {
+    fn default() -> Self {
+        Heavy { turns: tokio::sync::Semaphore::new(HEAVY_LIMIT), counts: Mutex::default() }
+    }
+}
+
+/// How big imports are doing (`/api/sync/status`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncStatus {
+    pub limit: usize,
+    pub running: usize,
+    pub waiting: usize,
+    pub peak: usize,
+}
 
 /// A folder as the folder list shows it (NCMail's `folderOut`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -144,7 +201,12 @@ impl Core {
         let (store, id) = (self.store.clone(), account_id.to_string());
         let mut all = blocking(move || {
             store.with(|c| -> rusqlite::Result<Vec<Folder>> {
-                let mut q = c.prepare("select * from folders where account_id = ?1")?;
+                // someone else's folder the server lists but won't open, and that holds nothing mirrored, is left out
+                let mut q = c.prepare(
+                    "select * from folders f where account_id = ?1
+                       and not ((f.unavailable_at is not null or f.open_refused_at is not null) and f.namespace <> 'personal'
+                                and not exists (select 1 from messages m where m.folder_id = f.id))",
+                )?;
                 q.query_map([&id], folder)?.collect()
             })
         })
@@ -153,9 +215,24 @@ impl Core {
         let rank = |f: &Folder| f.special_use.as_deref().and_then(|s| ORDER.iter().position(|o| *o == s)).unwrap_or(99);
         all.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| locale_cmp(&a.path, &b.path)));
         for f in &mut all {
-            f.syncing = self.is_syncing(&format!("f:{}", f.id)) || self.is_syncing(&format!("a:{}", f.account_id));
+            self.folder_state(f);
         }
         Ok(all)
+    }
+
+    /// The account's Inbox: its id and path.
+    pub(crate) async fn inbox(&self, account_id: &str) -> Result<Option<(i64, String)>, Error> {
+        Ok(self.position_where(account_id, "special_use = '\\Inbox'").await?.map(|p| (p.id, p.path)))
+    }
+
+    /// The ids of the account's folders with these roles.
+    pub(crate) async fn special_folders(&self, account_id: &str, roles: &[&str]) -> Result<Vec<String>, Error> {
+        let (id, roles) = (account_id.to_string(), serde_json::to_string(roles).expect("roles serialise"));
+        self.write(move |c| {
+            let mut q = c.prepare("select id from folders where account_id = ?1 and special_use in (select value from json_each(?2))")?;
+            q.query_map(params![id, roles], |r| Ok(r.get::<_, i64>(0)?.to_string()))?.collect()
+        })
+        .await
     }
 
     /// One folder.
@@ -165,7 +242,7 @@ impl Core {
             .await?
             .map_err(sql)?;
         let mut f = f.ok_or_else(|| Error::Refused(Refusal::NotFound, "Folder not found".into()))?;
-        f.syncing = self.is_syncing(&format!("f:{}", f.id)) || self.is_syncing(&format!("a:{}", f.account_id));
+        self.folder_state(&mut f);
         Ok(f)
     }
 
@@ -204,7 +281,7 @@ impl Core {
     async fn sync_account_now(&self, account_id: &str) -> Result<(), Error> {
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(refused)?;
-        let list_changed = self.sync_folder_list(&mut s, account_id).await?;
+        let list_changed = self.sync_folder_list(&mut s, &imap, account_id).await?;
         let inbox = self.position_where(account_id, "special_use = '\\Inbox'").await?;
         let inbox_changed = match &inbox {
             Some(p) => self.sync_folder_safe(&mut s, p.clone()).await.unwrap_or(false),
@@ -269,17 +346,50 @@ impl Core {
             .map_err(sql)
     }
 
-    /// Mirrors the server's folder list (names, roles, namespaces, counts) and drops folders that are gone. Returns
-    /// whether anything the list shows changed.
-    async fn sync_folder_list(&self, s: &mut Session, account_id: &str) -> Result<bool, Error> {
+    /// Mirrors the server's folder list (names, roles, namespaces, rights, counts) and drops folders that are gone.
+    /// Someone else's folders get your rights in them (MYRIGHTS, asked every time: a right taken back must count at
+    /// once); those the server refuses counts for, or refuses to open, are marked so the list can leave them out.
+    /// Returns whether anything the list shows changed.
+    async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
         let listed = s.list().await.map_err(refused)?;
         let paths: Vec<String> = listed.iter().filter(|f| f.selectable).map(|f| f.path.clone()).collect();
         let counts = s.counts(&paths).await.map_err(refused)?;
         let acl = s.has("ACL");
+        // what's known of someone else's folders: a folder that won't open isn't asked about
+        let known: HashMap<String, (Option<i64>, Option<i64>)> = {
+            let id = account_id.to_string();
+            self.write(move |c| {
+                let mut q = c.prepare("select path, open_refused_at, unavailable_at from folders where account_id = ?1 and namespace <> 'personal'")?;
+                q.query_map([&id], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?.collect()
+            })
+            .await?
+        };
+        let mut rights: HashMap<String, Option<String>> = HashMap::new();
+        let shared: Vec<&Listed> = listed.iter().filter(|f| f.namespace != Namespace::Personal && f.selectable).collect();
+        if acl && !shared.is_empty() {
+            match AclSession::open(imap).await {
+                Ok(mut a) => {
+                    for f in shared {
+                        if known.get(&f.path).is_some_and(|(refused, unavailable)| refused.is_some() || unavailable.is_some()) {
+                            continue;
+                        }
+                        match a.my_rights(&f.path).await {
+                            Ok(r) => {
+                                rights.insert(f.path.clone(), r);
+                            }
+                            // the connection went: the rest keep their last known rights
+                            Err(_) => break,
+                        }
+                    }
+                    a.logout().await;
+                }
+                Err(e) => eprintln!("brevduva: shared folders' rights not read: {e}"),
+            }
+        }
         let (store, account_id) = (self.store.clone(), account_id.to_string());
         let now = now_ms();
-        blocking(move || {
-            store.with(|c| -> rusqlite::Result<bool> {
+        let (changed, probe) = blocking(move || {
+            store.with(|c| -> rusqlite::Result<(bool, Vec<(i64, String)>)> {
                 let tx = c.transaction()?;
                 let mut changed = tx.execute(
                     "update accounts set supports_acl = ?2 where id = ?1 and supports_acl is not ?2",
@@ -291,28 +401,58 @@ impl Core {
                     let n = counts.get(&f.path);
                     let (total, unseen) = (n.map(|n| i64::from(n.messages)), n.map(|n| i64::from(n.unseen)));
                     let owner = match &f.namespace {
-                        crate::mail::mailbox::Namespace::Other(o) => o.clone(),
+                        Namespace::Other(o) => o.clone(),
                         _ => None,
+                    };
+                    let personal = f.namespace == Namespace::Personal;
+                    // a shared folder whose rights weren't read this time keeps the last known ones
+                    let (asked, r) = match rights.get(&f.path) {
+                        Some(r) => (true, r.clone()),
+                        None => (personal || !f.selectable || !acl, None),
                     };
                     let existing: Option<i64> = tx
                         .query_row("select id from folders where account_id = ?1 and path = ?2", params![account_id, f.path], |r| r.get(0))
                         .optional()?;
-                    changed |= match existing {
-                        Some(id) => tx.execute(
-                            "update folders set name = ?2, delimiter = ?3, special_use = ?4, selectable = ?5,
-                               total = coalesce(?6, total), unseen = coalesce(?7, unseen),
-                               status_checked_at = case when ?6 is null then status_checked_at else ?8 end,
-                               namespace = ?9, shared_owner = ?10
-                             where id = ?1 and (name, delimiter, special_use, selectable, total, unseen, namespace, shared_owner)
-                               is not (?2, ?3, ?4, ?5, coalesce(?6, total), coalesce(?7, unseen), ?9, ?10)",
-                            params![id, f.name, f.delimiter, f.special_use, f.selectable, total, unseen, now, f.namespace.kind(), owner],
-                        )?,
-                        None => tx.execute(
-                            "insert into folders (account_id, path, name, delimiter, special_use, selectable, total, unseen,
-                               status_checked_at, namespace, shared_owner)
-                             values (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, 0), coalesce(?8, 0), case when ?7 is null then null else ?9 end, ?10, ?11)",
-                            params![account_id, f.path, f.name, f.delimiter, f.special_use, f.selectable, total, unseen, now, f.namespace.kind(), owner],
-                        )?,
+                    let id = match existing {
+                        Some(id) => {
+                            changed |= tx.execute(
+                                "update folders set name = ?2, delimiter = ?3, special_use = ?4, selectable = ?5,
+                                   total = coalesce(?6, total), unseen = coalesce(?7, unseen),
+                                   status_checked_at = case when ?6 is null then status_checked_at else ?8 end,
+                                   namespace = ?9, shared_owner = ?10, rights = case when ?12 then ?11 else rights end
+                                 where id = ?1 and (name, delimiter, special_use, selectable, total, unseen, namespace, shared_owner, rights)
+                                   is not (?2, ?3, ?4, ?5, coalesce(?6, total), coalesce(?7, unseen), ?9, ?10,
+                                           case when ?12 then ?11 else rights end)",
+                                params![id, f.name, f.delimiter, f.special_use, f.selectable, total, unseen, now, f.namespace.kind(), owner, r, asked],
+                            )? > 0;
+                            id
+                        }
+                        None => {
+                            tx.execute(
+                                "insert into folders (account_id, path, name, delimiter, special_use, selectable, total, unseen,
+                                   status_checked_at, namespace, shared_owner, rights)
+                                 values (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, 0), coalesce(?8, 0), case when ?7 is null then null else ?9 end, ?10, ?11, ?12)",
+                                params![account_id, f.path, f.name, f.delimiter, f.special_use, f.selectable, total, unseen, now, f.namespace.kind(), owner, r],
+                            )?;
+                            changed = true;
+                            tx.last_insert_rowid()
+                        }
+                    };
+                    if personal {
+                        continue;
+                    }
+                    let rights_now: Option<String> = tx.query_row("select rights from folders where id = ?1", [id], |r| r.get(0))?;
+                    // listed, but no longer readable (or now only a parent of other shared folders): the mirror must not
+                    // keep what the owner took back
+                    if lacks_read(rights_now.as_deref()) || !f.selectable {
+                        changed |= forget_mail(&tx, id)?;
+                        continue;
+                    }
+                    // the server answered STATUS for it, or refused
+                    changed |= if n.is_some() {
+                        tx.execute("update folders set unavailable_at = null where id = ?1 and unavailable_at is not null", [id])?
+                    } else {
+                        tx.execute("update folders set unavailable_at = ?2 where id = ?1 and unavailable_at is null", params![id, now])?
                     } > 0;
                 }
                 let gone: Vec<i64> = {
@@ -326,20 +466,89 @@ impl Core {
                 for id in gone {
                     changed |= tx.execute("delete from folders where id = ?1", [id])? > 0;
                 }
+                // someone else's folders that answer STATUS but may not open: try opening those never synced (once a
+                // day) and those that wouldn't open before, so they come back once they work
+                let probe = {
+                    let mut q = tx.prepare(
+                        "select id, path from folders where account_id = ?1 and namespace <> 'personal' and selectable
+                           and (open_refused_at is not null or (last_synced_at is null and (open_checked_at is null or open_checked_at < ?2)))
+                         order by open_checked_at asc nulls first limit ?3",
+                    )?;
+                    q.query_map(params![account_id, now - 86_400_000, OPEN_PROBE_BUDGET], |r| Ok((r.get(0)?, r.get(1)?)))?
+                        .collect::<rusqlite::Result<Vec<(i64, String)>>>()?
+                };
                 tx.commit()?;
-                Ok(changed)
+                Ok((changed, probe))
             })
         })
         .await?
-        .map_err(sql)
+        .map_err(sql)?;
+        let mut changed = changed;
+        for (id, path) in probe {
+            let opened = match s.examine(&path).await {
+                Ok(()) => {
+                    s.unselect().await;
+                    Some(true)
+                }
+                Err(ImapError::Refused(_)) => Some(false),
+                Err(_) => None,
+            };
+            let now = now_ms();
+            changed |= self
+                .write(move |c| {
+                    c.execute("update folders set open_checked_at = ?2 where id = ?1", params![id, now])?;
+                    Ok(match opened {
+                        Some(true) => c.execute(
+                            "update folders set unavailable_at = null, open_refused_at = null
+                             where id = ?1 and (unavailable_at is not null or open_refused_at is not null)",
+                            [id],
+                        )?,
+                        Some(false) => c.execute("update folders set open_refused_at = ?2 where id = ?1 and open_refused_at is null", params![id, now])?,
+                        None => 0,
+                    } > 0)
+                })
+                .await?;
+        }
+        Ok(changed)
     }
 
     /// Syncs a folder and records how it went; a failure becomes the folder's error. Returns whether anything a window
     /// shows changed.
     async fn sync_folder_safe(&self, s: &mut Session, p: Position) -> Result<bool, Error> {
         match self.sync_folder_with(s, &p).await {
-            Ok(changed) => Ok(changed),
+            Ok(changed) => {
+                // opened: whatever marked it unavailable is over
+                let id = p.id;
+                let cleared = self
+                    .write(move |c| {
+                        c.execute(
+                            "update folders set unavailable_at = null, open_refused_at = null
+                             where id = ?1 and (unavailable_at is not null or open_refused_at is not null)",
+                            [id],
+                        )
+                    })
+                    .await?;
+                Ok(changed || cleared > 0)
+            }
             Err(e) => {
+                if let Error::Refused(Refusal::Unavailable, m) = &e {
+                    let (id, now, no_perm) = (p.id, now_ms(), m.contains("NOPERM") || m.to_lowercase().contains("permission"));
+                    let _ = self
+                        .write(move |c| {
+                            c.execute(
+                                "update folders set unavailable_at = coalesce(unavailable_at, ?2), open_refused_at = coalesce(open_refused_at, ?2),
+                                   open_checked_at = ?2 where id = ?1 and namespace <> 'personal'",
+                                params![id, now],
+                            )?;
+                            // someone else's folder you may no longer open: its mirrored mail goes
+                            let shared: bool = c.query_row("select namespace <> 'personal' from folders where id = ?1", [id], |r| r.get(0)).unwrap_or(false);
+                            if no_perm && shared {
+                                forget_mail(c, id)?;
+                            }
+                            Ok(())
+                        })
+                        .await;
+                }
                 let words = match &e {
                     Error::Refused(_, m) => m.replace("refused to do this", "refused to open this folder"),
                     e => e.to_string(),
@@ -402,10 +611,7 @@ impl Core {
                 fresh = s.uids_from((max_uid + 1) as u32).await.map_err(refused)?;
             }
             fresh.sort_unstable_by(|a, b| b.cmp(a));
-            for chunk in fresh.chunks(CHUNK) {
-                let rows = s.fetch_rows(chunk).await.map_err(refused)?;
-                inserted += self.store_rows(fid, rows).await?;
-            }
+            inserted += self.import(s, fid, &fresh).await?;
             if let Some(top) = fresh.first() {
                 next_uid = next_uid.max(i64::from(*top) + 1);
             }
@@ -479,6 +685,132 @@ impl Core {
             })
             .await?;
         Ok(changed || inserted > 0 || moved)
+    }
+
+    /// Fetches these messages (in the selected folder) into the mirror, newest first in chunks; a big import waits
+    /// its turn. Returns how many came.
+    async fn import(&self, s: &mut Session, fid: i64, uids: &[u32]) -> Result<usize, Error> {
+        let run = async {
+            let mut n = 0;
+            for chunk in uids.chunks(CHUNK) {
+                let rows = s.fetch_rows(chunk).await.map_err(refused)?;
+                n += self.store_rows(fid, rows).await?;
+            }
+            Ok::<usize, Error>(n)
+        };
+        if uids.len() <= HEAVY_ROWS {
+            return run.await;
+        }
+        let counts = |f: &dyn Fn(&mut HeavyCounts)| f(&mut self.heavy.counts.lock().unwrap_or_else(|p| p.into_inner()));
+        counts(&|c| {
+            c.waiting += 1;
+            c.queued.insert(fid);
+        });
+        let turn = self.heavy.turns.acquire().await;
+        counts(&|c| {
+            c.waiting -= 1;
+            c.queued.remove(&fid);
+            c.running += 1;
+            c.peak = c.peak.max(c.running);
+        });
+        let out = tokio::time::timeout(HEAVY_DEADLINE, run).await;
+        counts(&|c| c.running -= 1);
+        drop(turn);
+        out.map_err(|_| Error::Refused(Refusal::Unavailable, "Importing this folder took too long; it continues with the next sync".into()))?
+    }
+
+    /// How big imports are doing.
+    pub fn sync_status(&self) -> SyncStatus {
+        let c = self.heavy.counts.lock().unwrap_or_else(|p| p.into_inner());
+        SyncStatus { limit: HEAVY_LIMIT, running: c.running, waiting: c.waiting, peak: c.peak }
+    }
+
+    fn is_queued(&self, fid: &str) -> bool {
+        fid.parse::<i64>().is_ok_and(|id| self.heavy.counts.lock().unwrap_or_else(|p| p.into_inner()).queued.contains(&id))
+    }
+
+    /// Whether a folder (or its account) is being synced, its older mail loaded, or it waits for a turn.
+    fn folder_state(&self, f: &mut Folder) {
+        f.syncing = self.is_syncing(&format!("f:{}", f.id))
+            || self.is_syncing(&format!("a:{}", f.account_id))
+            || self.is_syncing(&format!("o:{}", f.id));
+        f.queued = self.is_queued(&f.id);
+    }
+
+    /// Brings in older mail of a folder that the first sync left on the server: the next `count` messages below
+    /// what's there (`None`: all). Returns how many came.
+    pub async fn load_older(&self, folder_id: &str, count: Option<usize>) -> Result<usize, Error> {
+        let fid = folder_id.parse::<i64>().unwrap_or(-1);
+        let added = Arc::new(Mutex::new(0usize));
+        let total = added.clone();
+        self.once(format!("o:{fid}"), || {
+            let added = added.clone();
+            async move {
+                let Some(p) = self.position_where_id(fid).await? else { return Ok(()) };
+                let Some(start) = p.window_start else { return Ok(()) };
+                let (imap, _) = self.account_servers(&p.account_id).await?;
+                let mut s = Session::open(&imap).await.map_err(refused)?;
+                let result = async {
+                    s.select(&p.path).await.map_err(refused)?;
+                    let have: HashSet<u32> = self
+                        .write(move |c| {
+                            let mut q = c.prepare("select uid from messages where folder_id = ?1")?;
+                            q.query_map([fid], |r| r.get::<_, u32>(0))?.collect()
+                        })
+                        .await?;
+                    let day = chrono::DateTime::from_timestamp_millis(start).map_or_else(|| chrono::Utc::now().date_naive(), |d| d.date_naive());
+                    let mut below: Vec<u32> = s
+                        .uid_search(crate::mail::imap::before(day))
+                        .await
+                        .map_err(refused)?
+                        .into_iter()
+                        .filter(|u| !have.contains(u))
+                        .collect();
+                    below.sort_unstable_by(|a, b| b.cmp(a));
+                    let take = count.map_or(below.len(), |n| n.min(below.len()));
+                    let n = self.import(&mut s, fid, &below[..take]).await?;
+                    *added.lock().unwrap_or_else(|e| e.into_inner()) += n;
+                    let remaining = (below.len() - take) as i64;
+                    self.write(move |c| {
+                        c.execute(
+                            "update folders set window_start = case when ?2 > 0 then window_start else null end, unsynced_older = ?2,
+                               unseen = (select count(*) from messages where folder_id = ?1 and not seen)
+                             where id = ?1",
+                            params![fid, remaining],
+                        )
+                    })
+                    .await?;
+                    s.unselect().await;
+                    Ok::<(), Error>(())
+                }
+                .await;
+                s.logout().await;
+                result?;
+                self.publish(Event::Sync { account_id: p.account_id.clone(), folder_id: Some(fid.to_string()) });
+                Ok(())
+            }
+        })
+        .await?;
+        Ok(*total.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Brings in everything still on the server, one folder after another (the sync window's "load now"). Returns
+    /// how many folders have older mail to load; the loading goes on in the background.
+    pub async fn load_all_older(&self, account_id: &str) -> Result<usize, Error> {
+        let id = account_id.to_string();
+        let folders: Vec<i64> = self
+            .write(move |c| {
+                let mut q = c.prepare("select id from folders where account_id = ?1 and window_start is not null")?;
+                q.query_map([&id], |r| r.get(0))?.collect()
+            })
+            .await?;
+        let (core, n) = (self.clone(), folders.len());
+        tokio::spawn(async move {
+            for f in folders {
+                let _ = core.load_older(&f.to_string(), None).await;
+            }
+        });
+        Ok(n)
     }
 
     async fn write<R: Send + 'static>(

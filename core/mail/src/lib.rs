@@ -7,6 +7,7 @@
 //!
 //! Part of brevduva-core: no HTTP, Tauri or UI types here (`scripts/check-core.sh`).
 
+pub mod acl;
 pub mod discover;
 pub mod headers;
 pub mod imap;

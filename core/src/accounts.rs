@@ -282,6 +282,7 @@ impl Core {
             if let Err(e) = core.sync_account(&id).await {
                 eprintln!("brevduva: the first sync of an account failed: {e}");
             }
+            core.reconcile_idle().await;
         });
         Ok(account)
     }
@@ -456,20 +457,23 @@ impl Core {
             })
         })
         .await??;
-        if resynced {
-            let (core, id) = (self.clone(), account.id.clone());
-            tokio::spawn(async move {
+        // its IDLE connection starts again with the new settings (as NCMail does on every edit)
+        let (core, id) = (self.clone(), account.id.clone());
+        tokio::spawn(async move {
+            core.restart_idle(&id).await;
+            if resynced {
                 let _ = core.sync_account(&id).await;
-            });
-        }
+            }
+        });
         Ok(Updated { account, resynced })
     }
 
-    /// Removes an account with everything of it (identities now; folders and messages from step 3). An unknown id is
-    /// already gone.
+    /// Removes an account with everything of it (identities, folders, messages), and stops its IDLE connection. An
+    /// unknown id is already gone.
     pub async fn remove_account(&self, id: &str) -> Result<(), Error> {
         let (store, id) = (self.store.clone(), id.to_string());
         blocking(move || store.with(|c| c.execute("delete from accounts where id = ?1", [&id]))).await?.map_err(store::StoreError::from)?;
+        self.reconcile_idle().await;
         Ok(())
     }
 

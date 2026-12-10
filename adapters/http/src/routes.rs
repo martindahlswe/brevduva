@@ -184,12 +184,12 @@ pub(crate) struct Window {
 }
 
 pub(crate) async fn set_sync_window(State(app): Shared, Path(id): Path<String>, Body(w): Body<Window>) -> Response {
-    // (loading older mail now comes with "load older" later in step 3: nothing is started yet)
-    let _ = w.load_now;
-    match app.core.set_sync_window(&id, w.months).await {
-        Ok(()) => Json(json!({ "ok": true, "started": 0 })).into_response(),
-        Err(e) => fail(e),
+    if let Err(e) = app.core.set_sync_window(&id, w.months).await {
+        return fail(e);
     }
+    // bring in everything still on the server, one folder after another in the background
+    let started = if w.load_now { app.core.load_all_older(&id).await.unwrap_or(0) } else { 0 };
+    Json(json!({ "ok": true, "started": started })).into_response()
 }
 
 pub(crate) async fn folders(State(app): Shared, Path(id): Path<String>) -> Response {
@@ -211,6 +211,16 @@ pub(crate) async fn sync_folder(State(app): Shared, Path(id): Path<String>, Quer
     if q.if_stale.as_deref() == Some("1") && app.core.folder_is_fresh(&id, 20).await.unwrap_or(false) {
         return Json(json!({ "started": false })).into_response();
     }
+    // an Inbox that its IDLE connection keeps up to date needs nothing either
+    if q.if_stale.as_deref() == Some("1")
+        && let Ok(f) = app.core.folder(&id).await
+        && f.special_use.as_deref() == Some("\\Inbox")
+        && f.sync_error.is_none()
+        && f.last_synced_at.is_some()
+        && app.core.is_idle_healthy(&f.account_id)
+    {
+        return Json(json!({ "started": false })).into_response();
+    }
     let core = app.core.clone();
     tokio::spawn(async move {
         if let Err(e) = core.sync_folder(&id).await {
@@ -226,4 +236,31 @@ pub(crate) async fn messages(
     Query(q): Query<brevduva_core::messages::ListQuery>,
 ) -> Response {
     answer(app.core.messages(&id, q).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Older {
+    count: Option<serde_json::Value>,
+}
+
+/// Brings in older mail that the first sync left on the server: `count` messages (100 to 50000, 5000 by default) or
+/// `"all"`.
+pub(crate) async fn sync_older(State(app): Shared, Path(id): Path<String>, Body(o): Body<Older>) -> Response {
+    let count = match &o.count {
+        Some(serde_json::Value::String(s)) if s == "all" => None,
+        Some(v) => Some(v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).filter(|n| *n != 0.0 && n.is_finite()).unwrap_or(5000.0).clamp(100.0, 50000.0) as usize),
+        None => Some(5000),
+    };
+    match app.core.load_older(&id, count).await {
+        Ok(added) => Json(json!({ "added": added })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn sync_status(State(app): Shared) -> Response {
+    Json(app.core.sync_status()).into_response()
+}
+
+pub(crate) async fn idle(State(app): Shared) -> Response {
+    Json(app.core.idle_status()).into_response()
 }

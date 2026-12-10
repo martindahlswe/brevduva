@@ -17,6 +17,7 @@ mod events;
 pub mod messages;
 pub mod settings;
 pub mod sync;
+pub mod background;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -84,6 +85,10 @@ pub struct Core {
     events: broadcast::Sender<Event>,
     lookups: Arc<Mutex<settings::Lookups>>,
     syncs: sync::Syncs,
+    heavy: Arc<sync::Heavy>,
+    watchers: background::Watchers,
+    /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
+    background: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Core {
@@ -93,7 +98,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), background: Arc::default() })
     }
 
     /// The database answers.

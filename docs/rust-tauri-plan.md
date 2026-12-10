@@ -346,9 +346,20 @@ Each step ends with the matching conformance tests passing against the Rust serv
    list, one folder, the sync window and the message list (orders, filters, keyset pages; text sorts by a collation
    that puts accents with their letters, as PostgreSQL did). `compare.mjs` seeds a mailbox (u02), syncs it in both,
    changes it on the server and syncs again: all 87 answers the same, two known differences reported apart
-   (conversations wait for step 5; a malformed cursor is a 400 where NCMail fails with a 500). Still to do in step 3:
-   IDLE and the background cycle, shared folders' rights (MYRIGHTS), loading older mail, big imports taking turns,
-   `/api/sync/status`, logging in over TLS and STARTTLS against a real server.
+   (conversations wait for step 5; a malformed cursor is a 400 where NCMail fails with a 500). Second part ✅
+   (10 December 2026): someone else's folders get your rights (MYRIGHTS, over a small line client of its own,
+   `core/mail/src/acl.rs`, because imap-next has no ACL commands; step 9's sharing will use it too), and those the
+   server refuses counts for or won't open are marked (migration 4) and left out of the list while nothing of them is
+   mirrored; mail of a folder you may no longer read is dropped. One IDLE connection per account on the Inbox, with
+   reconnects and a catch-up sync each time; the background cycle (folder list, counts and Inbox every 3 minutes while
+   IDLE is up, every minute otherwise, then Sent and Drafts); loading older mail (`sync-older`, the sync window's
+   `loadNow`); imports of over 1000 messages take turns, two at a time, ten minutes at most each (`/api/sync/status`);
+   `/api/idle`. The comparison adds a folder shared by another user (readable) and one only visible, new mail delivered
+   over IDLE with no sync asked for, and a folder of 520 messages whose first sync leaves 510 on the server, then loaded
+   in two goes: all 106 answers the same. Left for later: retrying a sync whose connection dropped (NCMail tries twice
+   more, 15 seconds apart), the quarantine of shared folders whose server crashes on them, a sync on the IDLE
+   connection itself (it uses a new one), signing in over TLS and STARTTLS against a real server (the test stack has
+   neither), and the turns for big imports, which the comparison doesn't reach.
 4. Message reading: bodies, parts, sanitising, remote images, phishing banner, link check, unsubscribe
 5. Search (FTS5) and threads
 6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates

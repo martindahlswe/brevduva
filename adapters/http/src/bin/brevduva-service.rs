@@ -4,6 +4,7 @@
 //!   BREVDUVA_KEY    the folder's key, 32 bytes as base64 (as NCMail's SECRET_KEY)
 //!   BREVDUVA_TOKEN  the app's token (at least 32 characters); without it, no request needs one
 //!   BREVDUVA_PORT   the port on 127.0.0.1 (0 picks a free one)
+//!   BREVDUVA_NO_BACKGROUND=1  no IDLE connections or background syncs
 //! It prints `listening on http://127.0.0.1:<port>` once it answers.
 
 use base64::Engine;
@@ -37,6 +38,10 @@ async fn run() -> Result<(), String> {
     }
     let port: u16 = std::env::var("BREVDUVA_PORT").ok().map(|p| p.parse().map_err(|_| "BREVDUVA_PORT is not a port")).transpose()?.unwrap_or(0);
     let core = brevduva_core::Core::open(std::path::Path::new(&data), key).await.map_err(|e| e.to_string())?;
+    // IDLE and the background cycle, as in the app (BREVDUVA_NO_BACKGROUND=1 leaves them off)
+    if std::env::var("BREVDUVA_NO_BACKGROUND").ok().as_deref() != Some("1") {
+        core.start_background();
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
     println!("listening on http://{}", listener.local_addr().map_err(|e| e.to_string())?);
     let stop = async {
