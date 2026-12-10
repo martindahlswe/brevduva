@@ -719,11 +719,17 @@ fn make_default(_app: &AppHandle) {
         }
         None => "Brevduva.desktop",
     };
-    let ok = std::process::Command::new("xdg-mime")
-        .args(["default", desktop, "x-scheme-handler/mailto"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    // xdg-mime writes mimeapps.list in the config folder, and says it worked even when that folder isn't there yet: it's
+    // made first, and what xdg-mime then answers for mailto: is what counts
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| dirs_home().join(".config"));
+    let _ = std::fs::create_dir_all(&config);
+    let xdg_mime = |args: &[&str]| std::process::Command::new("xdg-mime").args(args).output().ok();
+    let _ = xdg_mime(&["default", desktop, "x-scheme-handler/mailto"]);
+    let now = xdg_mime(&["query", "default", "x-scheme-handler/mailto"])
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let ok = now == desktop;
+    eprintln!("[shell] mailto: opens {}", if now.is_empty() { "nothing set" } else { now.as_str() });
     default_said(ok, OPENS_LINKS, "Clicking an email address in a browser or another app starts a new message here.");
 }
 

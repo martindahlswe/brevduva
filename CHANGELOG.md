@@ -6,6 +6,19 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-10
+
+### Fixed
+- **People's certificates from your system** (Keychain, the Windows certificate store, NSS on Linux) are read again at
+  the start and every ten minutes, not only when the window comes to the front, so a signed message from someone whose
+  certificate you have counts as trusted right away. On Linux they're also read when `certutil` isn't installed.
+- **Linux: Make Brevduva the Default Mail App** works on a fresh system too, and says so only once it has.
+- **A message wider than the reading pane** (a newsletter made for a fixed width) is shrunk to fit instead of being cut
+  off at the right edge.
+- **The message toolbar** keeps to one row when the reading pane is narrow: Reply and Move to show their icons only.
+- **The folder's header** keeps to one line; its name and status give way before its buttons.
+- **Settings** says the theme and recent lists are kept on this computer, not "in this browser".
+
 ## [0.12.1] - 2026-12-10
 
 ### Added
@@ -297,6 +310,7 @@ The first release as Brevduva, a project of its own.
 - A new icon: a carrier pigeon with a letter.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.0...HEAD
+[0.12.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.2
 [0.12.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.1
 [0.12.0]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.0
 [0.11.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.11.3
