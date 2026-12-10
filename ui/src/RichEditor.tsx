@@ -6,6 +6,9 @@ import { Icon } from "./icons.tsx";
 import { isInlinePicture, picturesIn, preparePicture, type PictureLimits } from "./pictures.ts";
 import { HtmlSignature, pastedSignatureHtml } from "./htmlSignature.ts";
 
+/** Pasted text this long goes in unchecked (uncheckedPaste): checking it would hold up the window for a noticeable while. */
+const LONG_PASTE = 5_000;
+
 export interface EditorValue { html: string; text: string }
 
 /** A signature lives in its own block so it can be found again: swapped when the sender changes, or removed. */
@@ -90,6 +93,18 @@ export const RichEditor = forwardRef<EditorHandle, {
       } catch (e: any) { fail?.(e.message); }
     }
   }).current;
+  /**
+   * A long paste goes in without spell checking: WebKit (Safari's engine, the Mac's web view) checks pasted text on the
+   * main thread, about a second for 100,000 characters, where Chromium does it in the background. Checking is off on
+   * the editor until the paste is drawn and on again after, so what is typed afterwards is checked as before; the
+   * pasted text, usually someone else's, keeps no red underlines.
+   */
+  const uncheckedPaste = (view: EditorView, data: DataTransfer | null) => {
+    if ((data?.getData("text/plain").length ?? 0) < LONG_PASTE) return;
+    const dom = view.dom as HTMLElement;
+    dom.spellcheck = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => { dom.spellcheck = true; }));
+  };
   // Made once: TipTap compares the options on every render, and new objects here would reconfigure the editor on each keystroke.
   const extensions = useMemo(() => [StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: "https" } }), Signature, HtmlSignature, Picture], []);
   const editorProps = useMemo((): EditorOptions["editorProps"] => ({
@@ -98,7 +113,7 @@ export const RichEditor = forwardRef<EditorHandle, {
       const rich = props.current.onPasteHtml ? pastedSignatureHtml(e.clipboardData) : null;
       if (rich && props.current.onPasteHtml!(rich)) { e.preventDefault(); return true; }
       const files = props.current.pictures ? picturesIn(e.clipboardData) : [];
-      if (!files.length) return false;
+      if (!files.length) { uncheckedPaste(view, e.clipboardData); return false; }
       e.preventDefault(); insertPictures(view, files);
       return true;
     },
