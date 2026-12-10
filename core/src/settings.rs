@@ -1,0 +1,204 @@
+//! The person's preferences (NCMail's `/api/prefs`), the add-account form's server list and lookup
+//! (`/api/mail-presets`), and the desktop app's Nextcloud address (`/api/desktop/nextcloud`).
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use crate::store::rusqlite::{self, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::mail::discover::{Discovery, discover};
+use crate::{Core, Error, Issue, Refusal, blocking, store};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prefs {
+    /// Notifications about new mail.
+    pub notify_new_mail: bool,
+    /// Read-receipt requests: offered ("ask") or never answered ("never").
+    pub read_receipts: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefsPatch {
+    pub notify_new_mail: Option<bool>,
+    pub read_receipts: Option<String>,
+}
+
+/// The add-account form's starting point. On the desktop there's no administrator's list: any server may be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailPresets {
+    pub allow_custom: bool,
+    pub servers: Vec<serde_json::Value>,
+    pub suggested: Option<String>,
+    pub user: PresetUser,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PresetUser {
+    pub uid: String,
+    pub email: String,
+    pub name: String,
+}
+
+/// The servers found for an address's domain (`found` is `None` when nothing was).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Lookup {
+    pub domain: String,
+    pub found: Option<Discovery>,
+}
+
+/// The Nextcloud address, and the name it gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Nextcloud {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+const LOOKUPS: usize = 20;
+const LOOKUP_WINDOW: Duration = Duration::from_secs(10 * 60);
+const KEEP_FOUND: Duration = Duration::from_secs(60 * 60);
+
+/// Lookups started from the add-account form: a few at a time, and each domain's answer kept for an hour.
+#[derive(Default)]
+pub(crate) struct Lookups {
+    recent: Vec<Instant>,
+    found: HashMap<String, (Instant, Option<Discovery>)>,
+}
+
+const NEXTCLOUD_URL: &str = "nextcloud_url";
+
+impl Core {
+    pub async fn prefs(&self) -> Result<Prefs, Error> {
+        let store = self.store.clone();
+        let row = blocking(move || {
+            store.with(|c| {
+                c.query_row("select notify_new_mail, read_receipts from prefs where id = 1", [], |r| {
+                    Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?))
+                })
+                .optional()
+            })
+        })
+        .await?
+        .map_err(store::StoreError::from)?;
+        Ok(prefs(row))
+    }
+
+    /// Changes only what is sent.
+    pub async fn set_prefs(&self, p: PrefsPatch) -> Result<Prefs, Error> {
+        if p.read_receipts.as_deref().is_some_and(|r| r != "ask" && r != "never") {
+            return Err(Error::Invalid(vec![Issue {
+                path: vec!["readReceipts".into()],
+                message: "Invalid enum value. Expected 'ask' | 'never'".into(),
+            }]));
+        }
+        let store = self.store.clone();
+        let row = blocking(move || {
+            store.with(|c| {
+                c.query_row(
+                    "insert into prefs (id, notify_new_mail, read_receipts) values (1, coalesce(?1, 1), coalesce(?2, 'ask'))
+                     on conflict (id) do update set notify_new_mail = coalesce(?1, notify_new_mail), read_receipts = coalesce(?2, read_receipts)
+                     returning notify_new_mail, read_receipts",
+                    rusqlite::params![p.notify_new_mail, p.read_receipts],
+                    |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?)),
+                )
+            })
+        })
+        .await?
+        .map_err(store::StoreError::from)?;
+        // (step 3: turning notifications off also drops the ones not yet shown)
+        Ok(prefs(Some(row)))
+    }
+
+    pub fn mail_presets(&self) -> MailPresets {
+        MailPresets {
+            allow_custom: true,
+            servers: Vec::new(),
+            suggested: None,
+            user: PresetUser { uid: String::new(), email: String::new(), name: String::new() },
+        }
+    }
+
+    /// The servers for the domain of `email`, from its autoconfig file, its DNS records or Thunderbird's list.
+    pub async fn lookup_servers(&self, email: &str) -> Result<Lookup, Error> {
+        let email = email.trim().to_lowercase();
+        let domain = match email.rsplit_once('@') {
+            Some((_, d)) if !d.is_empty() => d.to_string(),
+            _ => return Err(Error::Refused(Refusal::BadInput, "Enter your email address first.".into())),
+        };
+        {
+            let mut l = self.lookups.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some((at, found)) = l.found.get(&domain)
+                && at.elapsed() < KEEP_FOUND
+            {
+                return Ok(Lookup { domain, found: found.clone() });
+            }
+            l.recent.retain(|t| t.elapsed() < LOOKUP_WINDOW);
+            if l.recent.len() >= LOOKUPS {
+                return Err(Error::Refused(
+                    Refusal::TooMany,
+                    "Too many lookups. Try again in a few minutes, or enter the servers yourself.".into(),
+                ));
+            }
+            l.recent.push(Instant::now());
+        }
+        let found = discover(&domain, true).await.map_err(|e| Error::Refused(Refusal::BadInput, e.to_string()))?;
+        let mut l = self.lookups.lock().unwrap_or_else(|p| p.into_inner());
+        if l.found.len() > 5000 {
+            l.found.retain(|_, (at, _)| at.elapsed() < KEEP_FOUND);
+        }
+        l.found.insert(domain.clone(), (Instant::now(), found.clone()));
+        Ok(Lookup { domain, found })
+    }
+
+    /// The Nextcloud address the user entered ("" when none).
+    pub async fn nextcloud(&self) -> Result<Nextcloud, Error> {
+        let url = self.setting(NEXTCLOUD_URL).await?.unwrap_or_default();
+        Ok(Nextcloud { url: url.trim_end_matches('/').to_string(), name: None })
+    }
+
+    /// Checks the address answers like a Nextcloud and keeps it.
+    pub async fn set_nextcloud(&self, input: &str) -> Result<Nextcloud, Error> {
+        if input.is_empty() || input.encode_utf16().count() > 500 {
+            return Err(Error::Invalid(vec![Issue { path: vec!["url".into()], message: "Invalid url".into() }]));
+        }
+        let bad = |e: crate::nextcloud::BadAddress| Error::Refused(Refusal::BadInput, e.0);
+        let url = crate::nextcloud::address(input).map_err(bad)?;
+        let name = crate::nextcloud::probe(&url).await.map_err(bad)?;
+        // (step 11: a connection made to another Nextcloud is forgotten here, and its app password taken back)
+        self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
+        Ok(Nextcloud { url, name: Some(name) })
+    }
+
+    /// Forgets the Nextcloud address (and, from step 11, the connection to it).
+    pub async fn forget_nextcloud(&self) -> Result<(), Error> {
+        self.set_setting(NEXTCLOUD_URL, None).await
+    }
+}
+
+fn prefs(row: Option<(bool, String)>) -> Prefs {
+    match row {
+        Some((n, r)) => Prefs { notify_new_mail: n, read_receipts: if r == "never" { r } else { "ask".into() } },
+        None => Prefs { notify_new_mail: true, read_receipts: "ask".into() },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn prefs_change_only_what_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert_eq!(core.prefs().await.unwrap(), Prefs { notify_new_mail: true, read_receipts: "ask".into() });
+        core.set_prefs(PrefsPatch { read_receipts: Some("never".into()), ..Default::default() }).await.unwrap();
+        let p = core.set_prefs(PrefsPatch { notify_new_mail: Some(false), ..Default::default() }).await.unwrap();
+        assert_eq!(p, Prefs { notify_new_mail: false, read_receipts: "never".into() });
+        assert!(core.set_prefs(PrefsPatch { read_receipts: Some("always".into()), ..Default::default() }).await.is_err());
+        assert!(matches!(core.lookup_servers("no-at-sign").await, Err(Error::Refused(Refusal::BadInput, _))));
+    }
+}

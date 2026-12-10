@@ -81,7 +81,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: node src-tauri/stage.mjs --bundle
       - name: The shell's tests, and the core's (phase 2)
-        run: cargo test --release -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http
+        run: cargo test --release -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http -p brevduva-mail -p brevduva-nextcloud
       - name: The core has no HTTP, Tauri or UI dependencies
         if: runner.os == 'Linux'
         run: bash scripts/check-core.sh

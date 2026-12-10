@@ -12,9 +12,12 @@ pub use brevduva_secure as secure;
 pub use brevduva_sieve as sieve;
 pub use brevduva_store as store;
 
+pub mod accounts;
 mod events;
+pub mod settings;
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 pub use events::Event;
 use store::{Secrets, Store};
@@ -33,6 +36,32 @@ pub enum Error {
     Secret(#[from] store::SecretError),
     #[error("the core stopped while working: {0}")]
     Stopped(String),
+    /// The request doesn't have the right shape (NCMail answers these 400 "Invalid input", with zod's issues).
+    #[error("Invalid input")]
+    Invalid(Vec<Issue>),
+    /// Refused, with the reason in words for the user.
+    #[error("{1}")]
+    Refused(Refusal, String),
+}
+
+/// What's wrong with one field of a request.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Issue {
+    pub path: Vec<String>,
+    pub message: String,
+}
+
+/// Why the core said no (the adapters turn these into status codes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The request can't be done as asked (400).
+    BadInput,
+    /// It isn't there (404).
+    NotFound,
+    /// It clashes with what's there (409).
+    Conflict,
+    /// Too many at once; try later (429).
+    TooMany,
 }
 
 /// What the health check reports.
@@ -49,6 +78,7 @@ pub struct Core {
     store: Store,
     secrets: Secrets,
     events: broadcast::Sender<Event>,
+    lookups: Arc<Mutex<settings::Lookups>>,
 }
 
 impl Core {
@@ -58,7 +88,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default() })
     }
 
     /// The database answers.

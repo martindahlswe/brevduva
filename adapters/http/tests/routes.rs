@@ -53,7 +53,7 @@ async fn answers_with_it_and_says_it_is_the_desktop_app() {
     let me = json(app.clone().oneshot(get("/api/auth/me", Some(TOKEN))).await.unwrap()).await;
     assert_eq!(me, serde_json::json!({ "authRequired": false, "user": null, "desktop": true }));
     // a route that isn't there yet is a 404, behind the token like the rest
-    let r = app.oneshot(get("/api/accounts", Some(TOKEN))).await.unwrap();
+    let r = app.oneshot(get("/api/messages", Some(TOKEN))).await.unwrap();
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
 }
 
@@ -107,4 +107,50 @@ async fn too_many_windows_get_a_429_until_one_closes() {
     assert!(json(r).await["error"].as_str().unwrap().starts_with("Too many open Mail windows"));
     drop(open.pop()); // a window closes
     assert_eq!(app.oneshot(get("/api/events", Some(TOKEN))).await.unwrap().status(), StatusCode::OK);
+}
+
+fn send(method: &str, path: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+/// Step 2: an account with its identities, from adding to removing (the servers aren't contacted: only the test route
+/// does that, and adapters/http/conformance/compare.mjs runs it against the test stack).
+#[tokio::test]
+async fn accounts_and_identities_answer_as_ncmail() {
+    use serde_json::json;
+    let (core, _dir) = core().await;
+    let app = router(core, None);
+    let server = |port| json!({ "host": "127.0.0.1", "port": port, "security": "none", "username": "me@example.test", "password": "pw" });
+    let account = json!({ "name": "Work", "email": "me@example.test", "imap": server(143), "smtp": server(25) });
+
+    let r = app.clone().oneshot(send("POST", "/api/accounts", json!({ "name": "Work" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(r).await["error"], "Invalid input");
+    let r = app.clone().oneshot(send("POST", "/api/accounts", account)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let a = json(r).await;
+    let id = a["id"].as_str().unwrap().to_string();
+    assert_eq!(a["identities"][0]["isDefault"], true);
+    assert_eq!(a["imap"], json!({ "host": "127.0.0.1", "port": 143, "security": "none", "username": "me@example.test" }));
+    assert!(a.get("password").is_none() && a["imap"].get("password").is_none());
+
+    let ids = format!("/api/accounts/{id}/identities");
+    let alias = json!({ "name": "Alias", "email": "alias@example.test" });
+    assert_eq!(app.clone().oneshot(send("POST", &ids, alias.clone())).await.unwrap().status(), StatusCode::CREATED);
+    let r = app.clone().oneshot(send("POST", &ids, alias)).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    assert_eq!(json(r).await, json!({ "error": "That address is already configured for this account" }));
+    assert_eq!(json(app.clone().oneshot(get(&ids, None)).await.unwrap()).await.as_array().unwrap().len(), 2);
+
+    let p = json(app.clone().oneshot(send("PATCH", "/api/prefs", json!({ "readReceipts": "never" }))).await.unwrap()).await;
+    assert_eq!(p, json!({ "notifyNewMail": true, "readReceipts": "never" }));
+
+    let r = app.clone().oneshot(Request::delete(format!("/api/accounts/{id}")).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert_eq!(json(app.oneshot(get("/api/accounts", None)).await.unwrap()).await, json!([]));
 }
