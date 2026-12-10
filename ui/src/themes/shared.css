@@ -16,7 +16,7 @@
 .tp-main span { height: 4px; border-radius: 2px; }
 .tp-main span:nth-child(2) { width: 70%; }
 .tp-main .tp-btn { margin-top: auto; align-self: flex-end; width: 18px; height: 8px; }
-.theme-name { font-size: 13px; font-weight: 600; }
+.theme-name { font-size: 12.5px; font-weight: 400; }
 
 /* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
 .header, .nav, .settings-nav { color: var(--c-text); }

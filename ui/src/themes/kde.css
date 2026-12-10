@@ -52,7 +52,7 @@
 :root[data-ncmail-theme="kde"] .msg-row .msg.active::before { display: none; }
 :root[data-ncmail-theme="kde"] .msg-row .msg.active { background: color-mix(in srgb, var(--c-primary) 28%, transparent); border-color: var(--c-primary); }
 :root[data-ncmail-theme="kde"] .msg-row.checked .msg { background: color-mix(in srgb, var(--c-primary) 18%, transparent); }
-:root[data-ncmail-theme="kde"] .msg.unseen .msg-from, :root[data-ncmail-theme="kde"] .msg.unseen .msg-subject { font-weight: 600; }
+:root[data-ncmail-theme="kde"] .msg.unseen .msg-from { font-weight: 600; }
 
 /* controls: framed push buttons and fields */
 :root[data-ncmail-theme="kde"] .btn { height: 32px; padding: 0 12px; border: 1px solid var(--kde-frame); border-radius: 5px; background: var(--kde-button); font-weight: 400; box-shadow: 0 1px 1px rgb(0 0 0 / .06); }

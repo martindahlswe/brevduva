@@ -56,7 +56,7 @@
 :root[data-ncmail-theme="gnome"] .msg-row .msg.active::before { display: none; }
 :root[data-ncmail-theme="gnome"] .msg-row .msg.active { background: color-mix(in srgb, var(--c-primary) 22%, transparent); }
 :root[data-ncmail-theme="gnome"] .msg-row.checked .msg { background: var(--gn-select); }
-:root[data-ncmail-theme="gnome"] .msg.unseen .msg-from, :root[data-ncmail-theme="gnome"] .msg.unseen .msg-subject { font-weight: 700; }
+:root[data-ncmail-theme="gnome"] .msg.unseen .msg-from { font-weight: 700; }
 
 /* controls: filled, borderless, bold */
 :root[data-ncmail-theme="gnome"] .btn { height: 34px; padding: 0 14px; border: 0; border-radius: 6px; background: var(--gn-fill); font-weight: 700; box-shadow: none; }
