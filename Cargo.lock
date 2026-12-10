@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
