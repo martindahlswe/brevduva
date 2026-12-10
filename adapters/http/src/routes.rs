@@ -46,6 +46,7 @@ fn fail(e: Error) -> Response {
                 Refusal::NotFound => StatusCode::NOT_FOUND,
                 Refusal::Conflict => StatusCode::CONFLICT,
                 Refusal::TooMany => StatusCode::TOO_MANY_REQUESTS,
+                Refusal::Unavailable => StatusCode::BAD_GATEWAY,
             };
             error(status, &message, None)
         }
@@ -155,4 +156,74 @@ pub(crate) async fn set_nextcloud(State(app): Shared, Body(u): Body<Url>) -> Res
 
 pub(crate) async fn forget_nextcloud(State(app): Shared) -> Response {
     gone(app.core.forget_nextcloud().await)
+}
+
+// --- step 3: the mirror ---
+
+/// Starts in the background; the page hears of what changed on the event stream.
+pub(crate) async fn sync_account(State(app): Shared, Path(id): Path<String>) -> Response {
+    let core = app.core.clone();
+    tokio::spawn(async move {
+        if let Err(e) = core.sync_account(&id).await {
+            eprintln!("brevduva-service: account sync failed: {e}");
+        }
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "started": true }))).into_response()
+}
+
+pub(crate) async fn sync_window(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.sync_window(&id).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Window {
+    months: Option<i64>,
+    #[serde(default)]
+    load_now: bool,
+}
+
+pub(crate) async fn set_sync_window(State(app): Shared, Path(id): Path<String>, Body(w): Body<Window>) -> Response {
+    // (loading older mail now comes with "load older" later in step 3: nothing is started yet)
+    let _ = w.load_now;
+    match app.core.set_sync_window(&id, w.months).await {
+        Ok(()) => Json(json!({ "ok": true, "started": 0 })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn folders(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.folders(&id).await)
+}
+
+pub(crate) async fn folder(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.folder(&id).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct IfStale {
+    if_stale: Option<String>,
+}
+
+/// Opening a folder (`?ifStale=1`): nothing to do when it was synced moments ago. Refresh syncs it always.
+pub(crate) async fn sync_folder(State(app): Shared, Path(id): Path<String>, Query(q): Query<IfStale>) -> Response {
+    if q.if_stale.as_deref() == Some("1") && app.core.folder_is_fresh(&id, 20).await.unwrap_or(false) {
+        return Json(json!({ "started": false })).into_response();
+    }
+    let core = app.core.clone();
+    tokio::spawn(async move {
+        if let Err(e) = core.sync_folder(&id).await {
+            eprintln!("brevduva-service: folder sync failed: {e}");
+        }
+    });
+    (StatusCode::ACCEPTED, Json(json!({ "started": true }))).into_response()
+}
+
+pub(crate) async fn messages(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Query(q): Query<brevduva_core::messages::ListQuery>,
+) -> Response {
+    answer(app.core.messages(&id, q).await)
 }

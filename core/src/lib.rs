@@ -14,7 +14,9 @@ pub use brevduva_store as store;
 
 pub mod accounts;
 mod events;
+pub mod messages;
 pub mod settings;
+pub mod sync;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -62,6 +64,8 @@ pub enum Refusal {
     Conflict,
     /// Too many at once; try later (429).
     TooMany,
+    /// The mail server refused or couldn't be reached (502).
+    Unavailable,
 }
 
 /// What the health check reports.
@@ -79,6 +83,7 @@ pub struct Core {
     secrets: Secrets,
     events: broadcast::Sender<Event>,
     lookups: Arc<Mutex<settings::Lookups>>,
+    syncs: sync::Syncs,
 }
 
 impl Core {
@@ -88,7 +93,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default() })
     }
 
     /// The database answers.

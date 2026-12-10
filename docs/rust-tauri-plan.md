@@ -336,7 +336,19 @@ Each step ends with the matching conformance tests passing against the Rust serv
    answers the same (`supportsAcl` is left out until the first sync, step 3). The core may now use an HTTP client
    (reqwest); `scripts/check-core.sh` still bans axum and Tauri.
 3. **IMAP sync** (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
-   important part, so it starts early
+   important part, so it starts early. First part ✅ (10 December 2026): store migration 3 (folders, messages); the
+   folder list with NCMail's roles (SPECIAL-USE flags, then imapflow's names in many languages, generated from
+   imapflow 2.12.2's `special-use.js` into `core/mail/src/special_use_names.rs`), modified UTF-7 names, namespaces,
+   counts by pipelined STATUS; each folder's mirror as NCMail's `syncFolderWith` does it (new UIDs newest first in
+   chunks of 500, flags by CHANGEDSINCE where the server has CONDSTORE, deletions by a count check then a UID diff, a
+   new UIDVALIDITY drops the copy, the first sync of a folder over 500 messages limited to the window of months);
+   headers decoded by mail-parser; an account's first sync starts when it's added; the routes for syncing, the folder
+   list, one folder, the sync window and the message list (orders, filters, keyset pages; text sorts by a collation
+   that puts accents with their letters, as PostgreSQL did). `compare.mjs` seeds a mailbox (u02), syncs it in both,
+   changes it on the server and syncs again: all 87 answers the same, two known differences reported apart
+   (conversations wait for step 5; a malformed cursor is a 400 where NCMail fails with a 500). Still to do in step 3:
+   IDLE and the background cycle, shared folders' rights (MYRIGHTS), loading older mail, big imports taking turns,
+   `/api/sync/status`, logging in over TLS and STARTTLS against a real server.
 4. Message reading: bodies, parts, sanitising, remote images, phishing banner, link check, unsubscribe
 5. Search (FTS5) and threads
 6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
@@ -353,7 +365,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
 - **Golden files:** a corpus of real-world messages (HTML newsletters, broken MIME, winmail.dat, signed, encrypted,
   calendar invites) goes through both services, and their JSON output (sanitised HTML, parts, text, invite data) is
   diffed. Sanitiser differences show up as visual differences in the reader, so this matters for parity.
-- **Rust unit tests** in each crate, `cargo test` in CI on all three systems (✅ the store, the core and adapter-http).
+- **Rust unit tests** in each crate, `cargo test` in CI on all three systems (✅ the store, the core, adapter-http, mail and nextcloud).
 - **Side by side** (`adapters/http/conformance/compare.mjs`): until NCMail's suite is ported to a base URL, each step's
   routes are asked of both services and their answers compared.
 

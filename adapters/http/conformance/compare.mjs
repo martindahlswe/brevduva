@@ -1,7 +1,8 @@
 // Side by side: the same requests to NCMail's service (as the app runs it: one person, with the app's token) and to the
 // Rust service (adapters/http, brevduva-service), whose answers must match: status, JSON and the event stream's start.
 // The routes are the ones the Rust service has so far (phase 2, docs/rust-tauri-plan.md); step 2's run as one story
-// against the test stack's mail servers (add an account, its identities, edit it, remove it). Ids and times differ by
+// against the test stack's mail servers (add an account, its identities, edit it, remove it); step 3's sync runs against
+// a mailbox seeded here (user u02: folders, messages with flags and an attachment), then after changes on the server. Ids and times differ by
 // nature: each service's ids are numbered in the order they first appear, and times are left out. Needs the NCMail test
 // stack (pnpm --dir ncmail test:up) and a build of the Rust service (cargo build -p brevduva-http). Run from the
 // repository:
@@ -75,6 +76,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * wording of zod's issues (the page shows only `error`).
  */
 function strip(a, ids) {
+  // a message (it has a uid, or is a page's `next`) or a folder: each has numbers of its own
+  let kind = "f";
   const walk = (v, key) => {
     if (typeof v === "string" && UUID.test(v)) {
       if (!ids.has(v)) ids.set(v, `(id ${ids.size + 1})`);
@@ -82,11 +85,24 @@ function strip(a, ids) {
     }
     if (key === "version" && typeof v === "string") return "(version)";
     if (key === "createdAt" && typeof v === "string") return "(time)";
+    if (key === "lastSyncedAt" && typeof v === "string") return "(time)";
+    // folder and message ids are numbers each service counts on its own
+    if ((key === "id" || key === "folderId") && typeof v === "string" && /^\d+$/.test(v)) {
+      const k = `${kind}${v}`;
+      if (!ids.has(k)) ids.set(k, `(n ${ids.size + 1})`);
+      return ids.get(k);
+    }
     if (key === "issues" && Array.isArray(v)) return "(issues)";
-    // found by the first sync, which NCMail starts as soon as an account is added: the Rust service syncs from step 3
+    // found by the first sync, which both start as soon as an account is added: it may not have run yet
     if (key === "supportsAcl") return "(after the first sync)";
     if (Array.isArray(v)) return v.map((x) => walk(x));
-    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+    if (v && typeof v === "object") {
+      const outer = kind;
+      kind = "uid" in v || "v" in v ? "m" : key === undefined || "path" in v ? "f" : kind;
+      const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+      kind = outer;
+      return out;
+    }
     return v;
   };
   return walk(a);
@@ -99,6 +115,50 @@ const server = (port, password = "test") => ({ host: "127.0.0.1", port, security
 const imap = (password) => server(11143, password), smtp = (password) => server(11025, password);
 const account = { name: "Work", senderName: "Uno Uno", email: "u01@example.test", imap: imap(), smtp: smtp() };
 const nobody = "00000000-0000-4000-8000-000000000000";
+
+// step 3: a mailbox of its own for the sync, seeded with imapflow (NCMail's IMAP library) straight on the server
+const { ImapFlow } = createRequire(join(root, "ncmail", "apps", "api", "package.json"))("imapflow");
+const U2 = { host: "127.0.0.1", port: 11143, secure: false, auth: { user: "u02@example.test", pass: "test" }, logger: false };
+async function onServer(f) {
+  const c = new ImapFlow(U2);
+  await c.connect();
+  try { return await f(c); } finally { await c.logout(); }
+}
+const mail = (n) => [
+  `Date: Thu, ${String(n).padStart(2, "0")} Dec 2026 09:30:00 +0100`,
+  `From: =?utf-8?q?=C3=85sa_Nr${n}?= <asa${n}@example.test>`,
+  `To: u02@example.test, Bo <bo@example.test>`,
+  n % 2 ? `Cc: Cee <cee@example.test>` : null,
+  `Subject: =?utf-8?q?R=C3=A4kning?= ${n}`,
+  `Message-ID: <m${n}@example.test>`,
+  n > 1 ? `In-Reply-To: <m${n - 1}@example.test>\r\nReferences: <m1@example.test>\r\n <m${n - 1}@example.test>` : null,
+  "", `Body ${n}`, "",
+].filter((l) => l !== null).join("\r\n");
+const attached = [
+  "Date: Fri, 04 Dec 2026 10:00:00 +0000", "From: Doc <doc@example.test>", "To: u02@example.test", "Subject: With a file",
+  "Message-ID: <att@example.test>", "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="b"', "",
+  "--b", "Content-Type: text/plain", "", "See the file.", "--b", 'Content-Type: application/pdf; name="a.pdf"',
+  'Content-Disposition: attachment; filename="a.pdf"', "Content-Transfer-Encoding: base64", "", "JVBERi0=", "--b--", "",
+].join("\r\n");
+await onServer(async (c) => {
+  for (const f of await c.list()) if (!f.specialUse && f.path !== "INBOX" && !/^(Shared|Public)\b/.test(f.path)) await c.mailboxDelete(f.path).catch(() => {});
+  for (const f of ["INBOX", "Sent", "Trash", "Junk", "Drafts", "Archive"]) {
+    const lock = await c.getMailboxLock(f);
+    try { if (c.mailbox.exists) await c.messageDelete("1:*"); } finally { lock.release(); }
+  }
+  await c.mailboxCreate("Skräp");
+  await c.mailboxCreate("Arkiv/2026");
+  await c.append("INBOX", mail(1), ["\\Seen"]);
+  await c.append("INBOX", mail(2), ["\\Seen", "\\Flagged", "$ncl_work"]);
+  await c.append("INBOX", mail(3), []);
+  await c.append("INBOX", attached, ["\\Answered"]);
+  await c.append("Skräp", mail(5), []);
+});
+const u2 = { ...account, name: "Sync", email: "u02@example.test", imap: { ...imap(), username: "u02@example.test" }, smtp: { ...smtp(), username: "u02@example.test" } };
+/** Until the account's Inbox has been synced (and nothing is syncing). */
+const synced = (b) => Array.isArray(b) && b.some((f) => f.specialUse === "\\Inbox" && f.lastSyncedAt) && !b.some((f) => f.syncing);
+/** Until the Inbox lists `n` messages. */
+const listing = (n) => (b) => Array.isArray(b?.items) && b.items.length === n;
 
 // [path, token] or { method, path, body, save, compare }; `{acct}`, `{first}`, `{alias}` are that service's own ids
 const checks = [
@@ -151,23 +211,73 @@ const checks = [
   { method: "DELETE", path: "/api/accounts/{acct}" },
   { path: "/api/accounts" },
   { path: "/api/accounts/{acct}/identities" },
+  // step 3: the mirror
+  { method: "POST", path: "/api/accounts", body: u2, save: (b) => ({ u2: b.id }) },
+  { path: "/api/accounts/{u2}/folders", until: synced, save: (b) => ({ inbox: b.find((f) => f.specialUse === "\\Inbox").id, skrap: b.find((f) => f.path === "Skräp").id }) },
+  { path: "/api/folders/{inbox}" },
+  { path: "/api/folders/999999999" },
+  { path: "/api/folders/{inbox}/messages" },
+  { path: "/api/folders/{inbox}/messages?threads=1", known: "conversations come with threading in step 5; until then each message is its own" },
+  ...["date_asc", "from", "subject", "size"].map((s) => ({ path: `/api/folders/{inbox}/messages?sort=${s}` })),
+  ...["unread", "starred", "attachments"].map((f) => ({ path: `/api/folders/{inbox}/messages?filter=${f}` })),
+  { path: "/api/folders/{inbox}/messages?unread=1" },
+  { path: "/api/folders/{inbox}/messages?limit=2", save: (b) => ({ cursor: encodeURIComponent(JSON.stringify(b.next)) }) },
+  { path: "/api/folders/{inbox}/messages?limit=2&cursor={cursor}" },
+  { path: "/api/folders/{inbox}/messages?sort=size&limit=1", save: (b) => ({ sizeCursor: encodeURIComponent(JSON.stringify(b.next)) }) },
+  { path: "/api/folders/{inbox}/messages?sort=size&limit=1&cursor={sizeCursor}" },
+  { path: "/api/folders/{inbox}/messages?cursor=nonsense" },
+  { path: '/api/folders/{inbox}/messages?cursor={"v":"x","id":"1"}', known: "NCMail fails (500) on a cursor whose date isn't one; Brevduva says it's invalid (400)" },
+  { path: "/api/folders/{skrap}/messages" },
+  { method: "POST", path: "/api/folders/{inbox}/sync?ifStale=1" },
+  { path: "/api/accounts/{u2}/sync-window" },
+  { method: "PUT", path: "/api/accounts/{u2}/sync-window", body: { months: 6 } },
+  { method: "PUT", path: "/api/accounts/{u2}/sync-window", body: { months: 700 } },
+  { path: "/api/accounts/{u2}/sync-window" },
+  // changes on the server: one read, one gone, one new, a folder renamed
+  { run: () => onServer(async (c) => {
+    const lock = await c.getMailboxLock("INBOX");
+    try {
+      await c.messageFlagsAdd({ header: { "message-id": "<m3@example.test>" } }, ["\\Seen"]);
+      await c.messageDelete({ header: { "message-id": "<m1@example.test>" } });
+    } finally { lock.release(); }
+    await c.append("INBOX", mail(9), []);
+    await c.mailboxRename("Arkiv/2026", "Arkiv/Gammalt");
+  }) },
+  { method: "POST", path: "/api/accounts/{u2}/sync" },
+  { path: "/api/folders/{inbox}/messages", until: listing(4) },
+  { path: "/api/accounts/{u2}/folders", until: (b) => synced(b) && b.some((f) => f.path === "Arkiv/Gammalt") },
+  { method: "POST", path: "/api/folders/{skrap}/sync" },
+  { path: "/api/folders/{skrap}", until: (b) => !!b?.lastSyncedAt && !b.syncing },
+  { path: "/api/folders/{skrap}/messages" },
+  { method: "DELETE", path: "/api/accounts/{u2}" },
+  { path: "/api/accounts/{u2}/folders" },
 ];
 let failed = 0;
 const state = new Map([[node, { ids: new Map(), vars: {} }], [rust, { ids: new Map(), vars: {} }]]);
 try {
   for (const c of checks) {
-    const { method = "GET", path, body, save, compare = (x) => x, token = "ok" } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
+    if (c.run) { await c.run(); continue; }
+    const { method = "GET", path, body, save, compare = (x) => x, token = "ok", until, known } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
     const answers = [];
     for (const svc of [node, rust]) {
       const st = state.get(svc);
       const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => st.vars[k] ?? `{${k}}`);
       const filled = body === undefined ? undefined : JSON.parse(fill(JSON.stringify(body)));
-      const a = await ask(svc, fill(path), token, method, filled);
+      let a = await ask(svc, fill(path), token, method, filled);
+      // a sync runs in the background: ask again until it is done (at most 30 seconds)
+      for (let i = 0; until && !until(a.body) && i < 150; i++) {
+        await new Promise((r) => setTimeout(r, 200));
+        a = await ask(svc, fill(path), token, method, filled);
+      }
       if (save && a.status < 300) Object.assign(st.vars, save(a.body));
       answers.push(compare(strip(a, st.ids)));
     }
     const [a, b] = answers;
     const same = isDeepStrictEqual(a, b);
+    if (!same && known) {
+      console.log(`known     ${method} ${path}: ${known}`);
+      continue;
+    }
     if (!same) failed++;
     const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  NCMail: ${JSON.stringify(a)}\n  Rust:   ${JSON.stringify(b)}`}`);
@@ -177,5 +287,6 @@ try {
   rust.child.kill();
   rmSync(data, { recursive: true, force: true });
 }
-console.log(failed ? `${failed} of ${checks.length} answers differ` : `all ${checks.length} answers are the same`);
+const asked = checks.filter((c) => !c.run).length;
+console.log(failed ? `${failed} of ${asked} answers differ` : `all ${asked} answers are the same`);
 process.exit(failed ? 1 : 0);

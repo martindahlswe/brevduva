@@ -10,6 +10,13 @@ use tokio::net::TcpStream;
 
 use crate::{CONNECT_TIMEOUT, Capabilities, Security, Server, tls};
 
+pub use imap_next::imap_types::search::SearchKey;
+
+/// SEARCH SINCE a day.
+pub fn since(day: chrono::NaiveDate) -> SearchKey<'static> {
+    SearchKey::Since(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
+}
+
 const WHAT: &str = "mail server";
 
 /// Something went wrong with the mail server.
@@ -27,8 +34,10 @@ pub enum ImapError {
 pub struct Session {
     stream: Stream,
     client: Client,
-    capabilities: Vec<String>,
+    pub(crate) capabilities: Vec<String>,
     next_tag: u32,
+    /// Response codes of untagged OKs (SELECT's UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ), until read.
+    pub(crate) untagged_codes: Vec<Code<'static>>,
 }
 
 /// Signs in and says what the server supports, then signs out.
@@ -86,7 +95,7 @@ impl Session {
         options.crlf_relaxed = true;
         options.discard_greeting = discard_greeting;
         let client = Client::new(options);
-        Session { stream, client, capabilities: Vec::new(), next_tag: 1 }
+        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new() }
     }
 
     /// What the server supports.
@@ -135,6 +144,7 @@ impl Session {
         loop {
             match self.stream.next(&mut self.client).await.map_err(lost)? {
                 Event::DataReceived { data: d } => data.push(d),
+                Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(c), .. }) } => self.untagged_codes.push(c),
                 Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => {
                     return match t.body.kind {
                         StatusKind::Ok => Ok((data, t.body)),
@@ -155,6 +165,52 @@ impl Session {
                 _ => {}
             }
         }
+    }
+}
+
+impl Session {
+    /// Whether the server has `cap` (upper case, as CONDSTORE).
+    pub fn has(&self, cap: &str) -> bool {
+        self.capabilities.iter().any(|c| c == cap)
+    }
+
+    /// Sends several commands at once (pipelined) and waits for all of them: each one's data and outcome, in order.
+    /// Data that came while several were open goes to the last command that was still open when it came, which is
+    /// right for commands whose answers name what they're about (STATUS, MYRIGHTS).
+    pub async fn run_many(
+        &mut self,
+        bodies: Vec<CommandBody<'static>>,
+    ) -> Result<Vec<Result<Vec<Data<'static>>, ImapError>>, ImapError> {
+        let mut tags = Vec::new();
+        for body in bodies {
+            let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
+            self.next_tag += 1;
+            self.client.enqueue_command(Command { tag: tag.clone(), body });
+            tags.push(tag);
+        }
+        let mut out: Vec<Option<Result<Vec<Data<'static>>, ImapError>>> = (0..tags.len()).map(|_| None).collect();
+        let mut data: Vec<Vec<Data<'static>>> = (0..tags.len()).map(|_| Vec::new()).collect();
+        while out.iter().any(Option::is_none) {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::DataReceived { data: d } => {
+                    let open = out.iter().rposition(Option::is_none).unwrap_or(0);
+                    data[open].push(d);
+                }
+                Event::StatusReceived { status: Status::Tagged(t) } => {
+                    if let Some(i) = tags.iter().position(|x| *x == t.tag) {
+                        out[i] = Some(match t.body.kind {
+                            StatusKind::Ok => Ok(std::mem::take(&mut data[i])),
+                            _ => Err(refused(&t.body, "do this")),
+                        });
+                    }
+                }
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Refused(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                _ => {}
+            }
+        }
+        Ok(out.into_iter().map(|o| o.expect("all answered")).collect())
     }
 }
 
@@ -236,7 +292,7 @@ fn clean(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
 }
 
-fn refused(body: &StatusBody<'_>, what: &str) -> ImapError {
+pub(crate) fn refused(body: &StatusBody<'_>, what: &str) -> ImapError {
     let code = body.code.as_ref().map(code_name).unwrap_or_default();
     let text = clean(body.text.inner());
     if let Some(p) = plain(&code) {
