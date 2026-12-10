@@ -101,6 +101,81 @@ const MIGRATIONS: &[&str] = &[
      alter table folders add column open_checked_at integer;
      alter table folders add column drops integer not null default 0;
      alter table folders add column dropped_at integer;",
+    // 5: reading mail (phase 2 step 4). Folders and messages are made again with ids that are never handed out twice
+    // (AUTOINCREMENT, as NCMail's sequences): work still holding the id of something removed (a retry, a window's cache)
+    // must find nothing, not another account's folder. They're only a mirror of the server, so they sync again. Then
+    // parsed bodies, sealed and bound to their message; senders whose remote images load without asking; and the people
+    // you write with (suggestions, and the look-alike check), filled by sync.
+    "drop table messages;
+     drop table folders;
+     create table folders (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       path text not null,
+       name text not null,
+       delimiter text,
+       special_use text,
+       selectable integer not null default 1,
+       uidvalidity integer,
+       uidnext integer,
+       highestmodseq integer,
+       total integer not null default 0,
+       unseen integer not null default 0,
+       last_synced_at integer,
+       status_checked_at integer,
+       sync_error text,
+       window_start integer,
+       unsynced_older integer not null default 0,
+       namespace text not null default 'personal',
+       shared_owner text,
+       rights text,
+       unavailable_at integer,
+       open_refused_at integer,
+       open_checked_at integer,
+       drops integer not null default 0,
+       dropped_at integer,
+       unique (account_id, path)
+     ) strict;
+     create table messages (
+       id integer primary key autoincrement,
+       folder_id integer not null references folders(id) on delete cascade,
+       uid integer not null,
+       message_id text,
+       in_reply_to text,
+       refs text not null default '[]',
+       subject text not null default '',
+       from_name text not null default '',
+       from_addr text not null default '',
+       to_addrs text not null default '[]',
+       cc_addrs text not null default '[]',
+       date integer not null,
+       flags text not null default '[]',
+       seen integer not null default 0,
+       flagged integer not null default 0,
+       size integer not null default 0,
+       has_attachments integer not null default 0,
+       thread_id integer,
+       base_subject text,
+       search_text text not null default '',
+       unique (folder_id, uid)
+     ) strict;
+     create index messages_folder_date on messages (folder_id, date desc, id desc);
+     create index messages_unseen_date on messages (folder_id, date desc, id desc) where not seen;
+     create table message_bodies (
+       message_id integer primary key references messages(id) on delete cascade,
+       v integer not null,
+       sealed text not null
+     ) strict;
+     create table image_senders (sender text primary key) strict;
+     create table contacts (
+       account_id text not null references accounts(id) on delete cascade,
+       email text not null,
+       name text not null default '',
+       from_count integer not null default 0,
+       to_count integer not null default 0,
+       last_date integer not null default 0,
+       primary key (account_id, email)
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

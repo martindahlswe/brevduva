@@ -1,0 +1,859 @@
+//! Reading a message (NCMail's `GET /api/messages/:id` and the routes around it): its body, parsed from the source and
+//! kept sealed in the database so opening it again is a database read; the sanitised HTML; the sender checks (what the
+//! receiving server concluded, look-alike domains, names that pretend); the unsubscribe and read-receipt offers; the
+//! source and the attachments. Marking read, flagging, moving and deleting are here too (the offline queue for them comes
+//! with step 7).
+//!
+//! Not yet: signed and encrypted mail is shown as it arrives (S/MIME and OpenPGP come with step 10); unsubscribing by mail
+//! and sending read receipts come with sending mail (step 6); large messages are always downloaded whole.
+
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::mail::auth::{self, AuthResult, Warning};
+use crate::mail::body::{self, AttachmentMeta, Body, HEADERS_VERSION};
+use crate::mail::imap::{ImapError, Session};
+use crate::mail::sanitize::{self, SafeHtml};
+use crate::mail::{listunsub, mdn, parts};
+use crate::messages::{Item, LABEL_PREFIX};
+use crate::store::rusqlite::{self, OptionalExtension, params};
+use crate::{Core, Error, Issue, Refusal, blocking, store};
+
+/// Messages larger than this aren't opened here (NCMail's NCMAIL_MAX_MESSAGE_MB, 100).
+fn max_message_bytes() -> i64 {
+    std::env::var("BREVDUVA_MAX_MESSAGE_MB").ok().and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0).unwrap_or(100) * 1024 * 1024
+}
+/// Bodies kept ahead of opening are of messages smaller than this.
+const PREFETCH_MAX_BYTES: i64 = 3 * 1024 * 1024;
+/// Days of mail whose bodies are kept for reading offline (the desktop app's 30).
+fn offline_days() -> i64 {
+    std::env::var("BREVDUVA_OFFLINE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).filter(|n| *n >= 0).unwrap_or(30)
+}
+/// Senders whose images load without asking, at most.
+const MAX_IMAGE_SENDERS: i64 = 2000;
+/// The source shown in "View source", at most (UTF-16 units, as NCMail counts).
+const SOURCE_LIMIT: usize = 2_000_000;
+
+/// A message row with its folder.
+#[derive(Debug, Clone)]
+pub(crate) struct Msg {
+    pub id: i64,
+    pub folder_id: i64,
+    pub uid: u32,
+    pub subject: String,
+    pub from_name: String,
+    pub from_addr: String,
+    pub date: i64,
+    pub flags: Vec<String>,
+    pub has_attachments: bool,
+    pub size: i64,
+    pub message_id: Option<String>,
+    pub to: Value,
+    pub cc: Value,
+    pub account_id: String,
+    pub folder_path: String,
+    pub folder_special: Option<String>,
+}
+
+/// A parsed body as it's cached: what the parser gave, and the sanitised HTML.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Cached {
+    #[serde(flatten)]
+    pub body: Body,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe: Option<SafeHtml>,
+}
+
+/// One message for the reader, its fields in NCMail's order.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageView {
+    #[serde(flatten)]
+    pub item: Item,
+    pub auth: AuthResult,
+    pub warnings: Vec<Warning>,
+    pub folder_id: String,
+    pub account_id: String,
+    pub to: Value,
+    pub cc: Value,
+    pub message_id: Option<String>,
+    pub references: Vec<String>,
+    pub reply_to: Vec<crate::mail::body::Address>,
+    pub delivered_to: Vec<String>,
+    pub unsubscribe: Option<listunsub::Offer>,
+    pub list_post: Option<String>,
+    pub receipt_to: Option<String>,
+    pub images_trustable: bool,
+    pub html: Option<String>,
+    pub has_remote_images: bool,
+    pub remote_blocked: bool,
+    pub text: String,
+    pub attachments: Vec<Value>,
+    pub has_invite: bool,
+    pub security: Value,
+}
+
+/// An attachment's content, for a download.
+pub struct AttachmentFile {
+    pub filename: String,
+    pub content_type: String,
+    pub content: Vec<u8>,
+}
+
+/// "View source".
+#[derive(Debug, Serialize)]
+pub struct Source {
+    pub headers: Vec<SourceHeader>,
+    pub source: String,
+    pub truncated: bool,
+    pub size: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceHeader {
+    pub name: String,
+    pub value: String,
+}
+
+/// What unsubscribing did.
+#[derive(Debug, Serialize)]
+pub struct Unsubscribed {
+    pub done: bool,
+    pub method: &'static str,
+    pub target: String,
+}
+
+/// A change of flags (`PATCH /api/messages/:id`).
+#[derive(Debug, Default, Deserialize)]
+pub struct FlagsInput {
+    pub seen: Option<Value>,
+    pub flagged: Option<Value>,
+}
+
+fn sql(e: rusqlite::Error) -> Error {
+    Error::Store(store::StoreError::from(e))
+}
+
+fn refused(r: Refusal, m: &str) -> Error {
+    Error::Refused(r, m.into())
+}
+
+fn imap_refused(e: ImapError) -> Error {
+    match e {
+        ImapError::Lost(m) => Error::Refused(Refusal::Lost, m),
+        e => Error::Refused(Refusal::Unavailable, e.to_string()),
+    }
+}
+
+fn not_found() -> Error {
+    refused(Refusal::NotFound, "Message not found")
+}
+
+fn too_large() -> Error {
+    Error::Refused(
+        Refusal::TooLarge,
+        format!("This message is larger than {} MB, too large to open here. Open it in another mail app.", max_message_bytes() / 1024 / 1024),
+    )
+}
+
+fn bound(id: i64) -> Vec<u8> {
+    format!("body:{id}").into_bytes()
+}
+
+fn domain_of(addr: &str) -> String {
+    addr.split('@').nth(1).unwrap_or("").to_lowercase()
+}
+
+/// Accounts whose bodies are being fetched ahead of opening (one run at a time each).
+fn prefetching() -> &'static Mutex<HashSet<String>> {
+    static P: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+impl Core {
+    async fn read<R: Send + 'static>(&self, f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static) -> Result<R, Error> {
+        let store = self.store.clone();
+        blocking(move || store.with(f)).await?.map_err(sql)
+    }
+
+    /// A message of a folder you may read; any other is "not found".
+    pub(crate) async fn load_message(&self, id: &str) -> Result<Msg, Error> {
+        let Ok(id) = id.parse::<i64>() else { return Err(not_found()) };
+        self.read(move |c| {
+            c.query_row(
+                "select m.id, m.folder_id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size,
+                        m.message_id, m.to_addrs, m.cc_addrs, f.account_id, f.path, f.special_use
+                 from messages m join folders f on f.id = m.folder_id
+                 where m.id = ?1 and ((f.rights is null and (f.namespace = 'personal' or f.selectable)) or instr(f.rights, 'r') > 0)",
+                [id],
+                |r| {
+                    Ok(Msg {
+                        id: r.get(0)?,
+                        folder_id: r.get(1)?,
+                        uid: r.get::<_, i64>(2)? as u32,
+                        subject: r.get(3)?,
+                        from_name: r.get(4)?,
+                        from_addr: r.get(5)?,
+                        date: r.get(6)?,
+                        flags: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
+                        has_attachments: r.get(8)?,
+                        size: r.get(9)?,
+                        message_id: r.get(10)?,
+                        to: serde_json::from_str(&r.get::<_, String>(11)?).unwrap_or(json!([])),
+                        cc: serde_json::from_str(&r.get::<_, String>(12)?).unwrap_or(json!([])),
+                        account_id: r.get(13)?,
+                        folder_path: r.get(14)?,
+                        folder_special: r.get(15)?,
+                    })
+                },
+            )
+            .optional()
+        })
+        .await?
+        .ok_or_else(not_found)
+    }
+
+    /// Runs `f` on a connection with the message's folder open (read-only unless `write`).
+    async fn in_folder<T>(
+        &self,
+        m: &Msg,
+        write: bool,
+        f: impl AsyncFnOnce(&mut Session) -> Result<T, ImapError>,
+    ) -> Result<T, Error> {
+        let (imap, _) = self.account_servers(&m.account_id).await?;
+        let mut s = Session::open(&imap).await.map_err(imap_refused)?;
+        let opened = if write { s.select(&m.folder_path).await.map(|_| ()) } else { s.examine(&m.folder_path).await };
+        let r = match opened {
+            Ok(()) => f(&mut s).await,
+            Err(e) => Err(e),
+        };
+        s.logout().await;
+        r.map_err(imap_refused)
+    }
+
+    /// The message's source, from the mail server.
+    async fn fetch_raw(&self, m: &Msg) -> Result<Vec<u8>, Error> {
+        if m.size > max_message_bytes() {
+            return Err(too_large());
+        }
+        let uid = m.uid;
+        let raw = self.in_folder(m, false, async |s| s.fetch_raw(uid).await).await?;
+        let raw = raw.ok_or_else(|| refused(Refusal::NotFound, "The message is no longer on the mail server"))?;
+        if raw.len() as i64 > max_message_bytes() {
+            return Err(too_large());
+        }
+        Ok(raw)
+    }
+
+    async fn cached_body(&self, id: i64) -> Result<Option<Cached>, Error> {
+        let sealed: Option<(i64, String)> =
+            self.read(move |c| c.query_row("select v, sealed from message_bodies where message_id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+        let Some((v, sealed)) = sealed else { return Ok(None) };
+        let opened = self.secrets.open_bound(&sealed, &bound(id)).ok().and_then(|j| serde_json::from_str::<Cached>(&j).ok());
+        match opened {
+            Some(b) if v as u32 == HEADERS_VERSION => Ok(Some(b)),
+            // unreadable (another key) or from an older parser: dropped, and read again
+            _ => {
+                self.read(move |c| c.execute("delete from message_bodies where message_id = ?1", [id])).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    async fn store_body(&self, id: i64, mut body: Cached) -> Result<Cached, Error> {
+        if body.body.html.is_some() && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION) {
+            body.safe = body.body.html.as_deref().map(|h| sanitize::sanitize(h, true));
+        }
+        let sealed = self.secrets.seal_bound(&serde_json::to_string(&body).expect("a body serialises"), &bound(id))?;
+        // the message may be gone meanwhile (moved, deleted): then there's nothing to keep
+        self.read(move |c| {
+            c.execute(
+                "insert into message_bodies (message_id, v, sealed) select ?1, ?2, ?3 where exists (select 1 from messages where id = ?1)
+                 on conflict (message_id) do update set v = excluded.v, sealed = excluded.sealed",
+                params![id, HEADERS_VERSION, sealed],
+            )
+        })
+        .await?;
+        Ok(body)
+    }
+
+    /// The parsed body: the cached copy, else the source downloaded and parsed (and cached, unless signed or encrypted).
+    async fn body_of(&self, m: &Msg) -> Result<(Cached, Option<Vec<u8>>), Error> {
+        if let Some(b) = self.cached_body(m.id).await? {
+            return Ok((b, None));
+        }
+        if m.size > parts::LARGE_MESSAGE_BYTES {
+            // a server that answers the part requests oddly is no reason to fail: the full download below still works
+            let (uid, max) = (m.uid, max_message_bytes() as u64);
+            if let Ok(Some(body)) = self.in_folder(m, false, async |s| parts::light_body(s, uid, max).await).await {
+                return Ok((self.store_body(m.id, Cached { body, safe: None }).await?, None));
+            }
+        }
+        let raw = self.fetch_raw(m).await?;
+        let parsed = blocking({
+            let raw = raw.clone();
+            move || body::parse(&raw)
+        })
+        .await?;
+        let cached = Cached { body: parsed, safe: None };
+        if cached.body.headers.secure.is_some() {
+            return Ok((cached, Some(raw)));
+        }
+        Ok((self.store_body(m.id, cached).await?, Some(raw)))
+    }
+
+    /// The sanitised HTML of a body, made again (and kept) when the copy is from an older sanitiser.
+    async fn safe_html_of(&self, m: &Msg, body: &mut Cached) -> Result<Option<SafeHtml>, Error> {
+        let Some(html) = body.body.html.clone() else { return Ok(None) };
+        if let Some(s) = body.safe.as_ref().filter(|s| s.v == sanitize::VERSION) {
+            return Ok(Some(s.clone()));
+        }
+        let safe = blocking(move || sanitize::sanitize(&html, true)).await?;
+        body.safe = Some(safe.clone());
+        if body.body.headers.secure.is_none() {
+            let _ = self.store_body(m.id, body.clone()).await;
+        }
+        Ok(Some(safe))
+    }
+
+    /// Cues that the sender may not be who they say (NCMail's senderWarnings): look-alike domains, an address in the
+    /// name, and a name you know from another address. People you've written to, and your own addresses, aren't doubted.
+    async fn sender_warnings(&self, from_name: &str, from_addr: &str) -> Result<Vec<Warning>, Error> {
+        let addr = from_addr.to_lowercase();
+        let domain = domain_of(&addr);
+        if domain.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (name, a) = (from_name.trim().to_string(), addr.clone());
+        let (known_self, known, namesakes) = self
+            .read(move |c| {
+                let known_self = c
+                    .query_row(
+                        "select 1 from contacts where email = ?1 and to_count > 0 union select 1 from identities where lower(email) = ?1 limit 1",
+                        [&a],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                let mut known: Vec<String> = c
+                    .prepare("select distinct lower(substr(email, instr(email, '@') + 1)) from identities")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                let mut q = c.prepare(
+                    "select substr(email, instr(email, '@') + 1) as d, sum(to_count * 3 + from_count) as w from contacts group by d
+                     having sum(to_count) > 0 or sum(from_count) >= 3 order by w desc limit 400",
+                )?;
+                known.extend(q.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?);
+                let namesakes: Vec<String> = if name.split_whitespace().count() >= 2 {
+                    c.prepare(
+                        "select email from contacts where lower(name) = lower(?1) and email <> ?2 and (to_count > 0 or from_count >= 2) limit 2",
+                    )?
+                    .query_map(params![name, a], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+                } else {
+                    Vec::new()
+                };
+                Ok((known_self, known, namesakes))
+            })
+            .await?;
+        if known_self {
+            return Ok(Vec::new());
+        }
+        let mut known = known;
+        known.extend(auth::BRANDS.iter().map(|b| b.to_string()));
+        let mut out = auth::domain_warnings(&domain, &known);
+        let spoof = auth::name_spoof(from_name, &domain);
+        let spoofed = spoof.is_some();
+        out.extend(spoof);
+        if !spoofed && let Some(other) = namesakes.first() {
+            let name = from_name.trim();
+            out.push(Warning {
+                kind: "impersonation",
+                level: "warn",
+                message: format!("You know someone called {name} at {other}, but this message comes from a different address ({addr})."),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn own_addresses(&self, account_id: &str) -> Result<Vec<String>, Error> {
+        let a = account_id.to_string();
+        self.read(move |c| c.prepare("select lower(email) from identities where account_id = ?1")?.query_map([a], |r| r.get(0))?.collect()).await
+    }
+
+    /// One message for the reader (NCMail's `GET /api/messages/:id`).
+    pub async fn message(&self, id: &str) -> Result<MessageView, Error> {
+        let m = self.load_message(id).await?;
+        let (mut b, _raw) = self.body_of(&m).await?;
+        let safe = self.safe_html_of(&m, &mut b).await?;
+        let h = &b.body.headers;
+        let auth: &AuthResult = &h.auth;
+        let from_domain = domain_of(&m.from_addr);
+        let failed = auth::auth_warnings(auth, &from_domain);
+        let mut warnings = failed.clone();
+        warnings.extend(self.sender_warnings(&m.from_name, &m.from_addr).await.unwrap_or_default());
+        let unsubscribe = listunsub::offer(h.unsubscribe.as_ref(), &auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr);
+        let own = self.own_addresses(&m.account_id).await?;
+        let from_mine = own.contains(&m.from_addr.to_lowercase());
+        let receipt_to = mdn::receipt_offer(h.receipt.as_ref(), &m.flags, m.folder_special.as_deref(), from_mine);
+        let images_trustable = m.folder_special.as_deref() != Some("\\Junk") && failed.is_empty() && auth::sender_authenticated(auth, &from_domain);
+        let attachments: Vec<Value> = b
+            .body
+            .attachments
+            .iter()
+            .filter(|a| !a.inline)
+            .map(|a| json!({ "idx": a.idx, "filename": a.filename, "contentType": a.content_type, "size": a.size, "inline": a.inline }))
+            .collect();
+        let has_invite = b.body.attachments.iter().any(|a| may_hold_invite(&a.content_type, &a.filename));
+        Ok(MessageView {
+            item: item_of(&m),
+            auth: auth.clone(),
+            warnings,
+            folder_id: m.folder_id.to_string(),
+            account_id: m.account_id.clone(),
+            to: m.to.clone(),
+            cc: m.cc.clone(),
+            message_id: m.message_id.clone(),
+            references: h.references.clone(),
+            reply_to: h.reply_to.clone(),
+            delivered_to: h.delivered_to.clone(),
+            unsubscribe,
+            list_post: h.list_post.clone(),
+            receipt_to,
+            images_trustable,
+            html: safe.as_ref().map(|s| s.html.clone()),
+            has_remote_images: safe.as_ref().is_some_and(|s| s.has_remote_images),
+            remote_blocked: false,
+            text: b.body.text.clone(),
+            attachments,
+            has_invite,
+            security: Value::Null,
+        })
+    }
+
+    /// The message's source for "View source".
+    pub async fn message_source(&self, id: &str) -> Result<Source, Error> {
+        let m = self.load_message(id).await?;
+        let raw = self.fetch_raw(&m).await?;
+        let size = raw.len();
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let head = match (text.find("\r\n\r\n"), text.find("\n\n")) {
+            (Some(a), Some(b)) => &text[..a.min(b)],
+            (Some(a), None) | (None, Some(a)) => &text[..a],
+            (None, None) => &text[..],
+        };
+        let unfolded = unfold_headers(head);
+        let headers = unfolded
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .filter(|l| !l.is_empty())
+            .map(|l| match l.find(':') {
+                Some(i) => SourceHeader { name: l[..i].to_string(), value: l[i + 1..].trim().to_string() },
+                // as NCMail's slice(0, -1) does with no colon
+                None => SourceHeader { name: l.chars().take(l.chars().count().saturating_sub(1)).collect(), value: l.trim().to_string() },
+            })
+            .collect();
+        let units = text.encode_utf16().count();
+        let (source, truncated) = if units > SOURCE_LIMIT { (cut_utf16(&text, SOURCE_LIMIT), true) } else { (text, false) };
+        Ok(Source { headers, source, truncated, size })
+    }
+
+    /// The message's source to save as a file: its name (from the subject) and bytes.
+    pub async fn message_eml(&self, id: &str) -> Result<(String, Vec<u8>), Error> {
+        let m = self.load_message(id).await?;
+        let raw = self.fetch_raw(&m).await?;
+        let subject = if m.subject.is_empty() { "message" } else { &m.subject };
+        let mut name = String::new();
+        let mut in_run = false;
+        for c in subject.chars() {
+            if c.is_ascii_alphanumeric() || c == '_' || c == ' ' || c == '.' || c == '-' {
+                name.push(c);
+                in_run = false;
+            } else if !in_run {
+                name.push('_');
+                in_run = true;
+            }
+        }
+        let name: String = name.encode_utf16().take(60).collect::<Vec<_>>().iter().map(|u| char::from_u32(*u as u32).unwrap_or('_')).collect();
+        Ok((name, raw))
+    }
+
+    /// Attachments by idx, or with `None` every one that isn't an inline picture.
+    pub async fn message_attachments(&self, id: &str, which: Option<usize>) -> Result<Vec<AttachmentFile>, Error> {
+        let m = self.load_message(id).await?;
+        let (b, raw) = self.body_of(&m).await?;
+        if raw.is_none() && b.body.headers.secure.is_none() {
+            // only the parts asked for, when the kept body says where they are
+            let metas = &b.body.attachments;
+            let want: Vec<&AttachmentMeta> = match which {
+                Some(i) => metas.get(i).into_iter().collect(),
+                None => metas.iter().filter(|a| !a.inline).collect(),
+            };
+            if !want.is_empty() {
+                let (uid, max) = (m.uid, max_message_bytes() as u64);
+                let got = self.in_folder(&m, false, async |s| parts::download_attachments(s, uid, &want, max).await).await;
+                if let Ok(Some(contents)) = got {
+                    return Ok(want
+                        .iter()
+                        .zip(contents)
+                        .map(|(a, content)| AttachmentFile { filename: a.filename.clone(), content_type: a.content_type.clone(), content })
+                        .collect());
+                }
+            }
+        }
+        let raw = match raw {
+            Some(r) => r,
+            None => self.fetch_raw(&m).await?,
+        };
+        let files = blocking(move || body::attachments(&raw, which)).await?.unwrap_or_default();
+        if which.is_some() && files.is_empty() {
+            return Err(refused(Refusal::NotFound, "No such attachment"));
+        }
+        Ok(files.into_iter().map(|a| AttachmentFile { filename: a.filename, content_type: a.content_type, content: a.content }).collect())
+    }
+
+    /// Marks a message read or unread, starred or not, on the server and here.
+    pub async fn set_flags(&self, id: &str, input: FlagsInput) -> Result<Value, Error> {
+        let mut issues = Vec::new();
+        let mut want = |name: &str, v: &Option<Value>| -> Option<bool> {
+            match v {
+                None => None,
+                Some(Value::Bool(b)) => Some(*b),
+                Some(other) => {
+                    issues.push(Issue { path: vec![name.into()], message: format!("Expected boolean, received {}", js_type(other)) });
+                    None
+                }
+            }
+        };
+        let seen = want("seen", &input.seen);
+        let flagged = want("flagged", &input.flagged);
+        if !issues.is_empty() {
+            return Err(Error::Invalid(issues));
+        }
+        let m = self.load_message(id).await?;
+        let (mut add, mut remove) = (Vec::new(), Vec::new());
+        if let Some(s) = seen {
+            if s { add.push("\\Seen") } else { remove.push("\\Seen") }
+        }
+        if let Some(f) = flagged {
+            if f { add.push("\\Flagged") } else { remove.push("\\Flagged") }
+        }
+        let uid = m.uid;
+        let (a2, r2) = (add.clone(), remove.clone());
+        self.in_folder(&m, true, async move |s| s.store_flags(uid, &a2, &r2).await).await?;
+        let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
+        let (add, remove): (Vec<String>, Vec<String>) = (add.iter().map(|s| s.to_string()).collect(), remove.iter().map(|s| s.to_string()).collect());
+        self.read(move |c| {
+            let tx = c.transaction()?;
+            let flags: String = tx.query_row("select flags from messages where id = ?1", [mid], |r| r.get(0)).optional()?.unwrap_or_else(|| "[]".into());
+            let mut flags: Vec<String> = serde_json::from_str(&flags).unwrap_or_default();
+            for f in &add {
+                flags.retain(|x| x != f);
+                flags.push(f.clone());
+            }
+            flags.retain(|x| !remove.contains(x));
+            let seen_now = flags.iter().any(|x| x == "\\Seen");
+            tx.execute(
+                "update messages set flags = ?2, seen = ?3, flagged = ?4 where id = ?1",
+                params![mid, serde_json::to_string(&flags).expect("flags"), seen_now, flags.iter().any(|x| x == "\\Flagged")],
+            )?;
+            if let Some(s) = seen
+                && s != was_seen
+            {
+                tx.execute("update folders set unseen = max(unseen + ?2, 0) where id = ?1", params![fid, if s { -1 } else { 1 }])?;
+            }
+            tx.commit()
+        })
+        .await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn move_message(&self, m: &Msg, dest: &str) -> Result<(), Error> {
+        let (uid, dest) = (m.uid, dest.to_string());
+        self.in_folder(m, true, async move |s| s.move_to(uid, &dest).await).await?;
+        let (mid, fid, unseen) = (m.id, m.folder_id, i64::from(!m.flags.iter().any(|f| f == "\\Seen")));
+        self.read(move |c| {
+            c.execute("delete from messages where id = ?1", [mid])?;
+            c.execute("update folders set total = max(total - 1, 0), unseen = max(unseen - ?2, 0) where id = ?1", params![fid, unseen])
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Moves a message to another folder of its account.
+    pub async fn move_to_folder(&self, id: &str, folder_id: Option<Value>) -> Result<Value, Error> {
+        let Some(Value::String(dest_id)) = folder_id else {
+            return Err(Error::Invalid(vec![Issue { path: vec!["folderId".into()], message: "Required".into() }]));
+        };
+        let m = self.load_message(id).await?;
+        let d = dest_id.parse::<i64>().unwrap_or(-1);
+        let dest: Option<(String, String)> =
+            self.read(move |c| c.query_row("select path, account_id from folders where id = ?1", [d], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+        let Some((path, account)) = dest.filter(|(_, a)| *a == m.account_id) else {
+            return Err(refused(Refusal::BadInput, "Bad destination"));
+        };
+        let _ = account;
+        self.move_message(&m, &path).await?;
+        let core = self.clone();
+        tokio::spawn(async move { let _ = core.sync_folder(&dest_id).await; });
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Delete: to the Trash; from the Trash (or with none), for good.
+    pub async fn delete_message(&self, id: &str) -> Result<Value, Error> {
+        let m = self.load_message(id).await?;
+        let a = m.account_id.clone();
+        let trash: Option<(i64, String)> = self
+            .read(move |c| c.query_row("select id, path from folders where account_id = ?1 and special_use = '\\Trash'", [a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+            .await?;
+        match trash {
+            Some((tid, tpath)) if m.folder_special.as_deref() != Some("\\Trash") => {
+                self.move_message(&m, &tpath).await?;
+                let core = self.clone();
+                tokio::spawn(async move { let _ = core.sync_folder(&tid.to_string()).await; });
+            }
+            _ => {
+                let uid = m.uid;
+                self.in_folder(&m, true, async move |s| s.delete(uid).await).await?;
+                let mid = m.id;
+                self.read(move |c| c.execute("delete from messages where id = ?1", [mid])).await?;
+            }
+        }
+        Ok(json!({ "ok": true }))
+    }
+
+    /// Unsubscribes from the list a message came from, the way the reader offered.
+    pub async fn unsubscribe(&self, id: &str) -> Result<Unsubscribed, Error> {
+        let m = self.load_message(id).await?;
+        let (b, _) = self.body_of(&m).await?;
+        let h = &b.body.headers;
+        let offer = listunsub::offer(h.unsubscribe.as_ref(), &h.auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr)
+            .ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
+        match offer.method {
+            "one-click" => {
+                let url = h.unsubscribe.as_ref().and_then(|u| u.http.clone()).unwrap_or_default();
+                listunsub::one_click(&url).await.map_err(|e| Error::Refused(Refusal::Unavailable, e))?;
+                Ok(Unsubscribed { done: true, method: offer.method, target: offer.target })
+            }
+            "mail" => Err(refused(Refusal::BadInput, "Unsubscribing by mail isn't possible in this version yet. Open the list's page instead, or write to the list.")),
+            _ => Ok(Unsubscribed { done: false, method: offer.method, target: offer.target }),
+        }
+    }
+
+    /// Senders whose remote images load without asking.
+    pub async fn image_senders(&self) -> Result<Vec<String>, Error> {
+        self.read(|c| c.prepare("select sender from image_senders order by ltrim(sender, '@')")?.query_map([], |r| r.get(0))?.collect()).await
+    }
+
+    pub async fn add_image_sender(&self, sender: Option<Value>) -> Result<Value, Error> {
+        let s = match sender {
+            Some(Value::String(s)) => s.trim().to_lowercase(),
+            _ => return Err(Error::Invalid(vec![Issue { path: vec!["sender".into()], message: "Required".into() }])),
+        };
+        if s.chars().count() > 320 || !(image_sender_ok(&s)) {
+            return Err(Error::Invalid(vec![Issue { path: vec!["sender".into()], message: "Not an address or @domain".into() }]));
+        }
+        let s2 = s.clone();
+        let full = self.read(|c| c.query_row("select count(*) from image_senders", [], |r| r.get::<_, i64>(0))).await? >= MAX_IMAGE_SENDERS;
+        if full {
+            return Err(Error::Refused(Refusal::BadInput, format!("You already allow images from {MAX_IMAGE_SENDERS} senders. Remove some first.")));
+        }
+        self.read(move |c| c.execute("insert into image_senders (sender) values (?1) on conflict do nothing", [s2])).await?;
+        Ok(json!({ "sender": s }))
+    }
+
+    pub async fn remove_image_sender(&self, sender: &str) -> Result<(), Error> {
+        let s = sender.to_lowercase();
+        self.read(move |c| c.execute("delete from image_senders where sender = ?1", [s])).await?;
+        Ok(())
+    }
+
+    /// Keeps bodies ready ahead of opening: every message of the last 30 days in every folder (Trash and Junk aside), newest
+    /// and the Inbox first, a few hundred per run; each sync continues where the last one stopped. Read-only.
+    pub(crate) fn prefetch_bodies(&self, account_id: &str) {
+        if !prefetching().lock().unwrap_or_else(|p| p.into_inner()).insert(account_id.to_string()) {
+            return;
+        }
+        let (core, account) = (self.clone(), account_id.to_string());
+        tokio::spawn(async move {
+            let _ = core.prefetch_now(&account, 30).await;
+            prefetching().lock().unwrap_or_else(|p| p.into_inner()).remove(&account);
+        });
+    }
+
+    async fn prefetch_now(&self, account_id: &str, limit: i64) -> Result<(), Error> {
+        let days = offline_days();
+        let (a, since) = (account_id.to_string(), store::now_ms() - days * 86_400_000);
+        let rows: Vec<(i64, u32, String)> = self
+            .read(move |c| {
+                let q = if days > 0 {
+                    "select m.id, m.uid, f.path from messages m join folders f on f.id = m.folder_id
+                     where f.account_id = ?1 and m.size < ?3 and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')
+                       and m.date > ?4 and not exists (select 1 from message_bodies b where b.message_id = m.id)
+                     order by (f.special_use = '\\Inbox') desc, m.date desc, m.id desc limit max(?2, 300)"
+                } else {
+                    "select m.id, m.uid, f.path from messages m join folders f on f.id = m.folder_id
+                     where f.account_id = ?1 and f.special_use = '\\Inbox' and m.size < ?3 and ?4 = ?4
+                       and not exists (select 1 from message_bodies b where b.message_id = m.id)
+                     order by m.date desc, m.id desc limit ?2"
+                };
+                c.prepare(q)?.query_map(params![a, limit, PREFETCH_MAX_BYTES, since], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get(2)?)))?.collect()
+            })
+            .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut by_folder: Vec<(String, Vec<(i64, u32)>)> = Vec::new();
+        for (id, uid, path) in rows {
+            match by_folder.iter_mut().find(|(p, _)| *p == path) {
+                Some((_, l)) => l.push((id, uid)),
+                None => by_folder.push((path, vec![(id, uid)])),
+            }
+        }
+        let (imap, _) = self.account_servers(account_id).await?;
+        let mut s = Session::open(&imap).await.map_err(imap_refused)?;
+        for (path, list) in by_folder {
+            if s.examine(&path).await.is_err() {
+                continue;
+            }
+            let uids: Vec<u32> = list.iter().map(|(_, u)| *u).collect();
+            let Ok(raws) = s.fetch_raws(&uids).await else { break };
+            for (uid, raw) in raws {
+                if raw.len() as i64 > PREFETCH_MAX_BYTES {
+                    continue;
+                }
+                let Some((id, _)) = list.iter().find(|(_, u)| *u == uid) else { continue };
+                let parsed = blocking(move || body::parse(&raw)).await?;
+                if parsed.headers.secure.is_none() {
+                    let _ = self.store_body(*id, Cached { body: parsed, safe: None }).await;
+                }
+            }
+        }
+        s.logout().await;
+        Ok(())
+    }
+}
+
+/// The list row of a message (NCMail's listItem).
+fn item_of(m: &Msg) -> Item {
+    Item {
+        labels: m.flags.iter().filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(str::to_string)).collect(),
+        id: m.id.to_string(),
+        uid: m.uid.to_string(),
+        subject: m.subject.clone(),
+        from_name: m.from_name.clone(),
+        from_addr: m.from_addr.clone(),
+        date: store::iso(m.date),
+        seen: m.flags.iter().any(|f| f == "\\Seen"),
+        flagged: m.flags.iter().any(|f| f == "\\Flagged"),
+        answered: m.flags.iter().any(|f| f == "\\Answered"),
+        has_attachments: m.has_attachments,
+        size: m.size,
+        thread: None,
+    }
+}
+
+/// What zod calls a value's type in its messages.
+fn js_type(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// A part that may hold a calendar invitation (iCalendar, vCalendar, or Outlook's winmail.dat).
+fn may_hold_invite(content_type: &str, filename: &str) -> bool {
+    let t = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let n = filename.trim().to_ascii_lowercase();
+    const CAL: [&str; 13] = [
+        "text/calendar", "text/x-vcalendar", "text/vcalendar", "text/x-calendar", "application/ics", "application/x-ics", "application/calendar",
+        "application/ical", "application/x-ical", "application/x-vcalendar", "application/vcalendar", "application/x-vcal", "application/ms-tnef",
+    ];
+    CAL.contains(&t.as_str())
+        || t == "application/vnd.ms-tnef"
+        || [".ics", ".ical", ".icalendar", ".ical.txt", ".vcs"].iter().any(|e| n.ends_with(e))
+        || n == "winmail.dat"
+}
+
+/// An address or "@domain" (NCMail's image-sender rule).
+fn image_sender_ok(s: &str) -> bool {
+    let domain_ok = |d: &str| {
+        let Some((left, last)) = d.rsplit_once('.') else { return false };
+        !left.is_empty()
+            && left.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+            && !last.is_empty()
+            && last.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    match s.strip_prefix('@') {
+        Some(d) => domain_ok(d),
+        None => match s.split_once('@') {
+            Some((local, d)) => !local.is_empty() && !local.contains(|c: char| c.is_whitespace() || "@<>()\",;:\\".contains(c)) && domain_ok(d),
+            None => false,
+        },
+    }
+}
+
+/// Folded header lines joined (`\r?\n` then white space becomes one space).
+fn unfold_headers(head: &str) -> String {
+    let mut out = String::with_capacity(head.len());
+    let mut chars = head.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() == Some(&'\n') {
+            let mut look = chars.clone();
+            look.next();
+            if matches!(look.peek(), Some(' ' | '\t')) {
+                chars.next();
+                while matches!(chars.peek(), Some(' ' | '\t')) {
+                    chars.next();
+                }
+                out.push(' ');
+                continue;
+            }
+        } else if c == '\n' && matches!(chars.peek(), Some(' ' | '\t')) {
+            while matches!(chars.peek(), Some(' ' | '\t')) {
+                chars.next();
+            }
+            out.push(' ');
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The first `units` UTF-16 units of `s` (as JavaScript's slice), on a character boundary.
+fn cut_utf16(s: &str, units: usize) -> String {
+    let mut n = 0;
+    let mut end = 0;
+    for (i, c) in s.char_indices() {
+        if n + c.len_utf16() > units {
+            break;
+        }
+        n += c.len_utf16();
+        end = i + c.len_utf8();
+    }
+    s[..end].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_rules() {
+        assert!(image_sender_ok("a@b.test") && image_sender_ok("@b.test"));
+        assert!(!image_sender_ok("b.test") && !image_sender_ok("a b@c.test") && !image_sender_ok("@nodot"));
+        assert!(may_hold_invite("text/calendar; method=REQUEST", "") && may_hold_invite("application/octet-stream", "invite.ICS"));
+        assert!(!may_hold_invite("application/pdf", "x.pdf"));
+        assert_eq!(unfold_headers("A: 1\r\n  2\r\nB: 3"), "A: 1 2\r\nB: 3");
+        assert_eq!(cut_utf16("a😀b", 2), "a");
+        assert_eq!(cut_utf16("a😀b", 3), "a😀");
+    }
+}

@@ -31,12 +31,23 @@ impl Secrets {
 
     /// Seals `plain` for storing.
     pub fn seal(&self, plain: &str) -> Result<String, SecretError> {
+        self.seal_bound(plain, b"")
+    }
+
+    /// Opens a value sealed with [`Secrets::seal_bound`] and the same `bound_to`.
+    pub fn open_bound(&self, stored: &str, bound_to: &[u8]) -> Result<String, SecretError> {
+        self.open_with(stored, bound_to)
+    }
+
+    /// Seals `plain`, bound to `bound_to` (a message body to its message, say): it opens only with the same binding, so a
+    /// sealed value can't be moved to another row.
+    pub fn seal_bound(&self, plain: &str, bound_to: &[u8]) -> Result<String, SecretError> {
         let mut iv = [0u8; 12];
         getrandom::fill(&mut iv).map_err(|_| SecretError::Random)?;
         let mut data = plain.as_bytes().to_vec();
         let tag = self
             .cipher
-            .encrypt_inout_detached(&Nonce::from(iv), b"", data.as_mut_slice().into())
+            .encrypt_inout_detached(&Nonce::from(iv), bound_to, data.as_mut_slice().into())
             .map_err(|_| SecretError::Unreadable)?;
         let mut raw = Vec::with_capacity(28 + data.len());
         raw.extend_from_slice(&iv);
@@ -47,6 +58,10 @@ impl Secrets {
 
     /// Opens a stored value (with or without the "v1:" prefix, as NCMail reads older ones).
     pub fn open(&self, stored: &str) -> Result<String, SecretError> {
+        self.open_with(stored, b"")
+    }
+
+    fn open_with(&self, stored: &str, bound_to: &[u8]) -> Result<String, SecretError> {
         let raw = STANDARD
             .decode(stored.trim().strip_prefix(PREFIX).unwrap_or(stored.trim()))
             .map_err(|_| SecretError::Unreadable)?;
@@ -58,7 +73,7 @@ impl Secrets {
         let tag: [u8; 16] = raw[12..28].try_into().unwrap();
         let mut data = raw[28..].to_vec();
         self.cipher
-            .decrypt_inout_detached(&Nonce::from(iv), b"", data.as_mut_slice().into(), &Tag::from(tag))
+            .decrypt_inout_detached(&Nonce::from(iv), bound_to, data.as_mut_slice().into(), &Tag::from(tag))
             .map_err(|_| SecretError::Unreadable)?;
         String::from_utf8(data).map_err(|_| SecretError::Unreadable)
     }
@@ -78,6 +93,9 @@ mod tests {
         assert!(sealed.starts_with("v1:"));
         assert_ne!(sealed, s.seal("hunter2 – lösenord").unwrap(), "a fresh iv each time");
         assert_eq!(s.open(&sealed).unwrap(), "hunter2 – lösenord");
+        let bound = s.seal_bound("body", b"body:1").unwrap();
+        assert_eq!(s.open_bound(&bound, b"body:1").unwrap(), "body");
+        assert_eq!(s.open_bound(&bound, b"body:2"), Err(SecretError::Unreadable));
     }
 
     #[test]

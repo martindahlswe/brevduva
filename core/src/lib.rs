@@ -15,6 +15,7 @@ pub use brevduva_store as store;
 pub mod accounts;
 mod events;
 pub mod messages;
+pub mod reading;
 pub mod settings;
 pub mod sync;
 pub mod background;
@@ -69,6 +70,8 @@ pub enum Refusal {
     Unavailable,
     /// The connection to the mail server went away in the middle (502); worth trying again.
     Lost,
+    /// Too large to be handled here (413).
+    TooLarge,
 }
 
 /// What the health check reports.
