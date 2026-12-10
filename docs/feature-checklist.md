@@ -37,7 +37,7 @@ by the spike's and the review's checks), ➖ the page loads it but nobody has tr
 | Snooze | service | ☑️ |
 | Filters and out-of-office (Sieve over ManageSieve) | service | ☑️ |
 | Unsubscribe (RFC 8058 one-click, or mail), reply to list, forward as attachment | service | ☑️ |
-| View source, print, download .eml, attachment previews | page + service | ☑️; ⏳ print: on macOS a click on Print showed no print sheet (WKWebView may ignore `print()` in a frame), to look into |
+| View source, print, download .eml, attachment previews | page + service | ☑️; ✅ print on macOS (in a window of its own: WKWebView ignores `print()`); ➖ print on Windows and Linux (the page prints itself) |
 | Right-click menus on messages, folders, labels, senders, attachments, recipients | page | ➖ (WebKit's own menu on text: finding 9) |
 | Offline: last 30 days readable, changes queued and sent later | service | ☑️ |
 
