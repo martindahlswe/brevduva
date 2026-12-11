@@ -289,8 +289,8 @@ What a single-user desktop app no longer needs, and doesn't get ported: multi-us
 | HTML → text | html-to-text | `html2text` |
 | iCalendar / vCard | ical.js, own code | `calcard` (Stalwart) or `icalendar` + own vCard code |
 | CalDAV / CardDAV | own client + fast-xml-parser | own client on `reqwest` + `quick-xml` (today's is ~230 lines) |
-| OpenPGP | openpgp.js | `pgp` (rPGP, pure Rust) or `sequoia-openpgp` |
-| S/MIME | node-forge | `cms` + `x509-cert` (RustCrypto), or `openssl` if CMS coverage falls short (**risk**) |
+| OpenPGP | openpgp.js | ✅ `pgp` (rPGP 0.21, pure Rust, without `bzip2`) |
+| S/MIME | node-forge | ✅ own DER/X.509/CMS on RustCrypto (`rsa`, `p256`/`p384`/`p521`, `ed25519-dalek`, `aes`, `aes-gcm`, `cbc`, `des`, `rc2`, `pbkdf2`), roots from `webpki-root-certs` |
 | ManageSieve | own (~160 lines) | own, on tokio |
 | TNEF (winmail.dat) | own (~240 lines) | own port |
 | Stored secrets | node:crypto AES-GCM | `aes-gcm`, `hkdf`: the same `v1:` format |
@@ -385,7 +385,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
    alone. Side by side with NCMail: 153 answers, all the same (a 4 MB message with both services limited to 3 MB opens,
    and its files download, only that way), with two more known differences (the text made from HTML-only mail; a 500
    for an id that isn't a number). Step 4 is done ✅. Waiting for later steps: unsubscribing by mail and sending read receipts
-   (step 6, with sending), signed and encrypted mail (step 10; shown as it arrives until then), saving attachments
+   (step 6, with sending), signed and encrypted mail (step 10 ✅), saving attachments
    to Nextcloud (step 11).
 5. Search (FTS5) and threads ✅ (10 December 2026): conversations are NCMail's: every Message-ID, In-Reply-To and
    References value is a key, messages sharing one are a conversation, a message that links two merges them into the
@@ -416,8 +416,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
    sent). Uploads wait encrypted with a key kept only in memory, for a day. Templates, read receipts (sent by hand)
    and unsubscribing by mail are here too. Store migration 7: `outbox`, `templates`. Side by side with NCMail: 289
    answers, all the same, the mail itself compared as Mailpit reads it (headers, text, HTML, pictures, attachments,
-   Bcc, read-receipt requests, receipts). Not yet: signing and encrypting (step 10; a message that asks for it is
-   refused with a plain sentence).
+   Bcc, read-receipt requests, receipts). Signing and encrypting came with step 10 ✅.
 7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions ✅ (10 December 2026):
    a flag change, move or delete that can't reach the mail server (refused or dropped connections, or no answer in 8
    seconds) is made in the mirror at once and kept in `pending_changes`, then sent before the account's next sync,
@@ -463,7 +462,23 @@ Each step ends with the matching conformance tests passing against the Rust serv
    says how many filters still file into it. Sharing a folder with another user of the same server (GETACL, SETACL,
    DELETEACL): to read or to change. Store migration 10: `sieve_settings`. Side by side with NCMail (Dovecot with
    Pigeonhole): 583 answers, all the same, among them the scripts themselves.
-10. OpenPGP, S/MIME, trusted certificates
+10. OpenPGP, S/MIME, trusted certificates ✅ (11 December 2026): `core/secure` reads, imports, signs, encrypts,
+   decrypts and checks mail as NCMail's `secure/` does, word for word in what it tells you. OpenPGP is rPGP 0.21
+   (pure Rust), with a key's validity judged as openpgp.js judges it; S/MIME is written here on RustCrypto pieces (DER,
+   X.509, CMS signed and enveloped data, AES-GCM AuthEnvelopedData, PKCS#8 and PKCS#12 with node-forge's limits: RSA
+   only, single DES refused). A signer is trusted when you pinned the certificate, when the system's keychain holds it
+   (the file the launcher writes, `NCMAIL_TRUSTED_CERTS`), or when it chains to a root in `webpki-root-certs`. Keys and
+   certificates are imported from any mix of files (told apart by content, as NCMail does), kept with the private part
+   sealed, and saved from a signed message's own certificate. Sending: signed, encrypted or both, to everyone's key and
+   your own; with Bcc each Bcc recipient gets a copy encrypted only for them, sent on its own, also from the outbox
+   (stored sealed). Drafts of an encrypted message are kept encrypted to your own key and reopen with encryption on.
+   Reading: the decrypted message is shown and its attachments served, never cached; encrypted mail that no valid
+   signature vouches for shows no remote content. Store migration 11: `crypto_keys`. Side by side with NCMail: 651
+   answers, all the same. The keys, certificates and mail are made fresh for every run with NCMail's own libraries, and
+   what each service sends is opened by NCMail's own code to see who can read it and whether its signature checks out.
+   Checked against OpenSSL too (`cms -verify`, `cms -decrypt` of what the Rust side makes). Not covered: OpenPGP mail
+   compressed with BZip2 (rare; GnuPG uses ZIP or ZLIB) can't be read, since rPGP's `bzip2` feature needs a crate
+   that wasn't downloaded.
 11. Nextcloud: login flow, files, attach and save, Talk
 
 ### Testing the Rust service

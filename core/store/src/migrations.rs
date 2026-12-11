@@ -384,6 +384,28 @@ const MIGRATIONS: &[&str] = &[
        username text not null default '',
        password_enc text
      ) strict;",
+    // 11 (Phase 2 step 10): PGP keys and S/MIME certificates (NCMail's crypto_keys). emails and key_ids are JSON
+    // arrays; private_enc is sealed like account passwords; from_message marks a certificate kept from a signed message
+    "create table crypto_keys (
+       id text primary key,
+       account_id text not null references accounts(id) on delete cascade,
+       kind text not null,
+       has_private integer not null default 0,
+       emails text not null default '[]',
+       name text not null default '',
+       fingerprint text not null,
+       key_ids text not null default '[]',
+       not_before integer,
+       not_after integer,
+       can_sign integer not null default 1,
+       can_encrypt integer not null default 1,
+       public_data text not null,
+       private_enc text,
+       info text not null default '{}',
+       from_message integer not null default 0,
+       created_at integer not null
+     ) strict;
+     create unique index crypto_keys_unique on crypto_keys (account_id, kind, fingerprint);",
 ];
 
 pub(crate) const fn latest() -> i64 {

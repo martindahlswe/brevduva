@@ -315,6 +315,25 @@ await onServer(async (c) => {
   await c.mailboxCreate("Kvitto");
   for (const m of [asking("node"), asking("rust"), listMail]) await c.append("Kvitto", m, []);
 });
+/**
+ * Brings the same folders of two mailboxes (one per service) to the same next UID, so what is added next gets the same UIDs
+ * in both: a run that stopped halfway leaves one ahead of the other. The filler messages go with the seeding's clear-out.
+ */
+async function alignUids(users, folders) {
+  const conns = await Promise.all(users.map(async (user) => { const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } }); await c.connect(); return c; }));
+  try {
+    for (const f of folders) {
+      const next = await Promise.all(conns.map((c) => c.status(f, { uidNext: true }).then((s) => s.uidNext, () => null)));
+      if (next.includes(null)) continue;
+      const top = Math.max(...next);
+      for (const [i, c] of conns.entries()) {
+        for (let n = next[i]; n < top; n++) await c.append(f, crlf(["Subject: filler", "", "x", ""]), ["\\Deleted"]);
+        if (next[i] < top) { const lock = await c.getMailboxLock(f); try { await c.messageDelete("1:*").catch(() => {}); } finally { lock.release(); } }
+      }
+    }
+  } finally { for (const c of conns) await c.logout(); }
+}
+await alignUids(["u05@example.test", "u06@example.test"], ["INBOX", "Trash", "Junk", "Sent", "Drafts", "Archive"]);
 // step 7: a mailbox for each service (u05 for NCMail, u06 for Rust), the same in both, reached through a proxy of its own
 // that can be cut, so changes made while the mail server can't be reached are queued and sent later
 const ch = (date, subject, id) => crlf([`Date: ${date} Jan 2027 10:00:00 +0000`, "From: Bo <bo@example.test>", "To: me@example.test",
@@ -361,6 +380,44 @@ for (const user of ["u07@example.test", "u08@example.test"]) {
   } finally { await c.logout(); }
   await sieveReset(user);
 }
+// step 10: signed and encrypted mail, made fresh with NCMail's own libraries (secure-fixtures.mjs), in a mailbox for each
+// service (u41 for NCMail, u42 for Rust; NCMail's own tests use u01–u20) whose account sends as uno@example.test, the address the keys are issued for
+const { secureFixtures } = await import("./secure-fixtures.mjs");
+const sec10 = await secureFixtures(root);
+await alignUids(["u41@example.test", "u42@example.test"], ["INBOX", "Drafts", "Sent", "Trash"]);
+for (const user of ["u41@example.test", "u42@example.test"]) {
+  const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
+  await c.connect();
+  try {
+    for (const f of ["INBOX", "Drafts", "Sent"]) {
+      const lock = await c.getMailboxLock(f).catch(() => null);
+      if (!lock) continue;
+      try { if (c.mailbox.exists) await c.messageDelete("1:*"); } finally { lock.release(); }
+    }
+    for (const m of sec10.messages) await c.append("INBOX", m, []);
+  } finally { await c.logout(); }
+}
+const acc10 = { name: "Hemlig", senderName: "Uno Uno", email: "uno@example.test",
+  imap: { host: "127.0.0.1", port: 11143, security: "none", username: "{mbox10}", password: "test" },
+  smtp: { host: "127.0.0.1", port: 11025, security: "none", username: "{mbox10}", password: "test" } };
+const keyFile = (name, v) => ({ files: [{ name, contentBase64: sec10.vars[v] }] });
+const bySerial = (b) => Object.fromEntries(b.items.map((i) => [i.subject.split(" ")[0].toLowerCase(), i.id]));
+/** What Mailpit caught (`n` messages), each opened by the judge: kinds, who can read it, signatures, the words inside. */
+async function judged(n) {
+  let list = [];
+  for (let i = 0; i < 100; i++) {
+    list = (await (await fetch(`${MAILPIT}/api/v1/messages`)).json()).messages ?? [];
+    if (list.length >= n) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const out = [];
+  for (const m of list.reverse()) out.push(await sec10.judge(Buffer.from(await (await fetch(`${MAILPIT}/api/v1/message/${m.ID}/raw`)).arrayBuffer())));
+  return out;
+}
+const sentOnly = (a) => ({ status: a.status, body: a.body, judged: a.judged });
+/** The reader's answer, but for the text of HTML-only mail: the known difference of step 4 (html-to-text in NCMail). */
+const htmlOnly = (a) => ({ ...a, body: a.body?.html ? { ...a.body, text: "(made from the HTML)" } : a.body });
+
 /** A TCP proxy to the IMAP server that can be cut (connections refused, open ones dropped) and joined again. */
 function proxy(port) {
   const open = new Set();
@@ -1165,12 +1222,86 @@ const checks = [
   { path: "/api/folders/{in3}/acl" },
   { path: "/api/folders/999999/acl" },
   { method: "DELETE", path: "/api/accounts/{f9}" },
+  // step 10: OpenPGP, S/MIME and trusted certificates
+  // ids numbered afresh: the "known" differences above may number a different count of ids in each service
+  { run: async () => { for (const st of state.values()) st.ids.clear(); } },
+  { method: "POST", path: "/api/accounts", body: acc10, save: (b) => ({ k10: b.id }), compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{k10}/folders", until: synced, compare: (a) => ({ status: a.status }), save: (b) => ({ in10: b.find((f) => f.specialUse === "\\Inbox").id }) },
+  { path: "/api/folders/{in10}/messages", until: listing(10), save: bySerial },
+  { path: "/api/accounts/{k10}/keys", save: (b) => ({ id10: b.identities[0].identityId }) },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { files: [] } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { files: [{ name: "x" }] } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("trasig.asc", "garbage") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("uno.asc", "pgpOwn") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.asc", "pgpOwn"), password: "fel" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.asc", "pgpOwn"), password: "pw" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("bo.asc", "pgpBo") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("bo.gpg", "pgpBoBin") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("carol-privat.asc", "pgpCarolPriv") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("uno.p12", "p12") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.p12", "p12"), password: "fel" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.p12", "p12"), password: "pw" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("dave.pem", "davePem") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("web.pem", "webPem") },
+  { path: "/api/accounts/{k10}/keys" },
+  { path: "/api/accounts/{nope}/keys" },
+  { path: "/api/accounts/{k10}/security?identityId={id10}&to=bo@example.test" },
+  { path: "/api/accounts/{k10}/security?identityId={id10}&to=bo@example.test,carol@example.test" },
+  { path: "/api/accounts/{k10}/security?identityId={id10}&to=dave@example.test" },
+  { path: "/api/accounts/{k10}/security?to=" },
+  // received: signed, encrypted, both, for someone else, a stranger's, a forged sender, a broken one
+  ...["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"].map((k) => ({ path: `/api/messages/{${k}}`, compare: htmlOnly })),
+  { path: "/api/messages/{s2}/attachments/0" },
+  { path: "/api/messages/{s6}/attachments/0" },
+  { path: "/api/messages/{s3}/attachments/0" },
+  { method: "POST", path: "/api/messages/{s5}/security/save-key" },
+  { path: "/api/messages/{s5}", compare: htmlOnly },
+  { method: "POST", path: "/api/messages/{s1}/security/save-key" },
+  { method: "POST", path: "/api/messages/{s2}/security/save-key" },
+  { path: "/api/accounts/{k10}/keys" },
+  // sent: signed, encrypted with Bcc copies, missing keys, through the outbox
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], subject: "x", text: "x", security: { sign: "ja", encrypt: false, protocol: "gpg" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: true, compare: sentOnly, inspect: 1,
+    body: { to: ["Bo <bo@example.test>"], subject: "Signerat", text: "Signerat brev.", security: { sign: true, encrypt: false, protocol: "pgp" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], bcc: ["erin@example.test", "carol@example.test"], subject: "x", text: "x",
+    security: { sign: true, encrypt: true, protocol: "pgp" } } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("carol.asc", "pgpCarol") },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: 2, compare: sentOnly, inspect: 2,
+    body: { to: ["bo@example.test"], bcc: ["carol@example.test", "Carol <CAROL@example.test>"], subject: "Hemligt", text: "Bara för er.", security: { sign: true, encrypt: true, protocol: "pgp" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: true, compare: sentOnly, inspect: 1,
+    body: { to: ["dave@example.test"], subject: "SMIME", html: "<p>Både och.</p>", security: { sign: true, encrypt: true, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: true, compare: sentOnly, inspect: 1,
+    body: { to: ["dave@example.test"], cc: ["bo@example.test"], subject: "Bara signerat", text: "x", security: { sign: true, encrypt: false, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], subject: "x", text: "x", security: { sign: false, encrypt: true, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], bcc: ["carol@example.test"], subject: "Senare", text: "Sedan.", sendAt: new Date(Date.now() + 86_400_000).toISOString(),
+    security: { sign: false, encrypt: true, protocol: "pgp" } }, save: (b) => ({ ob10: b.outboxId }) },
+  { method: "POST", path: "/api/outbox/{ob10}/send-now", mail: 2, compare: sentOnly, inspect: 2 },
+  { path: "/api/outbox", until: (b) => Array.isArray(b) && b.length === 0 },
+  // drafts: kept encrypted to your own key, and reopened with encryption on
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["bo@example.test"], subject: "Utkast", text: "Hemligt utkast.", security: { encrypt: true, protocol: "pgp" } }, save: (b) => ({ d10: b.uid }) },
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["bo@example.test"], subject: "Utkast", text: "x", security: { encrypt: "ja" } } },
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["dave@example.test"], subject: "Öppet", text: "Inte hemligt.", security: { encrypt: false, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["dave@example.test"], subject: "Smime-utkast", text: "Hemligt.", security: { encrypt: true, protocol: "smime" } } },
+  { path: "/api/accounts/{k10}/folders", compare: (a) => ({ status: a.status }), save: (b) => ({ dr10: b.find((f) => f.specialUse === "\\Drafts").id }) },
+  { path: "/api/folders/{dr10}/messages", until: listing(3), save: (b) => Object.fromEntries(b.items.map((i) => [`d_${i.subject.toLowerCase().replace(/ö/g, "o").replace(/[ -]/g, "_")}`, i.id])),
+    compare: (a) => ({ status: a.status, subjects: a.body?.items?.map((i) => i.subject).sort() }) },
+  { path: "/api/messages/{d_utkast}/draft" },
+  { path: "/api/messages/{d_oppet}/draft" },
+  { path: "/api/messages/{d_smime_utkast}/draft" },
+  // a draft's Message-ID is made fresh by each service, and the encrypted draft's size varies by a byte or two
+  { path: "/api/messages/{d_utkast}", compare: (a) => ({ ...a, body: a.body && { ...a.body, messageId: "(new)", size: "(encrypted)" } }) },
+  // keys removed: the reader can no longer open the message
+  { method: "DELETE", path: "/api/keys/{nope}" },
+  { path: "/api/accounts/{k10}/keys", save: (b) => ({ ownPgp: b.identities[0].keys.find((k) => k.kind === "pgp").id }) },
+  { method: "DELETE", path: "/api/keys/{ownPgp}" },
+  { path: "/api/messages/{s2}", compare: htmlOnly },
+  { method: "DELETE", path: "/api/accounts/{k10}" },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2" } }]]);
+const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test" } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }
@@ -1192,6 +1323,8 @@ try {
       if (save && a.status < 300) Object.assign(st.vars, save(a.body, st.vars));
       // what reached the mail server (Mailpit, the test stack's catch-all), as Mailpit reads it
       if (mail) a = { ...a, mail: await caught(mail === true ? 1 : mail) };
+      // and opened by the judge (NCMail's own code, with every party's keys)
+      if (c.inspect) a = { ...a, judged: await judged(c.inspect) };
       answers.push(compare(strip(a, st.ids)));
     }
     const [a, b] = answers;

@@ -846,3 +846,32 @@ pub(crate) async fn set_sieve_connection(State(app): Shared, Path(id): Path<Stri
 pub(crate) async fn sieve_script(State(app): Shared, Path(id): Path<String>) -> Response {
     answer(app.core.sieve_script(&id).await)
 }
+
+// ---- step 10: PGP keys and S/MIME certificates
+
+pub(crate) async fn import_keys(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.import_keys(&id, input).await)
+}
+
+pub(crate) async fn keys(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.keys(&id).await)
+}
+
+pub(crate) async fn remove_key(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_key(&id).await)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct SecurityQuery {
+    #[serde(rename = "identityId")]
+    identity_id: Option<String>,
+    to: Option<String>,
+}
+
+pub(crate) async fn security(State(app): Shared, Path(id): Path<String>, Query(q): Query<SecurityQuery>) -> Response {
+    answer(app.core.security(&id, q.identity_id.as_deref(), q.to.as_deref()).await)
+}
+
+pub(crate) async fn save_signer_key(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.save_signer_key(&id).await)
+}

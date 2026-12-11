@@ -42,7 +42,7 @@ impl<'a> In<'a> {
     pub fn issue(&mut self, path: &[&str], m: &str) {
         self.issues.push(Issue { path: path.iter().map(|s| s.to_string()).collect(), message: m.into() });
     }
-    fn get(&self, k: &str) -> Option<&'a Value> {
+    pub(crate) fn get(&self, k: &str) -> Option<&'a Value> {
         self.o.and_then(|o| o.get(k))
     }
     fn wrong(&mut self, k: &str, want: &str, v: &Value) {
@@ -192,6 +192,37 @@ pub(crate) struct Prepared {
     pub raw: Vec<u8>,
     pub from: String,
     pub to: Vec<String>,
+    /// Encrypted mail with Bcc: one copy per Bcc recipient, encrypted just for them (and you), each sent on its own.
+    /// Only `raw` is filed in Sent.
+    pub copies: Vec<(String, Vec<u8>)>,
+}
+
+/// `security` as zod checks it: an object with booleans `sign` (when `with_sign`) and `encrypt`, and a protocol.
+pub(crate) fn security_in(i: &mut In, with_sign: bool) -> Option<crate::protect::SecurityRequest> {
+    use crate::secure::types::Protocol;
+    let v = i.get("security")?;
+    let Some(o) = v.as_object() else {
+        i.issue(&["security"], &format!("Invalid input: expected object, received {}", crate::reading::js_type(v)));
+        return None;
+    };
+    let flag = |k: &str, i: &mut In| match o.get(k) {
+        Some(Value::Bool(b)) => Some(*b),
+        other => {
+            let got = other.map_or("undefined".to_string(), |v| crate::reading::js_type(v).to_string());
+            i.issue(&["security", k], &format!("Invalid input: expected boolean, received {got}"));
+            None
+        }
+    };
+    let sign = if with_sign { flag("sign", i) } else { Some(false) };
+    let encrypt = flag("encrypt", i);
+    let protocol = match o.get("protocol").and_then(Value::as_str).and_then(Protocol::parse) {
+        Some(p) => Some(p),
+        None => {
+            i.issue(&["security", "protocol"], "Invalid option: expected one of \"pgp\"|\"smime\"");
+            None
+        }
+    };
+    Some(crate::protect::SecurityRequest { sign: sign?, encrypt: encrypt?, protocol: protocol? })
 }
 
 /// Recipients for sending: exactly one address each, or the request is refused.
@@ -385,10 +416,29 @@ impl Core {
         }))
     }
 
-    pub(crate) async fn prepare(&self, from: &Sender, m: &Mail) -> Result<Prepared, Error> {
+    pub(crate) async fn prepare(&self, from: &Sender, m: &Mail, security: Option<crate::protect::SecurityRequest>) -> Result<Prepared, Error> {
         let raw = self.build_raw(from, m, false, None).await?;
-        let to = m.to.iter().chain(&m.cc).chain(&m.bcc).map(|r| r.address.clone()).collect();
-        Ok(Prepared { raw, from: from.email.clone(), to })
+        let addrs = |v: &[Recipient]| v.iter().map(|r| r.address.clone()).collect::<Vec<_>>();
+        let all: Vec<String> = [addrs(&m.to), addrs(&m.cc), addrs(&m.bcc)].concat();
+        let Some(sec) = security.filter(|s| s.sign || s.encrypt) else { return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new() }) };
+        if !sec.encrypt || m.bcc.is_empty() {
+            let raw = self.protect_message(&raw, &from.email, &all, sec).await?;
+            return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new() });
+        }
+        // encrypted mail names each recipient's key, so the To/Cc copy is encrypted for To and Cc only (and you), and
+        // every Bcc recipient gets a copy encrypted just for them (and you)
+        self.recipient_keys(&all, sec.protocol).await?; // every missing key reported at once
+        let open: Vec<String> = [addrs(&m.to), addrs(&m.cc)].concat();
+        let mut copies: Vec<(String, Vec<u8>)> = Vec::new();
+        for b in addrs(&m.bcc) {
+            if copies.iter().any(|(t, _)| *t == b) {
+                continue;
+            }
+            let c = self.protect_message(&raw, &from.email, std::slice::from_ref(&b), sec).await?;
+            copies.push((b, c));
+        }
+        let raw = self.protect_message(&raw, &from.email, &open, sec).await?;
+        Ok(Prepared { raw, from: from.email.clone(), to: open, copies })
     }
 
     /// SMTP delivery, then a copy in Sent (unless the provider files one itself). `delivered` runs as soon as the server
@@ -397,6 +447,10 @@ impl Core {
         let (imap, smtp_server) = self.account_servers(account_id).await?;
         if !p.to.is_empty() {
             smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
+        }
+        // Bcc copies encrypted one by one go in transactions of their own
+        for (to, raw) in &p.copies {
+            smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
         }
         delivered().await?;
         if auto_saves_sent(&smtp_server.host) {
@@ -438,16 +492,11 @@ impl Core {
         if let Some(None) = at {
             i.issue(&["sendAt"], "Invalid datetime");
         }
-        let security = i.get("security").cloned();
+        let security = security_in(&mut i, true);
         i.done()?;
-        if let Some(sec) = security
-            && (sec.get("sign").and_then(Value::as_bool) == Some(true) || sec.get("encrypt").and_then(Value::as_bool) == Some(true))
-        {
-            return Err(bad("Signing and encrypting mail aren't in this version of Brevduva yet. Send it without, or wait for the next version."));
-        }
         self.account_servers(account_id).await?;
         let from = self.sender(account_id, identity.as_deref()).await?;
-        let prepared = self.prepare(&from, &m).await?;
+        let prepared = self.prepare(&from, &m, security).await?;
         let draft_uid = draft_uid.map(|u| u as u32);
         if let Some(Some(at)) = at {
             let now = store::now_ms();
@@ -506,13 +555,21 @@ impl Core {
         let identity = i.uuid("identityId");
         let replaces = i.int("replacesUid");
         let m = mail_in(&mut i, true);
+        let security = security_in(&mut i, false);
         i.done()?;
         self.account_servers(account_id).await?;
         let from = self.sender(account_id, identity.as_deref()).await?;
         let (fid, path) = self.drafts_folder(account_id).await?;
         let message_id = compose::new_message_id(&from.email);
-        // a draft of a message to be encrypted would be stored encrypted to your own key: there are no keys here yet
-        let raw = self.build_raw(&from, &m, true, Some(message_id.clone())).await?;
+        let mut raw = self.build_raw(&from, &m, true, Some(message_id.clone())).await?;
+        // a draft of a message to be encrypted is stored encrypted to your own key, when you have one
+        let mut encrypted = false;
+        if let Some(sec) = security.filter(|s| s.encrypt)
+            && let Some(sealed) = self.encrypt_draft(&raw, &from.email, sec.protocol).await?
+        {
+            raw = sealed;
+            encrypted = true;
+        }
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
         let mid = message_id.clone();
@@ -547,7 +604,7 @@ impl Core {
         if uid.is_some() {
             self.sync_soon(fid);
         }
-        Ok(json!({ "uid": uid, "encrypted": false }))
+        Ok(json!({ "uid": uid, "encrypted": encrypted }))
     }
 
     /// `GET /api/messages/:id/draft`: a draft back in the composer's shape (Bcc and attachments included).
@@ -558,6 +615,7 @@ impl Core {
         }
         let uid = m.uid;
         let raw = self.in_folder(&m, false, async |s| s.fetch_raw(uid).await).await?.ok_or_else(|| Error::Refused(Refusal::NotFound, "The message is no longer on the mail server".into()))?;
+        let (raw, encrypted) = self.open_draft(raw).await?;
         let r2 = raw.clone();
         let (f, b, files) = crate::blocking(move || (compose::draft_fields(&r2), body::parse(&r2), body::attachments(&r2, None).unwrap_or_default())).await?;
         let a = m.account_id.clone();
@@ -579,7 +637,9 @@ impl Core {
             "to": join(&f.to), "cc": join(&f.cc), "bcc": join(&f.bcc),
             "subject": f.subject, "text": b.text, "html": html,
             "inReplyTo": f.in_reply_to, "references": f.references,
-            "attachments": staged, "readReceipt": f.read_receipt, "security": null,
+            "attachments": staged, "readReceipt": f.read_receipt,
+            // reopened with encryption on again, so the next save is encrypted too
+            "security": encrypted.map(|p| json!({ "sign": false, "encrypt": true, "protocol": p.as_str() })),
         }))
     }
 
@@ -669,7 +729,7 @@ impl Core {
             text: "unsubscribe".into(),
             ..Default::default()
         };
-        let p = self.prepare(&sender, &mail).await?;
+        let p = self.prepare(&sender, &mail, None).await?;
         self.deliver(&m.account_id, &p, async || Ok(())).await
     }
 }

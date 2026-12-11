@@ -24,6 +24,8 @@ pub mod calendar;
 pub mod invites;
 pub mod filters;
 pub mod folders;
+pub mod keys;
+pub mod protect;
 pub mod contacts;
 pub mod labels;
 pub mod outbox;

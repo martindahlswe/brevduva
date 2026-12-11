@@ -70,6 +70,11 @@ impl Core {
     /// Puts a finished message in the outbox: (id, when it goes).
     pub(crate) async fn queue_outbox(&self, account_id: &str, p: &Prepared, subject: &str, send_at: i64, draft_uid: Option<u32>) -> Result<(String, String), Error> {
         let sealed = self.secrets.seal_for("outbox", &p.raw, account_id)?;
+        let mut copies = Vec::new();
+        for (to, raw) in &p.copies {
+            copies.push(json!({ "to": to, "raw": STANDARD.encode(self.secrets.seal_for("outbox", raw, account_id)?) }));
+        }
+        let copies = (!copies.is_empty()).then(|| Value::Array(copies).to_string());
         let (a, from, to, subject) = (account_id.to_string(), p.from.clone(), serde_json::to_string(&p.to).unwrap_or_default(), subject.to_string());
         let max = max_queued();
         let now = store::now_ms();
@@ -82,8 +87,8 @@ impl Core {
                     return Ok(None);
                 }
                 tx.execute(
-                    "insert into outbox (account_id, from_addr, to_addrs, subject, raw, send_at, draft_uid, created_at) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![a, from, to, subject, sealed, send_at, draft_uid, now],
+                    "insert into outbox (account_id, from_addr, to_addrs, subject, raw, send_at, draft_uid, created_at, copies) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![a, from, to, subject, sealed, send_at, draft_uid, now, copies],
                 )?;
                 let id = tx.last_insert_rowid();
                 tx.commit()?;
@@ -240,17 +245,10 @@ impl Core {
                     Some((to, self.secrets.open_for("outbox", &sealed, &r.account_id).ok()?))
                 })
                 .collect();
-            let p = Prepared { raw: r.raw.clone(), from: r.from.clone(), to: r.to.clone() };
+            let p = Prepared { raw: r.raw.clone(), from: r.from.clone(), to: r.to.clone(), copies };
             let (id, account, draft) = (r.id, r.account_id.clone(), r.draft_uid);
             let flag = delivered.clone();
             self.deliver(&r.account_id, &p, async || {
-                // Bcc copies encrypted one by one go in transactions of their own (from NCMail's outbox)
-                if !copies.is_empty() {
-                    let (_, smtp_server) = self.account_servers(&account).await?;
-                    for (to, raw) in &copies {
-                        crate::mail::smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
-                    }
-                }
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.read(move |c| c.execute("update outbox set status = 'sent', raw = null, copies = null where id = ?1 and status = 'sending'", [id])).await?;
                 if let Some(uid) = draft

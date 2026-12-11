@@ -20,6 +20,7 @@ use crate::mail::sanitize::{self, SafeHtml};
 use crate::mail::{listunsub, mdn, parts};
 use crate::messages::{Item, LABEL_PREFIX};
 use crate::store::rusqlite::{self, OptionalExtension, params};
+use crate::secure::types::EncryptionStatus;
 use crate::{Core, Error, Issue, Refusal, blocking, store};
 
 /// Messages larger than this aren't opened here (NCMail's NCMAIL_MAX_MESSAGE_MB, 100).
@@ -394,8 +395,39 @@ impl Core {
     /// One message for the reader (NCMail's `GET /api/messages/:id`).
     pub async fn message(&self, id: &str) -> Result<MessageView, Error> {
         let m = self.load_message(id).await?;
-        let (mut b, _raw) = self.body_of(&m).await?;
-        let safe = self.safe_html_of(&m, &mut b).await?;
+        let (mut b, raw) = self.body_of(&m).await?;
+        let mut security = None;
+        if b.body.headers.secure.is_some() {
+            // signed or encrypted: never cached (what you see is the decrypted text, which must not be kept here)
+            let raw = match raw {
+                Some(r) => r,
+                None => self.fetch_raw(&m).await?,
+            };
+            let (inner, sec) = self.inspect_secure(raw, 0, Some(m.from_addr.clone())).await?;
+            let parsed = blocking(move || body::parse(&inner)).await?;
+            let outer = std::mem::take(&mut b.body.headers);
+            let mut h = parsed.headers;
+            // the list's posting address only comes from the inner part when the sender's signature vouches for it
+            let doubtful = sec.encryption.as_ref().is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+            h.list_post = if doubtful { None } else { h.list_post }.or(outer.list_post);
+            h.secure = outer.secure;
+            h.receipt = outer.receipt;
+            b.body = body::Body { html: parsed.html, text: parsed.text, attachments: parsed.attachments, headers: h };
+            security = Some(sec);
+        }
+        // S/MIME encryption alone does not protect integrity: without the sender's valid signature, no remote content
+        let unverified = security
+            .as_ref()
+            .and_then(|s| s.encryption.as_ref())
+            .is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+        let safe = if security.is_some() {
+            match b.body.html.clone() {
+                Some(h) => Some(blocking(move || sanitize::sanitize(&h, !unverified)).await?),
+                None => None,
+            }
+        } else {
+            self.safe_html_of(&m, &mut b).await?
+        };
         let h = &b.body.headers;
         let auth: &AuthResult = &h.auth;
         let from_domain = domain_of(&m.from_addr);
@@ -406,7 +438,8 @@ impl Core {
         let own = self.own_addresses(&m.account_id).await?;
         let from_mine = own.contains(&m.from_addr.to_lowercase());
         let receipt_to = mdn::receipt_offer(h.receipt.as_ref(), &m.flags, m.folder_special.as_deref(), from_mine);
-        let images_trustable = m.folder_special.as_deref() != Some("\\Junk") && failed.is_empty() && auth::sender_authenticated(auth, &from_domain);
+        let images_trustable =
+            m.folder_special.as_deref() != Some("\\Junk") && failed.is_empty() && !unverified && auth::sender_authenticated(auth, &from_domain);
         let attachments: Vec<Value> = b
             .body
             .attachments
@@ -432,12 +465,12 @@ impl Core {
             receipt_to,
             images_trustable,
             html: safe.as_ref().map(|s| s.html.clone()),
-            has_remote_images: safe.as_ref().is_some_and(|s| s.has_remote_images),
-            remote_blocked: false,
+            has_remote_images: !unverified && safe.as_ref().is_some_and(|s| s.has_remote_images),
+            remote_blocked: unverified && safe.as_ref().is_some_and(|s| s.has_remote_images),
             text: b.body.text.clone(),
             attachments,
             has_invite,
-            security: Value::Null,
+            security: security.as_ref().map_or(Value::Null, crate::protect::security_view),
         })
     }
 
@@ -511,10 +544,13 @@ impl Core {
                 }
             }
         }
-        let raw = match raw {
+        let mut raw = match raw {
             Some(r) => r,
             None => self.fetch_raw(&m).await?,
         };
+        if b.body.headers.secure.is_some() {
+            raw = self.inspect_secure(raw, 0, Some(m.from_addr.clone())).await?.0;
+        }
         let files = blocking(move || body::attachments(&raw, which)).await?.unwrap_or_default();
         if which.is_some() && files.is_empty() {
             return Err(refused(Refusal::NotFound, "No such attachment"));
