@@ -118,8 +118,8 @@ fn home_url(base: &str, username: &str) -> Result<String, Error> {
     Ok(format!("{}/remote.php/dav/calendars/{}/", normalize_base(base)?, encode_component(username)))
 }
 
-/// The calendars (that can hold events) of an older Nextcloud link.
-async fn discover_calendars(base: &str, c: &Creds) -> Result<Vec<(String, String)>, Error> {
+/// The calendars that can hold `component` (VEVENT: events, VTODO: tasks) of a Nextcloud user.
+pub(crate) async fn discover_calendars(base: &str, c: &Creds, component: &str) -> Result<Vec<(String, String)>, Error> {
     let home = home_url(base, &c.username)?;
     let mut req = Request::new("PROPFIND");
     req.headers = vec![("depth", "1".into()), ("content-type", "application/xml".into())];
@@ -138,7 +138,7 @@ async fn discover_calendars(base: &str, c: &Creds) -> Result<Vec<(String, String
             continue;
         }
         let comps: Vec<&str> = x.prop("supported-calendar-component-set").map(|p| p.children.iter().filter(|c| c.name == "comp").map(|c| c.attr_name.as_str()).collect()).unwrap_or_default();
-        if !comps.is_empty() && !comps.contains(&"VEVENT") {
+        if !comps.is_empty() && !comps.contains(&component) {
             continue;
         }
         let Some(url) = Url::parse(&home).ok().and_then(|h| h.join(&x.href).ok()) else { continue };
@@ -163,14 +163,14 @@ async fn get_tagged(c: &Creds, url: &str) -> Result<Option<(String, String)>, Da
 }
 
 #[derive(PartialEq)]
-enum Put {
+pub(crate) enum Put {
     Ok,
     Exists,
     Changed,
 }
 
 /// Creates (only if absent) or replaces (only if still the version read, when its ETag is known) a calendar object.
-async fn put_ics(c: &Creds, url: &str, ics: &str, create: bool, etag: &str) -> Result<Put, DavError> {
+pub(crate) async fn put_ics(c: &Creds, url: &str, ics: &str, create: bool, etag: &str) -> Result<Put, DavError> {
     let mut req = Request::new("PUT");
     req.headers.push(("content-type", "text/calendar; charset=utf-8".into()));
     if create {
@@ -278,7 +278,7 @@ impl Core {
             Err(Error::Refused(Refusal::NotFound, _)) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let Ok(creds) = self.dav_creds(&col.account) else { return Ok(None) };
+        let Ok(creds) = self.dav_creds(&col.account).await else { return Ok(None) };
         Ok(Some(Link {
             account_id: account_id.into(),
             calendar_url: col.url,
@@ -323,9 +323,20 @@ impl Core {
         if let Some(c) = collection {
             return self.collection_link(account_id, &c, auto_import, false).await;
         }
-        // "my Nextcloud connection": Brevduva has none to sign in with
+        // the Nextcloud connection, looked up now: its address is always the one under Settings
         if use_connection {
-            return Ok(None);
+            let Some(nl) = self.nc_link().await? else { return Ok(None) };
+            return Ok(Some(Link {
+                account_id: account_id.into(),
+                calendar_url: href,
+                calendar_name: name,
+                auto_import,
+                collection_id: None,
+                is_default: false,
+                base_url: nl.base,
+                creds: Creds { username: nl.username, password: nl.password },
+                use_connection: true,
+            }));
         }
         let password = match password_enc {
             Some(p) => self.secrets.open(&p)?,
@@ -344,12 +355,13 @@ impl Core {
         }))
     }
 
-    /// The account's sender addresses.
+    /// The account's sender addresses, and your email address in Nextcloud (an invitation may be sent to that one).
     async fn my_emails(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let a = account_id.to_string();
         let all: Vec<String> = self.read(move |c| c.prepare("select email from identities where account_id = ?1 and email <> ''")?.query_map([a], |r| r.get(0))?.collect()).await?;
+        let nc = if self.account_exists(account_id).await? { self.nc_email().await } else { String::new() };
         let mut out: Vec<String> = Vec::new();
-        for e in all.into_iter().map(|e| e.to_lowercase()) {
+        for e in all.into_iter().map(|e| e.to_lowercase()).chain(Some(nc).filter(|n| !n.is_empty())) {
             if !out.contains(&e) {
                 out.push(e);
             }
@@ -740,7 +752,7 @@ impl Core {
             "calendarUrl": l.as_ref().map(|l| l.calendar_url.clone()).unwrap_or_default(),
             "calendarName": l.as_ref().map(|l| l.calendar_name.clone()).unwrap_or_default(),
             "autoImport": l.as_ref().is_none_or(|l| l.auto_import),
-            "suggestedUrl": "",
+            "suggestedUrl": self.nextcloud().await?.url,
         }))
     }
 
@@ -789,7 +801,9 @@ impl Core {
         let password = i.string("password");
         let use_connection = i.bool("useConnection");
         if use_connection == Some(true) {
-            return Err(refuse(Refusal::BadInput, NO_NEXTCLOUD));
+            // the connection to Nextcloud (Settings > Nextcloud) already holds the credentials
+            let Some(nl) = self.nc_link().await? else { return Err(refuse(Refusal::BadInput, NO_NEXTCLOUD)) };
+            return Ok((nl.base, Creds { username: nl.username, password: nl.password }));
         }
         if base.is_empty() || username.is_empty() {
             return Err(refuse(Refusal::BadInput, "Enter the Nextcloud address and user name."));
@@ -818,7 +832,7 @@ impl Core {
         }
         let mut i = In::new(&input);
         let (base, c) = self.link_creds(account_id, &mut i).await?;
-        let found = discover_calendars(&base, &c).await?;
+        let found = discover_calendars(&base, &c, "VEVENT").await?;
         Ok(json!({ "calendars": found.into_iter().map(|(url, name)| json!({ "url": url, "name": name })).collect::<Vec<_>>() }))
     }
 
@@ -840,19 +854,20 @@ impl Core {
         let url = url.unwrap_or_default();
         let mut i = In::new(&input);
         let (base, c) = self.link_creds(account_id, &mut i).await?;
-        if !discover_calendars(&base, &c).await?.iter().any(|(u, _)| *u == url) {
+        if !discover_calendars(&base, &c, "VEVENT").await?.iter().any(|(u, _)| *u == url) {
             return Err(refuse(Refusal::BadInput, "That calendar was not found on the server."));
         }
-        let enc = self.secrets.seal(&c.password)?;
+        let conn = input.get("useConnection") == Some(&Value::Bool(true));
+        let enc = if conn { None } else { Some(self.secrets.seal(&c.password)?) };
         let (a, now) = (account_id.to_string(), store::now_ms());
         self.read(move |db| {
             db.execute(
                 "insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, calendar_name, auto_import, use_connection, created_at)
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  on conflict (account_id) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc,
-                   calendar_href = excluded.calendar_href, calendar_name = excluded.calendar_name, auto_import = excluded.auto_import, use_connection = 0,
-                   collection_id = null",
-                params![a, base, c.username, enc, url, name, auto_import, now],
+                   calendar_href = excluded.calendar_href, calendar_name = excluded.calendar_name, auto_import = excluded.auto_import,
+                   use_connection = excluded.use_connection, collection_id = null",
+                params![a, base, c.username, enc, url, name, auto_import, conn, now],
             )?;
             db.execute("delete from calendar_imports where account_id = ?1 and substr(href, 1, length(?2)) <> ?2", params![a, url])
         })

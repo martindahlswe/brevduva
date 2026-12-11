@@ -687,6 +687,8 @@ version = "0.12.0-dev"
 name = "brevduva-nextcloud"
 version = "0.12.0-dev"
 dependencies = [
+ "base64 0.22.1",
+ "brevduva-dav",
  "reqwest",
  "serde_json",
  "thiserror 2.0.21",

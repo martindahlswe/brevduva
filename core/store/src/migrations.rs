@@ -406,6 +406,14 @@ const MIGRATIONS: &[&str] = &[
        created_at integer not null
      ) strict;
      create unique index crypto_keys_unique on crypto_keys (account_id, kind, fingerprint);",
+    // 12 (Phase 2 step 11): the connection to the user's Nextcloud (NCMail's nextcloud_links, for its one desktop user):
+    // the address it was made with, the user, and the app password, sealed like account passwords
+    "create table nextcloud_link (
+       id integer primary key check (id = 1),
+       base_url text not null,
+       username text not null,
+       password_enc text not null
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

@@ -178,7 +178,7 @@ impl Core {
     }
 
     async fn sync_calendar_now(&self, cal: &Col) -> Result<(), Error> {
-        let c = self.dav_creds(&cal.account)?;
+        let c = self.dav_creds(&cal.account).await?;
         let down = |e: DavError| {
             if dav_unreachable(&e) {
                 self.mark_down(&key(&cal.id));
@@ -510,7 +510,7 @@ impl Core {
         let base = url::Url::parse(&if cal.url.ends_with('/') { cal.url.clone() } else { format!("{}/", cal.url) }).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?;
         let url = base.join(&format!("{uid}.ics")).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?.to_string();
         let data = events::new_object(&uid, &f).map_err(ical_refused)?;
-        let c = self.dav_creds(&cal.account)?;
+        let c = self.dav_creds(&cal.account).await?;
         let queued = self.write_object(&cal.id, &c, &url, Some(&data), true, "").await?;
         Ok(json!({ "id": event_id(&cal.id, &cal.url, &url, ""), "queued": queued }))
     }
@@ -523,7 +523,7 @@ impl Core {
         if cal.read_only {
             return Err(read_only(&cal));
         }
-        let creds = self.dav_creds(&cal.account)?;
+        let creds = self.dav_creds(&cal.account).await?;
         let k = key(&cal.id);
         let fetched = if offline_changes() && self.is_down(&k) {
             Err(DavError { status: 502, message: "Could not reach the calendar server.".into(), unreachable: true })

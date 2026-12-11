@@ -40,15 +40,12 @@ pub struct Store {
 /// Text in the order people expect (the order NCMail got from PostgreSQL's collation): accents and case come only
 /// after the letters, so "Åsa" sorts with "Asa", before "Doc". Use it as `collate text`.
 pub fn text_order(a: &str, b: &str) -> std::cmp::Ordering {
-    let fold = |s: &str| -> String {
-        icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
-            .normalize(s)
-            .chars()
-            .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
-            .flat_map(char::to_lowercase)
-            .collect()
-    };
-    fold(a).cmp(&fold(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())).then_with(|| b.cmp(a))
+    base_fold(a).cmp(&base_fold(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())).then_with(|| b.cmp(a))
+}
+
+/// Text with its accents and case taken away ("Åsa" → "asa"), for comparing only the letters.
+pub fn base_fold(s: &str) -> String {
+    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(s).chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).flat_map(char::to_lowercase).collect()
 }
 
 impl Store {

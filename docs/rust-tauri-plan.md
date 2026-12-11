@@ -450,7 +450,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
    (in NCMail's desktop app its own internal request for that is refused for want of the desktop token); an unknown
    account is "not found" (404) rather than a server error. Not tested against a server: the offline queue for
    calendar changes (Radicale stayed reachable), and the older kind of invitation link that names a Nextcloud server,
-   user and password of its own (Nextcloud only; "use my Nextcloud connection" waits for step 11).
+   user and password of its own (Nextcloud only; "use my Nextcloud connection" came with step 11).
 9. Sieve filters and vacation, ACL sharing ✅ (11 December 2026): filters and the out-of-office reply are a Sieve
    script on the mail server, written from the settings as NCMail writes it and with them inside it (so either app
    reads what the other saved; the script keeps NCMail's name), reached over ManageSieve (`core/sieve`: STARTTLS,
@@ -479,7 +479,24 @@ Each step ends with the matching conformance tests passing against the Rust serv
    Checked against OpenSSL too (`cms -verify`, `cms -decrypt` of what the Rust side makes). Not covered: OpenPGP mail
    compressed with BZip2 (rare; GnuPG uses ZIP or ZLIB) can't be read, since rPGP's `bzip2` feature needs a crate
    that wasn't downloaded.
-11. Nextcloud: login flow, files, attach and save, Talk
+11. Nextcloud: login flow, files, attach and save, Talk ✅ (11 December 2026): `core/nextcloud` connects to the
+   Nextcloud under Settings with its login flow (the user approves in Nextcloud and an app password comes back; the
+   addresses Nextcloud answers with must be its own) or a pasted app password, kept sealed (store migration 12:
+   `nextcloud_link`, one row). Settings show whether Nextcloud still takes it (asked at most once a minute); a
+   refusal at any time shows at once. Disconnecting, or changing or forgetting the address, takes the app password back
+   at Nextcloud. Connecting adds Nextcloud's calendars and address books under Calendars and contacts by itself, signed in
+   with the connection, and an account's invitations can go to a calendar through it ("use my Nextcloud connection").
+   Files: browse (folders first, names in natural order), attach (up to 20 files of 100 MB, as ordinary uploads) and
+   save a message's attachments without replacing anything ("name (1).pdf"). Talk: the conversations, a message shared
+   into one (nothing taken from the mail can mention anyone), and meetings made, read, changed and deleted with
+   password, lobby and description as that Talk allows. A message as a task or an event in one of the user's own
+   calendars, linking back to it. Contacts: whether a sender is known, saving one, and Nextcloud Teams with their
+   members. Your email address in Nextcloud counts as yours for invitations. Side by side with NCMail: 742 answers,
+   all the same, against a fake Nextcloud for each service (`conformance/fake-nextcloud.mjs`: login flow, OCS, Files,
+   Talk, Teams; calendars and contacts passed on to the test stack's Radicale), and what each service wrote there
+   (files, Talk calls, tasks and events, chat messages, app passwords taken back) compared too. Not tested against a
+   real Nextcloud; NCMail's start-up step that connects the calendars of users linked before 0.7 isn't needed here
+   (the data move copies `dav_accounts`).
 
 ### Testing the Rust service
 
@@ -505,7 +522,7 @@ and calendars resync from their servers, and the user sees the mailboxes fill ag
 1. **Required: the user's data.** If any of it fails, the migration stops, PostgreSQL's data stays untouched, and the
    app says so and offers to send the log.
    `accounts` (with `password_enc`, copied as is), `identities` and signatures, `desktop_settings`, `user_prefs`,
-   `nextcloud_links`, `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`,
+   `nextcloud_links` (the desktop user's row, into `nextcloud_link`), `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`,
    `labels`, `saved_searches`, `templates`, `snoozes`, `image_senders`, `mail_server_config`, and everything waiting to be
    sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `invite_queue`, `calendar_imports`**.
 2. ~~**Best effort: caches.**~~ Not copied: `folders`, `messages`, `thread_keys`, `message_bodies`, `message_text`,

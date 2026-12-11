@@ -168,13 +168,17 @@ impl Core {
         let bad = |e: crate::nextcloud::BadAddress| Error::Refused(Refusal::BadInput, e.0);
         let url = crate::nextcloud::address(input).map_err(bad)?;
         let name = crate::nextcloud::probe(&url).await.map_err(bad)?;
-        // (step 11: a connection made to another Nextcloud is forgotten here, and its app password taken back)
+        // a connection made to another Nextcloud doesn't carry over: forget it (and take its app password back) first
+        if url != self.nextcloud().await?.url && self.nc_link().await?.is_some() {
+            self.nextcloud_disconnect().await?;
+        }
         self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
         Ok(Nextcloud { url, name: Some(name) })
     }
 
-    /// Forgets the Nextcloud address (and, from step 11, the connection to it).
+    /// Forgets the Nextcloud address and the connection to it.
     pub async fn forget_nextcloud(&self) -> Result<(), Error> {
+        self.nextcloud_disconnect().await?;
         self.set_setting(NEXTCLOUD_URL, None).await
     }
 }

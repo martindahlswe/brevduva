@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { fakeNextcloud } from "./fake-nextcloud.mjs";
 
 const root = join(import.meta.dirname, "..", "..", "..");
 const TOKEN = "conformance-token-0123456789abcdefghijklmnopqrstuvwxyz";
@@ -97,6 +98,8 @@ function strip(a, ids) {
   // a message (it has a uid, or is a page's `next`) or a folder: each has numbers of its own
   let kind = "f";
   const walk = (v, key) => {
+    // each service has a Nextcloud of its own (step 11), the same but for its port
+    if (typeof v === "string") v = v.replace(/127\.0\.0\.1:1860[12]/g, "(nextcloud)");
     if (typeof v === "string" && UUID.test(v)) {
       if (!ids.has(v)) ids.set(v, `(id ${ids.size + 1})`);
       return ids.get(v);
@@ -500,6 +503,9 @@ for (const user of ["dav1", "dav2"]) {
   for (const [name, ev] of Object.entries(EVENTS)) await radicale(user, `work/${name}`, "PUT", ev, { "content-type": "text/calendar" });
   await radicale(user, "home/semester.ics", "PUT", ics(["BEGIN:VEVENT", "UID:semester", "SUMMARY:Semester", "DTSTART;VALUE=DATE:20300114", "DTEND;VALUE=DATE:20300119", "END:VEVENT"]), { "content-type": "text/calendar" });
 }
+// step 11: a Nextcloud for each service (fake-nextcloud.mjs), its calendars and contacts those of that service's Radicale user
+const ncs = [await fakeNextcloud(18601, "dav1", RADICALE), await fakeNextcloud(18602, "dav2", RADICALE)];
+const ncOf = (v) => ncs[v.who === "node" ? 0 : 1];
 // step 8: invitations by mail ("Inbjudan"), older than the two weeks that are added by themselves, so the checks add them
 const AUTH_BO = "Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bo@example.test; dkim=pass header.d=example.test; dmarc=pass header.from=example.test";
 const invite = ({ subject, id, method, seq, extra = [], uid = "planering-2030", date = "Tue, 10 Nov 2026 09:00:00 +0000" }) => crlf([
@@ -1296,13 +1302,120 @@ const checks = [
   { path: "/api/accounts/{k10}/keys", save: (b) => ({ ownPgp: b.identities[0].keys.find((k) => k.kind === "pgp").id }) },
   { method: "DELETE", path: "/api/keys/{ownPgp}" },
   { path: "/api/messages/{s2}", compare: htmlOnly },
+  // step 11: Nextcloud (connecting, Files, Talk, Tasks and Calendar, Contacts and Teams), against a fake one for each service
+  { run: async () => { for (const st of state.values()) st.ids.clear(); } },
+  { path: "/api/folders/{lasa}/messages", save: (b) => Object.fromEntries(b.items.map((i) => [i.subject.toLowerCase(), i.id])), compare: (a) => ({ status: a.status }) },
+  { path: "/api/nextcloud" },
+  { method: "POST", path: "/api/nextcloud/connect" },
+  { path: "/api/nextcloud/files" },
+  { path: "/api/nextcloud/integrations" },
+  { path: "/api/nextcloud/contacts/known?email=asa@example.test" },
+  { path: "/api/addressbook/teams" },
+  { method: "POST", path: "/api/dav/accounts", body: { useNextcloud: true } },
+  { method: "PUT", path: "/api/desktop/nextcloud", body: { url: "{nc}/index.php/apps/files" } },
+  { path: "/api/nextcloud" },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "nope" } },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: {} },
+  { method: "POST", path: "/api/nextcloud/connect", before: (v) => { ncOf(v).state.evil = true; } },
+  { method: "POST", path: "/api/nextcloud/connect", before: (v) => { ncOf(v).state.evil = false; }, save: (b) => ({ flow: b.id }) },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "{flow}" } },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "{flow}" }, before: (v) => ncOf(v).approve() },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "{flow}" } },
+  { path: "/api/nextcloud" },
+  // its calendars and contacts are connected by themselves
+  { path: "/api/dav/accounts", until: (b) => Array.isArray(b) && b.some((a) => a.useNextcloud && a.addressBooks.some((x) => x.contacts > 0)), compare: davUser },
+  { method: "POST", path: "/api/dav/accounts", body: { useNextcloud: true } },
+  { path: "/api/nextcloud/integrations" },
+  { path: "/api/nextcloud/calendars", compare: davUser, save: (b) => ({ ncCal: b[0]?.url }) },
+  { path: "/api/nextcloud/calendars?kind=tasks", compare: davUser, save: (b) => ({ ncTasks: b[b.length - 1]?.url }) },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { useConnection: true }, compare: davUser },
+  // Files
+  { path: "/api/nextcloud/files" },
+  { path: "/api/nextcloud/files?path=/Documents" },
+  { path: "/api/nextcloud/files?path=Documents/../x" },
+  { path: "/api/nextcloud/files?path=/Saknas" },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: [] } },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: ["/"] } },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: ["/Saknas.txt"] } },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: ["/Documents/Möte 2026.txt", "Äpple.pdf"] } },
+  { method: "POST", path: "/api/messages/{rik}/attachments/all/save-to-nextcloud", body: { folder: "/Documents" } },
+  { method: "POST", path: "/api/messages/{rik}/attachments/all/save-to-nextcloud", body: { folder: "Documents/" } },
+  { method: "POST", path: "/api/messages/{rik}/attachments/2/save-to-nextcloud", body: {} },
+  { method: "POST", path: "/api/messages/{rik}/attachments/9/save-to-nextcloud", body: {} },
+  { method: "POST", path: "/api/messages/{rik}/attachments/1/save-to-nextcloud", body: { folder: "/Saknas" } },
+  { method: "POST", path: "/api/messages/999999999/attachments/1/save-to-nextcloud", body: {} },
+  { path: "/api/nextcloud/files?path=/Documents" },
+  // Talk
+  { path: "/api/nextcloud/talk/rooms" },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "  " } },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "Möte", lobby: true } },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "Möte", password: "kort" } },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: " Planering ", password: "hemligt123", lobby: true, start: 1900000000, end: 1900003600, description: "En lång beskrivning som kortas av" }, save: (b) => ({ room: b.token }) },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "Intern", public: false, password: "ignoreras" } },
+  { path: "/api/nextcloud/talk/meeting/{room}" },
+  { path: "/api/nextcloud/talk/meeting/x!x!" },
+  { path: "/api/nextcloud/talk/meeting/missing1" },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { name: "Planering 2", public: false, lobby: false } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { public: true, password: "kort" } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { lobby: true, start: 1900007200 } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { start: 1.5 } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/team5678", body: { name: "x" } },
+  { method: "DELETE", path: "/api/nextcloud/talk/meeting/team5678" },
+  { method: "DELETE", path: "/api/nextcloud/talk/meeting/{room}" },
+  { path: "/api/nextcloud/talk/meeting/{room}" },
+  // a message as a task, an event, or into a Talk conversation
+  { method: "POST", path: "/api/messages/{lunch}/task", body: { list: "{ncTasks}", title: " Svara Anna ", due: "2026-12-24", note: "Kom ihåg; nu" } },
+  { method: "POST", path: "/api/messages/{lunch}/task", body: { list: "http://elsewhere.test/cal/", title: "x" } },
+  { method: "POST", path: "/api/messages/{lunch}/task", body: { list: "inte en adress", title: "", due: "24/12" } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "Lunch", start: "2026-12-11T12:00:00+01:00", end: "2026-12-11T13:00:00.5+01:00", location: " Kafét " } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "Ledig", allDay: true, start: "2026-12-24", end: "2026-12-26T00:00:00Z" } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "Bakåt", start: "2026-12-11T13:00:00Z", end: "2026-12-11T12:00:00Z" } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "x", start: "2026-12-11T13:00Z", end: "2026-12-11" } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "gen12345", note: "Titta @bo" } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "read0000" } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "team5678", includeText: false } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "x" } },
+  // Contacts and Teams
+  { path: "/api/nextcloud/contacts/known?email=ASA@example.test" },
+  { path: "/api/nextcloud/contacts/known?email=ny@example.test" },
+  { path: "/api/nextcloud/contacts/known" },
+  { method: "POST", path: "/api/nextcloud/contacts", body: { email: "inte" } },
+  { method: "POST", path: "/api/nextcloud/contacts", body: { name: "Åsa", email: "asa@example.test" } },
+  { method: "POST", path: "/api/nextcloud/contacts", body: { name: " Nils  Nilsson Ny ", email: "Ny@Example.test" } },
+  { path: "/api/nextcloud/contacts/known?email=ny@example.test" },
+  { path: "/api/addressbook/teams" },
+  // another way in, out again, and an app password taken back in Nextcloud
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "fel" } },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "", password: "x" } },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "pasted-pw-1" } },
+  { path: "/api/nextcloud" },
+  { method: "DELETE", path: "/api/nextcloud" },
+  { path: "/api/nextcloud" },
+  { path: "/api/dav/accounts", compare: davUser },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "pasted-pw-1" } },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "app-pw-1" } },
+  { path: "/api/dav/accounts", until: (b) => Array.isArray(b) && b.some((a) => a.useNextcloud && a.addressBooks.some((x) => x.contacts > 0)), compare: davUser },
+  { path: "/api/nextcloud", before: (v) => { ncOf(v).state.passwords.delete("app-pw-1"); } },
+  { path: "/api/nextcloud/files" },
+  { method: "DELETE", path: "/api/desktop/nextcloud" },
+  { path: "/api/nextcloud" },
+  { path: "/api/dav/accounts", compare: davUser },
+  { run: async () => {
+    // keys sorted: each service writes a request body's keys in its own order
+    const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+    const [a, b] = ncs.map((n) => JSON.stringify(sorted(n.state.written)).replace(/dav[12]/g, "(user)"));
+    if (a !== b) failed++;
+    console.log(`${a === b ? "same" : "DIFFERENT"}  what each service wrote to its Nextcloud${a === b ? "" : `\n  NCMail: ${a}\n  Rust:   ${b}`}`);
+    if (a === b && process.env.SHOW === "written") console.log(`  both:   ${a}`);
+  } },
   { method: "DELETE", path: "/api/accounts/{k10}" },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test" } }]]);
+const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test", nc: "http://127.0.0.1:18601" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test", nc: "http://127.0.0.1:18602" } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }
@@ -1342,6 +1455,7 @@ try {
   }
 } finally {
   for (const p of proxies) await p.down().catch(() => {});
+  for (const n of ncs) await n.close().catch(() => {});
   node.child.kill();
   rust.child.kill();
   rmSync(data, { recursive: true, force: true });

@@ -19,7 +19,7 @@ use crate::dav::vcard::{self, ContactFields, Typed};
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Refusal, store};
 
-const MAX_ACCOUNTS: i64 = 20;
+pub(crate) const MAX_ACCOUNTS: i64 = 20;
 const PALETTE: [&str; 8] = ["#1c58d9", "#2e9e6a", "#c8401f", "#8e44ad", "#d4a017", "#0e8a8a", "#c2185b", "#5f6b7a"];
 const STALE_MS: i64 = 10 * 60_000;
 /// Cards asked for in one request: small enough that a slow server (photos made on the fly) answers in time.
@@ -219,9 +219,12 @@ fn is_empty(f: &ContactFields) -> bool {
 }
 
 impl Core {
-    pub(crate) fn dav_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
+    pub(crate) async fn dav_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
         if a.use_nextcloud {
-            return Err(refuse(Refusal::BadInput, "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud."));
+            return match self.nc_link().await? {
+                Some(l) => Ok(Creds { username: l.username, password: l.password }),
+                None => Err(refuse(Refusal::BadInput, "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud.")),
+            };
         }
         let password = match &a.password_enc {
             Some(p) => self.secrets.open(p)?,
@@ -260,7 +263,7 @@ impl Core {
     }
 
     /// Puts what the server has now into the table: new collections added (on), gone ones removed, names refreshed.
-    async fn store_collections(&self, a: &DavAccount, c: &Creds) -> Result<(), Error> {
+    pub(crate) async fn store_collections(&self, a: &DavAccount, c: &Creds) -> Result<(), Error> {
         let (cals, books) = tokio::join!(client::list_collections(c, &a.calendar_home, "calendar"), client::list_collections(c, &a.addressbook_home, "addressbook"));
         let (cals, books) = (cals.map_err(dav_refused)?, books.map_err(dav_refused)?);
         let items: Vec<(&str, client::Collection)> = cals.into_iter().map(|x| ("calendar", x)).chain(books.into_iter().map(|x| ("addressbook", x))).collect();
@@ -390,7 +393,7 @@ impl Core {
             Err(_) => lock.clone().lock_owned().await,
         };
         let _held = guard;
-        let c = self.dav_creds(a)?;
+        let c = self.dav_creds(a).await?;
         let aid = a.id.clone();
         let books: Vec<(String, String, String)> = self
             .read(move |c| {
@@ -419,11 +422,13 @@ impl Core {
         Ok(total)
     }
 
-    /// Addresses that are you: your mail accounts' sender addresses and a calendar login that's an address.
+    /// Addresses that are you: your mail accounts' sender addresses, your email address in Nextcloud, and a calendar
+    /// login that's an address.
     pub(crate) async fn my_addresses(&self, extra: Vec<String>) -> Result<Vec<String>, Error> {
         let mine: Vec<String> = self.read(|c| c.prepare("select lower(email) from identities")?.query_map([], |r| r.get(0))?.collect()).await?;
+        let nc = self.nc_email().await;
         let mut out: Vec<String> = Vec::new();
-        for e in mine.into_iter().chain(extra.into_iter().filter(|x| x.contains('@')).map(|x| x.to_lowercase())) {
+        for e in mine.into_iter().chain(std::iter::once(nc).chain(extra).filter(|x| x.contains('@')).map(|x| x.to_lowercase())) {
             if !out.contains(&e) {
                 out.push(e);
             }
@@ -495,7 +500,17 @@ impl Core {
             return Err(refuse(Refusal::Conflict, "You can connect at most 20 calendar and contacts servers."));
         }
         if use_nextcloud {
-            return Err(refuse(Refusal::BadInput, "Connect your Nextcloud first under Settings > Nextcloud."));
+            if self.nc_link().await?.is_none() {
+                return Err(refuse(Refusal::BadInput, crate::cloud::NO_LINK));
+            }
+            let Some(id) = self.connect_nextcloud_dav().await? else {
+                return Err(refuse(Refusal::Conflict, "Your Nextcloud is already connected here."));
+            };
+            if let Some(n) = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+                let i2 = id.clone();
+                self.read(move |c| c.execute("update dav_accounts set name = ?2 where id = ?1", params![i2, n])).await?;
+            }
+            return self.dav_out_one(&id).await;
         }
         let (Some(url), Some(username), Some(password)) = (url.filter(|x| !x.is_empty()), username.filter(|x| !x.is_empty()), password.filter(|x| !x.is_empty())) else {
             return Err(refuse(Refusal::BadInput, "Enter the server address, your user name and your password."));
@@ -567,7 +582,7 @@ impl Core {
     /// `POST /api/dav/accounts/:id/refresh`: new or removed calendars and address books, and the contacts copied again.
     pub async fn refresh_dav_account(&self, id: &str) -> Result<Value, Error> {
         let a = self.dav_account(id).await?;
-        let c = self.dav_creds(&a)?;
+        let c = self.dav_creds(&a).await?;
         self.store_collections(&a, &c).await?;
         // what failed is shown on its address book
         let synced = self.sync_contacts(&a, true).await.ok();
@@ -872,7 +887,7 @@ impl Core {
         let mut data = row.and_then(|r| r.1).and_then(|s| self.secrets.open_for("card", &s, &url).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
         if data.is_none() {
             // not copied yet: ask the server
-            let c = self.dav_creds(&b.account)?;
+            let c = self.dav_creds(&b.account).await?;
             let o = client::get_object(&c, &url).await.map_err(dav_refused)?;
             let Some(o) = o else { return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")) };
             self.store_card(&b.id, &url, &o.etag, &o.data).await?;
@@ -900,7 +915,7 @@ impl Core {
             return Err(refuse(Refusal::BadInput, "Give the contact a name, an email address or a phone number."));
         }
         let b = self.book(&book_id.unwrap_or_default(), true).await?;
-        let c = self.dav_creds(&b.account)?;
+        let c = self.dav_creds(&b.account).await?;
         let uid = store::new_id();
         let url = inside(&b.url, &format!("{uid}.vcf"), "That contact was not found.")?;
         let data = vcard::build_card(&f, None, &uid, store::now_ms());
@@ -920,7 +935,7 @@ impl Core {
         let (book_id, name) = parse_card_id(id)?;
         let b = self.book(&book_id, true).await?;
         let url = inside(&b.url, &name, "That contact was not found.")?;
-        let c = self.dav_creds(&b.account)?;
+        let c = self.dav_creds(&b.account).await?;
         // the card as the server has it, so lines this view doesn't edit (photos, custom fields) are kept
         let o = client::get_object(&c, &url).await.map_err(dav_refused)?;
         let Some(o) = o else { return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")) };
@@ -950,7 +965,7 @@ impl Core {
         if vcard::clean_groups(&add).is_empty() && vcard::clean_groups(&remove).is_empty() {
             return Err(refuse(Refusal::BadInput, "Name a group."));
         }
-        let c = self.dav_creds(&b.account)?;
+        let c = self.dav_creds(&b.account).await?;
         let categories = self
             .patch_object(&c, &b.id, &url, |data| {
                 if vcard::parse_card(data).kind == "group" {
@@ -1003,7 +1018,7 @@ impl Core {
         let uid = store::new_id();
         let url = inside(&b.url, &format!("{uid}.vcf"), "That contact was not found.")?;
         let data = vcard::new_group_card(&uid, &name, &members, store::now_ms());
-        let c = self.dav_creds(&b.account)?;
+        let c = self.dav_creds(&b.account).await?;
         let etag = client::put_object(&c, &url, &data, true, None, "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
         self.written(&c, &b.id, &url, &data, &etag).await?;
         Ok(json!({ "id": card_id(&b.id, &b.url, &url) }))
@@ -1023,7 +1038,7 @@ impl Core {
         if name.as_deref().is_some_and(|n| n.trim().is_empty()) {
             return Err(refuse(Refusal::BadInput, "Give the group a name."));
         }
-        let c = self.dav_creds(&b.account)?;
+        let c = self.dav_creds(&b.account).await?;
         self.patch_object(&c, &b.id, &url, |data| {
             vcard::patch_group_card(data, &add, &remove, name.as_deref(), store::now_ms()).map_err(|m| refuse(Refusal::BadInput, m))
         })
@@ -1106,16 +1121,11 @@ impl Core {
         ))
     }
 
-    /// Nextcloud Teams (step 11): there is no Nextcloud connection yet.
-    pub async fn teams(&self) -> Result<Value, Error> {
-        Ok(json!({ "available": false, "teams": [] }))
-    }
-
     pub async fn remove_card(&self, id: &str) -> Result<(), Error> {
         let (book_id, name) = parse_card_id(id)?;
         let b = self.book(&book_id, true).await?;
         let url = inside(&b.url, &name, "That contact was not found.")?;
-        let c = self.dav_creds(&b.account)?;
+        let c = self.dav_creds(&b.account).await?;
         client::delete_object(&c, &url, None).await.map_err(dav_refused)?;
         self.read(move |c| c.execute("delete from dav_contacts where collection_id = ?1 and href = ?2", params![b.id, url])).await?;
         Ok(())

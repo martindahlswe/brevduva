@@ -875,3 +875,100 @@ pub(crate) async fn security(State(app): Shared, Path(id): Path<String>, Query(q
 pub(crate) async fn save_signer_key(State(app): Shared, Path(id): Path<String>) -> Response {
     answer(app.core.save_signer_key(&id).await)
 }
+
+// --- step 11: Nextcloud ---
+
+pub(crate) async fn nextcloud_status(State(app): Shared) -> Response {
+    answer(app.core.nextcloud_status().await)
+}
+
+pub(crate) async fn nextcloud_connect(State(app): Shared) -> Response {
+    answer(app.core.nextcloud_connect().await)
+}
+
+pub(crate) async fn nextcloud_poll(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_poll(input).await)
+}
+
+pub(crate) async fn nextcloud_connect_password(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_connect_password(input).await)
+}
+
+pub(crate) async fn nextcloud_disconnect(State(app): Shared) -> Response {
+    gone(app.core.nextcloud_disconnect().await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PathQuery {
+    path: Option<String>,
+}
+
+pub(crate) async fn nextcloud_files(State(app): Shared, Query(q): Query<PathQuery>) -> Response {
+    answer(app.core.nextcloud_files(q.path.as_deref()).await)
+}
+
+pub(crate) async fn nextcloud_attach(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_attach(input).await)
+}
+
+pub(crate) async fn save_to_nextcloud(State(app): Shared, Path((id, idx)): Path<(String, String)>, Body(input): JsonBody) -> Response {
+    answer(app.core.save_to_nextcloud(&id, &idx, input).await)
+}
+
+pub(crate) async fn nextcloud_integrations(State(app): Shared) -> Response {
+    answer(app.core.nextcloud_integrations().await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct KindQuery {
+    kind: Option<String>,
+}
+
+pub(crate) async fn nextcloud_calendars(State(app): Shared, Query(q): Query<KindQuery>) -> Response {
+    answer(app.core.nextcloud_calendars(q.kind.as_deref()).await)
+}
+
+pub(crate) async fn talk_rooms(State(app): Shared) -> Response {
+    answer(app.core.talk_rooms().await)
+}
+
+pub(crate) async fn talk_meeting(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.talk_meeting(input).await)
+}
+
+pub(crate) async fn talk_meeting_get(State(app): Shared, Path(token): Path<String>) -> Response {
+    answer(app.core.talk_meeting_get(&token).await)
+}
+
+pub(crate) async fn talk_meeting_change(State(app): Shared, Path(token): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.talk_meeting_change(&token, input).await)
+}
+
+pub(crate) async fn talk_meeting_delete(State(app): Shared, Path(token): Path<String>) -> Response {
+    answer(app.core.talk_meeting_delete(&token).await)
+}
+
+pub(crate) async fn message_task(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.message_task(&id, input).await)
+}
+
+pub(crate) async fn message_event(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.message_event(&id, input).await)
+}
+
+pub(crate) async fn message_talk(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.message_talk(&id, input).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct EmailQuery {
+    email: Option<String>,
+}
+
+pub(crate) async fn nextcloud_contact_known(State(app): Shared, Query(q): Query<EmailQuery>) -> Response {
+    answer(app.core.nextcloud_contact_known(q.email.as_deref()).await)
+}
+
+pub(crate) async fn nextcloud_add_contact(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_add_contact(input).await)
+}

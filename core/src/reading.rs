@@ -256,7 +256,7 @@ impl Core {
         Ok(raw)
     }
 
-    async fn cached_body(&self, id: i64) -> Result<Option<Cached>, Error> {
+    pub(crate) async fn cached_body(&self, id: i64) -> Result<Option<Cached>, Error> {
         let sealed: Option<(i64, String)> =
             self.read(move |c| c.query_row("select v, sealed from message_bodies where message_id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
         let Some((v, sealed)) = sealed else { return Ok(None) };
