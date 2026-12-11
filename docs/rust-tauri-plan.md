@@ -234,8 +234,11 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 5. **Cleanup.** Once the Tauri app has started cleanly twice, the Chromium profile folders (`Cache`, `GPUCache`,
    `Local Storage`, `Session Storage` and so on) are deleted. ✅ `leftovers.rs`: on the second start whose mail service came
    up, only names Chromium writes are deleted, and not while an Electron Brevduva holds the folder (its `SingletonLock`
-   points at a live process, or on Windows its `lockfile` is open). Windows keeps `Local State` until the key has its
-   own entry (item 3). Checked by unit tests and in the Linux container (`run.sh leftovers`).
+   points at a live process, or on Windows its `lockfile` is open). `Local State` always stays, as does `secret-key.enc`
+   (decided 11 December 2026): on Windows it holds the DPAPI-wrapped key `secret-key.enc` needs, so if the app's own key
+   entry is lost (a moved profile, cleared credentials) the next start reads the key from there again and keeps it again
+   (`data_key` in service.rs), where before the stored passwords would have been lost. It's a few hundred bytes. Checked
+   by unit tests and in the Linux container (`run.sh leftovers`).
 
 ### Visual parity in the webview (the biggest risk in phase 1)
 
