@@ -178,7 +178,8 @@ fn host_of(u: &str) -> Option<String> {
 
 /// Asks Nextcloud for a sign-in; the addresses it answers with must be its own.
 pub async fn start_flow(base: &str) -> Result<Flow, NcError> {
-    let ask = Ask { timeout: Duration::from_secs(10), ..Ask::new("POST") }.header("user-agent", "Mail");
+    // Nextcloud names the app password after this: "Brevduva" on its approval page and under Devices & sessions
+    let ask = Ask { timeout: Duration::from_secs(10), ..Ask::new("POST") }.header("user-agent", "Brevduva");
     let r = send(&format!("{base}/index.php/login/v2"), None, ask).await?;
     if !r.ok() {
         return Err(fail(502, format!("Nextcloud answered {} to the sign-in request", r.status)));
