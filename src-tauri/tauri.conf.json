@@ -42,7 +42,8 @@
       },
       "rpm": {
         "depends": [
-          "libsecret"
+          "libsecret",
+          "openssl-libs"
         ]
       }
     }
