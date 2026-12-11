@@ -2,7 +2,14 @@ import { useSyncExternalStore } from "react";
 
 /** Small settings kept in this browser. Components re-render when one changes (also across tabs). */
 export type ThemeId = "auto" | "light" | "dark" | "macos" | "kde" | "gnome" | "denim" | "sapphire" | "quartz" | "indigo" | "onyx";
-const DEFAULTS = { density: "comfortable" as "comfortable" | "compact", undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
+export type ListLayout = "comfortable" | "compact" | "preview" | "table";
+const DEFAULTS = {
+  /** Before the list layouts: "compact" was the comfortable rows without sender pictures (now listPictures off). */
+  density: "comfortable" as "comfortable" | "compact",
+  listLayout: "comfortable" as ListLayout, listPictures: true, listGroupDates: false, listPreviewLines: 2 as 1 | 2,
+  /** Where an opened message is shown: beside the list, under it, or over it (Back returns to the list). */
+  readingPane: "right" as "right" | "below" | "off",
+  undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
 export type Prefs = typeof DEFAULTS;
 
 const KEY = (k: string) => `ncmail.pref.${k}`;
@@ -11,10 +18,12 @@ const LEGACY: Partial<Record<keyof Prefs, string>> = { threads: "ncmail.threads"
 
 export function getPref<K extends keyof Prefs>(k: K): Prefs[K] {
   const raw = localStorage.getItem(KEY(k)) ?? (LEGACY[k] ? localStorage.getItem(LEGACY[k]!) : null);
+  if (raw == null && k === "listPictures") return (getPref("density") !== "compact") as Prefs[K]; // the old Compact density
   if (raw == null) return DEFAULTS[k];
   const d = DEFAULTS[k];
   if (typeof d === "boolean") return (raw !== "0" && raw !== "false") as Prefs[K];
   if (typeof d === "number") return (Number.isFinite(Number(raw)) ? Number(raw) : d) as Prefs[K];
+  if (k === "listLayout" && !["comfortable", "compact", "preview", "table"].includes(raw!)) return d as Prefs[K];
   return raw as Prefs[K];
 }
 export function setPref<K extends keyof Prefs>(k: K, v: Prefs[K]) {

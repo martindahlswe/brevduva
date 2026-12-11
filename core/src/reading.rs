@@ -838,6 +838,7 @@ fn item_of(m: &Msg) -> Item {
         answered: m.flags.iter().any(|f| f == "\\Answered"),
         has_attachments: m.has_attachments,
         size: m.size,
+        preview: None,
         thread: None,
         thread_id: None,
     }
