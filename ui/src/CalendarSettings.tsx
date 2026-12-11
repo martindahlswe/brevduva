@@ -26,8 +26,8 @@ export function InvitationSettings({ accounts, version }: { accounts: AccountSum
         When an email with a calendar invitation arrives (in any folder but Sent, Drafts, Junk and Trash), it is added to a calendar
         as a <b>tentative</b> entry, with your answer left open. Invitations as .ics files, older .vcs files and Outlook's winmail.dat
         are all read. If the calendar cannot be reached, it is tried again later. Answer it in the calendar (Going, Maybe or Not
-        going): your server sends the reply to the organizer, and the invitation mail is marked as read (and archived when you
-        decline). Entries you delete are not added back.
+        going): your server sends the reply to the organizer, and the invitation mail is marked as read and moved to the trash, so
+        the inbox only holds what is still unanswered. Entries you delete are not added back.
       </p>
       {accounts.map((a) => <AccountInvitations key={a.id} account={a} cals={cals} version={version} />)}
     </section>

@@ -448,7 +448,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
    are turned into the same iCalendar as NCMail's. New mail that may hold one (seen in BODYSTRUCTURE during the sync)
    is queued (`invite_queue`) and put in the account's calendar as a tentative entry, tried again with growing waits
    when the calendar or mail server is out of reach; an update only by its organizer, proven by the receiving server.
-   Your answer in the calendar comes back to the mail (read; filed in Archive on a decline). Store migration 9: DAV
+   Your answer in the calendar comes back to the mail (read, and moved from the inbox to Trash, as Outlook does; Archive without a Trash). Store migration 9: DAV
    accounts, collections, objects, contacts, pending changes, calendar links, imports and the invitation queue. Side
    by side with NCMail: 508 answers, all the same. Differences on purpose: answering an invitation marks the mail read
    (in NCMail's desktop app its own internal request for that is refused for want of the desktop token); an unknown
