@@ -24,6 +24,7 @@ tokio-rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 hickory-resolver = { workspace = true }
 ammonia = { workspace = true }
+regex = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }

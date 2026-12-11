@@ -17,6 +17,7 @@ pub mod discover;
 pub mod headers;
 pub mod invite;
 pub mod imap;
+pub mod inline_styles;
 pub mod listunsub;
 pub mod mailbox;
 pub mod mdn;

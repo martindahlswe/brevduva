@@ -49,7 +49,8 @@ async function start(name, cmd, args, opts, url, header) {
   throw new Error(`${name} did not start:\n${log}`);
 }
 
-const node = await start("NCMail", process.execPath, ["--import", "tsx", "src/server.ts"], {
+// NCMail as Brevduva ships it (brevduva-patches.mjs: the changes the bundle makes that change answers)
+const node = await start("NCMail", process.execPath, ["--no-deprecation", "--import", join(import.meta.dirname, "brevduva-patches.mjs"), "--import", "tsx", "src/server.ts"], {
   cwd: join(root, "ncmail", "apps", "api"),
   env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3",
     NCMAIL_OFFLINE_CHANGES: "1", NCMAIL_SNOOZE_TICK_MS: "1000" },

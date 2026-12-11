@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-/// Bumped whenever what `sanitize` returns changes: a cached copy from an older version is cleaned again.
-pub const VERSION: u32 = 1;
+/// Bumped whenever what `sanitize` returns changes: a cached copy from an older version is cleaned again. 2: a message's
+/// own simple CSS rules are honoured (crate::inline_styles), as Brevduva 0.12.4 does.
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -164,6 +165,8 @@ fn has_scheme(v: &str, schemes: &[&str]) -> bool {
 }
 
 pub fn sanitize(html: &str, allow_remote: bool) -> SafeHtml {
+    let html = crate::inline_styles::inline_styles(html);
+    let html = html.as_str();
     let remote = Arc::new(AtomicBool::new(false));
     let seen = remote.clone();
     let tag_attributes: HashMap<&str, HashSet<&str>> = HashMap::from([

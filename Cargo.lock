@@ -666,6 +666,7 @@ dependencies = [
  "lettre",
  "mail-parser",
  "quoted_printable",
+ "regex",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
