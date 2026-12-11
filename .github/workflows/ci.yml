@@ -155,7 +155,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb dbus-x11
           ls result/bin result/share/applications
-          grep -q "^Exec=brevduva" result/share/applications/brevduva.desktop
+          grep -q "^Exec=brevduva" result/share/applications/*.desktop
           set +e; timeout 20 xvfb-run -a dbus-run-session -- result/bin/brevduva >app.log 2>&1; code=$?; set -e
           tail -20 app.log
           test $code = 124 || { echo "the app ended early ($code)"; exit 1; }

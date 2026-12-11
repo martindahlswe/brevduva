@@ -26,7 +26,7 @@ How Brevduva updates once it runs on Tauri, and what a release needs for that
   - Linux: the same AppImage and .deb, and from 1.1 `Brevduva-<version>-<arch>.rpm` (Fedora), each with a `.sig`. An
     AppImage replaces itself; a .deb install is updated with the .deb and an .rpm install with the .rpm, through
     `pkexec`. A copy installed with Nix (`flake.nix`, `nix/package.nix`) doesn't update itself.
-  - Nix: after publishing, `node scripts/nix-source.mjs vX.Y.Z` points `nix/source.json` at the new AppImage (its
+  - Nix: after publishing, `node scripts/nix-source.mjs vX.Y.Z` points `nix/source.json` at the new .deb (its
     SHA-256 as GitHub gives it); commit it, and `nix run github:martindahlswe/brevduva` installs that release.
   - `latest.json`: one entry per system (`scripts/latest-json.mjs`).
 

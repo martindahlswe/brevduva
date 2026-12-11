@@ -1,4 +1,4 @@
-// Points the Nix package (nix/package.nix) at a published release: its x86_64 AppImage and that file's SHA-256, as
+// Points the Nix package (nix/package.nix) at a published release: its x86_64 .deb and that file's SHA-256, as
 // GitHub gives it. Run after publishing a release, and commit nix/source.json.
 //   node scripts/nix-source.mjs v1.1.0
 import { execFileSync } from "node:child_process";
@@ -8,7 +8,7 @@ import { join } from "node:path";
 const tag = process.argv[2];
 if (!/^v\d+\.\d+\.\d+$/.test(tag ?? "")) { console.error("usage: node scripts/nix-source.mjs vX.Y.Z"); process.exit(2); }
 const version = tag.slice(1);
-const name = `Brevduva-${version}-x86_64.AppImage`;
+const name = `Brevduva-${version}-amd64.deb`;
 const assets = JSON.parse(execFileSync("gh", ["api", `repos/martindahlswe/brevduva/releases/tags/${tag}`, "-q", ".assets"], { encoding: "utf8" }));
 const asset = assets.find((a) => a.name === name);
 if (!asset?.digest?.startsWith("sha256:")) { console.error(`${tag} has no ${name} with a SHA-256`); process.exit(1); }
