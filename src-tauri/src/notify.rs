@@ -24,7 +24,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        LazyLock, Mutex,
     },
     time::Duration,
 };
@@ -68,10 +68,13 @@ pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
     show_note(&Note { id, title, subtitle, body, kind: Kind::Plain });
 }
 
-/// The reminders shown, by notification id ("r-<n>"), for their buttons (a restart forgets them: a click then opens
-/// the calendar).
+/// The reminders shown, by notification id ("r-<launch>-<n>"), for their buttons (a restart forgets them: a click then
+/// opens the calendar).
 static REMINDERS: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+/// This run (ms, at its first reminder): the system keeps notifications across restarts, so a reminder's id names the
+/// run too, or an old notification's buttons would act on a new reminder with the same number.
+static LAUNCH: LazyLock<i64> = LazyLock::new(|| chrono::Utc::now().timestamp_millis());
 
 /// Asks the service what to announce and withdraws what has been read; called with each reading of the unread count.
 pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::tray::Service) {
@@ -131,7 +134,7 @@ pub async fn remind(app: AppHandle, client: reqwest::Client) {
 }
 
 fn show_reminder(r: Value, prefix: &str) {
-    let id = format!("r-{}", NEXT.fetch_add(1, Ordering::SeqCst));
+    let id = format!("r-{}-{}", *LAUNCH, NEXT.fetch_add(1, Ordering::SeqCst));
     let title = format!("{prefix}{}", r["title"].as_str().unwrap_or("Event"));
     let body = r["body"].as_str().unwrap_or("").to_string();
     let join = r["joinable"].as_bool().unwrap_or(false);
