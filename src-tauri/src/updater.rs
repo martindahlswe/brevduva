@@ -5,6 +5,7 @@
 //!      ask for the latest release;
 //!   2. when it is newer, download it (the plugin checks its signature, and that the signature is for that version);
 //!   3. install it when the app quits, after the service and the database have stopped, or now with "Restart now".
+//!
 //! A copy that can't replace itself (a Mac app run from the disk image or Downloads, a folder it can't write to) only
 //! says there is a new version and links to it. The user is told by the notice inside the window (notice.js, drawn by
 //! src/noticeview.ts as under Electron), a notification while the window isn't in front, and dialogs only when Check

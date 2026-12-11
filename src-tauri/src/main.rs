@@ -585,7 +585,7 @@ async fn start(app: AppHandle) {
             eprintln!("[spike] could not start: {e}");
             if let Some(w) = app.get_webview_window(MAIN) {
                 let msg = serde_json::to_string(&format!("Brevduva could not start: {e}")).unwrap();
-                let _ = w.eval(&format!("document.getElementById('t').textContent = {msg}"));
+                let _ = w.eval(format!("document.getElementById('t').textContent = {msg}"));
             }
         }
     }

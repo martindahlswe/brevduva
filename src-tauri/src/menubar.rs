@@ -171,7 +171,7 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
     let mut soon = String::new();
     let mut refresh_at: Option<i64> = None;
     let mut later = |t: i64| {
-        if t > now && refresh_at.is_none_or(|r| t < r) {
+        if t > now && !matches!(refresh_at, Some(r) if r <= t) {
             refresh_at = Some(t);
         }
     };
