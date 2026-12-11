@@ -15,6 +15,7 @@ pub mod body;
 pub mod compose;
 pub mod discover;
 pub mod headers;
+pub mod invite;
 pub mod imap;
 pub mod listunsub;
 pub mod mailbox;

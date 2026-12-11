@@ -292,20 +292,23 @@ impl Session {
         let mut rows = Vec::new();
         for d in data {
             if let Data::Fetch { items, .. } = d {
-                let (mut uid, mut flags, mut size, mut att, mut date, mut block) = (0, Vec::new(), 0, false, None, Vec::new());
+                let (mut uid, mut flags, mut size, mut att, mut invite, mut date, mut block) = (0, Vec::new(), 0, false, false, None, Vec::new());
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => uid = u.get(),
                         MessageDataItem::Flags(f) => flags = f.iter().filter_map(fetch_flag).collect(),
                         MessageDataItem::Rfc822Size(n) => size = n,
-                        MessageDataItem::BodyStructure(b) | MessageDataItem::Body(b) => att = has_attachment(&b),
+                        MessageDataItem::BodyStructure(b) | MessageDataItem::Body(b) => {
+                            att = has_attachment(&b);
+                            invite = has_invite(&b);
+                        }
                         MessageDataItem::InternalDate(d) => date = Some(d.as_ref().timestamp_millis()),
                         MessageDataItem::BodyExt { data, .. } => block = data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default(),
                         _ => {}
                     }
                 }
                 if uid > 0 {
-                    rows.push(to_row(Fetched { uid, flags, size, has_attachments: att, internal_date: date, header_block: &block }));
+                    rows.push(to_row(Fetched { uid, flags, size, has_attachments: att, invite, internal_date: date, header_block: &block }));
                 }
             }
         }
@@ -542,6 +545,41 @@ fn has_attachment(b: &BodyStructure<'_>) -> bool {
     match b {
         BodyStructure::Single { extension_data, .. } => attachment(extension_data.as_ref().and_then(|e| e.tail.as_ref())),
         BodyStructure::Multi { bodies, .. } => bodies.as_ref().iter().any(has_attachment),
+    }
+}
+
+/// A part (or one inside an attached message) may hold a calendar invitation, by its type or file name (NCMail's
+/// hasInvite: the disposition's filename, else the type's name parameter).
+fn has_invite(b: &BodyStructure<'_>) -> bool {
+    use imap_next::imap_types::body::SpecificFields;
+    match b {
+        BodyStructure::Single { body, extension_data } => {
+            let ty = match &body.specific {
+                SpecificFields::Basic { r#type, subtype } => format!("{}/{}", istr(r#type), istr(subtype)),
+                SpecificFields::Message { .. } => "message/rfc822".into(),
+                SpecificFields::Text { subtype, .. } => format!("text/{}", istr(subtype)),
+            };
+            let param = |list: &[(IString<'_>, IString<'_>)], key: &str| -> Option<String> {
+                let mut parts: Vec<(String, String)> = list.iter().map(|(k, v)| (istr(k).to_ascii_lowercase(), istr(v))).filter(|(k, _)| k == key || k.starts_with(&format!("{key}*"))).collect();
+                if parts.is_empty() {
+                    return None;
+                }
+                // RFC 2231 continuations (filename*0*, filename*1): in order, the charset'' prefix left out
+                parts.sort_by(|a, b| a.0.cmp(&b.0));
+                let joined: String = parts.into_iter().map(|(_, v)| v).collect();
+                Some(joined.split_once("''").map(|(_, rest)| rest.to_string()).unwrap_or(joined))
+            };
+            let disposition = extension_data.as_ref().and_then(|e| e.tail.as_ref()).and_then(|d| d.disposition.as_ref());
+            let name = disposition.and_then(|(_, ps)| param(ps, "filename")).or_else(|| param(&body.basic.parameter_list, "name")).unwrap_or_default();
+            if crate::invite::may_hold_invite(&ty.to_ascii_lowercase(), &name) {
+                return true;
+            }
+            match &body.specific {
+                SpecificFields::Message { body_structure, .. } => has_invite(body_structure),
+                _ => false,
+            }
+        }
+        BodyStructure::Multi { bodies, .. } => bodies.as_ref().iter().any(has_invite),
     }
 }
 

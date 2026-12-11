@@ -802,8 +802,10 @@ impl Core {
     pub(crate) async fn import(&self, s: &mut Session, fid: i64, uids: &[u32]) -> Result<usize, Error> {
         let run = async {
             let mut n = 0;
+            let mut invites = Vec::new();
             for chunk in uids.chunks(CHUNK) {
                 let rows = s.fetch_rows(chunk).await.map_err(refused)?;
+                invites.extend(rows.iter().filter(|r| r.invite).map(|r| r.uid));
                 n += self.store_rows(fid, rows).await?;
             }
             if n > 0 {
@@ -811,6 +813,7 @@ impl Core {
                 let account = self.read(move |c| c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get::<_, String>(0))).await;
                 if let Ok(a) = account {
                     self.forget_index_counts(&a);
+                    self.queue_invites(&a, fid, invites);
                 }
             }
             Ok::<usize, Error>(n)

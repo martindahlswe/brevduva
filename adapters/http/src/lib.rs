@@ -17,7 +17,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use brevduva_core::Core;
 use futures_util::stream;
@@ -67,6 +67,29 @@ pub fn router(core: Core, token: Option<String>) -> Router {
         .route("/api/threads/{id}", get(routes::thread))
         .route("/api/accounts/{id}/search", get(routes::search))
         .route("/api/accounts/{id}/index", get(routes::index_status).patch(routes::set_index))
+        .route("/api/dav/accounts", get(routes::dav_accounts).post(routes::add_dav_account))
+        .route("/api/dav/accounts/{id}", patch(routes::update_dav_account).delete(routes::remove_dav_account))
+        .route("/api/dav/accounts/{id}/refresh", post(routes::refresh_dav_account))
+        .route("/api/dav/collections/{id}", patch(routes::update_collection))
+        .route("/api/contacts", get(routes::contacts))
+        .route("/api/addressbook/books", get(routes::address_books))
+        .route("/api/addressbook/cards", get(routes::address_cards).post(routes::add_card))
+        .route("/api/addressbook/card", get(routes::address_card).put(routes::update_card).delete(routes::remove_card))
+        .route("/api/addressbook/card/groups", patch(routes::card_groups))
+        .route("/api/addressbook/groups", get(routes::find_groups).post(routes::add_group))
+        .route("/api/addressbook/group", patch(routes::update_group))
+        .route("/api/addressbook/teams", get(routes::teams))
+        .route("/api/calendar/calendars", get(routes::calendars))
+        .route("/api/calendar/events", get(routes::calendar_events).post(routes::add_event))
+        .route("/api/calendar/event", patch(routes::update_event).delete(routes::remove_event))
+        .route("/api/calendar/event/answer", post(routes::answer_event))
+        .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
+        .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
+        .route("/api/accounts/{id}/calendar/discover", post(routes::discover_invite_calendars))
+        .route("/api/accounts/{id}/calendar/sync", post(routes::sync_invite_answers))
+        .route("/api/messages/{id}/invite", get(routes::message_invite))
+        .route("/api/messages/{id}/invite/add", post(routes::add_invite))
+        .route("/api/messages/{id}/invite/answer", post(routes::answer_invite))
         .route("/api/messages/bulk", post(routes::bulk))
         .route("/api/undo/{token}", post(routes::undo))
         .route("/api/pending", get(routes::pending))

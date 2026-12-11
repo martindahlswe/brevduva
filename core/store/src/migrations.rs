@@ -271,6 +271,110 @@ const MIGRATIONS: &[&str] = &[
        until integer not null
      ) strict;
      create index snoozes_due on snoozes (until);",
+    // 9: calendars and contacts (phase 2 step 8). The CalDAV and CardDAV servers connected, their calendars and address
+    // books, a copy of each calendar's objects (sealed for "dav", their URL as context; starts_at / ends_at bound their
+    // events, ends_at null for a series without end) and of each address book's cards (sealed for "card"; emails,
+    // phones, categories and members as JSON arrays). Calendar changes made offline wait in pending_dav_changes (sealed
+    // for "davq"). calendar_links names the calendar a mail account puts its invitations into (a calendar here, or for
+    // links from NCMail a Nextcloud server, user and sealed password of their own); calendar_imports what has been put
+    // there and how you answered; invite_queue new mail that may hold an invitation, until it's added (or given up on). Times are milliseconds.
+    "create table dav_accounts (
+       id text primary key,
+       name text not null,
+       base_url text not null,
+       username text not null default '',
+       password_enc text,
+       use_nextcloud integer not null default 0,
+       calendar_home text not null default '',
+       addressbook_home text not null default '',
+       created_at integer not null
+     ) strict;
+     create table dav_collections (
+       id text primary key,
+       dav_account_id text not null references dav_accounts(id) on delete cascade,
+       kind text not null check (kind in ('calendar', 'addressbook')),
+       url text not null,
+       name text not null,
+       color text not null default '',
+       enabled integer not null default 1,
+       read_only integer not null default 0,
+       synced_at integer,
+       calendar_synced_at integer,
+       last_error text,
+       unique (dav_account_id, url)
+     ) strict;
+     create table dav_objects (
+       collection_id text not null references dav_collections(id) on delete cascade,
+       url text not null,
+       etag text not null default '',
+       sealed blob not null,
+       starts_at integer,
+       ends_at integer,
+       primary key (collection_id, url)
+     ) strict;
+     create index dav_objects_range on dav_objects (collection_id, starts_at);
+     create table pending_dav_changes (
+       id integer primary key autoincrement,
+       collection_id text not null references dav_collections(id) on delete cascade,
+       url text not null,
+       kind text not null check (kind in ('create', 'update', 'delete')),
+       sealed blob,
+       base_etag text not null default '',
+       created_at integer not null
+     ) strict;
+     create table pending_dav_failures (
+       collection_id text not null references dav_collections(id) on delete cascade,
+       error text not null,
+       at integer not null
+     ) strict;
+     create table dav_contacts (
+       collection_id text not null references dav_collections(id) on delete cascade,
+       href text not null,
+       name text not null default '',
+       emails text not null default '[]',
+       org text not null default '',
+       phones text not null default '[]',
+       etag text not null default '',
+       sealed blob,
+       uid text not null default '',
+       categories text not null default '[]',
+       kind text not null default '',
+       members text not null default '[]',
+       primary key (collection_id, href)
+     ) strict;
+     create table calendar_links (
+       account_id text primary key references accounts(id) on delete cascade,
+       collection_id text references dav_collections(id) on delete cascade,
+       auto_import integer not null default 1,
+       base_url text not null default '',
+       username text not null default '',
+       password_enc text,
+       calendar_href text not null default '',
+       calendar_name text not null default '',
+       use_connection integer not null default 0,
+       created_at integer not null
+     ) strict;
+     create table calendar_imports (
+       account_id text not null references accounts(id) on delete cascade,
+       uid text not null,
+       recurrence_id text not null default '',
+       sequence integer not null default 0,
+       href text not null,
+       status text not null default '',
+       message_id integer,
+       imported_at integer not null,
+       answer text not null default '',
+       primary key (account_id, uid, recurrence_id)
+     ) strict;
+     create table invite_queue (
+       message_id integer primary key references messages(id) on delete cascade,
+       account_id text not null references accounts(id) on delete cascade,
+       attempts integer not null default 0,
+       next_at integer not null,
+       last_error text not null default '',
+       created_at integer not null
+     ) strict;
+     create index invite_queue_due on invite_queue (next_at);",
 ];
 
 pub(crate) const fn latest() -> i64 {

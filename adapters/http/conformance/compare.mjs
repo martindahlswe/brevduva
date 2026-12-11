@@ -114,6 +114,19 @@ function strip(a, ids) {
       return ids.get(k);
     }
     if (key === "issues" && Array.isArray(v)) return "(issues)";
+    // card and event ids: [collection, name in it, ...] as base64url JSON; names made here are random
+    if (typeof v === "string" && /^[A-Za-z0-9_-]{24,}$/.test(v)) {
+      try {
+        const d = JSON.parse(Buffer.from(v, "base64url").toString("utf8"));
+        if (Array.isArray(d) && UUID.test(d[0])) {
+          if (!ids.has(v)) ids.set(v, `(obj ${ids.size + 1})`);
+          return ids.get(v);
+        }
+      } catch { /* not one */ }
+    }
+    if ((key === "etag" || key === "syncedAt") && typeof v === "string") return `(${key})`;
+    // a new card or event's UID is random
+    if (key === "uid" && typeof v === "string" && UUID.test(v)) return "(uid)";
     // sanitize-html writes empty elements as <img ... />, ammonia as <img ...>: the same HTML
     if ((key === "html" || key === "signatureHtml") && typeof v === "string") return v.replace(/\s*\/>/g, ">");
     // found by the first sync, which both start as soon as an account is added: it may not have run yet
@@ -122,7 +135,8 @@ function strip(a, ids) {
     if (v && typeof v === "object") {
       const outer = kind;
       kind = "uid" in v || "v" in v || ("date" in v && "id" in v) ? "m" : key === undefined || "path" in v ? "f" : kind;
-      const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+      // in the order of the keys, so ids are numbered the same whatever order each service writes its keys in
+      const out = Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, walk(x, k)]));
       kind = outer;
       return out;
     }
@@ -346,6 +360,86 @@ const ch1 = { name: "Ändra", senderName: "Ändra", email: "{mbox}",
 const bySubject = (prefix) => (b) => Object.fromEntries(b.items.map((i) => [`${prefix}${i.subject.toLowerCase().replace("å", "a")}`, i.id]));
 /** A message waiting for an offline move has a placeholder UID of its own row (minus its id). */
 const waiting = (a) => ({ ...a, body: a.body && { ...a.body, items: a.body.items?.map((i) => ({ ...i, uid: Number(i.uid) < 0 ? "(waiting)" : i.uid })) } });
+
+// step 8: a calendar and an address book for each service on the test stack's Radicale (dav1 for NCMail, dav2 for Rust),
+// the same in both
+const RADICALE = "http://127.0.0.1:15232";
+async function radicale(user, path, method, body, headers = {}) {
+  const r = await fetch(`${RADICALE}/${user}/${path}`, { method, body, headers: { authorization: `Basic ${Buffer.from(`${user}:test`).toString("base64")}`, ...headers } });
+  return r.status;
+}
+const vcf = (lines) => ["BEGIN:VCARD", ...lines, "END:VCARD", ""].join("\r\n");
+const CARDS = {
+  "asa.vcf": vcf(["VERSION:3.0", "UID:asa", "FN:Åsa Berg", "N:Berg;Åsa;;;", "ORG:Acme;Sälj", "EMAIL;TYPE=INTERNET,WORK,pref:asa@example.test", "item1.EMAIL;TYPE=INTERNET:asa@hem.test",
+    "item1.X-ABLabel:Stugan", "TEL;TYPE=CELL:070-111", "CATEGORIES:Styrelse,Vänner", "BDAY:1980-02-03", "NOTE:Rad ett\\nrad två", "X-CUSTOM:behåll"]),
+  "bo.vcf": vcf(["VERSION:4.0", "UID:bo", "FN:Bo Ek", "EMAIL:bo@example.test", "ADR;TYPE=home:;;Gatan 1;Ort;;123 45;Sverige", "CATEGORIES:Vänner"]),
+  "inga.vcf": vcf(["VERSION:3.0", "UID:inga", "FN:Inga Adress", "TEL:08-1"]),
+  "team.vcf": vcf(["VERSION:3.0", "UID:team", "FN:Teamet", "N:Teamet;;;;", "X-ADDRESSBOOKSERVER-KIND:group", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:asa", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:nobody"]),
+};
+const STHLM = ["BEGIN:VTIMEZONE", "TZID:Europe/Stockholm", "BEGIN:DAYLIGHT", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "DTSTART:19700329T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+  "END:DAYLIGHT", "BEGIN:STANDARD", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "DTSTART:19701025T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD", "END:VTIMEZONE"];
+const ics = (lines) => ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", ...lines, "END:VCALENDAR", ""].join("\r\n");
+const EVENTS = {
+  "lunch.ics": ics([...STHLM, "BEGIN:VEVENT", "UID:lunch", "SUMMARY:Lunch med Åsa", "LOCATION:Kafét", "DESCRIPTION:Rad ett\\nrad två", "DTSTART;TZID=Europe/Stockholm:20300110T120000",
+    "DTEND;TZID=Europe/Stockholm:20300110T130000", "STATUS:confirmed", "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT15M", "END:VALARM", "END:VEVENT"]),
+  "standup.ics": ics([...STHLM, "BEGIN:VEVENT", "UID:standup", "SUMMARY:Standup", "DTSTART;TZID=Europe/Stockholm:20300107T090000", "DURATION:PT15M",
+    "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20300301T000000Z", "EXDATE;TZID=Europe/Stockholm:20300109T090000", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:standup", "RECURRENCE-ID;TZID=Europe/Stockholm:20300114T090000", "SUMMARY:Standup (flyttad)", "DTSTART;TZID=Europe/Stockholm:20300114T100000",
+    "DTEND;TZID=Europe/Stockholm:20300114T101500", "END:VEVENT"]),
+  "invite.ics": ics(["BEGIN:VEVENT", "UID:invite", "SUMMARY:Styrelsemöte", "DTSTART:20300120T150000Z", "DTEND:20300120T160000Z", "ORGANIZER;CN=Bo Ek:mailto:bo@example.test",
+    "ATTENDEE;CN=Bo Ek;PARTSTAT=ACCEPTED:mailto:bo@example.test", "ATTENDEE;CN=Två;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:U02@example.test", "END:VEVENT"]),
+  "daily.ics": ics(["BEGIN:VEVENT", "UID:daily", "SUMMARY:Promenad", "DTSTART:20291220T070000Z", "DTEND:20291220T073000Z", "RRULE:FREQ=DAILY", "END:VEVENT"]),
+  "broken.ics": ics(["BEGIN:VEVENT", "UID:broken", "SUMMARY:Trasig", "DTSTART:2030XXXX", "END:VEVENT"]),
+};
+for (const user of ["dav1", "dav2"]) {
+  for (const c of ["work/", "contacts/", "home/"]) await radicale(user, c, "DELETE");
+  await radicale(user, "work/", "MKCALENDAR", `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/"><d:set><d:prop><d:displayname>Jobb</d:displayname><ic:calendar-color>#2E9E6AFF</ic:calendar-color></d:prop></d:set></c:mkcalendar>`);
+  await radicale(user, "home/", "MKCALENDAR", `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>Hemma</d:displayname></d:prop></d:set></c:mkcalendar>`);
+  await radicale(user, "contacts/", "MKCOL", `<?xml version="1.0"?><d:mkcol xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:set><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>Folk</d:displayname></d:prop></d:set></d:mkcol>`);
+  for (const [name, card] of Object.entries(CARDS)) await radicale(user, `contacts/${name}`, "PUT", card, { "content-type": "text/vcard" });
+  for (const [name, ev] of Object.entries(EVENTS)) await radicale(user, `work/${name}`, "PUT", ev, { "content-type": "text/calendar" });
+  await radicale(user, "home/semester.ics", "PUT", ics(["BEGIN:VEVENT", "UID:semester", "SUMMARY:Semester", "DTSTART;VALUE=DATE:20300114", "DTEND;VALUE=DATE:20300119", "END:VEVENT"]), { "content-type": "text/calendar" });
+}
+// step 8: invitations by mail ("Inbjudan"), older than the two weeks that are added by themselves, so the checks add them
+const AUTH_BO = "Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bo@example.test; dkim=pass header.d=example.test; dmarc=pass header.from=example.test";
+const invite = ({ subject, id, method, seq, extra = [], uid = "planering-2030", date = "Tue, 10 Nov 2026 09:00:00 +0000" }) => crlf([
+  AUTH_BO, `Date: ${date}`, "From: Bo Ek <bo@example.test>", "To: u02@example.test", `Subject: ${subject}`,
+  `Message-ID: <${id}@example.test>`, "MIME-Version: 1.0", 'Content-Type: multipart/alternative; boundary="a"', "",
+  "--a", "Content-Type: text/plain; charset=utf-8", "", `${subject}.`, "",
+  "--a", `Content-Type: text/calendar; charset=utf-8; method=${method}`, "", ...ics([`METHOD:${method}`, "BEGIN:VEVENT", `UID:${uid}`,
+    `SEQUENCE:${seq}`, "SUMMARY:Planeringsdag", "DTSTART:20300125T090000Z", "DTEND:20300125T150000Z", "LOCATION:Rum 3", "DESCRIPTION:Länk: https://meet.example.test/x",
+    "ORGANIZER;CN=Bo Ek:mailto:bo@example.test", "ATTENDEE;CN=Bo Ek;PARTSTAT=ACCEPTED:mailto:bo@example.test",
+    "ATTENDEE;CN=Två;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:u02@example.test", ...extra, "END:VEVENT"]).split("\r\n"), "--a--", "",
+]);
+const vcsMail = crlf([
+  "Date: Wed, 11 Nov 2026 09:00:00 +0000", "From: Cia <cia@example.test>", "To: u02@example.test", "Subject: Gammal kalender", "Message-ID: <vcs@example.test>",
+  "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="m"', "", "--m", "Content-Type: text/plain", "", "Se bilagan.", "",
+  "--m", 'Content-Type: text/x-vcalendar; name="mote.vcs"', 'Content-Disposition: attachment; filename="mote.vcs"', "",
+  "BEGIN:VCALENDAR", "VERSION:1.0", "BEGIN:VEVENT", "UID:vcs-1", "SUMMARY;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:M=C3=B6te i stugan", "DTSTART:20300127T100000Z",
+  "DTEND:20300127T110000Z", "ORGANIZER:MAILTO:cia@example.test", "ATTENDEE;ROLE=ATTENDEE;STATUS=NEEDS ACTION;RSVP=YES:u02@example.test", "END:VEVENT", "END:VCALENDAR", "",
+  "--m--", "",
+]);
+const TNEF = "eJ8+IgEAAQiABwAeAAAASVBNLk1pY3Jvc29mdCBTY2hlZHVsZS5NdGdSZXEAlQoBBIABAAUAAADEbW5lAAQCAQOQBgAcAQAABwAAAB4AGgABAAAAHQAAAElQTS5TY2hlZHVsZS5NZWV0aW5nLlJlcXVlc3QAAAAAQABrgwIgBgAAAAAAwAAAAAAAAEYAAAAADYIAAACorc5KG90BQABZggIgBgAAAAAAwAAAAAAAAEYAAAAADoIAAAAQcjBTG90BAgHlg5Da2G4LRRsQmNoAqgA/EwUAAAAAIwAAAAEAAAAwAAAABAAAAIIA4AB0xbcQGoLgCAfqDAEAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAEjRWeJAwAlgAIgBgAAAAAAwAAAAAAAAEYAAAAAAYIAAAEAAAAfADcAAQAAABAAAABTAHUAYgBqAGUAYwB0AAAAHwAAEAEAAAAGAAAAIAAgAAAAAACJKg==";
+const tnefMail = crlf([
+  "Date: Thu, 12 Nov 2026 09:00:00 +0000", "From: Org Anizer <org@example.org>", "To: u02@example.test", "Subject: Outlook", "Message-ID: <tnef@example.test>",
+  "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="m"', "", "--m", "Content-Type: text/plain", "", "Möte.", "",
+  "--m", 'Content-Type: application/ms-tnef; name="winmail.dat"', 'Content-Disposition: attachment; filename="winmail.dat"', "Content-Transfer-Encoding: base64", "",
+  ...b64lines(Buffer.from(TNEF, "base64")), "--m--", "",
+]);
+await onServer(async (c) => {
+  await c.mailboxDelete("Inbjudan").catch(() => {});
+  await c.mailboxCreate("Inbjudan");
+  for (const m of [invite({ subject: "Inbjudan", id: "inv-req", method: "REQUEST", seq: 0 }), invite({ subject: "Ändrad", id: "inv-upd", method: "REQUEST", seq: 1, extra: ["COMMENT:nu kl 10"] }),
+    invite({ subject: "Inställd", id: "inv-cancel", method: "CANCEL", seq: 2 }), vcsMail, tnefMail, plain,
+    // new mail: added by itself
+    invite({ subject: "Ny inbjudan", id: "inv-new", method: "REQUEST", seq: 0, uid: "ny-2030", date: new Date(Date.now() - 86_400_000).toUTCString() })]) await c.append("Inbjudan", m, []);
+});
+/** Events that start at the same time come in the order the database keeps them, which neither service defines (their ids,
+ * numbered in the order they came, are left out). */
+const tiesByUid = (a) => ({ ...a, body: a.body?.events ? { ...a.body, events: [...a.body.events].map((e) => ({ ...e, id: "(event)" })).sort((x, y) => x.start.localeCompare(y.start) || x.uid.localeCompare(y.uid)) } : a.body });
+const davAccount = { url: RADICALE, username: "{davuser}", password: "test", name: "Radicale" };
+/** The Radicale user (dav1, dav2) is each service's own. */
+const davUser = (a) => JSON.parse(JSON.stringify(a).replace(/dav[12]/g, "(user)"));
 
 const u2 = { ...account, name: "Sync", email: "u02@example.test", imap: { ...imap(), username: "u02@example.test" }, smtp: { ...smtp(), username: "u02@example.test" } };
 /** Until the account's Inbox has been synced (and nothing is syncing). */
@@ -804,12 +898,156 @@ const checks = [
   { path: "/api/folders/{trash3}/messages", until: (b) => b?.items?.length === 1 && b.items.every((i) => Number(i.uid) > 0) },
   { path: "/api/folders/{in3}/messages" },
   { method: "DELETE", path: "/api/accounts/{ch}" },
+  // step 8: calendars and contacts (Radicale)
+  { path: "/api/dav/accounts" },
+  { method: "POST", path: "/api/dav/accounts", body: { ...davAccount, password: "wrong" } },
+  { method: "POST", path: "/api/dav/accounts", body: {} },
+  { method: "POST", path: "/api/dav/accounts", body: { useNextcloud: true } },
+  { method: "POST", path: "/api/dav/accounts", body: { url: "ftp://x", username: "a", password: "b" } },
+  { method: "POST", path: "/api/dav/accounts", body: davAccount, compare: davUser,
+    save: (b) => ({ dav: b.id, book: b.addressBooks[0]?.id, work: b.calendars.find((c) => c.name === "Jobb")?.id, home: b.calendars.find((c) => c.name === "Hemma")?.id }) },
+  { method: "POST", path: "/api/dav/accounts", body: davAccount },
+  { path: "/api/dav/accounts", compare: davUser },
+  { path: "/api/addressbook/books" },
+  { path: "/api/addressbook/cards?refresh=1", save: (b) => Object.fromEntries([...b.cards, ...b.groups].map((c) => [`c_${c.name.split(" ")[0].toLowerCase().replace("å", "a")}`, c.id])) },
+  { path: "/api/addressbook/card?id={c_asa}" },
+  { path: "/api/addressbook/card?id={c_bo}" },
+  { path: "/api/addressbook/card?id={c_teamet}" },
+  { path: "/api/addressbook/card?id=nonsense" },
+  { path: "/api/contacts?q=%C3%85sa" },
+  { path: "/api/contacts?q=example&limit=2" },
+  { path: "/api/contacts?q=" },
+  { path: "/api/addressbook/groups?q=v%C3%A4n" },
+  { path: "/api/addressbook/groups?q=team" },
+  { path: "/api/addressbook/teams" },
+  { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}" } },
+  { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}", name: "Ny Person", emails: [{ type: "work", value: "ny@example.test" }],
+    phones: [{ type: "Stugan", value: "070-222" }], birthday: "--05-06", categories: ["Vänner"] }, save: (b) => ({ c_ny: b.id }) },
+  { path: "/api/addressbook/card?id={c_ny}" },
+  { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { etag: "\"old\"", name: "Åsa B" } },
+  { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "" } },
+  { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "Åsa Berg-Ek", given: "Åsa", family: "Berg-Ek", org: "Acme, Sälj", emails: [{ type: "work", value: "asa@example.test" }] } },
+  { path: "/api/addressbook/card?id={c_asa}" },
+  { method: "PATCH", path: "/api/addressbook/card/groups?id={c_bo}", body: { add: ["Styrelse"], remove: ["Vänner"] } },
+  { method: "PATCH", path: "/api/addressbook/card/groups?id={c_bo}", body: {} },
+  { method: "PATCH", path: "/api/addressbook/card/groups?id={c_teamet}", body: { add: ["x"] } },
+  { method: "POST", path: "/api/addressbook/groups", body: { bookId: "{book}", name: "Lunch", members: ["{c_asa}", "{c_bo}"] }, save: (b) => ({ c_lunch: b.id }) },
+  { method: "POST", path: "/api/addressbook/groups", body: { bookId: "{book}", name: "  " } },
+  { method: "PATCH", path: "/api/addressbook/group?id={c_lunch}", body: { remove: ["{c_asa}"], add: ["{c_inga}"], name: "Lunchgänget" } },
+  { method: "PATCH", path: "/api/addressbook/group?id={c_bo}", body: { name: "x" } },
+  { path: "/api/addressbook/cards" },
+  { path: "/api/addressbook/groups?q=lunch" },
+  { method: "DELETE", path: "/api/addressbook/card?id={c_ny}" },
+  { method: "PATCH", path: "/api/dav/collections/{book}", body: { enabled: false } },
+  { path: "/api/addressbook/books" },
+  { path: "/api/addressbook/card?id={c_asa}" },
+  { method: "PATCH", path: "/api/dav/collections/{book}", body: { enabled: true } },
+  { path: "/api/addressbook/cards" },
+  { method: "PATCH", path: "/api/dav/collections/{work}", body: { color: "#ABCDEF" } },
+  { method: "PATCH", path: "/api/dav/collections/{work}", body: { color: "blue" } },
+  { method: "PATCH", path: "/api/dav/accounts/{dav}", body: { name: "Min server" }, compare: davUser },
+  { method: "PATCH", path: "/api/dav/accounts/{dav}", body: { password: "wrong" } },
+  { method: "POST", path: "/api/dav/accounts/{dav}/refresh", compare: davUser },
+  { method: "PATCH", path: "/api/dav/accounts/00000000-0000-4000-8000-000000000000", body: { name: "x" } },
+  // step 8: the calendar view
+  { path: "/api/calendar/calendars", compare: davUser },
+  { path: "/api/calendar/events" },
+  { path: "/api/calendar/events?from=2030-02-01&to=2030-01-01" },
+  { path: "/api/calendar/events?from=2030-01-01&to=2031-03-01" },
+  { path: "/api/calendar/events?from=2030-01-01T00:00:00.000Z&to=2030-02-01T00:00:00.000Z&refresh=1", compare: (a) => ({ ...a, body: a.body && { ...a.body, errors: a.body.errors?.map((e) => ({ ...e, syncedAt: e.syncedAt && "(time)" })) } }),
+    save: (b) => Object.fromEntries(b.events.map((e) => [`e_${e.title.split(" ")[0].toLowerCase().replace("ö", "o")}_${e.start.slice(5, 10).replace("-", "")}`, e.id])) },
+  { path: "/api/calendar/events?from=2030-01-13&to=2030-01-15" },
+  { path: "/api/calendar/events?from=2033-06-01T00:00:00Z&to=2033-06-03T00:00:00Z" },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", title: "Inget slut", start: "2030-01-22T10:00:00.000Z" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", start: "x", end: "y" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", start: "2030-01-22T10:00:00.000Z", end: "2030-01-22T11:00:00.000Z", repeat: "hourly" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "nonsense", start: "2030-01-22T10:00:00.000Z", end: "2030-01-22T11:00:00.000Z" } },
+  { method: "POST", path: "/api/calendar/events", body: { title: "x" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", title: "Planering", start: "2030-01-22T10:00:00.000Z", end: "2030-01-22T09:00:00.000Z", location: "Rum 2", repeat: "weekly" },
+    save: (b) => ({ e_plan: b.id }) },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{home}", title: "Ledig", start: "2030-01-24", end: "2030-01-25", allDay: true }, save: (b) => ({ e_ledig: b.id }) },
+  { path: "/api/calendar/events?from=2030-01-20&to=2030-02-06" },
+  { method: "PATCH", path: "/api/calendar/event?id={e_standup_0121}", body: { scope: "occurrence", title: "Standup (lång)", start: "2030-01-21T08:00:00.000Z", end: "2030-01-21T09:00:00.000Z" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_standup_0128}", body: { scope: "series", title: "Morgonmöte", start: "2030-01-28T08:30:00.000Z", end: "2030-01-28T08:45:00.000Z", occurrenceStart: "2030-01-28T08:00:00.000Z" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_lunch_0110}", body: { title: "Lunch", location: "", description: "Ny text", repeat: "monthly" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_lunch_0110}", body: { scope: "all" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_lunch_0110}", body: { start: "nonsense", end: "2030-01-10T13:00:00.000Z" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_plan}", body: { title: "Planering 2", allDay: true, start: "2030-01-23", end: "2030-01-23", repeat: "none" } },
+  { method: "PATCH", path: "/api/calendar/event?id=nonsense", body: { title: "x" } },
+  { method: "PATCH", path: "/api/calendar/event", body: { title: "x" } },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "MAYBE" } },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_lunch_0110}", body: { answer: "ACCEPTED" } },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "TENTATIVE" } },
+  { path: "/api/calendar/events?from=2030-01-01&to=2030-02-06",
+    save: (b) => Object.fromEntries(b.events.map((e) => [`f_${e.title.split(" ")[0].toLowerCase().replace("ö", "o")}_${e.start.slice(5, 10).replace("-", "")}`, e.id])) },
+  { method: "DELETE", path: "/api/calendar/event?id={f_morgonmote_0130}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={f_standup_0114}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={f_standup_0121}" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_standup_0130}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_standup_0114}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_ledig}" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_ledig}" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_promenad_0105}" },
+  { path: "/api/calendar/events?from=2030-01-01&to=2030-02-06&refresh=1" },
+  { method: "PATCH", path: "/api/dav/collections/{home}", body: { enabled: false } },
+  { path: "/api/calendar/events?from=2030-01-10&to=2030-01-20" },
+  { path: "/api/calendar/calendars", compare: davUser },
+  // step 8: invitations by mail
+  { path: "/api/accounts/{u2}/folders", save: (b) => ({ inbj: b.find((f) => f.path === "Inbjudan").id }), compare: (a) => ({ status: a.status }) },
+  { method: "POST", path: "/api/folders/{inbj}/sync" },
+  { path: "/api/folders/{inbj}/messages", until: listing(7), save: (b) => Object.fromEntries(b.items.map((i) => [`i_${i.subject.toLowerCase().replace(/[^a-z]/g, "")}`, i.id])) },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { path: "/api/messages/{i_nyinbjudan}/invite", until: (b) => b?.imported === "tentative" },
+  { path: "/api/messages/{i_lunch}/invite" },
+  { method: "POST", path: "/api/messages/{i_lunch}/invite/add" },
+  { method: "POST", path: "/api/messages/{i_lunch}/invite/answer", body: { answer: "accepted" } },
+  { path: "/api/messages/{i_inbjudan}/invite" },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/add" },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/add" },
+  { path: "/api/messages/{i_inbjudan}/invite" },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "maybe" } },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: {} },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "accepted" } },
+  { path: "/api/messages/{i_inbjudan}/invite" },
+  { method: "POST", path: "/api/messages/{i_ndrad}/invite/add" },
+  { path: "/api/messages/{i_ndrad}/invite" },
+  { path: "/api/messages/{i_gammalkalender}/invite" },
+  { method: "POST", path: "/api/messages/{i_gammalkalender}/invite/answer", body: { answer: "declined" } },
+  { path: "/api/messages/{i_outlook}/invite" },
+  { method: "POST", path: "/api/messages/{i_outlook}/invite/answer", body: { answer: "tentative" } },
+  { path: "/api/calendar/events?from=2030-01-24&to=2030-01-28", compare: tiesByUid },
+  { path: "/api/calendar/events?from=2026-07-24&to=2026-07-25" },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/sync" },
+  { path: "/api/folders/{inbj}/messages", known: "an answered invitation is marked read; in the desktop app NCMail's own internal request for that is refused (no desktop token)" },
+  { method: "POST", path: "/api/messages/{i_instlld}/invite/answer", body: { answer: "accepted" } },
+  { method: "POST", path: "/api/messages/{i_instlld}/invite/add" },
+  { path: "/api/messages/{i_instlld}/invite" },
+  { path: "/api/calendar/events?from=2030-01-24&to=2030-01-26", compare: tiesByUid },
+  { path: "/api/messages/999999/invite" },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "x" } },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: {} },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "00000000-0000-4000-8000-000000000000" } },
+  { method: "PUT", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar/collection", body: { collectionId: "{home}" }, known: "an unknown account: 404 here, a server error (500) in NCMail" },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "{home}", autoImport: true } },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { method: "DELETE", path: "/api/accounts/{u2}/calendar" },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { method: "DELETE", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar", known: "an unknown account: 404 here, a server error (500) in NCMail" },
+  { path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar" },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar", body: {} },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar", body: { calendarUrl: "", autoImport: "yes" } },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar", body: { calendarUrl: "https://x.test/c/", useConnection: true } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: {} },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "nonsense", username: "a", password: "b" } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "ftp://x.test", username: "a", password: "b" } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "https://x.test", username: "a" } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: 5 } },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox: "u05@example.test", pport: 11205 } }], [rust, { ids: new Map(), vars: { who: "rust", mbox: "u06@example.test", pport: 11206 } }]]);
+const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox: "u05@example.test", pport: 11205, davuser: "dav1" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox: "u06@example.test", pport: 11206, davuser: "dav2" } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }

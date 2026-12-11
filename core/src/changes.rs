@@ -24,7 +24,7 @@ use crate::{Core, Error, Event, Refusal, store};
 pub(crate) fn offline_changes() -> bool {
     std::env::var("BREVDUVA_OFFLINE_CHANGES").map(|v| v != "0").unwrap_or(true)
 }
-fn wait() -> Duration {
+pub(crate) fn offline_wait() -> Duration {
     Duration::from_millis(std::env::var("BREVDUVA_OFFLINE_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(8000))
 }
 const DOWN_FOR: Duration = Duration::from_secs(60);
@@ -114,10 +114,10 @@ impl Core {
         self.changes.flag_locks.lock().unwrap_or_else(|p| p.into_inner()).entry(folder_id).or_default().clone()
     }
 
-    fn mark_down(&self, account: &str) {
+    pub(crate) fn mark_down(&self, account: &str) {
         self.changes.down.lock().unwrap_or_else(|p| p.into_inner()).insert(account.to_string(), Instant::now());
     }
-    fn mark_up(&self, account: &str) {
+    pub(crate) fn mark_up(&self, account: &str) {
         self.changes.down.lock().unwrap_or_else(|p| p.into_inner()).remove(account);
     }
     fn down_since(&self, account: &str) -> Option<Instant> {
@@ -125,7 +125,7 @@ impl Core {
     }
 
     /// Found unreachable in the last minute, or its live connection is failing to connect: changes go to the queue at once.
-    fn is_down(&self, account: &str) -> bool {
+    pub(crate) fn is_down(&self, account: &str) -> bool {
         if self.down_since(account).is_some_and(|t| t.elapsed() < DOWN_FOR) {
             return true;
         }
@@ -151,7 +151,7 @@ impl Core {
             queue().await?;
             return Ok(None);
         }
-        match tokio::time::timeout(wait(), online).await {
+        match tokio::time::timeout(offline_wait(), online).await {
             Ok(Ok(v)) => {
                 self.mark_up(account);
                 Ok(Some(v))

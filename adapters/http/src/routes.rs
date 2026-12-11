@@ -48,6 +48,7 @@ fn fail(e: Error) -> Response {
                 Refusal::TooMany => StatusCode::TOO_MANY_REQUESTS,
                 Refusal::Unavailable | Refusal::Lost => StatusCode::BAD_GATEWAY,
                 Refusal::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                Refusal::Forbidden => StatusCode::FORBIDDEN,
                 Refusal::Gone => StatusCode::GONE,
                 Refusal::Offline => StatusCode::SERVICE_UNAVAILABLE,
             };
@@ -551,6 +552,166 @@ pub(crate) struct UnifiedQuery {
 
 pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
     answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await)
+}
+
+pub(crate) async fn dav_accounts(State(app): Shared) -> Response {
+    answer(app.core.dav_accounts().await)
+}
+
+pub(crate) async fn add_dav_account(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_dav_account(input).await)
+}
+
+pub(crate) async fn update_dav_account(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_dav_account(&id, input).await)
+}
+
+pub(crate) async fn refresh_dav_account(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.refresh_dav_account(&id).await)
+}
+
+pub(crate) async fn remove_dav_account(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_dav_account(&id).await)
+}
+
+pub(crate) async fn update_collection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_collection(&id, input).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ContactsQuery {
+    q: Option<String>,
+    limit: Option<String>,
+    #[serde(rename = "accountId")]
+    account_id: Option<String>,
+}
+
+pub(crate) async fn contacts(State(app): Shared, Query(q): Query<ContactsQuery>) -> Response {
+    answer(app.core.contacts(q.q.as_deref(), q.limit.as_deref(), q.account_id.as_deref()).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct IdQuery {
+    id: Option<String>,
+    refresh: Option<String>,
+    q: Option<String>,
+}
+
+pub(crate) async fn address_books(State(app): Shared) -> Response {
+    answer(app.core.address_books().await)
+}
+
+pub(crate) async fn address_cards(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    answer(app.core.address_cards(q.refresh.is_some_and(|r| !r.is_empty())).await)
+}
+
+pub(crate) async fn add_card(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_card(input).await)
+}
+
+pub(crate) async fn address_card(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    answer(app.core.address_card(q.id.as_deref().unwrap_or_default()).await)
+}
+
+pub(crate) async fn update_card(State(app): Shared, Query(q): Query<IdQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_card(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn remove_card(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    gone(app.core.remove_card(q.id.as_deref().unwrap_or_default()).await)
+}
+
+pub(crate) async fn card_groups(State(app): Shared, Query(q): Query<IdQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.card_groups(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn find_groups(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    answer(app.core.find_groups(q.q.as_deref()).await)
+}
+
+pub(crate) async fn add_group(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_group(input).await)
+}
+
+pub(crate) async fn update_group(State(app): Shared, Query(q): Query<IdQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_group(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn teams(State(app): Shared) -> Response {
+    answer(app.core.teams().await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct EventsQuery {
+    from: Option<String>,
+    to: Option<String>,
+    refresh: Option<String>,
+}
+
+pub(crate) async fn calendars(State(app): Shared) -> Response {
+    answer(app.core.calendars().await)
+}
+
+pub(crate) async fn calendar_events(State(app): Shared, Query(q): Query<EventsQuery>) -> Response {
+    answer(app.core.calendar_events(q.from.as_deref().unwrap_or_default(), q.to.as_deref().unwrap_or_default(), q.refresh.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn add_event(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_event(input).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct EventQuery {
+    id: Option<String>,
+    scope: Option<String>,
+}
+
+pub(crate) async fn update_event(State(app): Shared, Query(q): Query<EventQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_event(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn answer_event(State(app): Shared, Query(q): Query<EventQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.answer_event(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn remove_event(State(app): Shared, Query(q): Query<EventQuery>) -> Response {
+    gone(app.core.remove_event(q.id.as_deref().unwrap_or_default(), q.scope.as_deref()).await)
+}
+
+pub(crate) async fn invite_calendar(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.invite_calendar(&id).await)
+}
+
+pub(crate) async fn set_invite_calendar(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_invite_calendar(&id, input).await)
+}
+
+pub(crate) async fn stop_invite_import(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.stop_invite_import(&id).await)
+}
+
+pub(crate) async fn set_invite_collection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_invite_collection(&id, input).await)
+}
+
+pub(crate) async fn discover_invite_calendars(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.discover_invite_calendars(&id, input).await)
+}
+
+pub(crate) async fn sync_invite_answers(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.sync_invite_answers(&id).await)
+}
+
+pub(crate) async fn message_invite(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.message_invite(&id).await)
+}
+
+pub(crate) async fn add_invite(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.add_invite(&id).await)
+}
+
+pub(crate) async fn answer_invite(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.answer_invite(&id, input).await)
 }
 
 /// The first file of a multipart/form-data body: (name, type, content).

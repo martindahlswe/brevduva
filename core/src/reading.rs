@@ -242,7 +242,7 @@ impl Core {
     }
 
     /// The message's source, from the mail server.
-    async fn fetch_raw(&self, m: &Msg) -> Result<Vec<u8>, Error> {
+    pub(crate) async fn fetch_raw(&self, m: &Msg) -> Result<Vec<u8>, Error> {
         if m.size > max_message_bytes() {
             return Err(too_large());
         }
@@ -414,7 +414,7 @@ impl Core {
             .filter(|a| !a.inline)
             .map(|a| json!({ "idx": a.idx, "filename": a.filename, "contentType": a.content_type, "size": a.size, "inline": a.inline }))
             .collect();
-        let has_invite = b.body.attachments.iter().any(|a| may_hold_invite(&a.content_type, &a.filename));
+        let has_invite = b.body.attachments.iter().any(|a| crate::mail::invite::may_hold_invite(&a.content_type, &a.filename));
         Ok(MessageView {
             item: item_of(&m),
             auth: auth.clone(),
@@ -819,20 +819,6 @@ pub(crate) fn js_type(v: &Value) -> &'static str {
     }
 }
 
-/// A part that may hold a calendar invitation (iCalendar, vCalendar, or Outlook's winmail.dat).
-fn may_hold_invite(content_type: &str, filename: &str) -> bool {
-    let t = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    let n = filename.trim().to_ascii_lowercase();
-    const CAL: [&str; 13] = [
-        "text/calendar", "text/x-vcalendar", "text/vcalendar", "text/x-calendar", "application/ics", "application/x-ics", "application/calendar",
-        "application/ical", "application/x-ical", "application/x-vcalendar", "application/vcalendar", "application/x-vcal", "application/ms-tnef",
-    ];
-    CAL.contains(&t.as_str())
-        || t == "application/vnd.ms-tnef"
-        || [".ics", ".ical", ".icalendar", ".ical.txt", ".vcs"].iter().any(|e| n.ends_with(e))
-        || n == "winmail.dat"
-}
-
 /// An address or "@domain" (NCMail's image-sender rule).
 fn image_sender_ok(s: &str) -> bool {
     let domain_ok = |d: &str| {
@@ -901,8 +887,6 @@ mod tests {
     fn small_rules() {
         assert!(image_sender_ok("a@b.test") && image_sender_ok("@b.test"));
         assert!(!image_sender_ok("b.test") && !image_sender_ok("a b@c.test") && !image_sender_ok("@nodot"));
-        assert!(may_hold_invite("text/calendar; method=REQUEST", "") && may_hold_invite("application/octet-stream", "invite.ICS"));
-        assert!(!may_hold_invite("application/pdf", "x.pdf"));
         assert_eq!(unfold_headers("A: 1\r\n  2\r\nB: 3"), "A: 1 2\r\nB: 3");
         assert_eq!(cut_utf16("a😀b", 2), "a");
         assert_eq!(cut_utf16("a😀b", 3), "a😀");

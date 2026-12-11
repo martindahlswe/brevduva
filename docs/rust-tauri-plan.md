@@ -432,7 +432,26 @@ Each step ends with the matching conformance tests passing against the Rust serv
    migration 8: `pending_changes`, `pending_failures`, `labels`, `saved_searches`, `snoozes`. Side by side with
    NCMail: 372 answers, all the same, including an offline story through a proxy the test cuts and joins again
    (queued, shown here at once, then made on the server).
-8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups
+8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups ✅ (10 December 2026): any CalDAV or
+   CardDAV server is found the standard way (RFC 6764), and the password never goes to another origin than the one it
+   was entered for. Address books are copied here (cards sealed), with groups in both forms (vCard 4 KIND:group and
+   Apple's X-ADDRESSBOOKSERVER). Calendars are copied too (objects sealed, with the time range they cover), brought up
+   to date at most every 5 minutes or when the calendar view asks (all calendars together wait at most 4 seconds; a
+   calendar never copied is waited for). Events are expanded by a hand port of ical.js 2.2.1, the library NCMail uses,
+   quirks included: 7,800 random calendar objects and 4,400 random changes, expanded in three time zones, give the
+   same answers as ical.js (a rule ical.js hangs on stops here after 200,000 steps). A change that can't reach the
+   server is kept in `pending_dav_changes` and sent at the next sync. Invitations by mail: iCalendar, vCalendar 1.0
+   (.vcs) and Outlook's winmail.dat (TNEF) are read by ports of NCMail's readers; 4,800 random invitations of each kind
+   are turned into the same iCalendar as NCMail's. New mail that may hold one (seen in BODYSTRUCTURE during the sync)
+   is queued (`invite_queue`) and put in the account's calendar as a tentative entry, tried again with growing waits
+   when the calendar or mail server is out of reach; an update only by its organizer, proven by the receiving server.
+   Your answer in the calendar comes back to the mail (read; filed in Archive on a decline). Store migration 9: DAV
+   accounts, collections, objects, contacts, pending changes, calendar links, imports and the invitation queue. Side
+   by side with NCMail: 508 answers, all the same. Differences on purpose: answering an invitation marks the mail read
+   (in NCMail's desktop app its own internal request for that is refused for want of the desktop token); an unknown
+   account is "not found" (404) rather than a server error. Not tested against a server: the offline queue for
+   calendar changes (Radicale stayed reachable), and the older kind of invitation link that names a Nextcloud server,
+   user and password of its own (Nextcloud only; "use my Nextcloud connection" waits for step 11).
 9. Sieve filters and vacation, ACL sharing
 10. OpenPGP, S/MIME, trusted certificates
 11. Nextcloud: login flow, files, attach and save, Talk

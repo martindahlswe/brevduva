@@ -36,6 +36,8 @@ pub struct Row {
     pub flags: Vec<String>,
     pub size: u32,
     pub has_attachments: bool,
+    /// A part may hold a calendar invitation ([`crate::invite`]).
+    pub invite: bool,
     pub search_text: String,
 }
 
@@ -108,6 +110,7 @@ pub struct Fetched<'a> {
     pub flags: Vec<String>,
     pub size: u32,
     pub has_attachments: bool,
+    pub invite: bool,
     /// INTERNALDATE, in milliseconds.
     pub internal_date: Option<i64>,
     /// The header fields in [`FIELDS`], as the server sent them.
@@ -165,6 +168,7 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         flags: f.flags.iter().map(|x| clean(x)).collect(),
         size: f.size,
         has_attachments: f.has_attachments,
+        invite: f.invite,
         search_text,
     }
 }
@@ -176,7 +180,7 @@ mod tests {
     #[test]
     fn headers_decoded_ids_as_sent() {
         let block = b"Date: Thu, 10 Dec 2026 09:30:00 +0000\r\nSubject: =?utf-8?q?R=C3=A4kning?= nr 5\r\nFrom: =?utf-8?q?=C3=85sa?= <asa@example.test>\r\nTo: a@example.test, Bo <bo@example.test>\r\nMessage-ID: <m1@example.test>\r\nReferences: <r1@x>\r\n <r2@x>\r\n\r\n";
-        let r = to_row(Fetched { uid: 7, flags: vec!["\\Seen".into()], size: 99, has_attachments: false, internal_date: None, header_block: block });
+        let r = to_row(Fetched { uid: 7, flags: vec!["\\Seen".into()], size: 99, has_attachments: false, invite: false, internal_date: None, header_block: block });
         assert_eq!(r.subject, "Räkning nr 5");
         assert_eq!((r.from_name.as_str(), r.from_addr.as_str()), ("Åsa", "asa@example.test"));
         assert_eq!(r.to, vec![Addr { name: "".into(), address: "a@example.test".into() }, Addr { name: "Bo".into(), address: "bo@example.test".into() }]);
