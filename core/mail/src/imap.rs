@@ -22,6 +22,63 @@ pub fn since(day: chrono::NaiveDate) -> SearchKey<'static> {
     SearchKey::Since(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
 }
 
+/// What a search asks the server, in plain terms (see [`Term::key`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Term {
+    From(String),
+    To(String),
+    Cc(String),
+    Subject(String),
+    /// headers and body
+    Text(String),
+    Seen(bool),
+    Flagged,
+    Answered,
+    Keyword(String),
+    Since(chrono::NaiveDate),
+    Before(chrono::NaiveDate),
+    Not(Box<Term>),
+    /// any of these
+    Or(Vec<Term>),
+}
+
+impl Term {
+    fn one(&self) -> Option<SearchKey<'static>> {
+        use imap_next::imap_types::core::{AString, Atom};
+        let text = |s: &String| AString::try_from(s.clone()).ok();
+        Some(match self {
+            Term::From(v) => SearchKey::From(text(v)?),
+            Term::To(v) => SearchKey::To(text(v)?),
+            Term::Cc(v) => SearchKey::Cc(text(v)?),
+            Term::Subject(v) => SearchKey::Subject(text(v)?),
+            Term::Text(v) => SearchKey::Text(text(v)?),
+            Term::Seen(true) => SearchKey::Seen,
+            Term::Seen(false) => SearchKey::Unseen,
+            Term::Flagged => SearchKey::Flagged,
+            Term::Answered => SearchKey::Answered,
+            Term::Keyword(k) => SearchKey::Keyword(Atom::try_from(k.clone()).ok()?),
+            Term::Since(d) => since(*d),
+            Term::Before(d) => before(*d),
+            Term::Not(t) => SearchKey::Not(Box::new(t.one()?)),
+            Term::Or(ts) => {
+                let mut keys = ts.iter().map(Term::one).collect::<Option<Vec<_>>>()?.into_iter();
+                let first = keys.next()?;
+                keys.fold(first, |a, b| SearchKey::Or(Box::new(a), Box::new(b)))
+            }
+        })
+    }
+
+    /// All of these, as one search key (`None` when a value can't be sent, or there is nothing).
+    pub fn key(all: &[Term]) -> Option<SearchKey<'static>> {
+        let keys = all.iter().map(Term::one).collect::<Option<Vec<_>>>()?;
+        match keys.len() {
+            0 => None,
+            1 => keys.into_iter().next(),
+            _ => Some(SearchKey::And(imap_next::imap_types::core::Vec1::try_from(keys).ok()?)),
+        }
+    }
+}
+
 const WHAT: &str = "mail server";
 
 /// Something went wrong with the mail server.
@@ -146,6 +203,23 @@ impl Session {
 
     /// Sends one command and waits for its answer: the untagged data that came with it and the final OK.
     pub async fn run(&mut self, body: CommandBody<'static>) -> Result<(Vec<Data<'static>>, StatusBody<'static>), ImapError> {
+        match self.run_status(body).await? {
+            Ok(done) => Ok(done),
+            Err(no) => Err(refused(&no, "do this")),
+        }
+    }
+
+    /// As [`Session::run`], but a refusal keeps the server's response code (RFC 5530: ALREADYEXISTS, NOPERM...) and
+    /// its words, for callers that answer each code in their own way.
+    pub async fn run_coded(&mut self, body: CommandBody<'static>) -> Result<Vec<Data<'static>>, Coded> {
+        match self.run_status(body).await {
+            Ok(Ok((data, _))) => Ok(data),
+            Ok(Err(no)) => Err(Coded { code: no.code.as_ref().map(code_name).unwrap_or_default(), text: clean(no.text.inner()), error: refused(&no, "do this") }),
+            Err(e) => Err(Coded { code: String::new(), text: String::new(), error: e }),
+        }
+    }
+
+    async fn run_status(&mut self, body: CommandBody<'static>) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
         let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
         self.next_tag += 1;
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
@@ -155,10 +229,10 @@ impl Session {
                 Event::DataReceived { data: d } => data.push(d),
                 Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(c), .. }) } => self.untagged_codes.push(c),
                 Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => {
-                    return match t.body.kind {
+                    return Ok(match t.body.kind {
                         StatusKind::Ok => Ok((data, t.body)),
-                        _ => Err(refused(&t.body, "do this")),
-                    };
+                        _ => Err(t.body),
+                    });
                 }
                 Event::StatusReceived { status: Status::Bye(b) } => {
                     return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
@@ -169,12 +243,20 @@ impl Session {
                         Status::Untagged(b) => b,
                         Status::Bye(b) => StatusBody { kind: StatusKind::Bad, code: b.code, text: b.text },
                     };
-                    return Err(refused(&body, "do this"));
+                    return Ok(Err(body));
                 }
                 _ => {}
             }
         }
     }
+}
+
+/// A refusal with the server's response code ("" when it gave none, or the connection failed) and its words.
+#[derive(Debug)]
+pub struct Coded {
+    pub code: String,
+    pub text: String,
+    pub error: ImapError,
 }
 
 /// What ended an IDLE.
@@ -289,7 +371,7 @@ impl Session {
     }
 }
 
-pub(crate) async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStream<TcpStream>, ImapError> {
+pub async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStream<TcpStream>, ImapError> {
     let config = tls::config().map_err(ImapError::Connect)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| ImapError::Connect(format!("\"{host}\" is not a server address.")))?;
@@ -369,8 +451,13 @@ fn clean(text: &str) -> String {
 
 pub(crate) fn refused(body: &StatusBody<'_>, what: &str) -> ImapError {
     let code = body.code.as_ref().map(code_name).unwrap_or_default();
-    let text = clean(body.text.inner());
-    if let Some(p) = plain(&code) {
+    describe(&code, body.text.inner(), what)
+}
+
+/// A refusal in plain words from its response code ("" for none) and the server's text (NCMail's describeImapError).
+pub(crate) fn describe(code: &str, text: &str, what: &str) -> ImapError {
+    let text = clean(text);
+    if let Some(p) = plain(code) {
         let generic = text.is_empty()
             || text.to_lowercase().contains("internal error")
             || text.to_lowercase().contains("refer to server log")

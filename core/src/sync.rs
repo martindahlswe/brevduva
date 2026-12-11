@@ -300,6 +300,7 @@ impl Core {
     }
 
     async fn sync_account_now(&self, account_id: &str) -> Result<(), Error> {
+        self.send_queued(account_id).await;
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(refused)?;
         let list_changed = self.sync_folder_list(&mut s, &imap, account_id).await?;
@@ -321,6 +322,7 @@ impl Core {
         let fid = folder_id.parse::<i64>().unwrap_or(-1);
         self.once(format!("f:{fid}"), || async move {
             let Some(p) = self.position_where_id(fid).await? else { return Ok(()) };
+            self.send_queued(&p.account_id).await;
             let (imap, _) = self.account_servers(&p.account_id).await?;
             let mut s = Session::open(&imap).await.map_err(refused)?;
             let changed = self.sync_folder_safe(&mut s, p.clone()).await;
@@ -380,7 +382,7 @@ impl Core {
     /// Someone else's folders get your rights in them (MYRIGHTS, asked every time: a right taken back must count at
     /// once); those the server refuses counts for, or refuses to open, are marked so the list can leave them out.
     /// Returns whether anything the list shows changed.
-    async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
+    pub(crate) async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
         let listed = s.list().await.map_err(refused)?;
         let acl = s.has("ACL");
         let now = now_ms();
@@ -797,12 +799,22 @@ impl Core {
 
     /// Fetches these messages (in the selected folder) into the mirror, newest first in chunks; a big import waits
     /// its turn. Returns how many came.
-    async fn import(&self, s: &mut Session, fid: i64, uids: &[u32]) -> Result<usize, Error> {
+    pub(crate) async fn import(&self, s: &mut Session, fid: i64, uids: &[u32]) -> Result<usize, Error> {
         let run = async {
             let mut n = 0;
+            let mut invites = Vec::new();
             for chunk in uids.chunks(CHUNK) {
                 let rows = s.fetch_rows(chunk).await.map_err(refused)?;
+                invites.extend(rows.iter().filter(|r| r.invite).map(|r| r.uid));
                 n += self.store_rows(fid, rows).await?;
+            }
+            if n > 0 {
+                // the text index has more to do
+                let account = self.read(move |c| c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get::<_, String>(0))).await;
+                if let Ok(a) = account {
+                    self.forget_index_counts(&a);
+                    self.queue_invites(&a, fid, invites);
+                }
             }
             Ok::<usize, Error>(n)
         };
@@ -933,8 +945,9 @@ impl Core {
     /// Adds new messages (and, for ones already there, their flags). Returns how many rows came.
     async fn store_rows(&self, fid: i64, rows: Vec<Row>) -> Result<usize, Error> {
         let n = rows.len();
+        let uids: Vec<u32> = rows.iter().map(|r| r.uid).collect();
         self.write(move |c| {
-            let tx = c.transaction()?;
+            let mut tx = c.transaction()?;
             // people you write with come from your own folders only: a shared folder's senders would stay behind after
             // the share ends
             let (account_id, personal, in_sent): (String, bool, bool) = tx.query_row(
@@ -1000,6 +1013,21 @@ impl Core {
                     ])?;
                 }
             }
+            {
+                // conversations for what has none yet; a threading problem must not stop the sync (the rows are
+                // threaded again at the next start)
+                let ids: Vec<i64> = {
+                    let mut q = tx.prepare(&format!(
+                        "select id from messages where folder_id = ?1 and thread_id is null and uid in ({})",
+                        uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+                    ))?;
+                    q.query_map([fid], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+                };
+                let sp = tx.savepoint()?;
+                if crate::threads::assign(&sp, &account_id, &ids).is_ok() {
+                    sp.commit()?;
+                }
+            }
             if !people.is_empty() {
                 let mut q = tx.prepare(
                     "insert into contacts (account_id, email, name, from_count, to_count, last_date) values (?1, ?2, ?3, ?4, ?5, ?6)
@@ -1017,11 +1045,24 @@ impl Core {
         .await
     }
 
-    /// Writes the flags the server reported; returns how many messages really changed.
+    /// Changes made while offline go to the server first, so the sync that follows doesn't undo them.
+    async fn send_queued(&self, account_id: &str) {
+        if crate::changes::offline_changes()
+            && let Err(e) = self.replay_pending(account_id).await
+            && !matches!(e, Error::Refused(Refusal::Unavailable | Refusal::Lost, _))
+        {
+            eprintln!("brevduva: queued changes: {e}");
+        }
+    }
+
+    /// Writes the flags the server reported; returns how many messages really changed. Under the folder's flag lock:
+    /// a change from the app that lands between this sync's read and its write isn't put back.
     async fn update_flags(&self, fid: i64, flags: Vec<(u32, Vec<String>)>) -> Result<usize, Error> {
         if flags.is_empty() {
             return Ok(0);
         }
+        let lock = self.folder_flags_lock(fid);
+        let _held = lock.lock().await;
         self.write(move |c| {
             let tx = c.transaction()?;
             let mut n = 0;
@@ -1069,7 +1110,7 @@ fn imap_all() -> crate::mail::imap::SearchKey<'static> {
     crate::mail::imap::SearchKey::All
 }
 
-fn refused(e: ImapError) -> Error {
+pub(crate) fn refused(e: ImapError) -> Error {
     match e {
         ImapError::Lost(m) => Error::Refused(Refusal::Lost, m),
         e => Error::Refused(Refusal::Unavailable, e.to_string()),
@@ -1090,12 +1131,12 @@ const LOST_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(15)
 const QUARANTINE_RIGHTS: &str = "lr";
 const DAY_MS: i64 = 86_400_000;
 
-fn quarantined(drops: i64, dropped_at: Option<i64>, now: i64) -> bool {
+pub(crate) fn quarantined(drops: i64, dropped_at: Option<i64>, now: i64) -> bool {
     drops >= 2 && dropped_at.is_some_and(|t| now - t < 7 * DAY_MS)
 }
 
 /// Records a dropped connection for a folder; returns whether it's now quarantined.
-fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, now: i64) -> rusqlite::Result<bool> {
+pub(crate) fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, now: i64) -> rusqlite::Result<bool> {
     let drops: Option<i64> = c
         .query_row(
             "update folders set drops = case when dropped_at > ?3 - 86400000 then drops + 1 else 1 end, dropped_at = ?3

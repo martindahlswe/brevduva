@@ -6,6 +6,7 @@
 //! identities, preferences, the add-account form's server lookup and the Nextcloud address (step 2, [`routes`]).
 
 mod routes;
+pub mod web;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use brevduva_core::Core;
 use futures_util::stream;
@@ -38,6 +39,11 @@ pub(crate) struct App {
 /// The routes, over `core`. With a `token` (at least 32 characters) every request must carry it in
 /// [`TOKEN_HEADER`]; without one (tests of the routes themselves) none needs to.
 pub fn router(core: Core, token: Option<String>) -> Router {
+    router_with_page(core, token, None)
+}
+
+/// The routes, and with `web` (the web build's folder) the page too, from the same origin, as the app serves it.
+pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path::PathBuf>) -> Router {
     if let Some(t) = &token {
         assert!(t.len() >= 32, "the app's token must be at least 32 characters");
     }
@@ -57,18 +63,94 @@ pub fn router(core: Core, token: Option<String>) -> Router {
         .route("/api/prefs", get(routes::prefs).patch(routes::set_prefs))
         .route("/api/accounts/{id}/sync", post(routes::sync_account))
         .route("/api/accounts/{id}/sync-window", get(routes::sync_window).put(routes::set_sync_window))
-        .route("/api/accounts/{id}/folders", get(routes::folders))
-        .route("/api/folders/{id}", get(routes::folder))
+        .route("/api/accounts/{id}/folders", get(routes::folders).post(routes::create_folder))
+        .route("/api/folders/{id}", get(routes::folder).patch(routes::rename_folder).delete(routes::delete_folder))
+        .route("/api/folders/{id}/acl", get(routes::folder_acl).put(routes::share_folder))
+        .route("/api/folders/{id}/acl/{user}", delete(routes::unshare_folder))
+        .route("/api/accounts/{id}/sieve", get(routes::sieve).put(routes::set_sieve))
+        .route("/api/accounts/{id}/sieve/disable", post(routes::disable_sieve))
+        .route("/api/accounts/{id}/sieve/connection", put(routes::set_sieve_connection))
+        .route("/api/accounts/{id}/sieve/script", get(routes::sieve_script))
+        // files of up to 30 MB, as NCMail allows (base64 in JSON)
+        .route("/api/accounts/{id}/keys/import", post(routes::import_keys).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
+        .route("/api/accounts/{id}/keys", get(routes::keys))
+        .route("/api/keys/{id}", delete(routes::remove_key))
+        .route("/api/accounts/{id}/security", get(routes::security))
+        .route("/api/messages/{id}/security/save-key", post(routes::save_signer_key))
         .route("/api/folders/{id}/sync", post(routes::sync_folder))
         .route("/api/folders/{id}/sync-older", post(routes::sync_older))
         .route("/api/sync/status", get(routes::sync_status))
         .route("/api/idle", get(routes::idle))
         .route("/api/folders/{id}/messages", get(routes::messages))
+        .route("/api/threads/{id}", get(routes::thread))
+        .route("/api/accounts/{id}/search", get(routes::search))
+        .route("/api/accounts/{id}/index", get(routes::index_status).patch(routes::set_index))
+        .route("/api/dav/accounts", get(routes::dav_accounts).post(routes::add_dav_account))
+        .route("/api/dav/accounts/{id}", patch(routes::update_dav_account).delete(routes::remove_dav_account))
+        .route("/api/dav/accounts/{id}/refresh", post(routes::refresh_dav_account))
+        .route("/api/dav/collections/{id}", patch(routes::update_collection))
+        .route("/api/contacts", get(routes::contacts))
+        .route("/api/addressbook/books", get(routes::address_books))
+        .route("/api/addressbook/cards", get(routes::address_cards).post(routes::add_card))
+        .route("/api/addressbook/card", get(routes::address_card).put(routes::update_card).delete(routes::remove_card))
+        .route("/api/addressbook/card/groups", patch(routes::card_groups))
+        .route("/api/addressbook/groups", get(routes::find_groups).post(routes::add_group))
+        .route("/api/addressbook/group", patch(routes::update_group))
+        .route("/api/addressbook/teams", get(routes::teams))
+        .route("/api/calendar/calendars", get(routes::calendars))
+        .route("/api/calendar/events", get(routes::calendar_events).post(routes::add_event))
+        .route("/api/calendar/event", patch(routes::update_event).delete(routes::remove_event))
+        .route("/api/calendar/event/answer", post(routes::answer_event))
+        .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
+        .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
+        .route("/api/accounts/{id}/calendar/discover", post(routes::discover_invite_calendars))
+        .route("/api/accounts/{id}/calendar/sync", post(routes::sync_invite_answers))
+        .route("/api/messages/{id}/invite", get(routes::message_invite))
+        .route("/api/messages/{id}/invite/add", post(routes::add_invite))
+        .route("/api/messages/{id}/invite/answer", post(routes::answer_invite))
+        .route("/api/messages/bulk", post(routes::bulk))
+        .route("/api/undo/{token}", post(routes::undo))
+        .route("/api/pending", get(routes::pending))
+        .route("/api/unified/messages", get(routes::unified))
+        .route("/api/accounts/{id}/labels", get(routes::labels).post(routes::add_label))
+        .route("/api/accounts/{id}/labels/{slug}", patch(routes::update_label).delete(routes::remove_label))
+        .route("/api/accounts/{id}/saved-searches", get(routes::saved_searches).post(routes::add_saved_search))
+        .route("/api/accounts/{id}/saved-searches/{sid}", delete(routes::remove_saved_search))
         .route("/api/messages/{id}", get(routes::message).patch(routes::set_flags).delete(routes::delete_message))
         .route("/api/messages/{id}/source", get(routes::message_source))
         .route("/api/messages/{id}/attachments/{idx}", get(routes::message_attachment))
+        .route("/api/messages/{id}/attachments/{idx}/save-to-nextcloud", post(routes::save_to_nextcloud))
+        .route("/api/messages/{id}/task", post(routes::message_task))
+        .route("/api/messages/{id}/event", post(routes::message_event))
+        .route("/api/messages/{id}/talk", post(routes::message_talk))
+        .route("/api/nextcloud", get(routes::nextcloud_status).delete(routes::nextcloud_disconnect))
+        .route("/api/nextcloud/connect", post(routes::nextcloud_connect))
+        .route("/api/nextcloud/connect/poll", post(routes::nextcloud_poll))
+        .route("/api/nextcloud/connect-password", post(routes::nextcloud_connect_password))
+        .route("/api/nextcloud/files", get(routes::nextcloud_files))
+        .route("/api/nextcloud/files/attach", post(routes::nextcloud_attach))
+        .route("/api/nextcloud/integrations", get(routes::nextcloud_integrations))
+        .route("/api/nextcloud/calendars", get(routes::nextcloud_calendars))
+        .route("/api/nextcloud/talk/rooms", get(routes::talk_rooms))
+        .route("/api/nextcloud/talk/meeting", post(routes::talk_meeting))
+        .route("/api/nextcloud/talk/meeting/{token}", get(routes::talk_meeting_get).patch(routes::talk_meeting_change).delete(routes::talk_meeting_delete))
+        .route("/api/nextcloud/contacts/known", get(routes::nextcloud_contact_known))
+        .route("/api/nextcloud/contacts", post(routes::nextcloud_add_contact))
         .route("/api/messages/{id}/move", post(routes::move_message))
         .route("/api/messages/{id}/unsubscribe", post(routes::unsubscribe))
+        .route("/api/messages/{id}/receipt", post(routes::receipt))
+        .route("/api/messages/{id}/draft", get(routes::load_draft))
+        .route("/api/accounts/{id}/send", post(routes::send))
+        .route("/api/accounts/{id}/drafts", post(routes::save_draft))
+        .route("/api/accounts/{id}/drafts/{uid}", delete(routes::remove_draft))
+        .route("/api/outbox", get(routes::outbox))
+        .route("/api/outbox/{id}", delete(routes::remove_outbox))
+        .route("/api/outbox/{id}/cancel", post(routes::cancel_outbox))
+        .route("/api/outbox/{id}/send-now", post(routes::send_outbox_now))
+        .route("/api/templates", get(routes::templates).post(routes::add_template))
+        .route("/api/templates/{id}", patch(routes::update_template).delete(routes::remove_template))
+        .route("/api/uploads", post(routes::upload).layer(axum::extract::DefaultBodyLimit::disable()))
+        .route("/api/uploads/{id}", get(routes::get_upload).delete(routes::remove_upload))
         .route("/api/image-senders", get(routes::image_senders).post(routes::add_image_sender))
         .route("/api/image-senders/{sender}", delete(routes::remove_image_sender))
         .route("/api/mail-presets", get(routes::mail_presets))
@@ -77,8 +159,16 @@ pub fn router(core: Core, token: Option<String>) -> Router {
             "/api/desktop/nextcloud",
             get(routes::nextcloud).put(routes::set_nextcloud).delete(routes::forget_nextcloud),
         )
-        .fallback(not_found)
+        .fallback(move |req: Request| async move {
+            match web {
+                Some(root) => web::page(root, req).await,
+                None => not_found().await,
+            }
+        })
+        // JSON bodies (a message with pictures in its text included); uploads read their own, larger, limit
+        .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), from_the_app))
+        .layer(middleware::from_fn(web::headers))
         .with_state(app)
 }
 

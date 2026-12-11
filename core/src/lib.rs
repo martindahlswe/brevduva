@@ -16,9 +16,25 @@ pub mod accounts;
 mod events;
 pub mod messages;
 pub mod reading;
+pub mod search;
+pub mod bodyindex;
+pub mod changes;
+pub mod compose;
+pub mod calendar;
+pub mod invites;
+pub mod filters;
+pub mod folders;
+pub mod keys;
+pub mod protect;
+pub mod contacts;
+pub mod labels;
+pub mod outbox;
+pub mod uploads;
+pub mod threads;
 pub mod settings;
 pub mod sync;
 pub mod background;
+pub mod cloud;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -29,6 +45,12 @@ use tokio::sync::broadcast;
 
 /// The service's version, as `GET /api/health` gives it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Where the app keeps people's certificates from this computer's certificate store (a PEM file it keeps up to date),
+/// and what messages call that store ("your keychain").
+pub fn set_trusted_certs(file: std::path::PathBuf, source: &str) {
+    brevduva_secure::smime::set_system_certs(file, source);
+}
 /// The oldest app this service works with (NCMail's `MIN_APP_VERSION`).
 pub const MIN_APP_VERSION: &str = "0.1.0";
 
@@ -72,6 +94,12 @@ pub enum Refusal {
     Lost,
     /// Too large to be handled here (413).
     TooLarge,
+    /// Not allowed here (403), such as a change to a read-only calendar.
+    Forbidden,
+    /// No longer possible (410), such as an Undo whose time has passed.
+    Gone,
+    /// Needs the mail server, which can't be reached right now (503).
+    Offline,
 }
 
 /// What the health check reports.
@@ -92,6 +120,15 @@ pub struct Core {
     syncs: sync::Syncs,
     heavy: Arc<sync::Heavy>,
     watchers: background::Watchers,
+    searches: Arc<search::Searches>,
+    index: Arc<bodyindex::Indexer>,
+    uploads: Arc<uploads::Uploads>,
+    outbox: Arc<outbox::Outbox>,
+    changes: Arc<changes::Changes>,
+    contact_syncs: Arc<contacts::ContactSyncs>,
+    cal_syncs: Arc<calendar::CalSyncs>,
+    locks: Arc<filters::Locks>,
+    cloud: Arc<cloud::Cloud>,
     /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
     background: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -103,7 +140,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), background: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default() })
     }
 
     /// The database answers.

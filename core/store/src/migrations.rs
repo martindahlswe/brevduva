@@ -176,6 +176,256 @@ const MIGRATIONS: &[&str] = &[
        last_date integer not null default 0,
        primary key (account_id, email)
      ) strict;",
+    // 6: search and conversations (phase 2 step 5). Every Message-ID, In-Reply-To and References value is a thread key:
+    // messages sharing one are a conversation, and the keys are remembered so a reply whose parent isn't here yet still
+    // joins it later. Thread ids come from a counter that never hands one out twice. message_text is the optional local
+    // index of message text (an account's index_bodies), one row per message, its rowid the message's id.
+    "create table thread_keys (
+       account_id text not null references accounts(id) on delete cascade,
+       msgid text not null,
+       thread_id integer not null,
+       primary key (account_id, msgid)
+     ) strict, without rowid;
+     create index thread_keys_thread on thread_keys (account_id, thread_id);
+     create table thread_ids (id integer primary key autoincrement) strict;
+     create index messages_thread on messages (thread_id, date, id) where thread_id is not null;
+     create index messages_base_subject on messages (base_subject) where base_subject is not null;
+     create virtual table message_text using fts5 (text, tokenize = 'unicode61 remove_diacritics 0');
+     create trigger messages_text_gone after delete on messages begin
+       delete from message_text where rowid = old.id;
+     end;",
+    // 7: sending (phase 2 step 6). The outbox holds finished messages until they go: a few seconds (undo send) or until a
+    // set time (send later). raw is sealed for the account (`Secrets::seal_for("outbox", …)`), as NCMail stores it;
+    // copies are separately encrypted Bcc copies, [{to, raw (base64)}]. Times are milliseconds. Templates are reusable
+    // messages (a name, a subject, a rich-text body).
+    "create table outbox (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       from_addr text not null,
+       to_addrs text not null,
+       subject text not null default '',
+       raw blob,
+       copies text,
+       send_at integer not null,
+       status text not null default 'pending' check (status in ('pending', 'sending', 'sent', 'failed', 'cancelled')),
+       error text,
+       draft_uid integer,
+       claimed_at integer,
+       created_at integer not null
+     ) strict;
+     create index outbox_due on outbox (status, send_at);
+     create table templates (
+       id text primary key,
+       name text not null,
+       subject text not null default '',
+       html text not null default '',
+       created_at integer not null
+     ) strict;",
+    // 8: working offline, labels, saved searches, snoozes (phase 2 step 7). pending_changes are changes made while the mail
+    // server couldn't be reached: made here at once, on the server before the next sync, oldest first (flags are JSON
+    // arrays). pending_failures are the ones given up on, shown once. Labels are IMAP keywords ($ncl_<slug>) on the
+    // messages; the table holds their names and colours. A snooze remembers where a message waits (the Snoozed folder,
+    // its UID there) and where it goes back to, and when. Times are milliseconds.
+    "create table pending_changes (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       message_id integer,
+       folder_id integer not null,
+       uid integer not null,
+       action text not null check (action in ('flags', 'move', 'expunge')),
+       add_flags text not null default '[]',
+       remove_flags text not null default '[]',
+       dest_folder_id integer,
+       attempts integer not null default 0,
+       last_error text,
+       created_at integer not null
+     ) strict;
+     create index pending_changes_account on pending_changes (account_id, id);
+     create table pending_failures (
+       account_id text not null references accounts(id) on delete cascade,
+       action text not null,
+       error text not null,
+       at integer not null
+     ) strict;
+     create table labels (
+       account_id text not null references accounts(id) on delete cascade,
+       slug text not null,
+       name text not null,
+       color text not null default '#2563eb',
+       primary key (account_id, slug)
+     ) strict;
+     create table saved_searches (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       name text not null,
+       query text not null,
+       created_at integer not null
+     ) strict;
+     create table snoozes (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       dest_folder_id integer not null,
+       dest_path text not null,
+       dest_uid integer not null,
+       return_path text not null,
+       until integer not null
+     ) strict;
+     create index snoozes_due on snoozes (until);",
+    // 9: calendars and contacts (phase 2 step 8). The CalDAV and CardDAV servers connected, their calendars and address
+    // books, a copy of each calendar's objects (sealed for "dav", their URL as context; starts_at / ends_at bound their
+    // events, ends_at null for a series without end) and of each address book's cards (sealed for "card"; emails,
+    // phones, categories and members as JSON arrays). Calendar changes made offline wait in pending_dav_changes (sealed
+    // for "davq"). calendar_links names the calendar a mail account puts its invitations into (a calendar here, or for
+    // links from NCMail a Nextcloud server, user and sealed password of their own); calendar_imports what has been put
+    // there and how you answered; invite_queue new mail that may hold an invitation, until it's added (or given up on). Times are milliseconds.
+    "create table dav_accounts (
+       id text primary key,
+       name text not null,
+       base_url text not null,
+       username text not null default '',
+       password_enc text,
+       use_nextcloud integer not null default 0,
+       calendar_home text not null default '',
+       addressbook_home text not null default '',
+       created_at integer not null
+     ) strict;
+     create table dav_collections (
+       id text primary key,
+       dav_account_id text not null references dav_accounts(id) on delete cascade,
+       kind text not null check (kind in ('calendar', 'addressbook')),
+       url text not null,
+       name text not null,
+       color text not null default '',
+       enabled integer not null default 1,
+       read_only integer not null default 0,
+       synced_at integer,
+       calendar_synced_at integer,
+       last_error text,
+       unique (dav_account_id, url)
+     ) strict;
+     create table dav_objects (
+       collection_id text not null references dav_collections(id) on delete cascade,
+       url text not null,
+       etag text not null default '',
+       sealed blob not null,
+       starts_at integer,
+       ends_at integer,
+       primary key (collection_id, url)
+     ) strict;
+     create index dav_objects_range on dav_objects (collection_id, starts_at);
+     create table pending_dav_changes (
+       id integer primary key autoincrement,
+       collection_id text not null references dav_collections(id) on delete cascade,
+       url text not null,
+       kind text not null check (kind in ('create', 'update', 'delete')),
+       sealed blob,
+       base_etag text not null default '',
+       created_at integer not null
+     ) strict;
+     create table pending_dav_failures (
+       collection_id text not null references dav_collections(id) on delete cascade,
+       error text not null,
+       at integer not null
+     ) strict;
+     create table dav_contacts (
+       collection_id text not null references dav_collections(id) on delete cascade,
+       href text not null,
+       name text not null default '',
+       emails text not null default '[]',
+       org text not null default '',
+       phones text not null default '[]',
+       etag text not null default '',
+       sealed blob,
+       uid text not null default '',
+       categories text not null default '[]',
+       kind text not null default '',
+       members text not null default '[]',
+       primary key (collection_id, href)
+     ) strict;
+     create table calendar_links (
+       account_id text primary key references accounts(id) on delete cascade,
+       collection_id text references dav_collections(id) on delete cascade,
+       auto_import integer not null default 1,
+       base_url text not null default '',
+       username text not null default '',
+       password_enc text,
+       calendar_href text not null default '',
+       calendar_name text not null default '',
+       use_connection integer not null default 0,
+       created_at integer not null
+     ) strict;
+     create table calendar_imports (
+       account_id text not null references accounts(id) on delete cascade,
+       uid text not null,
+       recurrence_id text not null default '',
+       sequence integer not null default 0,
+       href text not null,
+       status text not null default '',
+       message_id integer,
+       imported_at integer not null,
+       answer text not null default '',
+       primary key (account_id, uid, recurrence_id)
+     ) strict;
+     create table invite_queue (
+       message_id integer primary key references messages(id) on delete cascade,
+       account_id text not null references accounts(id) on delete cascade,
+       attempts integer not null default 0,
+       next_at integer not null,
+       last_error text not null default '',
+       created_at integer not null
+     ) strict;
+     create index invite_queue_due on invite_queue (next_at);",
+    // 10 (Phase 2 step 9): where an account's filters live, when not on its mail server with its mail login
+    "create table sieve_settings (
+       account_id text primary key references accounts(id) on delete cascade,
+       host text not null default '',
+       port integer not null default 4190,
+       security text not null default 'starttls',
+       username text not null default '',
+       password_enc text
+     ) strict;",
+    // 11 (Phase 2 step 10): PGP keys and S/MIME certificates (NCMail's crypto_keys). emails and key_ids are JSON
+    // arrays; private_enc is sealed like account passwords; from_message marks a certificate kept from a signed message
+    "create table crypto_keys (
+       id text primary key,
+       account_id text not null references accounts(id) on delete cascade,
+       kind text not null,
+       has_private integer not null default 0,
+       emails text not null default '[]',
+       name text not null default '',
+       fingerprint text not null,
+       key_ids text not null default '[]',
+       not_before integer,
+       not_after integer,
+       can_sign integer not null default 1,
+       can_encrypt integer not null default 1,
+       public_data text not null,
+       private_enc text,
+       info text not null default '{}',
+       from_message integer not null default 0,
+       created_at integer not null
+     ) strict;
+     create unique index crypto_keys_unique on crypto_keys (account_id, kind, fingerprint);",
+    // 12 (Phase 2 step 11): the connection to the user's Nextcloud (NCMail's nextcloud_links, for its one desktop user):
+    // the address it was made with, the user, and the app password, sealed like account passwords
+    "create table nextcloud_link (
+       id integer primary key check (id = 1),
+       base_url text not null,
+       username text not null,
+       password_enc text not null
+     ) strict;",
+    // 13 (the data move from NCMail's PostgreSQL): where the mail of an invitation imported before the move was, so the
+    // import finds that message again once the first sync has mirrored it (message ids start afresh)
+    "create table moved_imports (
+       account_id text not null references accounts(id) on delete cascade,
+       uid text not null,
+       recurrence_id text not null default '',
+       folder_path text not null,
+       uidvalidity integer,
+       msg_uid integer not null,
+       header text,
+       primary key (account_id, uid, recurrence_id)
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

@@ -2,17 +2,22 @@
 //! SMTP sending, MIME parsing and building, conversations, search, the offline queue and the outbox (undo send, send
 //! later).
 //!
-//! So far (phase 2, step 2): signing in to a mail server to test an account ([`imap`], [`smtp`], [`test_servers`]),
-//! finding a domain's servers ([`discover`]) and cleaning a pasted HTML signature ([`signature`]).
+//! So far (phase 2, step 6): signing in to a mail server to test an account ([`imap`], [`smtp`], [`test_servers`]),
+//! finding a domain's servers ([`discover`]), cleaning a pasted HTML signature ([`signature`]), syncing ([`mailbox`],
+//! [`headers`]), reading ([`body`], [`parts`], [`sanitize`], [`auth`], [`listunsub`], [`mdn`]) and writing mail
+//! ([`compose`], [`smtp::send`]).
 //!
 //! Part of brevduva-core: no HTTP, Tauri or UI types here (`scripts/check-core.sh`).
 
 pub mod acl;
 pub mod auth;
 pub mod body;
+pub mod compose;
 pub mod discover;
 pub mod headers;
+pub mod invite;
 pub mod imap;
+pub mod inline_styles;
 pub mod listunsub;
 pub mod mailbox;
 pub mod mdn;
@@ -123,7 +128,7 @@ pub async fn test_servers(imap: &Server, smtp: &Server) -> TestResult {
 }
 
 /// A connection that couldn't be made, in words a person can act on. `what` is "mail server" or "outgoing mail server".
-pub(crate) fn connect_error(what: &str, host: &str, port: u16, e: &std::io::Error) -> String {
+pub fn connect_error(what: &str, host: &str, port: u16, e: &std::io::Error) -> String {
     use std::io::ErrorKind::*;
     match e.kind() {
         ConnectionRefused => format!("The {what} {host} refused the connection on port {port}. Check the port."),

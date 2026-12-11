@@ -11,6 +11,10 @@ rust-version = "1.80"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# the mail service (phase 2 step 12): the core, its routes on loopback, and moving 0.12's data over
+brevduva-core = { workspace = true }
+brevduva-http = { workspace = true }
+brevduva-migrate = { workspace = true }
 tauri = { version = "2", features = ["macos-private-api", "devtools", "tray-icon", "image-png", "webview-data-url"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

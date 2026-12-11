@@ -10,3 +10,27 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+pgp = { workspace = true }
+rand = { workspace = true }
+rsa = { workspace = true }
+sha1 = { workspace = true }
+sha2 = "0.10"
+md-5 = { workspace = true }
+p256 = { workspace = true }
+p384 = { workspace = true }
+p521 = { workspace = true }
+ecdsa = { workspace = true }
+aes = { workspace = true }
+cbc = { workspace = true }
+des = { workspace = true }
+rc2 = { workspace = true }
+aes-gcm = "0.10"
+pbkdf2 = { workspace = true }
+hmac = { workspace = true }
+ed25519-dalek = "2"
+webpki-root-certs = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+getrandom = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }

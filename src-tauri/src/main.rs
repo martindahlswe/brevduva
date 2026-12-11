@@ -14,12 +14,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accent;
+mod certstore;
 mod menubar;
 mod notify;
 mod keystore;
 mod leftovers;
 mod pagestore;
 mod proxy;
+mod service;
 mod tray;
 mod updater;
 
@@ -50,6 +52,8 @@ const MAIN: &str = "main";
 struct Shared {
     /// legacy/backend.mjs: PostgreSQL and the service. Closing its stdin stops both.
     backend: Mutex<Option<Child>>,
+    /// The Rust core, serving on loopback (service.rs), when it runs in place of the launcher.
+    core: Mutex<Option<service::Running>>,
     /// Lines for the launcher's stdin ("certs": read the certificate store again). Dropping it closes the stdin.
     to_backend: Mutex<Option<tokio::sync::mpsc::UnboundedSender<&'static str>>>,
     /// The proxy's origin, once the app's page is up.
@@ -83,13 +87,21 @@ fn platform() -> &'static str {
 }
 
 /// The data folder: the same one the Electron app uses (src/main.ts), so 0.12 opens the mail and settings that are
-/// there. A debug build uses the development folder, as Electron's development build does. BREVDUVA_SPIKE_DATA points
-/// the checks at a folder of their own.
+/// there. A debug build uses the development folder, as Electron's development build does, and the test app its own.
+/// BREVDUVA_SPIKE_DATA points the checks at a folder of their own.
 fn data_dir(app: &AppHandle) -> PathBuf {
     if let Some(d) = std::env::var_os("BREVDUVA_SPIKE_DATA") {
         return PathBuf::from(d);
     }
-    let name = if cfg!(debug_assertions) { format!("{APP_NAME} (development)") } else { APP_NAME.to_string() };
+    // the test app (stage.mjs --bundle: its own bundle ID, ending in .test) has a folder of its own, so trying a build
+    // never touches the installed Brevduva's data
+    let name = if cfg!(debug_assertions) {
+        format!("{APP_NAME} (development)")
+    } else if app.config().identifier.ends_with(".test") {
+        format!("{APP_NAME} Test")
+    } else {
+        APP_NAME.to_string()
+    };
     app.path().config_dir().expect("a config folder").join(name)
 }
 
@@ -430,7 +442,6 @@ fn node_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("node"))
 }
 
-/// Starts legacy/backend.mjs and waits for its "ready" line. Returns the service's origin.
 /// A bundled app's resources (Node, the launcher, the service, the web build, PostgreSQL; src-tauri/stage.mjs), or None
 /// when it runs from the repository.
 fn bundled(app: &AppHandle) -> Option<PathBuf> {
@@ -479,7 +490,17 @@ fn utc_now() -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
+/// The mail service: the Rust core in the app (service.rs), or with BREVDUVA_BACKEND=node 0.12's launcher. Returns its
+/// origin.
 async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
+    if service::rust() {
+        return service::start(app, token).await;
+    }
+    start_launcher(app, token).await
+}
+
+/// Starts legacy/backend.mjs (PostgreSQL and NCMail's service) and waits for its "ready" line.
+async fn start_launcher(app: &AppHandle, token: &str) -> Result<String, String> {
     let root = repo_root();
     // A bundled app carries Node, the launcher, the service, the web build and PostgreSQL in its resources
     // (src-tauri/stage.mjs); otherwise they come from the repository.
@@ -585,7 +606,7 @@ async fn start(app: AppHandle) {
             eprintln!("[spike] could not start: {e}");
             if let Some(w) = app.get_webview_window(MAIN) {
                 let msg = serde_json::to_string(&format!("Brevduva could not start: {e}")).unwrap();
-                let _ = w.eval(&format!("document.getElementById('t').textContent = {msg}"));
+                let _ = w.eval(format!("document.getElementById('t').textContent = {msg}"));
             }
         }
     }
@@ -1478,6 +1499,7 @@ fn on_menu(app: &AppHandle, id: &str) {
 
 /// Stops the backend: closing its stdin makes it stop the service, then PostgreSQL (cleanly).
 fn stop_backend(app: &AppHandle) {
+    service::stop(app);
     drop(app.state::<Shared>().to_backend.lock().unwrap().take());
     let child = app.state::<Shared>().backend.lock().unwrap().take();
     if let Some(mut child) = child {

@@ -4,8 +4,8 @@
 //! source and the attachments. Marking read, flagging, moving and deleting are here too (the offline queue for them comes
 //! with step 7).
 //!
-//! Not yet: signed and encrypted mail is shown as it arrives (S/MIME and OpenPGP come with step 10); unsubscribing by mail
-//! and sending read receipts come with sending mail (step 6); large messages are always downloaded whole.
+//! Not yet: signed and encrypted mail is shown as it arrives (S/MIME and OpenPGP come with step 10). Sending read receipts
+//! and unsubscribing by mail are in [`crate::compose`].
 
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
@@ -20,6 +20,7 @@ use crate::mail::sanitize::{self, SafeHtml};
 use crate::mail::{listunsub, mdn, parts};
 use crate::messages::{Item, LABEL_PREFIX};
 use crate::store::rusqlite::{self, OptionalExtension, params};
+use crate::secure::types::EncryptionStatus;
 use crate::{Core, Error, Issue, Refusal, blocking, store};
 
 /// Messages larger than this aren't opened here (NCMail's NCMAIL_MAX_MESSAGE_MB, 100).
@@ -43,6 +44,8 @@ pub(crate) struct Msg {
     pub id: i64,
     pub folder_id: i64,
     pub uid: u32,
+    /// The UID as the mirror has it: below zero while an offline move waits for the server ([`crate::changes`]).
+    pub mirror_uid: i64,
     pub subject: String,
     pub from_name: String,
     pub from_addr: String,
@@ -148,6 +151,10 @@ fn imap_refused(e: ImapError) -> Error {
     }
 }
 
+fn target(m: &Msg) -> crate::changes::Target {
+    crate::changes::Target { id: m.id, uid: m.mirror_uid, folder_id: m.folder_id }
+}
+
 fn not_found() -> Error {
     refused(Refusal::NotFound, "Message not found")
 }
@@ -174,7 +181,7 @@ fn prefetching() -> &'static Mutex<HashSet<String>> {
 }
 
 impl Core {
-    async fn read<R: Send + 'static>(&self, f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static) -> Result<R, Error> {
+    pub(crate) async fn read<R: Send + 'static>(&self, f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static) -> Result<R, Error> {
         let store = self.store.clone();
         blocking(move || store.with(f)).await?.map_err(sql)
     }
@@ -194,6 +201,7 @@ impl Core {
                         id: r.get(0)?,
                         folder_id: r.get(1)?,
                         uid: r.get::<_, i64>(2)? as u32,
+                        mirror_uid: r.get(2)?,
                         subject: r.get(3)?,
                         from_name: r.get(4)?,
                         from_addr: r.get(5)?,
@@ -217,7 +225,7 @@ impl Core {
     }
 
     /// Runs `f` on a connection with the message's folder open (read-only unless `write`).
-    async fn in_folder<T>(
+    pub(crate) async fn in_folder<T>(
         &self,
         m: &Msg,
         write: bool,
@@ -235,7 +243,7 @@ impl Core {
     }
 
     /// The message's source, from the mail server.
-    async fn fetch_raw(&self, m: &Msg) -> Result<Vec<u8>, Error> {
+    pub(crate) async fn fetch_raw(&self, m: &Msg) -> Result<Vec<u8>, Error> {
         if m.size > max_message_bytes() {
             return Err(too_large());
         }
@@ -248,7 +256,7 @@ impl Core {
         Ok(raw)
     }
 
-    async fn cached_body(&self, id: i64) -> Result<Option<Cached>, Error> {
+    pub(crate) async fn cached_body(&self, id: i64) -> Result<Option<Cached>, Error> {
         let sealed: Option<(i64, String)> =
             self.read(move |c| c.query_row("select v, sealed from message_bodies where message_id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
         let Some((v, sealed)) = sealed else { return Ok(None) };
@@ -281,7 +289,7 @@ impl Core {
     }
 
     /// The parsed body: the cached copy, else the source downloaded and parsed (and cached, unless signed or encrypted).
-    async fn body_of(&self, m: &Msg) -> Result<(Cached, Option<Vec<u8>>), Error> {
+    pub(crate) async fn body_of(&self, m: &Msg) -> Result<(Cached, Option<Vec<u8>>), Error> {
         if let Some(b) = self.cached_body(m.id).await? {
             return Ok((b, None));
         }
@@ -387,8 +395,39 @@ impl Core {
     /// One message for the reader (NCMail's `GET /api/messages/:id`).
     pub async fn message(&self, id: &str) -> Result<MessageView, Error> {
         let m = self.load_message(id).await?;
-        let (mut b, _raw) = self.body_of(&m).await?;
-        let safe = self.safe_html_of(&m, &mut b).await?;
+        let (mut b, raw) = self.body_of(&m).await?;
+        let mut security = None;
+        if b.body.headers.secure.is_some() {
+            // signed or encrypted: never cached (what you see is the decrypted text, which must not be kept here)
+            let raw = match raw {
+                Some(r) => r,
+                None => self.fetch_raw(&m).await?,
+            };
+            let (inner, sec) = self.inspect_secure(raw, 0, Some(m.from_addr.clone())).await?;
+            let parsed = blocking(move || body::parse(&inner)).await?;
+            let outer = std::mem::take(&mut b.body.headers);
+            let mut h = parsed.headers;
+            // the list's posting address only comes from the inner part when the sender's signature vouches for it
+            let doubtful = sec.encryption.as_ref().is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+            h.list_post = if doubtful { None } else { h.list_post }.or(outer.list_post);
+            h.secure = outer.secure;
+            h.receipt = outer.receipt;
+            b.body = body::Body { html: parsed.html, text: parsed.text, attachments: parsed.attachments, headers: h };
+            security = Some(sec);
+        }
+        // S/MIME encryption alone does not protect integrity: without the sender's valid signature, no remote content
+        let unverified = security
+            .as_ref()
+            .and_then(|s| s.encryption.as_ref())
+            .is_some_and(|e| e.status == EncryptionStatus::Decrypted && e.authenticated == Some(false));
+        let safe = if security.is_some() {
+            match b.body.html.clone() {
+                Some(h) => Some(blocking(move || sanitize::sanitize(&h, !unverified)).await?),
+                None => None,
+            }
+        } else {
+            self.safe_html_of(&m, &mut b).await?
+        };
         let h = &b.body.headers;
         let auth: &AuthResult = &h.auth;
         let from_domain = domain_of(&m.from_addr);
@@ -399,7 +438,8 @@ impl Core {
         let own = self.own_addresses(&m.account_id).await?;
         let from_mine = own.contains(&m.from_addr.to_lowercase());
         let receipt_to = mdn::receipt_offer(h.receipt.as_ref(), &m.flags, m.folder_special.as_deref(), from_mine);
-        let images_trustable = m.folder_special.as_deref() != Some("\\Junk") && failed.is_empty() && auth::sender_authenticated(auth, &from_domain);
+        let images_trustable =
+            m.folder_special.as_deref() != Some("\\Junk") && failed.is_empty() && !unverified && auth::sender_authenticated(auth, &from_domain);
         let attachments: Vec<Value> = b
             .body
             .attachments
@@ -407,7 +447,7 @@ impl Core {
             .filter(|a| !a.inline)
             .map(|a| json!({ "idx": a.idx, "filename": a.filename, "contentType": a.content_type, "size": a.size, "inline": a.inline }))
             .collect();
-        let has_invite = b.body.attachments.iter().any(|a| may_hold_invite(&a.content_type, &a.filename));
+        let has_invite = b.body.attachments.iter().any(|a| crate::mail::invite::may_hold_invite(&a.content_type, &a.filename));
         Ok(MessageView {
             item: item_of(&m),
             auth: auth.clone(),
@@ -425,12 +465,12 @@ impl Core {
             receipt_to,
             images_trustable,
             html: safe.as_ref().map(|s| s.html.clone()),
-            has_remote_images: safe.as_ref().is_some_and(|s| s.has_remote_images),
-            remote_blocked: false,
+            has_remote_images: !unverified && safe.as_ref().is_some_and(|s| s.has_remote_images),
+            remote_blocked: unverified && safe.as_ref().is_some_and(|s| s.has_remote_images),
             text: b.body.text.clone(),
             attachments,
             has_invite,
-            security: Value::Null,
+            security: security.as_ref().map_or(Value::Null, crate::protect::security_view),
         })
     }
 
@@ -504,10 +544,13 @@ impl Core {
                 }
             }
         }
-        let raw = match raw {
+        let mut raw = match raw {
             Some(r) => r,
             None => self.fetch_raw(&m).await?,
         };
+        if b.body.headers.secure.is_some() {
+            raw = self.inspect_secure(raw, 0, Some(m.from_addr.clone())).await?.0;
+        }
         let files = blocking(move || body::attachments(&raw, which)).await?.unwrap_or_default();
         if which.is_some() && files.is_empty() {
             return Err(refused(Refusal::NotFound, "No such attachment"));
@@ -541,11 +584,23 @@ impl Core {
         if let Some(f) = flagged {
             if f { add.push("\\Flagged") } else { remove.push("\\Flagged") }
         }
-        let uid = m.uid;
-        let (a2, r2) = (add.clone(), remove.clone());
-        self.in_folder(&m, true, async move |s| s.store_flags(uid, &a2, &r2).await).await?;
-        let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
         let (add, remove): (Vec<String>, Vec<String>) = (add.iter().map(|s| s.to_string()).collect(), remove.iter().map(|s| s.to_string()).collect());
+        let lock = self.folder_flags_lock(m.folder_id);
+        let _held = lock.lock().await;
+        let (uid, a2, r2) = (m.uid, add.clone(), remove.clone());
+        let online = self.on_server(&m, async move |s| {
+            let (a, r): (Vec<&str>, Vec<&str>) = (a2.iter().map(String::as_str).collect(), r2.iter().map(String::as_str).collect());
+            s.store_flags(uid, &a, &r).await
+        });
+        let queued = self
+            .online_or_queued(&m.account_id, online, async || self.queue_flags(&m.account_id, vec![target(&m)], add.clone(), remove.clone()).await)
+            .await?
+            .is_none();
+        // offline: here now, on the server later
+        if queued {
+            return Ok(json!({ "ok": true, "queued": true }));
+        }
+        let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
         self.read(move |c| {
             let tx = c.transaction()?;
             let flags: String = tx.query_row("select flags from messages where id = ?1", [mid], |r| r.get(0)).optional()?.unwrap_or_else(|| "[]".into());
@@ -571,9 +626,32 @@ impl Core {
         Ok(json!({ "ok": true }))
     }
 
-    async fn move_message(&self, m: &Msg, dest: &str) -> Result<(), Error> {
-        let (uid, dest) = (m.uid, dest.to_string());
-        self.in_folder(m, true, async move |s| s.move_to(uid, &dest).await).await?;
+    /// Runs `f` on the message's folder; the mail server's own error, so offline changes can tell "can't be reached".
+    fn on_server<T>(&self, m: &Msg, f: impl AsyncFnOnce(&mut Session) -> Result<T, ImapError>) -> impl Future<Output = Result<T, ImapError>> {
+        let (core, account, path) = (self.clone(), m.account_id.clone(), m.folder_path.clone());
+        async move {
+            let (imap, _) = core.account_servers(&account).await.map_err(|e| ImapError::Refused(e.to_string()))?;
+            let mut s = Session::open(&imap).await?;
+            let r = match s.select(&path).await {
+                Ok(_) => f(&mut s).await,
+                Err(e) => Err(e),
+            };
+            s.logout().await;
+            r
+        }
+    }
+
+    /// Moves a message; offline, the move waits (None) when the target is known by id.
+    async fn move_message(&self, m: &Msg, dest: &str, dest_id: Option<i64>) -> Result<(), Error> {
+        let (uid, d) = (m.uid, dest.to_string());
+        let online = self.on_server(m, async move |s| s.move_to(uid, &d).await);
+        let queue = async || match dest_id {
+            Some(id) => self.queue_move(&m.account_id, vec![target(m)], id).await,
+            None => Err(refused(Refusal::Offline, "The mail server cannot be reached right now.")),
+        };
+        if self.online_or_queued(&m.account_id, online, queue).await?.is_none() {
+            return Ok(());
+        }
         let (mid, fid, unseen) = (m.id, m.folder_id, i64::from(!m.flags.iter().any(|f| f == "\\Seen")));
         self.read(move |c| {
             c.execute("delete from messages where id = ?1", [mid])?;
@@ -596,7 +674,7 @@ impl Core {
             return Err(refused(Refusal::BadInput, "Bad destination"));
         };
         let _ = account;
-        self.move_message(&m, &path).await?;
+        self.move_message(&m, &path, Some(d)).await?;
         let core = self.clone();
         tokio::spawn(async move { let _ = core.sync_folder(&dest_id).await; });
         Ok(json!({ "ok": true }))
@@ -611,15 +689,18 @@ impl Core {
             .await?;
         match trash {
             Some((tid, tpath)) if m.folder_special.as_deref() != Some("\\Trash") => {
-                self.move_message(&m, &tpath).await?;
+                self.move_message(&m, &tpath, Some(tid)).await?;
                 let core = self.clone();
                 tokio::spawn(async move { let _ = core.sync_folder(&tid.to_string()).await; });
             }
             _ => {
                 let uid = m.uid;
-                self.in_folder(&m, true, async move |s| s.delete(uid).await).await?;
-                let mid = m.id;
-                self.read(move |c| c.execute("delete from messages where id = ?1", [mid])).await?;
+                let online = self.on_server(&m, async move |s| s.delete(uid).await);
+                let queue = async || self.queue_expunge(&m.account_id, vec![target(&m)]).await;
+                if self.online_or_queued(&m.account_id, online, queue).await?.is_some() {
+                    let mid = m.id;
+                    self.read(move |c| c.execute("delete from messages where id = ?1", [mid])).await?;
+                }
             }
         }
         Ok(json!({ "ok": true }))
@@ -638,7 +719,12 @@ impl Core {
                 listunsub::one_click(&url).await.map_err(|e| Error::Refused(Refusal::Unavailable, e))?;
                 Ok(Unsubscribed { done: true, method: offer.method, target: offer.target })
             }
-            "mail" => Err(refused(Refusal::BadInput, "Unsubscribing by mail isn't possible in this version yet. Open the list's page instead, or write to the list.")),
+            "mail" => {
+                // one address, and our own fixed words: the header's subject, body and other recipients aren't used
+                let to = h.unsubscribe.as_ref().and_then(|u| listunsub::mailto_address(u.mailto.as_deref())).ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
+                self.unsubscribe_by_mail(&m, &to).await?;
+                Ok(Unsubscribed { done: true, method: offer.method, target: to })
+            }
             _ => Ok(Unsubscribed { done: false, method: offer.method, target: offer.target }),
         }
     }
@@ -753,11 +839,12 @@ fn item_of(m: &Msg) -> Item {
         has_attachments: m.has_attachments,
         size: m.size,
         thread: None,
+        thread_id: None,
     }
 }
 
 /// What zod calls a value's type in its messages.
-fn js_type(v: &Value) -> &'static str {
+pub(crate) fn js_type(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
@@ -766,20 +853,6 @@ fn js_type(v: &Value) -> &'static str {
         Value::Array(_) => "array",
         Value::Object(_) => "object",
     }
-}
-
-/// A part that may hold a calendar invitation (iCalendar, vCalendar, or Outlook's winmail.dat).
-fn may_hold_invite(content_type: &str, filename: &str) -> bool {
-    let t = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    let n = filename.trim().to_ascii_lowercase();
-    const CAL: [&str; 13] = [
-        "text/calendar", "text/x-vcalendar", "text/vcalendar", "text/x-calendar", "application/ics", "application/x-ics", "application/calendar",
-        "application/ical", "application/x-ical", "application/x-vcalendar", "application/vcalendar", "application/x-vcal", "application/ms-tnef",
-    ];
-    CAL.contains(&t.as_str())
-        || t == "application/vnd.ms-tnef"
-        || [".ics", ".ical", ".icalendar", ".ical.txt", ".vcs"].iter().any(|e| n.ends_with(e))
-        || n == "winmail.dat"
 }
 
 /// An address or "@domain" (NCMail's image-sender rule).
@@ -850,8 +923,6 @@ mod tests {
     fn small_rules() {
         assert!(image_sender_ok("a@b.test") && image_sender_ok("@b.test"));
         assert!(!image_sender_ok("b.test") && !image_sender_ok("a b@c.test") && !image_sender_ok("@nodot"));
-        assert!(may_hold_invite("text/calendar; method=REQUEST", "") && may_hold_invite("application/octet-stream", "invite.ICS"));
-        assert!(!may_hold_invite("application/pdf", "x.pdf"));
         assert_eq!(unfold_headers("A: 1\r\n  2\r\nB: 3"), "A: 1 2\r\nB: 3");
         assert_eq!(cut_utf16("a😀b", 2), "a");
         assert_eq!(cut_utf16("a😀b", 3), "a😀");

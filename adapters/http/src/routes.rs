@@ -48,6 +48,9 @@ fn fail(e: Error) -> Response {
                 Refusal::TooMany => StatusCode::TOO_MANY_REQUESTS,
                 Refusal::Unavailable | Refusal::Lost => StatusCode::BAD_GATEWAY,
                 Refusal::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                Refusal::Forbidden => StatusCode::FORBIDDEN,
+                Refusal::Gone => StatusCode::GONE,
+                Refusal::Offline => StatusCode::SERVICE_UNAVAILABLE,
             };
             error(status, &message, None)
         }
@@ -239,6 +242,37 @@ pub(crate) async fn messages(
     answer(app.core.messages(&id, q).await)
 }
 
+/// Search; when the page gives up waiting (a newer search replaced this one), its older-mail pull is dropped too.
+pub(crate) async fn search(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Query(q): Query<brevduva_core::search::SearchQuery>,
+) -> Response {
+    let mut guard = brevduva_core::search::Abandon::new(&app.core);
+    let out = app.core.search(&id, q, Some(&mut guard)).await;
+    guard.finished = true;
+    answer(out)
+}
+
+pub(crate) async fn index_status(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.index_status(&id).await)
+}
+
+pub(crate) async fn set_index(State(app): Shared, Path(id): Path<String>, Body(input): Body<serde_json::Value>) -> Response {
+    answer(app.core.set_index(&id, input).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InFolder {
+    folder_id: Option<String>,
+}
+
+/// One conversation, oldest first.
+pub(crate) async fn thread(State(app): Shared, Path(id): Path<String>, Query(q): Query<InFolder>) -> Response {
+    answer(app.core.thread(&id, q.folder_id.as_deref()).await)
+}
+
 #[derive(Deserialize)]
 pub(crate) struct Older {
     count: Option<serde_json::Value>,
@@ -410,4 +444,531 @@ pub(crate) async fn add_image_sender(State(app): Shared, Body(s): Body<SenderInp
 
 pub(crate) async fn remove_image_sender(State(app): Shared, Path(sender): Path<String>) -> Response {
     gone(app.core.remove_image_sender(&sender).await)
+}
+
+// ---- writing mail (step 6) ----
+
+type JsonBody = Body<serde_json::Value>;
+
+pub(crate) async fn send(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.send(&id, input).await)
+}
+
+pub(crate) async fn save_draft(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.save_draft(&id, input).await)
+}
+
+pub(crate) async fn remove_draft(State(app): Shared, Path((id, uid)): Path<(String, String)>) -> Response {
+    gone(app.core.remove_draft(&id, &uid).await)
+}
+
+pub(crate) async fn load_draft(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.load_draft(&id).await)
+}
+
+pub(crate) async fn receipt(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.answer_receipt(&id, input).await)
+}
+
+pub(crate) async fn outbox(State(app): Shared) -> Response {
+    answer(app.core.outbox().await)
+}
+
+pub(crate) async fn cancel_outbox(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.cancel_outbox(&id).await)
+}
+
+pub(crate) async fn send_outbox_now(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.send_outbox_now(&id).await)
+}
+
+pub(crate) async fn remove_outbox(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_outbox(&id).await)
+}
+
+pub(crate) async fn templates(State(app): Shared) -> Response {
+    answer(app.core.templates().await)
+}
+
+pub(crate) async fn add_template(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_template(input).await)
+}
+
+pub(crate) async fn update_template(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_template(&id, input).await)
+}
+
+pub(crate) async fn remove_template(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_template(&id).await)
+}
+
+pub(crate) async fn pending(State(app): Shared) -> Response {
+    answer(app.core.pending().await)
+}
+
+pub(crate) async fn undo(State(app): Shared, Path(token): Path<String>) -> Response {
+    answer(app.core.undo(&token).await)
+}
+
+pub(crate) async fn bulk(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.bulk(input).await)
+}
+
+pub(crate) async fn labels(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.labels(&id).await)
+}
+
+pub(crate) async fn add_label(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    created(app.core.add_label(&id, input).await)
+}
+
+pub(crate) async fn update_label(State(app): Shared, Path((id, slug)): Path<(String, String)>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_label(&id, &slug, input).await)
+}
+
+pub(crate) async fn remove_label(State(app): Shared, Path((id, slug)): Path<(String, String)>) -> Response {
+    gone(app.core.remove_label(&id, &slug).await)
+}
+
+pub(crate) async fn saved_searches(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.saved_searches(&id).await)
+}
+
+pub(crate) async fn add_saved_search(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    created(app.core.add_saved_search(&id, input).await)
+}
+
+pub(crate) async fn remove_saved_search(State(app): Shared, Path((id, sid)): Path<(String, String)>) -> Response {
+    gone(app.core.remove_saved_search(&id, &sid).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct UnifiedQuery {
+    limit: Option<String>,
+    cursor: Option<String>,
+    filter: Option<String>,
+    sort: Option<String>,
+}
+
+pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
+    answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await)
+}
+
+pub(crate) async fn dav_accounts(State(app): Shared) -> Response {
+    answer(app.core.dav_accounts().await)
+}
+
+pub(crate) async fn add_dav_account(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_dav_account(input).await)
+}
+
+pub(crate) async fn update_dav_account(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_dav_account(&id, input).await)
+}
+
+pub(crate) async fn refresh_dav_account(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.refresh_dav_account(&id).await)
+}
+
+pub(crate) async fn remove_dav_account(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_dav_account(&id).await)
+}
+
+pub(crate) async fn update_collection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_collection(&id, input).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ContactsQuery {
+    q: Option<String>,
+    limit: Option<String>,
+    #[serde(rename = "accountId")]
+    account_id: Option<String>,
+}
+
+pub(crate) async fn contacts(State(app): Shared, Query(q): Query<ContactsQuery>) -> Response {
+    answer(app.core.contacts(q.q.as_deref(), q.limit.as_deref(), q.account_id.as_deref()).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct IdQuery {
+    id: Option<String>,
+    refresh: Option<String>,
+    q: Option<String>,
+}
+
+pub(crate) async fn address_books(State(app): Shared) -> Response {
+    answer(app.core.address_books().await)
+}
+
+pub(crate) async fn address_cards(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    answer(app.core.address_cards(q.refresh.is_some_and(|r| !r.is_empty())).await)
+}
+
+pub(crate) async fn add_card(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_card(input).await)
+}
+
+pub(crate) async fn address_card(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    answer(app.core.address_card(q.id.as_deref().unwrap_or_default()).await)
+}
+
+pub(crate) async fn update_card(State(app): Shared, Query(q): Query<IdQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_card(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn remove_card(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    gone(app.core.remove_card(q.id.as_deref().unwrap_or_default()).await)
+}
+
+pub(crate) async fn card_groups(State(app): Shared, Query(q): Query<IdQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.card_groups(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn find_groups(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    answer(app.core.find_groups(q.q.as_deref()).await)
+}
+
+pub(crate) async fn add_group(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_group(input).await)
+}
+
+pub(crate) async fn update_group(State(app): Shared, Query(q): Query<IdQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_group(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn teams(State(app): Shared) -> Response {
+    answer(app.core.teams().await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct EventsQuery {
+    from: Option<String>,
+    to: Option<String>,
+    refresh: Option<String>,
+}
+
+pub(crate) async fn calendars(State(app): Shared) -> Response {
+    answer(app.core.calendars().await)
+}
+
+pub(crate) async fn calendar_events(State(app): Shared, Query(q): Query<EventsQuery>) -> Response {
+    answer(app.core.calendar_events(q.from.as_deref().unwrap_or_default(), q.to.as_deref().unwrap_or_default(), q.refresh.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn add_event(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_event(input).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct EventQuery {
+    id: Option<String>,
+    scope: Option<String>,
+}
+
+pub(crate) async fn update_event(State(app): Shared, Query(q): Query<EventQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_event(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn answer_event(State(app): Shared, Query(q): Query<EventQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.answer_event(q.id.as_deref().unwrap_or_default(), input).await)
+}
+
+pub(crate) async fn remove_event(State(app): Shared, Query(q): Query<EventQuery>) -> Response {
+    gone(app.core.remove_event(q.id.as_deref().unwrap_or_default(), q.scope.as_deref()).await)
+}
+
+pub(crate) async fn invite_calendar(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.invite_calendar(&id).await)
+}
+
+pub(crate) async fn set_invite_calendar(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_invite_calendar(&id, input).await)
+}
+
+pub(crate) async fn stop_invite_import(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.stop_invite_import(&id).await)
+}
+
+pub(crate) async fn set_invite_collection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_invite_collection(&id, input).await)
+}
+
+pub(crate) async fn discover_invite_calendars(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.discover_invite_calendars(&id, input).await)
+}
+
+pub(crate) async fn sync_invite_answers(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.sync_invite_answers(&id).await)
+}
+
+pub(crate) async fn message_invite(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.message_invite(&id).await)
+}
+
+pub(crate) async fn add_invite(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.add_invite(&id).await)
+}
+
+pub(crate) async fn answer_invite(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.answer_invite(&id, input).await)
+}
+
+/// The first file of a multipart/form-data body: (name, type, content).
+fn multipart_file(content_type: &str, body: &[u8]) -> Option<(String, String, Vec<u8>)> {
+    let boundary = content_type
+        .split(';')
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix("boundary=").or_else(|| p.strip_prefix("BOUNDARY=")))?
+        .trim_matches('"');
+    let delim = format!("--{boundary}");
+    let find = |hay: &[u8], needle: &[u8], from: usize| hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from);
+    let mut at = find(body, delim.as_bytes(), 0)? + delim.len();
+    loop {
+        if body.get(at..at + 2) == Some(b"--") {
+            return None;
+        }
+        let head_start = find(body, b"\r\n", at)? + 2;
+        let head_end = find(body, b"\r\n\r\n", head_start)?;
+        let head = String::from_utf8_lossy(&body[head_start..head_end]).into_owned();
+        let content_start = head_end + 4;
+        let next = find(body, format!("\r\n{delim}").as_bytes(), content_start)?;
+        let mut filename = None;
+        let mut ctype = String::new();
+        for line in head.split("\r\n") {
+            let (k, v) = line.split_once(':')?;
+            if k.trim().eq_ignore_ascii_case("content-disposition") {
+                filename = v.split(';').map(str::trim).find_map(|p| p.strip_prefix("filename=")).map(|f| f.trim_matches('"').replace("\\\"", "\""));
+            } else if k.trim().eq_ignore_ascii_case("content-type") {
+                ctype = v.trim().to_string();
+            }
+        }
+        if let Some(name) = filename {
+            return Some((name, ctype, body[content_start..next].to_vec()));
+        }
+        at = next + 2 + delim.len();
+    }
+}
+
+pub(crate) async fn upload(State(app): Shared, req: Request) -> Response {
+    let ct = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    let max = brevduva_core::uploads::MAX_FILE_BYTES;
+    let too_big = || error(StatusCode::PAYLOAD_TOO_LARGE, &format!("Files can be at most {} MB", max / 1024 / 1024), None);
+    let Ok(body) = axum::body::to_bytes(req.into_body(), max + 64 * 1024).await else { return too_big() };
+    if !ct.to_ascii_lowercase().starts_with("multipart/") {
+        return error(StatusCode::NOT_ACCEPTABLE, "the request is not multipart", None);
+    }
+    let Some((name, ctype, content)) = multipart_file(&ct, &body) else { return error(StatusCode::BAD_REQUEST, "No file", None) };
+    if content.len() > max {
+        return too_big();
+    }
+    created(app.core.stage_upload(&name, &ctype, content).await)
+}
+
+pub(crate) async fn get_upload(State(app): Shared, Path(id): Path<String>) -> Response {
+    match app.core.upload(&id).await {
+        Ok(Some((info, content))) => file(
+            StatusCode::OK,
+            vec![
+                ("content-type", "application/octet-stream".into()),
+                ("content-disposition", content_disposition("attachment", &info.filename)),
+                ("x-content-type-options", "nosniff".into()),
+            ],
+            content,
+        ),
+        Ok(None) => error(StatusCode::NOT_FOUND, "Not found", None),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn remove_upload(State(app): Shared, Path(id): Path<String>) -> Response {
+    app.core.drop_upload(&id);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg(test)]
+mod multipart_tests {
+    #[test]
+    fn first_file() {
+        let body = b"--XX\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nv\r\n--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"r\xc3\xa4.txt\"\r\nContent-Type: text/plain\r\n\r\nhej\r\nd\xc3\xa5\r\n--XX--\r\n";
+        let (n, t, c) = super::multipart_file("multipart/form-data; boundary=XX", body).unwrap();
+        assert_eq!((n.as_str(), t.as_str(), c.as_slice()), ("rä.txt", "text/plain", "hej\r\ndå".as_bytes()));
+    }
+}
+
+// step 9: folders, sharing, filters and out-of-office
+
+pub(crate) async fn create_folder(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    created(app.core.create_folder(&id, input).await)
+}
+
+pub(crate) async fn rename_folder(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.rename_folder_route(&id, input).await)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Permanent {
+    permanent: Option<String>,
+}
+
+pub(crate) async fn delete_folder(State(app): Shared, Path(id): Path<String>, Query(q): Query<Permanent>) -> Response {
+    answer(app.core.delete_folder(&id, q.permanent.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn folder_acl(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.folder_acl(&id).await)
+}
+
+pub(crate) async fn share_folder(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.share_folder(&id, input).await)
+}
+
+pub(crate) async fn unshare_folder(State(app): Shared, Path((id, user)): Path<(String, String)>) -> Response {
+    gone(app.core.unshare_folder(&id, &user).await)
+}
+
+pub(crate) async fn sieve(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.sieve(&id).await)
+}
+
+pub(crate) async fn set_sieve(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_sieve(&id, input).await)
+}
+
+pub(crate) async fn disable_sieve(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.disable_sieve(&id).await)
+}
+
+pub(crate) async fn set_sieve_connection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_sieve_connection(&id, input).await)
+}
+
+pub(crate) async fn sieve_script(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.sieve_script(&id).await)
+}
+
+// ---- step 10: PGP keys and S/MIME certificates
+
+pub(crate) async fn import_keys(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.import_keys(&id, input).await)
+}
+
+pub(crate) async fn keys(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.keys(&id).await)
+}
+
+pub(crate) async fn remove_key(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.remove_key(&id).await)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct SecurityQuery {
+    #[serde(rename = "identityId")]
+    identity_id: Option<String>,
+    to: Option<String>,
+}
+
+pub(crate) async fn security(State(app): Shared, Path(id): Path<String>, Query(q): Query<SecurityQuery>) -> Response {
+    answer(app.core.security(&id, q.identity_id.as_deref(), q.to.as_deref()).await)
+}
+
+pub(crate) async fn save_signer_key(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.save_signer_key(&id).await)
+}
+
+// --- step 11: Nextcloud ---
+
+pub(crate) async fn nextcloud_status(State(app): Shared) -> Response {
+    answer(app.core.nextcloud_status().await)
+}
+
+pub(crate) async fn nextcloud_connect(State(app): Shared) -> Response {
+    answer(app.core.nextcloud_connect().await)
+}
+
+pub(crate) async fn nextcloud_poll(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_poll(input).await)
+}
+
+pub(crate) async fn nextcloud_connect_password(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_connect_password(input).await)
+}
+
+pub(crate) async fn nextcloud_disconnect(State(app): Shared) -> Response {
+    gone(app.core.nextcloud_disconnect().await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PathQuery {
+    path: Option<String>,
+}
+
+pub(crate) async fn nextcloud_files(State(app): Shared, Query(q): Query<PathQuery>) -> Response {
+    answer(app.core.nextcloud_files(q.path.as_deref()).await)
+}
+
+pub(crate) async fn nextcloud_attach(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_attach(input).await)
+}
+
+pub(crate) async fn save_to_nextcloud(State(app): Shared, Path((id, idx)): Path<(String, String)>, Body(input): JsonBody) -> Response {
+    answer(app.core.save_to_nextcloud(&id, &idx, input).await)
+}
+
+pub(crate) async fn nextcloud_integrations(State(app): Shared) -> Response {
+    answer(app.core.nextcloud_integrations().await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct KindQuery {
+    kind: Option<String>,
+}
+
+pub(crate) async fn nextcloud_calendars(State(app): Shared, Query(q): Query<KindQuery>) -> Response {
+    answer(app.core.nextcloud_calendars(q.kind.as_deref()).await)
+}
+
+pub(crate) async fn talk_rooms(State(app): Shared) -> Response {
+    answer(app.core.talk_rooms().await)
+}
+
+pub(crate) async fn talk_meeting(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.talk_meeting(input).await)
+}
+
+pub(crate) async fn talk_meeting_get(State(app): Shared, Path(token): Path<String>) -> Response {
+    answer(app.core.talk_meeting_get(&token).await)
+}
+
+pub(crate) async fn talk_meeting_change(State(app): Shared, Path(token): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.talk_meeting_change(&token, input).await)
+}
+
+pub(crate) async fn talk_meeting_delete(State(app): Shared, Path(token): Path<String>) -> Response {
+    answer(app.core.talk_meeting_delete(&token).await)
+}
+
+pub(crate) async fn message_task(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.message_task(&id, input).await)
+}
+
+pub(crate) async fn message_event(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.message_event(&id, input).await)
+}
+
+pub(crate) async fn message_talk(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.message_talk(&id, input).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct EmailQuery {
+    email: Option<String>,
+}
+
+pub(crate) async fn nextcloud_contact_known(State(app): Shared, Query(q): Query<EmailQuery>) -> Response {
+    answer(app.core.nextcloud_contact_known(q.email.as_deref()).await)
+}
+
+pub(crate) async fn nextcloud_add_contact(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_add_contact(input).await)
 }

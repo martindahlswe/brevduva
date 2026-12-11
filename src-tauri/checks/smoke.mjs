@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
-const exe = join(root, "target", "release", process.platform === "win32" ? "brevduva.exe" : "brevduva");
+// (BREVDUVA_EXE: another build, such as the debug one)
+const exe = process.env.BREVDUVA_EXE ?? join(root, "target", "release", process.platform === "win32" ? "brevduva.exe" : "brevduva");
 const data = mkdtempSync(join(tmpdir(), "brevduva-smoke-"));
 // checks/started.js, then the app quits as from its menu: it stops its database and service itself
 const script = join(data, "..", `${data.split(/[\\/]/).pop()}.js`);

@@ -1,0 +1,354 @@
+//! Filters and the out-of-office reply, kept as a Sieve script on the mail server so they work while the app is closed
+//! (NCMail's sieve/routes.ts). The script is reached over ManageSieve with the account's IMAP login, or a separate
+//! login saved for it (`sieve_settings`).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::compose::In;
+use crate::contacts::refuse;
+use crate::mail::Security;
+use crate::sieve::managesieve::{ManageSieve, SieveConn, SieveError};
+use crate::sieve::script::{self, Config, MAX_ACTION_VALUE, SCRIPT_NAME};
+use crate::store::rusqlite::{OptionalExtension, params};
+use crate::{Core, Error, Issue, Refusal};
+
+/// Folder changes wait at most this long for the filters to follow (the Sieve service may be slow or missing).
+const FILTER_WAIT: Duration = Duration::from_secs(3);
+
+/// One lock per name ("sieve:<account>", "account:<account>"): changes that read, change and write the same thing go
+/// one at a time.
+#[derive(Default)]
+pub(crate) struct Locks(std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Locks {
+    pub(crate) async fn hold(&self, key: String) -> tokio::sync::OwnedMutexGuard<()> {
+        let m = {
+            let mut all = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            all.retain(|_, m| Arc::strong_count(m) > 1);
+            all.entry(key).or_default().clone()
+        };
+        m.lock_owned().await
+    }
+}
+
+struct Conn {
+    c: SieveConn,
+    separate: bool,
+}
+
+fn sieve_error(e: SieveError) -> Error {
+    Error::Refused(if e.status == 400 { Refusal::BadInput } else { Refusal::Unavailable }, e.message)
+}
+
+/// How filter changes went, for a folder that was renamed or moved.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct FilterUpdate {
+    pub updated: usize,
+    pub skipped: usize,
+    pub failed: bool,
+    pub pending: bool,
+}
+
+/// True when `value` is the folder `path` or one inside it.
+pub(crate) fn within(value: &str, path: &str, delim: &str) -> bool {
+    value == path || (!delim.is_empty() && value.starts_with(&format!("{path}{delim}")))
+}
+
+impl Core {
+    async fn sieve_conn(&self, account_id: &str) -> Result<Conn, Error> {
+        let (imap, _) = self.account_servers(account_id).await?;
+        let a = account_id.to_string();
+        let row: Option<(String, i64, String, String, Option<String>)> = self
+            .read(move |c| {
+                c.query_row("select host, port, security, username, password_enc from sieve_settings where account_id = ?1", [&a], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .optional()
+            })
+            .await?;
+        let separate = row.as_ref().is_some_and(|s| !s.3.is_empty() && s.4.is_some());
+        let (username, password) = match &row {
+            Some((_, _, _, u, Some(enc))) if separate => (u.clone(), self.secrets.open(enc)?),
+            _ => (imap.username.clone(), imap.password.clone()),
+        };
+        let host = row.as_ref().map(|s| s.0.clone()).filter(|h| !h.is_empty()).unwrap_or_else(|| imap.host.clone());
+        let port = row.as_ref().map(|s| s.1).unwrap_or(4190);
+        let security = match &row {
+            Some(s) => Security::parse(&s.2).unwrap_or(Security::Starttls),
+            None if imap.security == Security::None => Security::None,
+            None => Security::Starttls,
+        };
+        Ok(Conn { c: SieveConn { host, port: u16::try_from(port).unwrap_or(4190), security, username, password }, separate })
+    }
+
+    async fn identity_emails(&self, account_id: &str) -> Result<Vec<String>, Error> {
+        let a = account_id.to_string();
+        self.read(move |c| c.prepare("select email from identities where account_id = ?1 order by rowid")?.query_map([&a], |r| r.get(0))?.collect()).await
+    }
+
+    /// The filters and out-of-office reply as stored on the server, and which script is active.
+    pub async fn sieve(&self, account_id: &str) -> Result<Value, Error> {
+        let c = self.sieve_conn(account_id).await?;
+        let connection = json!({
+            "host": c.c.host, "port": c.c.port, "security": c.c.security.as_str(), "separate": c.separate,
+            "username": if c.separate { c.c.username.clone() } else { String::new() },
+        });
+        let found = async {
+            let mut s = ManageSieve::open(&c.c).await?;
+            let r = async {
+                let scripts = s.list().await?;
+                let ours = scripts.iter().any(|(n, _)| n == SCRIPT_NAME);
+                let active = scripts.iter().find(|(_, a)| *a).map(|(n, _)| n.clone()).unwrap_or_default();
+                let stored = if ours { script::read_config(s.get(SCRIPT_NAME).await?.as_deref()) } else { None };
+                Ok::<_, SieveError>((ours, active, stored))
+            }
+            .await;
+            s.close().await;
+            r
+        }
+        .await;
+        match found {
+            Ok((ours, active, stored)) => Ok(json!({
+                "available": true, "connection": connection, "config": stored.unwrap_or_default(),
+                "active": active, "oursActive": active == SCRIPT_NAME, "hasOurs": ours,
+                "otherActive": if !active.is_empty() && active != SCRIPT_NAME { active.clone() } else { String::new() },
+                "ownAddresses": self.identity_emails(account_id).await?,
+            })),
+            Err(e) => Ok(json!({ "available": false, "error": e.message, "connection": connection })),
+        }
+    }
+
+    /// Uploads the filters and switches them on. The server checks the script first, so a mistake is reported
+    /// instead of quietly breaking delivery.
+    pub async fn set_sieve(&self, account_id: &str, input: Value) -> Result<Value, Error> {
+        let cfg = script::parse_config(&input).map_err(|issues| Error::Invalid(issues.into_iter().map(|(path, message)| Issue { path, message }).collect()))?;
+        let text = script::build_script(&cfg, &self.identity_emails(account_id).await?);
+        let c = self.sieve_conn(account_id).await?;
+        let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
+        self.with_sieve(&c.c, async |s| {
+            s.check(&text).await?;
+            s.put(SCRIPT_NAME, &text).await?;
+            s.set_active(SCRIPT_NAME).await
+        })
+        .await?;
+        Ok(json!({ "ok": true, "script": text }))
+    }
+
+    pub async fn disable_sieve(&self, account_id: &str) -> Result<Value, Error> {
+        let c = self.sieve_conn(account_id).await?;
+        self.with_sieve(&c.c, async |s| s.set_active("").await).await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    /// The script the filters make, as the server would get it now.
+    pub async fn sieve_script(&self, account_id: &str) -> Result<Value, Error> {
+        let c = self.sieve_conn(account_id).await?;
+        let stored = self.with_sieve(&c.c, async |s| s.get(SCRIPT_NAME).await).await?;
+        let text = match script::read_config(stored.as_deref()) {
+            Some(cfg) => script::build_script(&cfg, &self.identity_emails(account_id).await?),
+            None => String::new(),
+        };
+        Ok(json!({ "script": text }))
+    }
+
+    /// Where the Sieve service is, and whether it takes the IMAP login or one of its own.
+    pub async fn set_sieve_connection(&self, account_id: &str, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let host = zod_string(&mut i, "host").unwrap_or_default();
+        let port = match input.get("port") {
+            None => {
+                i.issue(&["port"], "Invalid input: expected number, received undefined");
+                0
+            }
+            Some(Value::Number(n)) => match n.as_f64() {
+                Some(f) if f.fract() != 0.0 => {
+                    i.issue(&["port"], "Invalid input: expected int, received number");
+                    0
+                }
+                Some(f) if f < 1.0 => {
+                    i.issue(&["port"], "Too small: expected number to be >=1");
+                    0
+                }
+                Some(f) if f > 65535.0 => {
+                    i.issue(&["port"], "Too big: expected number to be <=65535");
+                    0
+                }
+                Some(f) => f as i64,
+                None => 0,
+            },
+            Some(v) => {
+                i.issue(&["port"], &format!("Invalid input: expected number, received {}", crate::reading::js_type(v)));
+                0
+            }
+        };
+        let security = match input.get("security").and_then(Value::as_str).and_then(Security::parse) {
+            Some(s) => s,
+            None => {
+                i.issue(&["security"], "Invalid option: expected one of \"none\"|\"starttls\"|\"tls\"");
+                Security::None
+            }
+        };
+        let use_imap_login = match input.get("useImapLogin") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(v) => {
+                i.issue(&["useImapLogin"], &format!("Invalid input: expected boolean, received {}", crate::reading::js_type(v)));
+                true
+            }
+        };
+        let username = zod_string(&mut i, "username").unwrap_or_default();
+        let password = zod_string(&mut i, "password");
+        i.done()?;
+
+        let a = account_id.to_string();
+        let old: Option<(String, i64, String, Option<String>)> = self
+            .read(move |c| {
+                c.query_row("select host, port, username, password_enc from sieve_settings where account_id = ?1", [&a], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()
+            })
+            .await?;
+        let (imap, _) = self.account_servers(account_id).await?;
+        let wanted = host.trim().to_lowercase();
+        let (mut user, mut pw) = (String::new(), None);
+        if use_imap_login {
+            // the mail password goes only to the mail server itself; any other server gets a login of its own
+            if !wanted.is_empty() && wanted != imap.host.to_lowercase() {
+                return Err(refuse(Refusal::BadInput, "To use another server for filters, enter its own user name and password."));
+            }
+        } else {
+            if username.trim().is_empty() {
+                return Err(refuse(Refusal::BadInput, "Enter the user name for the Sieve service."));
+            }
+            user = username.trim().to_string();
+            // a blank password keeps the saved one only for the same server, port and login
+            let same = old.as_ref().is_some_and(|o| o.2 == user && o.0.to_lowercase() == wanted && o.1 == port);
+            pw = match password.filter(|p| !p.is_empty()) {
+                Some(p) => Some(self.secrets.seal(&p)?),
+                None if same => old.and_then(|o| o.3),
+                None => None,
+            };
+            if pw.is_none() {
+                return Err(refuse(Refusal::BadInput, "Enter the password for the Sieve service."));
+            }
+        }
+        let a = account_id.to_string();
+        self.read(move |c| {
+            c.execute(
+                "insert into sieve_settings (account_id, host, port, security, username, password_enc) values (?1, ?2, ?3, ?4, ?5, ?6)
+                 on conflict (account_id) do update set host = excluded.host, port = excluded.port, security = excluded.security,
+                   username = excluded.username, password_enc = excluded.password_enc",
+                params![a, host, port, security.as_str(), user, pw],
+            )
+        })
+        .await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    async fn with_sieve<T>(&self, c: &SieveConn, f: impl AsyncFnOnce(&mut ManageSieve) -> Result<T, SieveError>) -> Result<T, Error> {
+        let mut s = ManageSieve::open(c).await.map_err(sieve_error)?;
+        let r = f(&mut s).await;
+        s.close().await;
+        r.map_err(sieve_error)
+    }
+
+    /// After a folder was renamed or moved, points the filters that file mail into it (or into its subfolders) at the
+    /// new place: filters use `fileinto :create`, so a stale one would quietly bring the old folder back. Waits at
+    /// most [`FILTER_WAIT`]; after that the change goes on in the background and the answer says "pending".
+    pub(crate) async fn rename_in_filters(&self, account_id: &str, from: &str, to: &str, delim: &str) -> FilterUpdate {
+        let me = self.clone();
+        let (a, from, to, delim) = (account_id.to_string(), from.to_string(), to.to_string(), delim.to_string());
+        let task = tokio::spawn(async move { me.rename_in_filters_now(&a, &from, &to, &delim).await });
+        match tokio::time::timeout(FILTER_WAIT, task).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => FilterUpdate { failed: true, ..Default::default() },
+            Err(_) => FilterUpdate { pending: true, ..Default::default() },
+        }
+    }
+
+    async fn rename_in_filters_now(&self, account_id: &str, from: &str, to: &str, delim: &str) -> FilterUpdate {
+        let attempt = async || -> Result<FilterUpdate, Error> {
+            let c = self.sieve_conn(account_id).await?;
+            let own = self.identity_emails(account_id).await?;
+            let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
+            self.with_sieve(&c.c, async |s| {
+                if !s.list().await?.iter().any(|(n, _)| n == SCRIPT_NAME) {
+                    return Ok(FilterUpdate::default());
+                }
+                let Some(mut cfg) = script::read_config(s.get(SCRIPT_NAME).await?.as_deref()) else { return Ok(FilterUpdate::default()) };
+                let mut out = FilterUpdate::default();
+                for a in cfg.rules.iter_mut().flat_map(|r| r.actions.iter_mut()) {
+                    if a.kind != "move" || !within(&a.value, from, delim) {
+                        continue;
+                    }
+                    let next = format!("{to}{}", &a.value[from.len()..]);
+                    // a path longer than a filter may hold would make the saved filters unreadable: left as it is
+                    if next.encode_utf16().count() > MAX_ACTION_VALUE {
+                        out.skipped += 1;
+                        continue;
+                    }
+                    a.value = next;
+                    out.updated += 1;
+                }
+                if out.updated > 0 {
+                    let text = script::build_script(&cfg, &own);
+                    s.check(&text).await?;
+                    s.put(SCRIPT_NAME, &text).await?;
+                }
+                Ok(out)
+            })
+            .await
+        };
+        // a Sieve server that doesn't answer once (busy, a dropped connection) gets a second try
+        if let Ok(r) = attempt().await {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        match attempt().await {
+            Ok(r) => r,
+            // no Sieve server for this account (nothing answers, or it doesn't take this login): no filters to update
+            Err(Error::Refused(_, m))
+                if ["Could not reach the Sieve server", "Timed out connecting", "Could not secure the connection", "did not accept the login"]
+                    .iter()
+                    .any(|w| m.contains(w)) =>
+            {
+                FilterUpdate::default()
+            }
+            Err(_) => FilterUpdate { failed: true, ..Default::default() },
+        }
+    }
+
+    /// How many filter rules file mail into `path` or a folder inside it (0 when the Sieve service can't be reached
+    /// within [`FILTER_WAIT`]).
+    pub(crate) async fn filters_using(&self, account_id: &str, path: &str, delim: &str) -> usize {
+        let count = async {
+            let c = self.sieve_conn(account_id).await?;
+            self.with_sieve(&c.c, async |s| {
+                if !s.list().await?.iter().any(|(n, _)| n == SCRIPT_NAME) {
+                    return Ok(0);
+                }
+                let cfg: Option<Config> = script::read_config(s.get(SCRIPT_NAME).await?.as_deref());
+                Ok(cfg.map_or(0, |cfg| cfg.rules.iter().filter(|r| r.enabled && r.actions.iter().any(|a| a.kind == "move" && within(&a.value, path, delim))).count()))
+            })
+            .await
+        };
+        tokio::time::timeout(FILTER_WAIT, count).await.ok().and_then(Result::ok).unwrap_or(0)
+    }
+}
+
+/// A string field as zod 4 words it: absent is None, anything but a string an issue.
+fn zod_string(i: &mut In<'_>, k: &str) -> Option<String> {
+    let before = i.issues.len();
+    let v = i.string(k);
+    if i.issues.len() > before
+        && let Some(last) = i.issues.last_mut()
+        && let Some(rest) = last.message.strip_prefix("Expected ")
+    {
+        last.message = format!("Invalid input: expected {rest}");
+    }
+    v
+}

@@ -244,6 +244,19 @@ impl Session {
         Ok(out)
     }
 
+    /// UID SEARCH with text in any language (CHARSET UTF-8).
+    pub async fn uid_search_utf8(&mut self, key: SearchKey<'static>) -> Result<Vec<u32>, ImapError> {
+        let charset = imap_next::imap_types::core::Charset::try_from("UTF-8").expect("a charset");
+        let (data, _) = self.run(CommandBody::Search { charset: Some(charset), criteria: Vec1::from(key), uid: true }).await?;
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Search(uids, ..) = d {
+                out.extend(uids.into_iter().map(NonZeroU32::get));
+            }
+        }
+        Ok(out)
+    }
+
     /// UIDs from `from` on (`from:*`), only those really above it (a server answers `n:*` with the last one).
     pub async fn uids_from(&mut self, from: u32) -> Result<Vec<u32>, ImapError> {
         let set = SequenceSet::try_from(format!("{}:*", from.max(1)).as_str()).expect("a valid set");
@@ -279,20 +292,23 @@ impl Session {
         let mut rows = Vec::new();
         for d in data {
             if let Data::Fetch { items, .. } = d {
-                let (mut uid, mut flags, mut size, mut att, mut date, mut block) = (0, Vec::new(), 0, false, None, Vec::new());
+                let (mut uid, mut flags, mut size, mut att, mut invite, mut date, mut block) = (0, Vec::new(), 0, false, false, None, Vec::new());
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => uid = u.get(),
                         MessageDataItem::Flags(f) => flags = f.iter().filter_map(fetch_flag).collect(),
                         MessageDataItem::Rfc822Size(n) => size = n,
-                        MessageDataItem::BodyStructure(b) | MessageDataItem::Body(b) => att = has_attachment(&b),
+                        MessageDataItem::BodyStructure(b) | MessageDataItem::Body(b) => {
+                            att = has_attachment(&b);
+                            invite = has_invite(&b);
+                        }
                         MessageDataItem::InternalDate(d) => date = Some(d.as_ref().timestamp_millis()),
                         MessageDataItem::BodyExt { data, .. } => block = data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default(),
                         _ => {}
                     }
                 }
                 if uid > 0 {
-                    rows.push(to_row(Fetched { uid, flags, size, has_attachments: att, internal_date: date, header_block: &block }));
+                    rows.push(to_row(Fetched { uid, flags, size, has_attachments: att, invite, internal_date: date, header_block: &block }));
                 }
             }
         }
@@ -350,6 +366,140 @@ impl Session {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Adds a message to `path` with `flags`; its new UID when the server says (UIDPLUS), else None.
+    pub async fn append(&mut self, path: &str, flags: &[&str], raw: &[u8]) -> Result<Option<u32>, ImapError> {
+        let flags: Vec<Flag<'static>> = flags.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+        let body = CommandBody::append(mailbox(path), flags, None, raw.to_vec())
+            .map_err(|_| ImapError::Refused("The message could not be saved on the mail server (it isn't valid mail).".into()))?;
+        let (_, status) = self.run(body.into_static()).await?;
+        Ok(match status.code {
+            Some(Code::AppendUid { uid, .. }) => Some(uid.get()),
+            _ => None,
+        })
+    }
+
+    /// The UIDs in the open folder whose Message-ID header contains `id`.
+    pub async fn uids_with_message_id(&mut self, id: &str) -> Result<Vec<u32>, ImapError> {
+        let value = AString::try_from(id.to_string()).map_err(|_| ImapError::Refused("Not a Message-ID".into()))?;
+        self.uid_search(SearchKey::Header(AString::try_from("Message-ID").expect("an atom"), value)).await
+    }
+
+    /// Adds and removes flags on many messages of the open folder (a few hundred UIDs per command).
+    pub async fn store_flags_many(&mut self, uids: &[u32], add: &[&str], remove: &[&str]) -> Result<(), ImapError> {
+        for part in uids.chunks(500) {
+            for (kind, names) in [(StoreType::Add, add), (StoreType::Remove, remove)] {
+                let flags: Vec<Flag<'static>> = names.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
+                if flags.is_empty() {
+                    continue;
+                }
+                self.run(CommandBody::Store { sequence_set: uid_set(part), kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() }).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where copied or moved messages landed (COPYUID, where the server has UIDPLUS): (source UID, new UID) pairs.
+    fn landed(&mut self, tagged: Option<Code<'static>>) -> Vec<(u32, u32)> {
+        let expand = |s: &imap_next::imap_types::extensions::uidplus::UidSet| -> Vec<u32> {
+            use imap_next::imap_types::extensions::uidplus::UidElement;
+            s.0.as_ref()
+                .iter()
+                .flat_map(|e| match e {
+                    UidElement::Single(u) => vec![u.get()],
+                    UidElement::Range(a, b) => {
+                        let (lo, hi) = (a.get().min(b.get()), a.get().max(b.get()));
+                        (lo..=hi).collect()
+                    }
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+        for c in self.untagged_codes.drain(..).chain(tagged) {
+            if let Code::CopyUid { source, destination, .. } = c {
+                out.extend(expand(&source).into_iter().zip(expand(&destination)));
+            }
+        }
+        out
+    }
+
+    /// Copies messages of the open folder to `dest`: where they landed.
+    pub async fn copy_many(&mut self, uids: &[u32], dest: &str) -> Result<Vec<(u32, u32)>, ImapError> {
+        let mut out = Vec::new();
+        for part in uids.chunks(500) {
+            self.untagged_codes.clear();
+            let (_, status) = self.run(CommandBody::Copy { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
+            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+        }
+        Ok(out)
+    }
+
+    /// Moves messages of the open folder to `dest` (MOVE, else a copy and a delete): where they landed.
+    pub async fn move_many(&mut self, uids: &[u32], dest: &str) -> Result<Vec<(u32, u32)>, ImapError> {
+        if !self.has("MOVE") {
+            let out = self.copy_many(uids, dest).await?;
+            self.delete_many(uids).await?;
+            return Ok(out);
+        }
+        let mut out = Vec::new();
+        for part in uids.chunks(500) {
+            self.untagged_codes.clear();
+            let (_, status) = self.run(CommandBody::Move { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
+            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+        }
+        Ok(out)
+    }
+
+    /// Deletes messages of the open folder for good.
+    pub async fn delete_many(&mut self, uids: &[u32]) -> Result<(), ImapError> {
+        self.store_flags_many(uids, &["\\Deleted"], &[]).await?;
+        for part in uids.chunks(500) {
+            if self.has("UIDPLUS") {
+                self.run(CommandBody::ExpungeUid { sequence_set: uid_set(part) }).await?;
+            } else {
+                self.run(CommandBody::Expunge).await?;
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes a folder.
+    pub async fn create_folder(&mut self, path: &str) -> Result<(), ImapError> {
+        self.run(CommandBody::Create { mailbox: mailbox(path) }).await?;
+        Ok(())
+    }
+
+    /// Makes a folder, keeping the server's response code when it refuses.
+    pub async fn create_coded(&mut self, path: &str) -> Result<(), crate::imap::Coded> {
+        self.run_coded(CommandBody::Create { mailbox: mailbox(path) }).await.map(|_| ())
+    }
+
+    /// Renames (or moves) a folder; its subfolders come along.
+    pub async fn rename_coded(&mut self, from: &str, to: &str) -> Result<(), crate::imap::Coded> {
+        self.run_coded(CommandBody::Rename { from: mailbox(from), to: mailbox(to) }).await.map(|_| ())
+    }
+
+    /// Deletes one folder (not what's inside it).
+    pub async fn delete_coded(&mut self, path: &str) -> Result<(), crate::imap::Coded> {
+        self.run_coded(CommandBody::Delete { mailbox: mailbox(path) }).await.map(|_| ())
+    }
+
+    /// The prefix and delimiter of your own folders (NAMESPACE): ("", None) when the server doesn't say.
+    pub async fn personal_namespace(&mut self) -> (String, Option<char>) {
+        if !self.has("NAMESPACE") {
+            return (String::new(), None);
+        }
+        let Ok((data, _)) = self.run(CommandBody::Namespace).await else { return (String::new(), None) };
+        for d in data {
+            if let Data::Namespace { personal, .. } = d
+                && let Some(n) = personal.first()
+            {
+                return (istr(&n.prefix), n.delimiter.map(|c| c.inner()));
+            }
+        }
+        (String::new(), None)
     }
 
     /// Moves a message from the open folder to `dest`: MOVE where the server has it, else a copy and a delete.
@@ -426,6 +576,41 @@ fn has_attachment(b: &BodyStructure<'_>) -> bool {
     match b {
         BodyStructure::Single { extension_data, .. } => attachment(extension_data.as_ref().and_then(|e| e.tail.as_ref())),
         BodyStructure::Multi { bodies, .. } => bodies.as_ref().iter().any(has_attachment),
+    }
+}
+
+/// A part (or one inside an attached message) may hold a calendar invitation, by its type or file name (NCMail's
+/// hasInvite: the disposition's filename, else the type's name parameter).
+fn has_invite(b: &BodyStructure<'_>) -> bool {
+    use imap_next::imap_types::body::SpecificFields;
+    match b {
+        BodyStructure::Single { body, extension_data } => {
+            let ty = match &body.specific {
+                SpecificFields::Basic { r#type, subtype } => format!("{}/{}", istr(r#type), istr(subtype)),
+                SpecificFields::Message { .. } => "message/rfc822".into(),
+                SpecificFields::Text { subtype, .. } => format!("text/{}", istr(subtype)),
+            };
+            let param = |list: &[(IString<'_>, IString<'_>)], key: &str| -> Option<String> {
+                let mut parts: Vec<(String, String)> = list.iter().map(|(k, v)| (istr(k).to_ascii_lowercase(), istr(v))).filter(|(k, _)| k == key || k.starts_with(&format!("{key}*"))).collect();
+                if parts.is_empty() {
+                    return None;
+                }
+                // RFC 2231 continuations (filename*0*, filename*1): in order, the charset'' prefix left out
+                parts.sort_by(|a, b| a.0.cmp(&b.0));
+                let joined: String = parts.into_iter().map(|(_, v)| v).collect();
+                Some(joined.split_once("''").map(|(_, rest)| rest.to_string()).unwrap_or(joined))
+            };
+            let disposition = extension_data.as_ref().and_then(|e| e.tail.as_ref()).and_then(|d| d.disposition.as_ref());
+            let name = disposition.and_then(|(_, ps)| param(ps, "filename")).or_else(|| param(&body.basic.parameter_list, "name")).unwrap_or_default();
+            if crate::invite::may_hold_invite(&ty.to_ascii_lowercase(), &name) {
+                return true;
+            }
+            match &body.specific {
+                SpecificFields::Message { body_structure, .. } => has_invite(body_structure),
+                _ => false,
+            }
+        }
+        BodyStructure::Multi { bodies, .. } => bodies.as_ref().iter().any(has_invite),
     }
 }
 
