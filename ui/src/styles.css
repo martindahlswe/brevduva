@@ -637,6 +637,9 @@ pre.source.card { overflow: auto; }
   .reader .note, .sec { margin-left: 16px; margin-right: 16px; }
   .modal-backdrop { padding: 0; align-items: stretch; }
   .modal { width: 100%; max-height: none; height: 100%; border-radius: 0; }
+  /* a question keeps its own size: centred, as tall as its text (only the windows above it fill the screen) */
+  .modal-backdrop.dialog-layer { padding: 16px; align-items: center; }
+  .modal.dialog { height: auto; max-height: calc(100vh - 32px); border-radius: var(--r-lg); }
   .editor-body { max-height: none; min-height: 200px; }
   .from-row, .rcpt-row { grid-template-columns: 44px 1fr; }
   .settings { flex-direction: column; }
