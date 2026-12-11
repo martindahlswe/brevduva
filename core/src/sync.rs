@@ -4,8 +4,7 @@
 //! the folder's copy. The first sync of a big folder takes only the recent months; older mail stays on the server
 //! until asked for.
 //!
-//! Not yet (later parts of step 3): IDLE, the background cycle, shared folders' rights (MYRIGHTS), loading older mail,
-//! big imports taking turns. Threads come in step 5, new-mail notifications with IDLE.
+//! IDLE and the background cycle that calls this are in background.rs; conversations in threads.rs.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};

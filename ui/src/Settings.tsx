@@ -183,7 +183,7 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
         </Field>
         <label className="check-row">
           <input type="checkbox" checked={readReceipt} onChange={(e) => setReadReceipt(e.target.checked)} />
-          <span><b>Ask for a read receipt by default</b><span className="field-hint">New messages ask the recipient's mail program to confirm when the message is opened. You can change it per message under Options in the composer. Many people and programs never send one.</span></span>
+          <span><b>Ask for a read receipt by default</b><span className="field-hint">New messages ask the recipient's mail program to confirm when the message is opened. You can change it per message under More in the composer. Many people and programs never send one.</span></span>
         </label>
       </section>
       <Templates />
