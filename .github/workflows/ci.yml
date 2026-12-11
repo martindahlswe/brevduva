@@ -130,8 +130,12 @@ jobs:
           docker run --rm -v "$PWD/pkg:/pkg:ro" ${{ matrix.distro }} bash -euc '
             cd / && ${{ matrix.install }} >/tmp/install.log 2>&1 || { tail -40 /tmp/install.log; exit 1; }
             exe=$(command -v brevduva); echo "installed: $exe"
-            missing=$(for f in "$exe" $(find /usr/lib -path "*postgres/bin/postgres" -type f); do ldd "$f" | grep "not found" || true; done)
-            test -z "$missing" || { echo "missing libraries: $missing"; exit 1; }
+            missing=$(for f in "$exe" $(find /usr/lib /usr/lib64 -path "*postgres/bin/postgres" -type f); do ldd "$f" | grep "not found" | sed "s#^#$f: #" || true; done)
+            if [ -n "$missing" ]; then
+              echo "missing libraries:"; echo "$missing"
+              echo "the package's SSL libraries:"; find / -xdev \( -name "libssl*" -o -name "libcrypto*" \) 2>/dev/null | xargs -r ls -la
+              exit 1
+            fi
             command -v secret-tool >/dev/null || { echo "secret-tool is not installed"; exit 1; }
             export HOME=/tmp/home && mkdir -p $HOME
             set +e; timeout 20 xvfb-run -a dbus-run-session -- brevduva >/tmp/app.log 2>&1; code=$?; set -e
