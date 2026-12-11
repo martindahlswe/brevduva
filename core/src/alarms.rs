@@ -4,7 +4,8 @@
 //!    only DISPLAY and AUDIO alarms (and ones that say no ACTION) are shown, not EMAIL; one with an ACKNOWLEDGED time
 //!    after it was dismissed in another app
 //!  - repeating events are expanded by the calendar's own engine (`dav::events::expand`); a changed occurrence has its
-//!    own alarms; all-day events begin at midnight here, in this computer's time zone
+//!    own alarms (the series' when it has no VALARM at all); all-day events begin at midnight here, in this computer's
+//!    time zone
 //!  - each alarm is shown once: its key (the event's UID, the occurrence, the trigger time) is remembered in the
 //!    `settings` table (`reminders_fired`), so a restart doesn't repeat it. Alarms more than 15 minutes late (the
 //!    computer slept) aren't shown one by one: the app shows one "missed" notice for the events not over yet
@@ -123,9 +124,11 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashS
     }
     let root = ical::parse(data)?;
     let z = Zones::of(&root);
-    // each VEVENT's alarms: the series' by UID, a changed occurrence's by UID and its original start
+    // each VEVENT's alarms: the series' by UID, a changed occurrence's by UID and its original start (None when it has
+    // no VALARM at all: it has the series' alarms, as the calendar view shows them and as Brevduva up to 1.1.1 wrote
+    // occurrences changed on their own, without copying the series' alarms)
     let mut series: HashMap<String, (Triggers, Option<Zone>)> = HashMap::new();
-    let mut changed: HashMap<(String, i64), Triggers> = HashMap::new();
+    let mut changed: HashMap<(String, i64), Option<Triggers>> = HashMap::new();
     for c in root.comps.iter().filter(|c| c.name == "vevent") {
         let uid = c.text("uid");
         let alarms = triggers(c, &z);
@@ -136,12 +139,12 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashS
             }
             Some(p) => {
                 if let Ok(mut rid) = p.time(&z, "vevent") {
-                    changed.insert((uid, rid.to_ms()), alarms);
+                    changed.insert((uid, rid.to_ms()), c.subs("valarm").next().is_some().then_some(alarms));
                 }
             }
         }
     }
-    if series.values().all(|s| s.0.is_empty()) && changed.values().all(Vec::is_empty) {
+    if series.values().all(|s| s.0.is_empty()) && changed.values().all(|c| c.as_ref().is_none_or(Vec::is_empty)) {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
@@ -166,7 +169,7 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashS
                 Some(t.to_ms())
             })
             .flatten();
-        let own = rid_ms.and_then(|r| changed.get(&(o.uid.clone(), r)));
+        let own = rid_ms.and_then(|r| changed.get(&(o.uid.clone(), r))).and_then(Option::as_ref);
         let list = match (own, master) {
             (Some(c), _) => c,
             (None, Some(m)) => &m.0,
@@ -582,6 +585,20 @@ mod tests {
         // a window in the middle of the series
         let mid: Vec<i64> = all(&d, "2026-12-17T00:00:00Z", "2026-12-17T23:00:00Z").iter().map(|a| a.trigger).collect();
         assert_eq!(mid, vec![utc("2026-12-17T08:50:00Z")]);
+    }
+
+    #[test]
+    fn a_changed_occurrence_without_alarms_has_the_series_ones_as_the_editor_shows() {
+        let series = event("s", "DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n", &alarm("TRIGGER:-PT10M"));
+        // moved an hour later without any VALARM (as Brevduva up to 1.1.1 wrote it); another with only an EMAIL alarm
+        let bare = event("s", "RECURRENCE-ID:20261215T090000Z\r\nDTSTART:20261215T100000Z\r\nDTEND:20261215T101500Z\r\n", "");
+        let email = event("s", "RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T100000Z\r\nDTEND:20261216T101500Z\r\n", "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n");
+        let d = ics(&(series + &bare + &email));
+        let times: Vec<i64> = all(&d, "2026-12-14T00:00:00Z", "2026-12-20T00:00:00Z").iter().map(|a| a.trigger).collect();
+        assert_eq!(times, vec![utc("2026-12-14T08:50:00Z"), utc("2026-12-15T09:50:00Z")]);
+        // the reminder the editor shows is the one that goes off
+        let shown: Vec<Option<i64>> = events::expand(&d, utc("2026-12-14T00:00:00Z"), utc("2026-12-20T00:00:00Z"), &mut Budget::default()).unwrap().iter().map(|o| o.reminder).collect();
+        assert_eq!(shown, vec![Some(10), Some(10), None]);
     }
 
     #[test]
