@@ -1,21 +1,29 @@
 //! The desktop app's own notices about mail (NCMail's desktop.ts): the new mail to announce as the computer's
 //! notifications (`/api/desktop/notifications`), each message once, and the ones read, moved or deleted since handed
-//! back so their notification goes.
+//! back so their notification goes. The buttons on a notification (Archive, Mark as read) make the same bulk change
+//! the message list makes (`/api/desktop/notifications/act`), so offline they're queued like any other.
 //!
 //! New mail is told apart by the message ids, which only grow: each Inbox remembers the highest id it had when last
 //! asked, and unread mail of the last three days above it is new. An Inbox is first counted once its first sync is
 //! done, so a new account's mail is not announced. Kept in the `settings` table, as JSON (no schema change):
-//! `notify_marks` (folder id → highest message id) and `notify_shown` (the messages announced and not yet done).
+//! `notify_marks` (folder id → highest message id), `notify_shown` (the messages announced and not yet done), and the
+//! notification settings (`/api/desktop/notify`): `notify_muted_accounts` (accounts whose new mail is not announced)
+//! and `notify_events` (event reminders, on unless switched off).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::compose::In;
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::store::now_ms;
-use crate::{Core, Error, blocking, store};
+use crate::{Core, Error, Refusal, blocking, store};
 
 const MARKS: &str = "notify_marks";
 const SHOWN: &str = "notify_shown";
+pub(crate) const MUTED: &str = "notify_muted_accounts";
+pub(crate) const EVENTS: &str = "notify_events";
 /// Mail older than this is never announced (a folder synced afresh, older mail loaded).
 const RECENT_MS: i64 = 3 * 86_400_000;
 /// At most this many messages are handed out at a time (the app shows five and sums up the rest).
@@ -32,6 +40,8 @@ pub struct NewMail {
     pub from: String,
     pub account: String,
     pub account_id: String,
+    /// The account has an Archive folder (the notification offers Archive).
+    pub can_archive: bool,
 }
 
 /// What `POST /api/desktop/notifications` answers: messages to announce, and announced ones whose notification goes.
@@ -39,6 +49,16 @@ pub struct NewMail {
 pub struct Notices {
     pub new: Vec<NewMail>,
     pub done: Vec<String>,
+}
+
+/// The notification settings beside "Show a notification for new mail" (`/api/prefs`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifySettings {
+    /// Accounts whose new mail is not announced.
+    pub muted_accounts: Vec<String>,
+    /// Reminders for calendar events.
+    pub event_reminders: bool,
 }
 
 fn get(c: &rusqlite::Connection, key: &str) -> rusqlite::Result<Option<String>> {
@@ -65,21 +85,24 @@ struct Inbox {
     account: String,
     synced: bool,
     top: i64,
+    can_archive: bool,
 }
 
 /// Works out what to announce and what's done, and moves the marks on (one transaction).
 fn notices(c: &mut rusqlite::Connection, now: i64) -> rusqlite::Result<Notices> {
     let tx = c.transaction()?;
     let wanted: bool = tx.query_row("select notify_new_mail from prefs where id = 1", [], |r| r.get(0)).optional()?.unwrap_or(true);
+    let muted: HashSet<String> = json_of::<Vec<String>>(&tx, MUTED)?.into_iter().collect();
     let mut marks: HashMap<String, i64> = json_of(&tx, MARKS)?;
     let mut shown: Vec<String> = json_of(&tx, SHOWN)?;
     let inboxes: Vec<Inbox> = tx
         .prepare(
-            "select f.id, f.account_id, a.name, f.last_synced_at is not null, coalesce((select max(id) from messages where folder_id = f.id), 0)
+            "select f.id, f.account_id, a.name, f.last_synced_at is not null, coalesce((select max(id) from messages where folder_id = f.id), 0),
+                    exists (select 1 from folders x where x.account_id = f.account_id and x.special_use = '\\Archive')
                from folders f join accounts a on a.id = f.account_id
               where f.special_use = '\\Inbox' and f.namespace = 'personal'",
         )?
-        .query_map([], |r| Ok(Inbox { id: r.get(0)?, account_id: r.get(1)?, account: r.get(2)?, synced: r.get(3)?, top: r.get(4)? }))?
+        .query_map([], |r| Ok(Inbox { id: r.get(0)?, account_id: r.get(1)?, account: r.get(2)?, synced: r.get(3)?, top: r.get(4)?, can_archive: r.get(5)? }))?
         .collect::<Result<_, _>>()?;
 
     let mut new = Vec::new();
@@ -94,7 +117,7 @@ fn notices(c: &mut rusqlite::Connection, now: i64) -> rusqlite::Result<Notices> 
             continue;
         };
         next_marks.insert(key, f.top.max(mark));
-        if !wanted || f.top <= mark || new.len() >= BATCH {
+        if !wanted || muted.contains(&f.account_id) || f.top <= mark || new.len() >= BATCH {
             continue;
         }
         let rows: Vec<(i64, String, String, String)> = tx
@@ -111,26 +134,29 @@ fn notices(c: &mut rusqlite::Connection, now: i64) -> rusqlite::Result<Notices> 
                 from: if name.is_empty() { addr } else { name },
                 account: f.account.clone(),
                 account_id: f.account_id.clone(),
+                can_archive: f.can_archive,
             });
         }
     }
     marks = next_marks;
 
-    // announced before, and since read, moved out of the Inbox or deleted (or notifications switched off)
+    // announced before, and since read, moved out of the Inbox, deleted, or no longer wanted
     let mut done = Vec::new();
     let mut still = Vec::new();
     for id in shown.drain(..) {
         let n = id.parse::<i64>().unwrap_or(-1);
-        let unread_in_inbox = tx
+        let unread_in_inbox: Option<String> = tx
             .query_row(
-                "select 1 from messages m join folders f on f.id = m.folder_id
+                "select f.account_id from messages m join folders f on f.id = m.folder_id
                   where m.id = ?1 and f.special_use = '\\Inbox' and not m.seen",
                 [n],
-                |r| r.get::<_, i64>(0),
+                |r| r.get(0),
             )
-            .optional()?
-            .is_some();
-        if wanted && unread_in_inbox { still.push(id) } else { done.push(id) }
+            .optional()?;
+        match unread_in_inbox {
+            Some(account) if wanted && !muted.contains(&account) => still.push(id),
+            _ => done.push(id),
+        }
     }
     still.extend(new.iter().map(|m| m.id.clone()));
     let from = still.len().saturating_sub(KEEP_SHOWN);
@@ -147,6 +173,81 @@ impl Core {
         let store = self.store.clone();
         blocking(move || store.with(|c| notices(c, now_ms()))).await?.map_err(sql)
     }
+
+    /// `POST /api/desktop/notifications/act` `{ id, action: "archive" | "read" }`: a notification's button, as the
+    /// message list does it (queued when offline).
+    pub async fn notification_action(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let id = i.string("id").unwrap_or_default();
+        let action = i.string("action").unwrap_or_default();
+        if action != "archive" && action != "read" {
+            i.issue(&["action"], "Invalid enum value. Expected 'archive' | 'read'");
+        }
+        i.done()?;
+        let n = id.parse::<i64>().unwrap_or(-1);
+        let store = self.store.clone();
+        let found: Option<(i64, Option<i64>)> = blocking(move || {
+            store.with(|c| {
+                c.query_row(
+                    "select m.folder_id, (select x.id from folders x where x.account_id = f.account_id and x.special_use = '\\Archive' order by x.id limit 1)
+                       from messages m join folders f on f.id = m.folder_id where m.id = ?1",
+                    [n],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+        })
+        .await?
+        .map_err(sql)?;
+        let Some((folder, archive)) = found else {
+            return Err(Error::Refused(Refusal::NotFound, "That message could not be found.".into()));
+        };
+        let body = if action == "read" {
+            json!({ "action": "read", "messageIds": [id], "folderId": folder.to_string() })
+        } else {
+            let Some(archive) = archive else {
+                return Err(Error::Refused(Refusal::BadInput, "This account has no Archive folder.".into()));
+            };
+            if archive == folder {
+                return Ok(json!({ "affected": 0 }));
+            }
+            json!({ "action": "move", "messageIds": [id], "folderId": folder.to_string(), "targetFolderId": archive.to_string() })
+        };
+        Ok(serde_json::to_value(self.bulk(body).await?).unwrap_or_default())
+    }
+
+    /// `GET /api/desktop/notify`: which accounts' new mail is not announced, and whether events are.
+    pub async fn notify_settings(&self) -> Result<NotifySettings, Error> {
+        let store = self.store.clone();
+        blocking(move || store.with(|c| read_settings(c))).await?.map_err(sql)
+    }
+
+    /// `PATCH /api/desktop/notify` `{ mutedAccounts?, eventReminders? }`: changes only what is sent.
+    pub async fn set_notify_settings(&self, input: Value) -> Result<NotifySettings, Error> {
+        let mut i = In::new(&input);
+        let muted = i.get("mutedAccounts").is_some().then(|| i.strings("mutedAccounts"));
+        let events = i.bool("eventReminders");
+        i.done()?;
+        let store = self.store.clone();
+        blocking(move || {
+            store.with(|c| {
+                if let Some(m) = muted {
+                    let m: Vec<String> = m.into_iter().filter(|s| !s.is_empty()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                    put(c, MUTED, &serde_json::to_string(&m).unwrap_or_default())?;
+                }
+                if let Some(e) = events {
+                    put(c, EVENTS, if e { "true" } else { "false" })?;
+                }
+                read_settings(c)
+            })
+        })
+        .await?
+        .map_err(sql)
+    }
+}
+
+fn read_settings(c: &rusqlite::Connection) -> rusqlite::Result<NotifySettings> {
+    Ok(NotifySettings { muted_accounts: json_of(c, MUTED)?, event_reminders: get(c, EVENTS)?.as_deref() != Some("false") })
 }
 
 #[cfg(test)]
@@ -199,12 +300,40 @@ mod tests {
         assert_eq!(ids(&n), vec!["2"]);
         assert_eq!(n.new[0].from, "ann@example.com");
         assert_eq!(n.new[0].account, "Work");
+        assert!(n.new[0].can_archive);
         // once only
         assert!(core.desktop_notifications().await.unwrap().new.is_empty());
         // read: its notification goes
         core.store.with(|c| c.execute("update messages set seen = 1 where id = 2", []).unwrap());
         assert_eq!(core.desktop_notifications().await.unwrap().done, vec!["2"]);
         assert!(core.desktop_notifications().await.unwrap().done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_muted_account_is_not_announced_and_its_notices_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let now = now_ms();
+        core.store.with(|c| {
+            setup(c);
+            c.execute("update folders set last_synced_at = 1 where id = 10", []).unwrap();
+        });
+        core.desktop_notifications().await.unwrap();
+        core.store.with(|c| mail(c, 1, 10, now, false));
+        assert_eq!(core.desktop_notifications().await.unwrap().new.len(), 1);
+        let s = core.set_notify_settings(json!({ "mutedAccounts": ["a1"] })).await.unwrap();
+        assert_eq!(s, NotifySettings { muted_accounts: vec!["a1".into()], event_reminders: true });
+        assert_eq!(core.desktop_notifications().await.unwrap().done, vec!["1"]);
+        core.store.with(|c| mail(c, 2, 10, now, false));
+        assert!(core.desktop_notifications().await.unwrap().new.is_empty());
+        // back on: only mail from then on
+        let s = core.set_notify_settings(json!({ "mutedAccounts": [], "eventReminders": false })).await.unwrap();
+        assert_eq!(s, NotifySettings { muted_accounts: vec![], event_reminders: false });
+        assert!(core.desktop_notifications().await.unwrap().new.is_empty());
+        core.store.with(|c| mail(c, 3, 10, now, false));
+        assert_eq!(core.desktop_notifications().await.unwrap().new[0].id, "3");
+        assert!(core.notification_action(json!({ "id": "3", "action": "delete" })).await.is_err());
+        assert!(matches!(core.notification_action(json!({ "id": "99", "action": "read" })).await, Err(Error::Refused(Refusal::NotFound, _))));
     }
 
     #[tokio::test]

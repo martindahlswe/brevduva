@@ -160,8 +160,12 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
             "/api/desktop/nextcloud",
             get(routes::nextcloud).put(routes::set_nextcloud).delete(routes::forget_nextcloud),
         )
-        // new mail for the desktop app's notifications (notify.rs)
+        // the desktop app's notifications: new mail, its buttons, event reminders, and their settings
         .route("/api/desktop/notifications", post(routes::desktop_notifications))
+        .route("/api/desktop/notifications/act", post(routes::notification_action))
+        .route("/api/desktop/notify", get(routes::notify_settings).patch(routes::set_notify_settings))
+        .route("/api/desktop/reminders", post(routes::desktop_reminders))
+        .route("/api/desktop/reminders/snooze", post(routes::snooze_reminder))
         .fallback(move |req: Request| async move {
             match web {
                 Some(root) => web::page(root, req).await,
