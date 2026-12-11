@@ -122,6 +122,9 @@ mod tests {
         let r = a.answer(ask("/api/health")).await;
         assert_eq!(r.status(), StatusCode::OK, "{}", String::from_utf8_lossy(r.body()));
         assert!(a.json(Method::GET, "/api/health").await.unwrap()["version"].is_string());
+        // what the app's new-mail notifications ask for (notify.rs)
+        let n = a.json(Method::POST, "/api/desktop/notifications").await.unwrap();
+        assert!(n["new"].is_array() && n["done"].is_array(), "{n}");
         let page = a.answer(ask("/inbox?x=1")).await;
         assert!(String::from_utf8_lossy(page.body()).contains("<title>Brevduva</title>"));
         assert_eq!(a.answer(ask("/api/events")).await.status(), StatusCode::NOT_FOUND);

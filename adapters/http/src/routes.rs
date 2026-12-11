@@ -972,3 +972,8 @@ pub(crate) async fn nextcloud_contact_known(State(app): Shared, Query(q): Query<
 pub(crate) async fn nextcloud_add_contact(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.nextcloud_add_contact(input).await)
 }
+
+/// New mail to announce, and announced mail since read (the desktop app's notifications).
+pub(crate) async fn desktop_notifications(State(app): Shared) -> Response {
+    answer(app.core.desktop_notifications().await)
+}
