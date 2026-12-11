@@ -6,6 +6,45 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-11
+
+Brevduva 1.0 runs on a new engine under the same app. The mail, calendar and contacts service that ran beside the
+window is now part of the app itself, written in Rust, and your data lives in one file instead of a database server.
+It looks and works as before.
+
+### Added
+- **Message list layouts:** comfortable, compact (one line per message), with a preview of each message's first
+  lines, or a table with columns you can sort by; messages grouped by date; and the reading pane on the right, below
+  the list, or off. Choose them in Settings or the list's View menu.
+
+### Changed
+- **No more background database or Node.js service.** Brevduva no longer starts PostgreSQL and a Node.js service next
+  to the window. Your settings, accounts and everything waiting to be sent are kept in one SQLite file in Brevduva's
+  data folder.
+- **Your data moves over by itself.** On the first start after updating, Brevduva moves your accounts, identities and
+  signatures, settings, labels, saved searches, templates, snoozes, keys and certificates, Nextcloud connection, and
+  everything waiting to be sent (the outbox, offline changes, calendar changes) to the new storage. The window says
+  "Moving your settings to the new storage…" while it does; it takes a few seconds. Your mail itself is downloaded
+  again from your mail server afterwards, so the first sync takes longer than usual.
+- **Updating from 0.11 works directly.** An Electron-era 0.11 install updates straight to 1.0: the key that protects
+  your saved passwords is read from the old app and kept in Brevduva's own keychain entry.
+- **Big mailboxes are faster.** Lists, sorting, search and conversations are as fast as before or faster; with half a
+  million messages, searching for a common word takes half the time, and searching by sender a sixth.
+- **Answered invitations leave the inbox.** Once you've answered a meeting invitation (Going, Maybe or Not going, in
+  Brevduva or in your calendar), its mail is marked read and moved to the trash, as Outlook does, so the inbox only
+  holds invitations you haven't answered yet. Before, only a declined invitation left the inbox.
+
+### Fixed
+- **Calendar changes made while offline** are sent when you're back online. Since 0.12.0 they stayed queued and were
+  never sent, without saying so.
+- **Renaming a calendar event with a Talk meeting** no longer fails with "Nextcloud answered 400". Talk keeps such a
+  meeting named after its event, so the meeting keeps its name; its other settings still change.
+
+### Notes
+- **The old database is kept** in the data folder as `postgres-before-1.0` for 90 days after the move, so you can go
+  back to 0.12 if something goes wrong; Brevduva removes it after that. To go back, install 0.12.4 and rename
+  `postgres-before-1.0` to `postgres`; anything you changed in 1.0 is not carried back.
+
 ## [0.12.4] - 2026-12-11
 
 ### Fixed
@@ -329,7 +368,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.4...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.0.0
 [0.12.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.4
 [0.12.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.3
 [0.12.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.2
