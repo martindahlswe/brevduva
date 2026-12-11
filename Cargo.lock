@@ -644,6 +644,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "brevduva-core",
+ "brevduva-migrate",
  "futures-util",
  "http-body-util",
  "serde",
@@ -682,6 +683,18 @@ dependencies = [
 [[package]]
 name = "brevduva-migrate"
 version = "0.12.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "brevduva-store",
+ "getrandom 0.3.4",
+ "hmac",
+ "md-5",
+ "pbkdf2",
+ "serde_json",
+ "sha2 0.10.8",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "brevduva-nextcloud"

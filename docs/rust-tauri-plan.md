@@ -512,24 +512,41 @@ Each step ends with the matching conformance tests passing against the Rust serv
 ## Moving data from PostgreSQL to SQLite (release B)
 
 The first start of 1.0 finds `postgres/` in the data folder and moves its data into SQLite, before the window shows the
-mail. Approach: **release B still carries the PostgreSQL binaries**, starts the old database one last time, read-only,
-on its socket, and copies with `tokio-postgres`. No exporter has to be shipped in advance, and nothing depends on the
-user having run a particular version before.
+mail. Approach: **release B still carries the PostgreSQL binaries**, starts the old database one last time, read-only
+(`default_transaction_read_only`), on a socket in a private folder of its own (TCP on 127.0.0.1 with the password file on
+Windows, as 0.12 runs it), and copies. No exporter has to be shipped in advance, and nothing depends on the user having
+run a particular version before. ✅ Built in `migrate/` (`brevduva-migrate`): `brevduva-service` runs it when
+`BREVDUVA_PG_BIN` is set; the app calls the same `brevduva_migrate::run` at the cutover (step 12). Checked by
+`adapters/http/conformance/move.mjs`: a 0.12 data folder filled through NCMail's API, moved, and every answer about it the
+same from the Rust service, ids included; the scheduled mail is sent, your own key signs and the Nextcloud link answers.
+
+The copy needs no `tokio-postgres`: `migrate/src/pg.rs` is a small client of its own (the simple query protocol, text
+results; no password on the socket, SCRAM-SHA-256 over TCP, MD5 and a plain password too), from crates already in the
+build. Each table is read as JSON (`row_to_json`), with times as milliseconds, arrays and `jsonb` as JSON text and
+`bytea` as base64, so the conversion to SQLite's types is one function. Everything is read first, then written in one
+transaction into a new store in `moving/`, which is put in place only when complete.
 
 Only the user's data is copied (decided on 10 December 2026: required data only). Caches are not: the mail, contacts
 and calendars resync from their servers, and the user sees the mailboxes fill again.
 
 1. **Required: the user's data.** If any of it fails, the migration stops, PostgreSQL's data stays untouched, and the
    app says so and offers to send the log.
-   `accounts` (with `password_enc`, copied as is), `identities` and signatures, `desktop_settings`, `user_prefs`,
-   `nextcloud_links` (the desktop user's row, into `nextcloud_link`), `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`,
-   `labels`, `saved_searches`, `templates`, `snoozes`, `image_senders`, `mail_server_config`, and everything waiting to be
-   sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `invite_queue`, `calendar_imports`**.
-2. ~~**Best effort: caches.**~~ Not copied: `folders`, `messages`, `thread_keys`, `message_bodies`, `message_text`,
-   `contacts`, `nc_contacts`, `dav_contacts`, `dav_objects` start empty and resync from the servers. The required tier
-   still points into them by ID (the outbox, pending changes and snoozes name messages and folders), so those rows are
-   matched again after the first sync by what identifies them on the server (folder path, UIDVALIDITY and UID,
-   Message-ID); a pending change whose message is gone is dropped and logged.
+   `accounts` (with `password_enc`, copied as is), `identities` and signatures, `desktop_settings` (into `settings`),
+   `user_prefs` (the desktop user's row, into `prefs`), `nextcloud_links` (the desktop user's row, into `nextcloud_link`),
+   `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`, `labels`,
+   `saved_searches`, `templates`, `snoozes`, `image_senders`, **`crypto_keys`** (step 10's keys and certificates), and
+   everything waiting to be sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `calendar_imports`**, with
+   `pending_failures` and `pending_dav_failures` (shown once). Only the desktop user's rows (owner `''`).
+   Not copied, and said in the log: `mail_server_config` (presets of a Nextcloud install; the desktop app has none),
+   `invite_queue` (the first sync queues the last two weeks' invitations again), offline changes to a message that was
+   itself moved while offline (its new place was only in the old mirror).
+2. ~~**Best effort: caches.**~~ Not copied: `messages`, `thread_keys`, `message_bodies`, `message_text`, `contacts`,
+   `nc_contacts`, `dav_contacts`, `dav_objects` start empty and resync from the servers. **`folders` is copied without
+   its sync state** (ids, paths, names, special use, namespace and rights), so what names a folder (pending changes,
+   snoozes, the outbox's account) still does, and the first sync fills them as new. What names a message is matched
+   again: a pending change works by folder and UID, so its message id is left empty; an imported invitation keeps where
+   its mail was (`moved_imports`: folder path, UIDVALIDITY, UID and Message-ID) and finds the message again after the
+   sync (`rematch_moved_imports`).
 
 Rules:
 
@@ -538,7 +555,9 @@ Rules:
 - IDs of the copied rows are kept (bigint → integer); rows that point into the caches are matched again as above.
 - Progress shows in the splash ("Moving your settings to the new storage…"). With only the required data it takes
   seconds; the resync afterwards is the long part, shown as the first sync is.
-- When it's done, `postgres/` is renamed `postgres-before-1.0/`, and SQLite records the migration.
+- When it's done, `postgres/` is renamed `postgres-before-1.0/`, and SQLite records the migration (the setting
+  `moved_from_postgres`). A start that finds both the record and `postgres/` (stopped in between) only renames; one that
+  finds `postgres/` beside a store that didn't come from it leaves both alone.
 - **Downgrading:** 0.12 still starts from `postgres-before-1.0/` if renamed back, but without what changed since. The
   release notes say so, and the folder is deleted automatically in 1.2 (or after 90 days).
 - **Users skipping versions:** a 0.11.x user updating straight to 1.0 goes through both migrations in one start

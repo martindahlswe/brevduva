@@ -505,8 +505,47 @@ impl Core {
         Ok(answer)
     }
 
+    /// Invitations imported before the data move find their message again, by where it was on the server (the folder,
+    /// unless its UIDVALIDITY changed, and the UID) or its Message-ID, once the sync has mirrored it. After 45 days
+    /// nothing looks at them any more.
+    pub(crate) async fn rematch_moved_imports(&self) -> Result<(), Error> {
+        let old = store::now_ms() - 45 * DAY_MS;
+        self.read(move |c| {
+            let any: bool = c.query_row("select exists (select 1 from moved_imports)", [], |r| r.get(0))?;
+            if !any {
+                return Ok(());
+            }
+            c.execute(
+                "update calendar_imports set message_id = coalesce(
+                   (select m.id from moved_imports x join folders f on f.account_id = x.account_id and f.path = x.folder_path
+                      and (x.uidvalidity is null or f.uidvalidity = x.uidvalidity)
+                    join messages m on m.folder_id = f.id and m.uid = x.msg_uid
+                    where x.account_id = calendar_imports.account_id and x.uid = calendar_imports.uid and x.recurrence_id = calendar_imports.recurrence_id),
+                   (select m.id from moved_imports x join folders f on f.account_id = x.account_id join messages m on m.folder_id = f.id
+                    where x.account_id = calendar_imports.account_id and x.uid = calendar_imports.uid and x.recurrence_id = calendar_imports.recurrence_id
+                      and x.header is not null and m.message_id = x.header and m.uid >= 0
+                    order by m.id limit 1))
+                 where message_id is null
+                   and exists (select 1 from moved_imports x where x.account_id = calendar_imports.account_id and x.uid = calendar_imports.uid
+                                 and x.recurrence_id = calendar_imports.recurrence_id)",
+                [],
+            )?;
+            c.execute(
+                "delete from moved_imports where exists (select 1 from calendar_imports i where i.account_id = moved_imports.account_id
+                   and i.uid = moved_imports.uid and i.recurrence_id = moved_imports.recurrence_id and (i.message_id is not null or i.imported_at < ?1))
+                 or not exists (select 1 from calendar_imports i where i.account_id = moved_imports.account_id and i.uid = moved_imports.uid
+                   and i.recurrence_id = moved_imports.recurrence_id)",
+                [old],
+            )?;
+            Ok::<_, store::rusqlite::Error>(())
+        })
+        .await?;
+        Ok(())
+    }
+
     /// Checks every recent invitation put in a calendar for your answer. Run regularly and on demand.
     pub async fn poll_answers(&self, account_id: Option<&str>) -> Result<(), Error> {
+        self.rematch_moved_imports().await?;
         let (a, since) = (account_id.map(str::to_string), store::now_ms() - 45 * DAY_MS);
         let rows: Vec<(String, ImportRow)> = self
             .read(move |c| {
@@ -1053,5 +1092,49 @@ mod tests {
         assert_eq!(normalize_base(" https://cloud.example.com/ ").unwrap(), "https://cloud.example.com");
         assert!(normalize_base("cloud.example.com").is_err() && normalize_base("ftp://x").is_err());
         assert!(same_origin("https://a.test/x", "https://a.test:443/y") && !same_origin("https://a.test/", "http://a.test/"));
+    }
+
+    /// Invitations imported before the data move find their mail again once the sync has it: by folder, UIDVALIDITY
+    /// and UID, else by Message-ID; one whose folder was made anew (another UIDVALIDITY) goes by its Message-ID.
+    #[tokio::test]
+    async fn moved_imports_find_their_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let now = store::now_ms();
+        core.read(move |c| {
+            c.execute_batch(&format!(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', {now});
+                 insert into folders (id, account_id, path, name, uidvalidity) values (1, 'a', 'INBOX', 'INBOX', 7), (2, 'a', 'Arkiv', 'Arkiv', 9);
+                 insert into calendar_imports (account_id, uid, href, status, imported_at) values
+                   ('a', 'e1', '/c/e1.ics', 'tentative', {now}), ('a', 'e2', '/c/e2.ics', 'tentative', {now}), ('a', 'e3', '/c/e3.ics', 'tentative', {now});
+                 insert into moved_imports (account_id, uid, folder_path, uidvalidity, msg_uid, header) values
+                   ('a', 'e1', 'INBOX', 7, 40, '<one@x>'), ('a', 'e2', 'Arkiv', 8, 5, '<two@x>'), ('a', 'e3', 'INBOX', 7, 41, '<three@x>');"
+            ))
+        })
+        .await
+        .unwrap();
+        // the sync has only the first two so far
+        core.read(move |c| {
+            c.execute_batch(&format!(
+                "insert into messages (id, folder_id, uid, message_id, date) values (100, 1, 40, '<one@x>', {now}), (101, 2, 12, '<two@x>', {now});"
+            ))
+        })
+        .await
+        .unwrap();
+        core.rematch_moved_imports().await.unwrap();
+        let got = |c: &store::rusqlite::Connection| -> Vec<(String, Option<i64>)> {
+            c.prepare("select uid, message_id from calendar_imports order by uid").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+        };
+        let (m, left): (Vec<(String, Option<i64>)>, i64) =
+            core.read(move |c| Ok::<_, store::rusqlite::Error>((got(c), c.query_row("select count(*) from moved_imports", [], |r| r.get(0))?))).await.unwrap();
+        assert_eq!(m, vec![("e1".into(), Some(100)), ("e2".into(), Some(101)), ("e3".into(), None)]);
+        assert_eq!(left, 1, "the one still waiting for its mail stays");
+        // then the third comes, and nothing is left to match
+        core.read(move |c| c.execute(&format!("insert into messages (id, folder_id, uid, message_id, date) values (102, 1, 41, '<three@x>', {now})"), [])).await.unwrap();
+        core.rematch_moved_imports().await.unwrap();
+        let (m, left) = core.read(move |c| Ok::<_, store::rusqlite::Error>((got(c), c.query_row("select count(*) from moved_imports", [], |r| r.get::<_, i64>(0))?))).await.unwrap();
+        assert_eq!(m[2], ("e3".into(), Some(102)));
+        assert_eq!(left, 0);
     }
 }

@@ -414,6 +414,18 @@ const MIGRATIONS: &[&str] = &[
        username text not null,
        password_enc text not null
      ) strict;",
+    // 13 (the data move from NCMail's PostgreSQL): where the mail of an invitation imported before the move was, so the
+    // import finds that message again once the first sync has mirrored it (message ids start afresh)
+    "create table moved_imports (
+       account_id text not null references accounts(id) on delete cascade,
+       uid text not null,
+       recurrence_id text not null default '',
+       folder_path text not null,
+       uidvalidity integer,
+       msg_uid integer not null,
+       header text,
+       primary key (account_id, uid, recurrence_id)
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

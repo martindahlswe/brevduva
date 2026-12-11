@@ -1,2 +1,521 @@
 //! Moving data over: from the PostgreSQL database to SQLite (the user's data required, caches best effort), and the
 //! Electron app's profile and keychain key. See "Moving data from PostgreSQL to SQLite" in docs/rust-tauri-plan.md.
+//!
+//! The first start of 1.0 finds `postgres/` in the data folder. It starts that database one last time, read-only and
+//! reachable only from here, copies the user's data (accounts, identities, settings, keys, calendars and contacts
+//! connections, what waits to be sent) into a new SQLite store, and then renames `postgres/` to `postgres-before-1.0/`.
+//! Mail, contacts and calendar contents are not copied: they sync again from their servers. Ids are kept, and stored
+//! secrets move as they are (the key is the same), so nothing is decrypted on the way. Each account's folder list is
+//! copied without its sync state, so what points at a folder (offline changes, snoozes) still does; message ids start
+//! afresh, so an imported invitation keeps where its mail was on the server and finds it again after the sync.
+
+pub mod pg;
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use brevduva_store::rusqlite::{self, types::Value as Sql};
+use brevduva_store::{FILE, Store};
+use serde_json::Value;
+
+pub use pg::{Conn, PgError, Target};
+
+/// The SQLite setting that records the move (when it was done).
+pub const MOVED: &str = "moved_from_postgres";
+const OLD: &str = "postgres";
+const KEPT: &str = "postgres-before-1.0";
+const WORK: &str = "moving";
+
+#[derive(Debug, thiserror::Error)]
+pub enum MoveError {
+    #[error(transparent)]
+    Pg(#[from] PgError),
+    #[error(transparent)]
+    Store(#[from] brevduva_store::StoreError),
+    #[error("could not write the new storage: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}: {1}")]
+    Io(String, std::io::Error),
+    #[error("the old database did not start: {0}")]
+    Start(String),
+    #[error("a row of {0} could not be copied: {1}")]
+    Row(&'static str, String),
+}
+
+fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> MoveError {
+    let what = what.into();
+    move |e| MoveError::Io(what, e)
+}
+
+/// What the data folder needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// No old database: nothing to move.
+    Nothing,
+    /// An old database and no new storage: move.
+    Move,
+    /// Moved, but `postgres/` wasn't renamed yet (the app stopped in between): only rename it.
+    Finish,
+    /// An old database and new storage that didn't come from it: left alone, for the user to decide.
+    Both,
+}
+
+/// What the data folder needs, looking at it.
+pub fn state(data: &Path) -> State {
+    if !data.join(OLD).join("PG_VERSION").exists() {
+        return State::Nothing;
+    }
+    if !data.join(FILE).exists() {
+        return State::Move;
+    }
+    match Store::open(data).and_then(|s| s.setting(MOVED)) {
+        Ok(Some(_)) => State::Finish,
+        _ => State::Both,
+    }
+}
+
+/// What was copied: rows per table, and what was left behind on purpose (said in words, for the log).
+#[derive(Debug, Default)]
+pub struct Report {
+    pub copied: Vec<(&'static str, usize)>,
+    pub notes: Vec<String>,
+}
+
+impl Report {
+    pub fn rows(&self, table: &str) -> usize {
+        self.copied.iter().find(|(t, _)| *t == table).map_or(0, |(_, n)| *n)
+    }
+}
+
+/// One table: where it goes, and the query that reads it from the old database as that table's columns, one JSON
+/// object per row (times as milliseconds, arrays and JSON as JSON, binary as base64 in the columns named in `blobs`).
+struct Copy {
+    table: &'static str,
+    sql: String,
+    blobs: &'static [&'static str],
+}
+
+/// A time as milliseconds, cut as JavaScript's Date cuts PostgreSQL's microseconds (not rounded).
+fn ms(col: &str) -> String {
+    format!("floor(extract(epoch from {col}) * 1000)::bigint as {}", col.rsplit('.').next().unwrap_or(col))
+}
+
+/// The tables, in an order that keeps every reference valid. The desktop app's user is the owner "".
+fn copies() -> Vec<Copy> {
+    let mine = "(select id from accounts where owner = '')";
+    let c = |table, sql: String, blobs| Copy { table, sql, blobs };
+    vec![
+        c("settings", "select key, value from desktop_settings".into(), &[]),
+        c("prefs", "select 1 as id, notify_new_mail, read_receipts from user_prefs where owner = ''".into(), &[]),
+        c(
+            "accounts",
+            format!(
+                "select id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, sync_months, index_bodies, supports_acl, {}
+                 from accounts where owner = '' order by created_at",
+                ms("created_at")
+            ),
+            &[],
+        ),
+        c(
+            "identities",
+            format!(
+                "select id, account_id, name, email, is_default, signature_html, signature_is_html, signature_text, reply_to, {}
+                 from identities where account_id in {mine} order by created_at",
+                ms("created_at")
+            ),
+            &[],
+        ),
+        c(
+            "folders",
+            format!("select id, account_id, path, name, delimiter, special_use, selectable, namespace, shared_owner, rights from folders where account_id in {mine} order by id"),
+            &[],
+        ),
+        c("labels", format!("select account_id, slug, name, color from labels where account_id in {mine}"), &[]),
+        c("saved_searches", format!("select id, account_id, name, query, {} from saved_searches where account_id in {mine} order by id", ms("created_at")), &[]),
+        c("sieve_settings", format!("select account_id, host, port, security, username, password_enc from sieve_settings where account_id in {mine}"), &[]),
+        c(
+            "crypto_keys",
+            format!(
+                "select id, account_id, kind, has_private, to_json(emails)::text as emails, name, fingerprint, to_json(key_ids)::text as key_ids,
+                   {}, {}, can_sign, can_encrypt, public_data, private_enc, info::text as info, from_message, {}
+                 from crypto_keys where account_id in {mine} order by created_at",
+                ms("not_before"),
+                ms("not_after"),
+                ms("created_at")
+            ),
+            &[],
+        ),
+        c("templates", format!("select id, name, subject, html, {} from templates where owner = '' order by created_at", ms("created_at")), &[]),
+        c("image_senders", "select sender from image_senders where owner = ''".into(), &[]),
+        c("nextcloud_link", "select 1 as id, base_url, username, password_enc from nextcloud_links where owner = ''".into(), &[]),
+        c(
+            "dav_accounts",
+            format!(
+                "select id, name, base_url, username, password_enc, use_nextcloud, calendar_home, addressbook_home, {} from dav_accounts where owner = '' order by created_at",
+                ms("created_at")
+            ),
+            &[],
+        ),
+        // settings, not contents: never synced here, so they sync again
+        c(
+            "dav_collections",
+            "select c.id, c.dav_account_id, c.kind, c.url, c.name, c.color, c.enabled, c.read_only, c.last_error
+             from dav_collections c join dav_accounts a on a.id = c.dav_account_id where a.owner = ''"
+                .into(),
+            &[],
+        ),
+        c(
+            "calendar_links",
+            format!(
+                "select account_id, collection_id, auto_import, base_url, username, password_enc, calendar_href, calendar_name, use_connection, {}
+                 from calendar_links where account_id in {mine}",
+                ms("created_at")
+            ),
+            &[],
+        ),
+        // the message ids start afresh: the import keeps where its mail was (moved_imports)
+        c(
+            "calendar_imports",
+            format!(
+                "select account_id, uid, recurrence_id, sequence, href, status, null::bigint as message_id, {}, answer from calendar_imports where account_id in {mine}",
+                ms("imported_at")
+            ),
+            &[],
+        ),
+        c(
+            "moved_imports",
+            format!(
+                "select i.account_id, i.uid, i.recurrence_id, f.path as folder_path, f.uidvalidity, m.uid as msg_uid, m.message_id as header
+                 from calendar_imports i join messages m on m.id = i.message_id join folders f on f.id = m.folder_id where i.account_id in {mine}"
+            ),
+            &[],
+        ),
+        c(
+            "outbox",
+            format!(
+                "select id, account_id, from_addr, to_json(to_addrs)::text as to_addrs, subject, encode(raw, 'base64') as raw, copies::text as copies,
+                   {}, status, error, draft_uid, {}, {} from outbox where account_id in {mine} order by id",
+                ms("send_at"),
+                ms("claimed_at"),
+                ms("created_at")
+            ),
+            &["raw"],
+        ),
+        // a change to a message that was itself moved while offline (its UID below zero) needs that message's new place,
+        // which only the old mirror knew: those are left (see the notes)
+        c(
+            "pending_changes",
+            format!(
+                "select id, account_id, null::bigint as message_id, folder_id, uid, action, to_json(add_flags)::text as add_flags,
+                   to_json(remove_flags)::text as remove_flags, dest_folder_id, attempts, last_error, {}
+                 from pending_changes where account_id in {mine} and uid >= 0 order by id",
+                ms("created_at")
+            ),
+            &[],
+        ),
+        c("pending_failures", format!("select account_id, action, error, {} from pending_failures where account_id in {mine}", ms("at")), &[]),
+        c(
+            "pending_dav_changes",
+            format!(
+                "select p.id, p.collection_id, p.url, p.kind, encode(p.sealed, 'base64') as sealed, p.base_etag, {}
+                 from pending_dav_changes p join dav_collections c on c.id = p.collection_id join dav_accounts a on a.id = c.dav_account_id
+                 where a.owner = '' order by p.id",
+                ms("p.created_at")
+            ),
+            &["sealed"],
+        ),
+        c(
+            "pending_dav_failures",
+            format!(
+                "select f.collection_id, f.error, {} from pending_dav_failures f join dav_collections c on c.id = f.collection_id
+                 join dav_accounts a on a.id = c.dav_account_id where a.owner = ''",
+                ms("f.at")
+            ),
+            &[],
+        ),
+        c(
+            "snoozes",
+            format!("select id, account_id, dest_folder_id, dest_path, dest_uid, return_path, {} from snoozes where account_id in {mine} order by id", ms("until")),
+            &[],
+        ),
+    ]
+}
+
+/// A JSON value as the SQLite column takes it.
+fn sql_value(v: &Value, blob: bool) -> Result<Sql, String> {
+    Ok(match v {
+        Value::Null => Sql::Null,
+        Value::Bool(b) => Sql::Integer(i64::from(*b)),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => Sql::Integer(i),
+            None => Sql::Real(n.as_f64().unwrap_or_default()),
+        },
+        Value::String(s) if blob => Sql::Blob(STANDARD.decode(s.replace(['\n', '\r'], "")).map_err(|e| e.to_string())?),
+        Value::String(s) => Sql::Text(s.clone()),
+        other => Sql::Text(other.to_string()),
+    })
+}
+
+/// Reads the user's data from the old database into a new store in `into` (a folder; the store is made there).
+pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Report, MoveError> {
+    let store = Store::open(into)?;
+    let mut report = Report::default();
+    // read everything first: the old database is only read, and the new store is written in one go
+    let mut read: Vec<(&Copy, Vec<serde_json::Map<String, Value>>)> = Vec::new();
+    let copies = copies();
+    for c in &copies {
+        progress(&format!("reading {}", c.table));
+        let rows = conn.query(&format!("select row_to_json(t)::text from ({}) t", c.sql))?;
+        let mut objs = Vec::with_capacity(rows.len());
+        for r in rows {
+            let text = r.into_iter().next().flatten().unwrap_or_default();
+            match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Object(o)) => objs.push(o),
+                _ => return Err(MoveError::Row(c.table, "not a row".into())),
+            }
+        }
+        read.push((c, objs));
+    }
+    for (what, sql, why) in [
+        ("invitations waiting to be added", "select count(*) from invite_queue where account_id in (select id from accounts where owner = '')", "the first sync queues the last two weeks' again"),
+        ("offline changes to messages moved while offline", "select count(*) from pending_changes where uid < 0 and account_id in (select id from accounts where owner = '')", "their messages' new places were only in the old mirror"),
+        ("server presets (Nextcloud only)", "select count(*) from mail_server_config", "the desktop app has none"),
+        ("accounts of other users", "select count(*) from accounts where owner <> ''", "a desktop data folder has only its own user"),
+    ] {
+        let n: i64 = conn.query(sql)?.first().and_then(|r| r.first().cloned().flatten()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        if n > 0 {
+            report.notes.push(format!("not copied: {n} {what} ({why})"));
+        }
+    }
+    progress("writing the new storage");
+    store.with(|db| -> Result<(), MoveError> {
+        let tx = db.transaction()?;
+        for (c, rows) in &read {
+            for o in rows {
+                let cols: Vec<&String> = o.keys().collect();
+                let marks = vec!["?"; cols.len()].join(", ");
+                let names = cols.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ");
+                let mut values = Vec::with_capacity(cols.len());
+                for k in &cols {
+                    values.push(sql_value(&o[k.as_str()], c.blobs.contains(&k.as_str())).map_err(|e| MoveError::Row(c.table, e))?);
+                }
+                // settings and prefs may hold the new store's own first values
+                let verb = if matches!(c.table, "settings" | "prefs") { "insert or replace" } else { "insert" };
+                tx.execute(&format!("{verb} into {} ({names}) values ({marks})", c.table), rusqlite::params_from_iter(values))
+                    .map_err(|e| MoveError::Row(c.table, e.to_string()))?;
+            }
+            report.copied.push((c.table, rows.len()));
+        }
+        let now = chrono_free_iso();
+        tx.execute("insert or replace into settings (key, value) values (?1, ?2)", [MOVED, now.as_str()])?;
+        tx.commit()?;
+        Ok(())
+    })?;
+    // written out in full, so the file can be moved on its own
+    store.with(|db| db.execute_batch("pragma wal_checkpoint(truncate)"))?;
+    Ok(report)
+}
+
+/// The time now as ISO 8601 (UTC), without a date library.
+fn chrono_free_iso() -> String {
+    brevduva_store::iso(brevduva_store::now_ms())
+}
+
+/// The old database, started for the move.
+struct OldServer {
+    bin: PathBuf,
+    pgdata: PathBuf,
+    child: Option<Child>,
+    sock_dir: Option<PathBuf>,
+}
+
+fn exe(bin: &Path, name: &str) -> PathBuf {
+    bin.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_string() })
+}
+
+impl OldServer {
+    /// Starts it read-only, reachable only from here: (server, where it listens, its password).
+    fn start(bin: &Path, data: &Path, log: &Path) -> Result<(OldServer, Target, Option<String>), MoveError> {
+        let pgdata = data.join(OLD);
+        let pg_ctl = exe(bin, "pg_ctl");
+        // a server left running by the old app is stopped first
+        if Command::new(&pg_ctl).args(["status", "-D"]).arg(&pgdata).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) {
+            let _ = Command::new(&pg_ctl).args(["stop", "-m", "fast", "-w", "-t", "30", "-D"]).arg(&pgdata).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+        let settings = ["-c", "default_transaction_read_only=on", "-c", "logging_collector=off", "-c", "max_connections=5"];
+        #[cfg(unix)]
+        {
+            let _ = (&settings, &pg_ctl);
+            let sock_dir = std::env::temp_dir().join(format!("bd-move-{}", std::process::id()));
+            std::fs::create_dir_all(&sock_dir).map_err(io("making the socket folder"))?;
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).map_err(io("making the socket folder private"))?;
+            }
+            let log_file = std::fs::File::create(log).map_err(io("making the log"))?;
+            let child = Command::new(exe(bin, "postgres"))
+                .arg("-D")
+                .arg(&pgdata)
+                .args(["-p", "5432", "-c", "listen_addresses="])
+                .arg("-c")
+                .arg(format!("unix_socket_directories={}", sock_dir.display()))
+                .args(settings)
+                .stdin(Stdio::null())
+                .stdout(log_file.try_clone().map_err(io("making the log"))?)
+                .stderr(log_file)
+                .spawn()
+                .map_err(|e| MoveError::Start(format!("{} ({e})", exe(bin, "postgres").display())))?;
+            let server = OldServer { bin: bin.to_path_buf(), pgdata, child: Some(child), sock_dir: Some(sock_dir.clone()) };
+            Ok((server, Target::Unix(sock_dir.join(".s.PGSQL.5432")), None))
+        }
+        #[cfg(not(unix))]
+        {
+            let password = std::fs::read_to_string(data.join("postgres-password")).map_err(io("reading the old database's password"))?.trim().to_string();
+            let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(io("finding a free port"))?.port();
+            let opts = format!("-p {port} -c listen_addresses=127.0.0.1 {}", settings.join(" "));
+            let ok = Command::new(&pg_ctl).args(["start", "-w", "-t", "60", "-D"]).arg(&pgdata).arg("-l").arg(log).args(["-o", &opts]).status().is_ok_and(|s| s.success());
+            if !ok {
+                return Err(MoveError::Start(std::fs::read_to_string(log).unwrap_or_default().chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect()));
+            }
+            let server = OldServer { bin: bin.to_path_buf(), pgdata, child: None, sock_dir: None };
+            Ok((server, Target::Tcp { host: "127.0.0.1".into(), port }, Some(password)))
+        }
+    }
+
+    fn stop(mut self) {
+        let pg_ctl = exe(&self.bin, "pg_ctl");
+        let fast = Command::new(&pg_ctl).args(["stop", "-m", "fast", "-w", "-t", "30", "-D"]).arg(&self.pgdata).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        if !fast.is_ok_and(|s| s.success()) {
+            let _ = Command::new(&pg_ctl).args(["stop", "-m", "immediate", "-w", "-D"]).arg(&self.pgdata).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+        if let Some(mut c) = self.child.take() {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while c.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(d) = self.sock_dir.take() {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// Waits until it takes connections (a minute at most).
+    fn connect(&mut self, t: &Target, password: Option<&str>, log: &Path) -> Result<Conn, MoveError> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(c) = self.child.as_mut()
+                && let Ok(Some(status)) = c.try_wait()
+            {
+                let tail = std::fs::read_to_string(log).unwrap_or_default();
+                let tail: String = tail.chars().rev().take(2000).collect::<Vec<_>>().into_iter().rev().collect();
+                return Err(MoveError::Start(format!("it stopped ({status}):\n{tail}")));
+            }
+            match Conn::connect(t, "ncmail", password, "ncmail") {
+                Ok(c) => return Ok(c),
+                Err(e) if Instant::now() > deadline => return Err(MoveError::Start(e.to_string())),
+                Err(_) => std::thread::sleep(Duration::from_millis(150)),
+            }
+        }
+    }
+}
+
+/// Does what the data folder needs (see [`state`]): moves the old database's data into a new store, or finishes a move
+/// that was cut short. `pg_bin` is the folder with the PostgreSQL programs. On failure the old database is untouched
+/// and nothing new is left behind; the app says so and starts nothing.
+pub fn run(data: &Path, pg_bin: &Path, progress: &dyn Fn(&str)) -> Result<Option<Report>, MoveError> {
+    match state(data) {
+        State::Nothing | State::Both => return Ok(None),
+        State::Finish => {
+            keep_old(data)?;
+            return Ok(None);
+        }
+        State::Move => {}
+    }
+    let work = data.join(WORK);
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(io("making a folder for the move"))?;
+    let result = (|| {
+        progress("starting the old database");
+        let log = work.join("postgres.log");
+        let (mut server, target, password) = OldServer::start(pg_bin, data, &log)?;
+        let copied = server.connect(&target, password.as_deref(), &log).and_then(|mut conn| {
+            let r = copy(&mut conn, &work, progress);
+            conn.close();
+            r
+        });
+        server.stop();
+        copied
+    })();
+    let report = match result {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(e);
+        }
+    };
+    std::fs::rename(work.join(FILE), data.join(FILE)).map_err(io("putting the new storage in place"))?;
+    let _ = std::fs::remove_dir_all(&work);
+    keep_old(data)?;
+    Ok(Some(report))
+}
+
+/// Renames `postgres/` to `postgres-before-1.0/` (or `-2`, `-3` … if that is taken), where 0.12 can still be started
+/// from by renaming it back.
+fn keep_old(data: &Path) -> Result<(), MoveError> {
+    let mut to = data.join(KEPT);
+    let mut n = 2;
+    while to.exists() {
+        to = data.join(format!("{KEPT}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(data.join(OLD), &to).map_err(io("renaming the old database's folder"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_as_columns_take_them() {
+        assert_eq!(sql_value(&Value::Bool(true), false).unwrap(), Sql::Integer(1));
+        assert_eq!(sql_value(&serde_json::json!(1700000000123i64), false).unwrap(), Sql::Integer(1_700_000_000_123));
+        assert_eq!(sql_value(&serde_json::json!(["a", "b"]), false).unwrap(), Sql::Text("[\"a\",\"b\"]".into()));
+        assert_eq!(sql_value(&serde_json::json!("AAEC\nAw=="), true).unwrap(), Sql::Blob(vec![0, 1, 2, 3]));
+        assert_eq!(sql_value(&Value::Null, true).unwrap(), Sql::Null);
+    }
+
+    #[test]
+    fn states_of_a_data_folder() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(state(d.path()), State::Nothing);
+        std::fs::create_dir_all(d.path().join(OLD)).unwrap();
+        std::fs::write(d.path().join(OLD).join("PG_VERSION"), "16\n").unwrap();
+        assert_eq!(state(d.path()), State::Move);
+        let s = Store::open(d.path()).unwrap();
+        assert_eq!(state(d.path()), State::Both);
+        s.set_setting(MOVED, Some("x")).unwrap();
+        drop(s);
+        assert_eq!(state(d.path()), State::Finish);
+        assert!(run(d.path(), Path::new("/nonexistent"), &|_| {}).unwrap().is_none());
+        assert!(d.path().join(KEPT).join("PG_VERSION").exists());
+        assert_eq!(state(d.path()), State::Nothing);
+    }
+
+    #[test]
+    fn a_move_that_fails_leaves_the_old_data_as_it_was() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(OLD)).unwrap();
+        std::fs::write(d.path().join(OLD).join("PG_VERSION"), "17\n").unwrap();
+        // no PostgreSQL programs there: the old database can't start
+        assert!(run(d.path(), &d.path().join("no-such-bin"), &|_| {}).is_err());
+        assert_eq!(std::fs::read_to_string(d.path().join(OLD).join("PG_VERSION")).unwrap(), "17\n");
+        assert!(!d.path().join(FILE).exists() && !d.path().join(WORK).exists() && !d.path().join(KEPT).exists());
+        assert_eq!(state(d.path()), State::Move, "tried again at the next start");
+    }
+}

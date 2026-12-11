@@ -10,4 +10,16 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# brevduva-store and the rest come with the first code (phase 2)
+brevduva-store = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+thiserror = { workspace = true }
+getrandom = { workspace = true }
+# SCRAM-SHA-256 and MD5 sign-in to the old database (the versions core/secure uses)
+sha2 = "0.10"
+hmac = { workspace = true }
+pbkdf2 = { workspace = true }
+md5 = { package = "md-5", version = "0.10" }
+
+[dev-dependencies]
+tempfile = { workspace = true }
