@@ -1,11 +1,11 @@
 import { createPortal } from "react-dom";
 import { inFloat } from "./FloatWindow.tsx";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@brevduva/shared";
 import { load as cload, peek, prefetch, listPath } from "./cache.ts";
 import {
-  api, bulk, liveEvents, can, undoMove, fmtDate, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
+  api, bulk, liveEvents, can, undoMove, fmtDate, fmtSize, folderPath, sortFolders, stripSubject, FILTER_LABELS, SORT_LABELS,
   type BulkAction, type FilterKey, type Folder, type ListPage, type MessageFull, type MessageItem, type SearchState, type SortKey,
 } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
@@ -13,7 +13,8 @@ import { Reader } from "./Reader.tsx";
 import { Icon, folderIcon, type IconName } from "./icons.tsx";
 import { EmptyState, IconButton, isTyping, Menu, useDialog, useToast, type MenuItem } from "./ui.tsx";
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
-import { usePref } from "./prefs.ts";
+import { usePref, setPref, type ListLayout } from "./prefs.ts";
+import { LIST_LAYOUTS } from "./listLayout.tsx";
 import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -94,61 +95,112 @@ interface RowFns {
   open: (e: React.MouseEvent, index: number) => void; toggle: (index: number, shift: boolean) => void; context: (e: React.MouseEvent, m: MessageItem, key: string) => void;
   hover: (m: MessageItem) => void; leave: () => void; drag: (e: React.DragEvent, m: MessageItem, key: string) => void;
 }
+/** How the rows look: MailView's layout settings, one object per combination (so rows stay memoized). */
+interface RowLook { layout: ListLayout; pictures: boolean; previewLines: 1 | 2 }
+const GROUP_HEAD = 30;
+
+/** The date heading a message falls under ("Today", "Last week", "November 2026"); weeks start on Monday. */
+export function dateGroup(iso: string, now = new Date()): string {
+  const d = new Date(iso);
+  if (Number.isNaN(+d)) return "";
+  const day = (y: number, m: number, n: number) => new Date(y, m, n).getTime();
+  const [y, mo, n] = [now.getFullYear(), now.getMonth(), now.getDate()];
+  const t = +d, monday = day(y, mo, n - ((now.getDay() + 6) % 7));
+  if (t >= day(y, mo, n)) return "Today";
+  if (t >= day(y, mo, n - 1)) return "Yesterday";
+  if (t >= monday) return "Earlier this week";
+  if (t >= monday - 7 * 86_400_000) return "Last week";
+  if (d.getFullYear() === y && d.getMonth() === mo) return "Earlier this month";
+  return d.toLocaleDateString(undefined, { month: "long", year: d.getFullYear() === y ? undefined : "numeric" });
+}
+
 /** One list row. Memo: scrolling only moves rows (start), and a refresh that changed nothing keeps the same item objects. */
-const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, many, isChecked, anyChecked, ctx, active, showFolder, showAccount, allLabels, fns }: {
+const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, many, isChecked, anyChecked, ctx, active, showFolder, showAccount, allLabels, look, fns }: {
   m: MessageItem; index: number; rowKey: string; start: number; height: number; many: boolean; isChecked: boolean; anyChecked: boolean; ctx: boolean; active: boolean;
-  showFolder: boolean; showAccount: boolean; allLabels: Label[]; fns: RowFns;
+  showFolder: boolean; showAccount: boolean; allLabels: Label[]; look: RowLook; fns: RowFns;
 }) {
   usePref("dateStyle"); // the date column follows the setting
   const who = many ? (m.names ?? []).slice(0, 3).join(", ") : m.fromName || m.fromAddr;
+  const table = look.layout === "table";
+  const chips = (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; });
+  const places = <>{showFolder && m.folderName && <span className="folder-chip">{m.folderName}</span>}{showAccount && m.accountName && <span className="folder-chip" title="Account">{m.accountName}</span>}</>;
+  const from = <span className="msg-from">{many && <span className="count" title={`${m.count} messages in this conversation`}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span></span>;
+  const subject = (many ? stripSubject(m.subject) : m.subject) || "(no subject)";
   return (
     <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}
       style={{ position: "absolute", top: 0, left: 0, width: "100%", height, transform: `translateY(${start}px)` }}>
-      <Avatar className="msg-av" name={many ? who : m.fromName} address={many ? who : m.fromAddr} />
+      {look.pictures && <Avatar className="msg-av" name={many ? who : m.fromName} address={many ? who : m.fromAddr} />}
       <label className="msg-check" onClick={(e) => e.stopPropagation()}>
         <input type="checkbox" aria-label={`Select ${m.subject || "message"}`} checked={isChecked} onChange={() => {}}
           onClick={(e) => { e.stopPropagation(); fns.toggle(index, e.shiftKey); }} />
       </label>
       <button draggable onMouseEnter={() => fns.hover(m)} onMouseLeave={fns.leave} onDragStart={(e) => fns.drag(e, m, rowKey)}
         className={`msg${m.seen ? "" : " unseen"}${active ? " active" : ""}${many ? " thread" : ""}`} onClick={(e) => fns.open(e, index)}>
+        {table ? <>
+          <span className="tc-icon">{m.flagged && <Icon name="star" size={12} filled className="star-on" title="Starred" />}</span>
+          <span className="tc-icon">{m.hasAttachments && <Icon name="paperclip" size={12} title="Has attachments" />}</span>
+          {from}
+          <span className="msg-subject"><span>{subject}</span></span>
+          <span className="tc-labels">{chips}{places}</span>
+          <span className="msg-date">{fmtDate(m.date)}</span>
+          <span className="tc-size">{m.size ? fmtSize(m.size) : ""}</span>
+        </> : <>
         <span className="msg-top">
-          <span className="msg-from">{many && <span className="count" title={`${m.count} messages in this conversation`}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span></span>
-          <span className="msg-date">{showFolder && m.folderName && <span className="folder-chip">{m.folderName}</span>}{showAccount && m.accountName && <span className="folder-chip" title="Account">{m.accountName}</span>}{fmtDate(m.date)}</span>
+          {from}
+          <span className="msg-date">{places}{fmtDate(m.date)}</span>
         </span>
         <span className="msg-subject">
           {m.flagged && <Icon name="star" size={12} filled className="star-on" />}
-          <span>{(many ? stripSubject(m.subject) : m.subject) || "(no subject)"}</span>
+          <span>{subject}</span>
           {m.hasAttachments && <Icon name="paperclip" size={12} />}
-          {(m.labels ?? []).slice(0, 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}
+          {chips}
         </span>
+        {look.layout === "preview" && <span className="msg-preview" style={{ WebkitLineClamp: look.previewLines }}>{m.preview}</span>}
+        </>}
       </button>
     </div>
   );
 });
 
 /** The virtualized rows. Its own component, so scrolling redraws only this (and only rows that came into view), not MailView and the reader. */
-const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scroller, virtRef, loadMore, hasNext, checked, wholeFolder, ctxKey, activeKey, threadMode, showFolder, showAccount, allLabels, fns }: {
-  items: MessageItem[]; keyOf: (i: MessageItem) => string; rowHeight: number; scroller: React.RefObject<HTMLDivElement | null>; virtRef: React.RefObject<Virtualizer<HTMLDivElement, Element> | null>;
+const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scroller, scrollTo, loadMore, hasNext, checked, wholeFolder, ctxKey, activeKey, threadMode, showFolder, showAccount, allLabels, look, grouped, fns }: {
+  items: MessageItem[]; keyOf: (i: MessageItem) => string; rowHeight: number; scroller: React.RefObject<HTMLDivElement | null>;
+  /** Set here: scrolls the row of `items[index]` into view. */
+  scrollTo: React.RefObject<((index: number) => void) | null>;
   loadMore: () => void; hasNext: boolean; checked: Set<string>; wholeFolder: boolean; ctxKey: string | null; activeKey: string | undefined; threadMode: boolean;
-  showFolder: boolean; showAccount: boolean; allLabels: Label[]; fns: RowFns;
+  showFolder: boolean; showAccount: boolean; allLabels: Label[]; look: RowLook; grouped: boolean; fns: RowFns;
 }) {
+  // with date headings: the list is headings and rows (`index` into items); without, rows only
+  const entries = useMemo(() => {
+    if (!grouped) return null;
+    const out: ({ head: string } | { index: number })[] = [];
+    let last: string | null = null;
+    items.forEach((m, index) => { const g = dateGroup(m.date); if (g !== last) { out.push({ head: g }); last = g; } out.push({ index }); });
+    return out;
+  }, [items, grouped]);
+  const rowOf = useMemo(() => entries && new Map(entries.flatMap((e, i) => ("index" in e ? [[e.index, i] as const] : []))), [entries]);
   // (no flushSync: a new visible range is drawn with the next frame instead of synchronously inside the scroll event)
-  const virt = useVirtualizer({ count: items.length, getScrollElement: () => scroller.current, estimateSize: () => rowHeight, overscan: 8, useFlushSync: false });
-  virtRef.current = virt;
-  useEffect(() => { virt.measure(); }, [rowHeight]);
+  const virt = useVirtualizer({ count: entries ? entries.length : items.length, getScrollElement: () => scroller.current,
+    estimateSize: (i) => (entries && "head" in entries[i]! ? GROUP_HEAD : rowHeight), overscan: 8, useFlushSync: false });
+  scrollTo.current = (index) => virt.scrollToIndex(rowOf ? rowOf.get(index) ?? index : index, { align: "auto" });
+  useEffect(() => { virt.measure(); }, [rowHeight, entries]);
   const vItems = virt.getVirtualItems();
   const lastIndex = vItems[vItems.length - 1]?.index ?? -1;
-  useEffect(() => { if (lastIndex >= 0 && lastIndex >= items.length - 10) loadMore(); }, [lastIndex, items.length, loadMore]);
+  const count = entries ? entries.length : items.length;
+  useEffect(() => { if (lastIndex >= 0 && lastIndex >= count - 10) loadMore(); }, [lastIndex, count, loadMore]);
   // with only the first page there: read one more page ahead once the browser is idle (not competing with opening a message)
   useEffect(() => (items.length > 0 && items.length <= PAGE && hasNext ? whenIdle(loadMore) : undefined), [items.length, hasNext, loadMore]);
   const anyChecked = checked.size > 0 || wholeFolder;
   return (
     <div style={{ height: virt.getTotalSize(), position: "relative" }}>
       {vItems.map((v) => {
-        const m = items[v.index]!;
+        const e = entries?.[v.index];
+        if (e && "head" in e) return <div key={`h${v.index}`} className="list-group" role="heading" aria-level={3} style={{ transform: `translateY(${v.start}px)`, height: GROUP_HEAD }}>{e.head}</div>;
+        const index = e ? e.index : v.index;
+        const m = items[index]!;
         const key = keyOf(m);
-        return <MessageRow key={key} m={m} index={v.index} rowKey={key} start={v.start} height={rowHeight} many={threadMode && (m.count ?? 1) > 1} isChecked={wholeFolder || checked.has(key)} anyChecked={anyChecked}
-          ctx={ctxKey === key} active={activeKey === key} showFolder={showFolder} showAccount={showAccount} allLabels={allLabels} fns={fns} />;
+        return <MessageRow key={key} m={m} index={index} rowKey={key} start={v.start} height={rowHeight} many={threadMode && (m.count ?? 1) > 1} isChecked={wholeFolder || checked.has(key)} anyChecked={anyChecked}
+          ctx={ctxKey === key} active={activeKey === key} showFolder={showFolder} showAccount={showAccount} allLabels={allLabels} look={look} fns={fns} />;
       })}
     </div>
   );
@@ -173,8 +225,14 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const isUnified = folder.id === "unified"; // every account's inbox in one list
   const { labels: allLabels } = useLabels(folder.accountId);
   const [pickRows, setPickRows] = useState<MessageItem[] | null>(null);
-  const [density] = usePref("density");
-  const ROW = density === "compact" ? 52 : 68;
+  const [layout, setLayout] = usePref("listLayout");
+  const [picturesPref, setPictures] = usePref("listPictures");
+  const [groupPref, setGroupPref] = usePref("listGroupDates");
+  const [previewLines] = usePref("listPreviewLines");
+  const [pane, setPane] = usePref("readingPane");
+  const pictures = picturesPref && (layout === "comfortable" || layout === "preview");
+  const look = useMemo<RowLook>(() => ({ layout, pictures, previewLines }), [layout, pictures, previewLines]);
+  const ROW = layout === "compact" ? 34 : layout === "table" ? 32 : layout === "preview" ? (previewLines === 1 ? 84 : 102) : pictures ? 68 : 52;
   const [items, setItems] = useState<MessageItem[]>([]);
   const [next, setNext] = useState<ListPage["next"]>(null);
   const [loading, setLoading] = useState(false);
@@ -185,6 +243,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [threadPref, setThreadPref] = usePref("threads");
   const dated = sort === "date_desc" || sort === "date_asc";
   const threadMode = threadPref && !search && dated && !isUnified; // search results, other orders and the unified inbox list individual messages
+  const grouped = groupPref && (dated || !!search); // search results come newest first
+  const wantPreview = layout === "preview" && !search && !isUnified; // (the text index feeds a folder's own list)
   const searchKey = search ? `${search.q}|${search.scope}|${search.text}` : "";
   const [meta, setMeta] = useState<{ total: number; capped: boolean; partial: boolean; notes: string[]; index?: { enabled: boolean; indexed: number; total: number }; pulling?: boolean } | null>(null);
   const indexOn = !!accounts.find((a) => a.id === folder.accountId)?.indexBodies;
@@ -214,11 +274,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       return `/accounts/${folder.accountId}/search?q=${encodeURIComponent(search.q)}&scope=${search.scope}&folderId=${folder.id}${search.text ? "&text=1" : ""}&limit=${limit}` +
         (cursor ? `&beforeDate=${encodeURIComponent(cursor.date)}&beforeId=${cursor.id}` : "");
     }
-    return `${isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}` +
+    return `${isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}` +
       (cursor ? `&cursor=${encodeURIComponent(JSON.stringify({ v: cursor.v ?? cursor.date, id: cursor.id }))}` : "");
   };
 
-  const firstPath = listPath(folder.id, { filter, sort, threads: threadMode });
+  const firstPath = listPath(folder.id, { filter, sort, threads: threadMode, preview: wantPreview });
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // Warm what a click would open, once the pointer rests on a row for a moment.
   const prefetchSoon = (m: MessageItem) => {
@@ -383,7 +443,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     setLoading(false);
   }, [next, loading, folder.id, filter, sort, threadMode, searchKey]);
 
-  const virt = useRef<Virtualizer<HTMLDivElement, Element> | null>(null); // (MessageList's, for scrolling to a row)
+  const scrollToRow = useRef<((index: number) => void) | null>(null); // (MessageList's)
   // opened from a link (a Nextcloud search result): select that message once its folder is showing
   useEffect(() => {
     if (focus && String(focus.folderId) === String(folder.id)) { setSelection({ key: keyOf(focus), messageId: focus.id, threadId: null, item: focus }); onFocused?.(); }
@@ -633,7 +693,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const openRow = (index: number) => {
     const m = items[index]; if (!m) return;
     setSelection({ key: keyOf(m), messageId: m.id, threadId: threadMode && (m.count ?? 1) > 1 ? m.threadId ?? null : null, item: m });
-    virt.current?.scrollToIndex(index, { align: "auto" });
+    scrollToRow.current?.(index);
     anchor.current = index; rangeCursor.current = index; // a newly opened message is where a Shift+arrow selection starts
     // the next and previous rows are what j / k open next: warm them now
     for (const n of [items[index + 1], items[index - 1]]) {
@@ -657,7 +717,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     anchor.current = start; rangeCursor.current = to;
     setWholeFolder(false);
     setChecked(new Set(items.slice(Math.min(start, to), Math.max(start, to) + 1).map(keyOf)));
-    virt.current?.scrollToIndex(to, { align: "auto" });
+    scrollToRow.current?.(to);
   };
   const curIndex = selection ? items.findIndex((i) => keyOf(i) === selection.key) : -1;
   const kb = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -734,13 +794,35 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   }), []);
 
   const reading = !!selection;
+  const viewItems: MenuItem[] = [
+    ...LIST_LAYOUTS.map((l) => ({ label: l.label, checked: layout === l.id, onClick: () => { setLayout(l.id); if (l.id === "table" && pane === "right") setPane("below"); } })),
+    { label: "", divider: true },
+    ...(["right", "below", "off"] as const).map((p) => ({ label: p === "right" ? "Reading pane on the right" : p === "below" ? "Reading pane below" : "No reading pane", checked: pane === p, onClick: () => setPane(p) })),
+    { label: "", divider: true },
+    { label: "Sender pictures", checked: pictures, disabled: layout === "compact" || layout === "table", onClick: () => setPictures(!picturesPref) },
+    { label: "Group by date", checked: groupPref, onClick: () => setGroupPref(!groupPref) },
+    { label: "", divider: true },
+    { label: "More in Settings…", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:open-settings", { detail: { kind: "look" } })) },
+  ];
+  /** A table column's heading: sorts by it (Date flips between newest and oldest first). */
+  const sortHead = (label: string, by: SortKey | "date", className = "") => {
+    const on = by === "date" ? dated : sort === by;
+    const up = by === "date" ? sort === "date_asc" : by !== "size"; // names A to Z, sizes largest first
+    const usable = !search && (!isUnified || by === "date");
+    return (
+      <button className={`th${on ? " on" : ""} ${className}`} disabled={!usable} aria-pressed={on} title={usable ? `Sort by ${label.toLowerCase()}` : undefined}
+        onClick={() => setSort(by === "date" ? (sort === "date_desc" ? "date_asc" : "date_desc") : by)}>
+        {label}{on && <Icon name={up ? "arrowUp" : "arrowDown"} size={11} />}
+      </button>
+    );
+  };
   const emptyMsg = search ? "No matching messages" : filter === "unread" ? "No unread messages" : filter === "starred" ? "No starred messages" : filter === "attachments" ? "No messages with attachments" : folder.specialUse === "\\Inbox" ? "Your inbox is empty" : "No messages here";
 
   return (
-    <div className={`mail${reading ? " reading" : ""}`}>
+    <div className={`mail pane-${pane}${reading ? " reading" : ""}`}>
       {/* phones: the folder sidebar with "New message" is a drawer, so writing gets its own round button */}
       <button className="fab" title="New message" aria-label="New message" onClick={() => onCompose({ accountId: accounts.some((a) => a.id === folder.accountId) ? folder.accountId : undefined })}><Icon name="compose" size={20} /></button>
-      <section className="list-pane" aria-label="Messages">
+      <section className={`list-pane layout-${layout}${pictures ? "" : " no-pics"}`} aria-label="Messages">
         {anyChecked ? (
           <div className="list-head bulk-head" role="toolbar" aria-label="Bulk actions">
             <label className="sel-all" title="Select / clear all loaded">
@@ -801,7 +883,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
                 {pending > 0 && <span title={`${pending} ${pending === 1 ? "change" : "changes"} made while the mail server could not be reached; made on the server as soon as it can be reached.`}> · {pending} waiting</span>}</span>
               <span className="spacer" />
               {tools && createPortal(<IconButton icon="refresh" label="Refresh" className={refreshing ? "spin" : ""} disabled={refreshing} onClick={refreshNow} />, tools)}
-              <Menu icon="sort" label="Sort" items={sortItems} align="right" title={`Sort: ${SORT_LABELS[sort]}`} />
+              <Menu icon="rows" label="View" iconOnly items={viewItems} align="right" title="View: layout and reading pane" />
+              {layout !== "table" && <Menu icon="sort" label="Sort" items={sortItems} align="right" title={`Sort: ${SORT_LABELS[sort]}`} />}
               <IconButton icon="thread" label={isUnified ? "Conversations are not shown in All inboxes" : !dated ? "Conversations need sorting by date" : threadPref ? "Conversations are on" : "Group into conversations"} active={threadPref && dated} disabled={!dated || isUnified} onClick={() => setThreadPref(!threadPref)} />
             </div>
             <div className="list-tools">
@@ -831,6 +914,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             <button className="btn sm" onClick={() => window.dispatchEvent(new Event("brevduva:recheck"))}>Try again</button>
           </div>
         )}
+        {layout === "table" && (
+          <div className="table-head" role="group" aria-label="Sort by column">
+            <span /><span />{sortHead("From", "from")}{sortHead("Subject", "subject")}<span className="th">Labels</span>{sortHead("Date", "date")}{sortHead("Size", "size", "tc-size")}
+          </div>
+        )}
         <div className={`list-scroll${search && searchBusy && items.length ? " stale" : ""}`} aria-busy={search ? searchBusy : undefined} ref={scroller} onContextMenu={onListContext}>
           {items.length === 0 && (!ready || (!!search && searchBusy)) && <div role="status" aria-label={search ? "Searching" : "Loading messages"}>{Array.from({ length: 8 }, (_, i) => <div key={i} className="skeleton-row" />)}</div>}
           {items.length === 0 && ready && !(search && searchBusy) && (
@@ -839,8 +927,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
                 action={!search && filter !== "all" ? <button className="btn" onClick={() => setFilter("all")}>Show all messages</button> : undefined} />
             </div>
           )}
-          <MessageList items={items} keyOf={keyOf} rowHeight={ROW} scroller={scroller} virtRef={virt} loadMore={loadMore} hasNext={!!next} checked={checked} wholeFolder={wholeFolder}
-            ctxKey={ctxKey} activeKey={selection?.key} threadMode={threadMode} showFolder={!!search} showAccount={isUnified} allLabels={allLabels} fns={rowFns} />
+          <MessageList items={items} keyOf={keyOf} rowHeight={ROW} scroller={scroller} scrollTo={scrollToRow} loadMore={loadMore} hasNext={!!next} checked={checked} wholeFolder={wholeFolder}
+            ctxKey={ctxKey} activeKey={selection?.key} threadMode={threadMode} showFolder={!!search} showAccount={isUnified} allLabels={allLabels} look={look} grouped={grouped} fns={rowFns} />
           {!next && !search && !isUnified && (folder.olderOnServer ?? 0) > 0 && filter === "all" && (
             <div className="older-footer">
               <Icon name="clock" size={18} />
@@ -856,7 +944,9 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       </section>
       {sourceId && <SourceModal messageId={sourceId} onClose={() => setSourceId(null)} />}
       {pickRows && <PickTime title="Snooze until" onPick={(d) => { runBulk("snooze", undefined, pickRows, { until: d.toISOString() }); setPickRows(null); }} onClose={() => setPickRows(null)} />}
-      <Resizer cssVar="--list-w" storageKey="ncmail.w.list" min={280} max={720} label="Resize message list" />
+      {pane === "below"
+        ? <Resizer key="y" axis="y" cssVar="--list-h" storageKey="ncmail.h.list" min={120} max={1200} label="Resize message list" />
+        : <Resizer key="x" cssVar="--list-w" storageKey="ncmail.w.list" min={280} max={720} label="Resize message list" />}
       <section className="reader-pane" aria-label="Message">
         {selection
           ? <Reader key={selection.threadId ?? selection.messageId} selection={selection} folder={folders.find((f) => f.id === selection.item.folderId) ?? folder} folders={folders} accounts={accounts}

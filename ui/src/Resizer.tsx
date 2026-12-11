@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
 /**
- * A draggable divider between two columns. It resizes the element just before it by setting a CSS variable on <html>
- * (so every rule using it follows), and remembers the width. Double-click resets; arrow keys nudge it.
+ * A draggable divider between two columns (or, with axis "y", two rows). It resizes the element just before it by setting
+ * a CSS variable on <html> (so every rule using it follows), and remembers the size. Double-click resets; arrow keys nudge it.
  */
-export function Resizer({ cssVar, storageKey, min, max, label }: { cssVar: string; storageKey: string; min: number; max: number; label: string }) {
+export function Resizer({ cssVar, storageKey, min, max, label, axis = "x" }: { cssVar: string; storageKey: string; min: number; max: number; label: string; axis?: "x" | "y" }) {
+  const y = axis === "y";
+  const size = (el: Element) => (y ? el.getBoundingClientRect().height : el.getBoundingClientRect().width);
   const ref = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(min); // the width, for screen readers (a separator that can be moved needs a value)
   const set = (w: number) => {
@@ -12,32 +14,33 @@ export function Resizer({ cssVar, storageKey, min, max, label }: { cssVar: strin
     document.documentElement.style.setProperty(cssVar, `${v}px`);
     setNow(v);
   };
-  const measure = () => { const prev = ref.current?.previousElementSibling as HTMLElement | null; if (prev) setNow(Math.round(Math.min(max, Math.max(min, prev.getBoundingClientRect().width)))); };
+  const measure = () => { const prev = ref.current?.previousElementSibling as HTMLElement | null; if (prev) setNow(Math.round(Math.min(max, Math.max(min, size(prev))))); };
   useEffect(() => {
     const saved = Number(localStorage.getItem(storageKey));
     if (saved) set(saved); else measure();
   }, []);
   const save = () => { const v = parseInt(document.documentElement.style.getPropertyValue(cssVar)); if (v) localStorage.setItem(storageKey, String(v)); };
   return (
-    <div ref={ref} className="resizer" role="separator" aria-orientation="vertical" aria-label={label} tabIndex={0}
-      aria-valuemin={min} aria-valuemax={max} aria-valuenow={now} aria-valuetext={`${now} pixels wide`} title="Drag to resize, double-click to reset"
+    <div ref={ref} className="resizer" role="separator" aria-orientation={y ? "horizontal" : "vertical"} aria-label={label} tabIndex={0}
+      aria-valuemin={min} aria-valuemax={max} aria-valuenow={now} aria-valuetext={`${now} pixels ${y ? "high" : "wide"}`} title="Drag to resize, double-click to reset"
       onPointerDown={(e) => {
         const prev = ref.current?.previousElementSibling as HTMLElement | null;
         if (!prev) return;
         e.preventDefault();
         ref.current!.setPointerCapture(e.pointerId);
         document.body.classList.add("resizing");
-        const left = prev.getBoundingClientRect().left;
-        const move = (ev: PointerEvent) => set(ev.clientX - left);
+        const r = prev.getBoundingClientRect();
+        const move = (ev: PointerEvent) => set(y ? ev.clientY - r.top : ev.clientX - r.left);
         const up = () => { document.body.classList.remove("resizing"); ref.current?.removeEventListener("pointermove", move); ref.current?.removeEventListener("pointerup", up); save(); };
         ref.current!.addEventListener("pointermove", move); ref.current!.addEventListener("pointerup", up);
       }}
       onDoubleClick={() => { document.documentElement.style.removeProperty(cssVar); localStorage.removeItem(storageKey); requestAnimationFrame(measure); }}
       onKeyDown={(e) => {
-        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        const [less, more] = y ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+        if (e.key !== less && e.key !== more) return;
         e.preventDefault();
         const prev = ref.current?.previousElementSibling as HTMLElement;
-        set(prev.getBoundingClientRect().width + (e.key === "ArrowRight" ? 16 : -16)); save();
+        set(size(prev) + (e.key === more ? 16 : -16)); save();
       }} />
   );
 }
