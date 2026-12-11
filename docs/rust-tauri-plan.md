@@ -578,7 +578,7 @@ Rules:
   `moved_from_postgres`). A start that finds both the record and `postgres/` (stopped in between) only renames; one that
   finds `postgres/` beside a store that didn't come from it leaves both alone.
 - **Downgrading:** 0.12 still starts from `postgres-before-1.0/` if renamed back, but without what changed since. The
-  release notes say so, and the folder is deleted automatically in 1.2 (or after 90 days).
+  release notes say so, and the app removes the folder 90 days after the move ✅ (`brevduva_migrate::remove_kept`, at each start; the time is the setting `moved_from_postgres_ms`).
 - **Users skipping versions:** a 0.11.x user updating straight to 1.0 goes through both migrations in one start
   (Electron profile and keychain, then PostgreSQL). The corpus tests cover that path.
 - PostgreSQL binaries leave the bundle in **1.2**. Someone updating from 0.x after that keeps the required tier through a

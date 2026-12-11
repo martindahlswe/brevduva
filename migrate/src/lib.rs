@@ -28,6 +28,10 @@ pub use pg::{Conn, PgError, Target};
 pub const MOVED: &str = "moved_from_postgres";
 const OLD: &str = "postgres";
 const KEPT: &str = "postgres-before-1.0";
+/// When the move finished, in milliseconds: from then, `KEPT` is kept for `KEEP_FOR_DAYS`.
+pub const MOVED_MS: &str = "moved_from_postgres_ms";
+/// How long the old database is kept after the move, for going back to 0.12.
+pub const KEEP_FOR_DAYS: i64 = 90;
 const WORK: &str = "moving";
 
 #[derive(Debug, thiserror::Error)]
@@ -318,6 +322,7 @@ pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Rep
         }
         let now = chrono_free_iso();
         tx.execute("insert or replace into settings (key, value) values (?1, ?2)", [MOVED, now.as_str()])?;
+        tx.execute("insert or replace into settings (key, value) values (?1, ?2)", [MOVED_MS, brevduva_store::now_ms().to_string().as_str()])?;
         tx.commit()?;
         Ok(())
     })?;
@@ -471,6 +476,35 @@ pub fn run(data: &Path, pg_bin: &Path, progress: &dyn Fn(&str)) -> Result<Option
     Ok(Some(report))
 }
 
+/// Removes the old database kept by the move (`postgres-before-1.0`, `-2` …) once it is `KEEP_FOR_DAYS` old; returns
+/// what was removed. A folder moved before the time was recorded starts counting now. Never touches `postgres/`.
+pub fn remove_kept(data: &Path, now_ms: i64) -> Result<Vec<PathBuf>, MoveError> {
+    let kept: Vec<PathBuf> = match std::fs::read_dir(data) {
+        Ok(entries) => entries
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n == KEPT || n.strip_prefix(KEPT).and_then(|r| r.strip_prefix('-')).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))))
+            .map(|e| e.path())
+            .collect(),
+        Err(_) => return Ok(Vec::new()),
+    };
+    if kept.is_empty() || !data.join(FILE).exists() {
+        return Ok(Vec::new());
+    }
+    let store = Store::open(data)?;
+    let Some(since) = store.setting(MOVED_MS)?.and_then(|v| v.parse::<i64>().ok()) else {
+        store.set_setting(MOVED_MS, Some(&now_ms.to_string()))?;
+        return Ok(Vec::new());
+    };
+    if now_ms - since < KEEP_FOR_DAYS * 24 * 60 * 60 * 1000 {
+        return Ok(Vec::new());
+    }
+    for k in &kept {
+        std::fs::remove_dir_all(k).map_err(io("removing the old database's folder"))?;
+    }
+    Ok(kept)
+}
+
 /// Renames `postgres/` to `postgres-before-1.0/` (or `-2`, `-3` … if that is taken), where 0.12 can still be started
 /// from by renaming it back.
 fn keep_old(data: &Path) -> Result<(), MoveError> {
@@ -494,6 +528,27 @@ mod tests {
         assert_eq!(sql_value(&serde_json::json!(["a", "b"]), false).unwrap(), Sql::Text("[\"a\",\"b\"]".into()));
         assert_eq!(sql_value(&serde_json::json!("AAEC\nAw=="), true).unwrap(), Sql::Blob(vec![0, 1, 2, 3]));
         assert_eq!(sql_value(&Value::Null, true).unwrap(), Sql::Null);
+    }
+
+    #[test]
+    fn the_kept_database_goes_after_90_days() {
+        let d = tempfile::tempdir().unwrap();
+        let day = 24 * 60 * 60 * 1000;
+        for n in [KEPT, "postgres-before-1.0-2", "postgres-before-1.0-x", OLD] {
+            std::fs::create_dir_all(d.path().join(n)).unwrap();
+        }
+        // no store yet: nothing happens
+        assert!(remove_kept(d.path(), 0).unwrap().is_empty());
+        let s = Store::open(d.path()).unwrap();
+        drop(s);
+        // moved before the time was kept: counting starts now
+        assert!(remove_kept(d.path(), 1000 * day).unwrap().is_empty());
+        assert!(remove_kept(d.path(), 1089 * day).unwrap().is_empty());
+        let mut gone = remove_kept(d.path(), 1090 * day).unwrap();
+        gone.sort();
+        assert_eq!(gone, [d.path().join(KEPT), d.path().join("postgres-before-1.0-2")]);
+        assert!(d.path().join(OLD).exists() && d.path().join("postgres-before-1.0-x").exists());
+        assert!(remove_kept(d.path(), 2000 * day).unwrap().is_empty());
     }
 
     #[test]

@@ -108,6 +108,11 @@ pub async fn start(app: &AppHandle, token: &str) -> Result<String, String> {
     let d = data.clone();
     let key = tauri::async_runtime::spawn_blocking(move || data_key(&d)).await.map_err(|e| e.to_string())??;
 
+    // 0.12's database, kept by the move for going back, removed once it's 90 days old
+    match brevduva_migrate::remove_kept(&data, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)) {
+        Ok(gone) => gone.iter().for_each(|p| log(&format!("removed the old database kept since the move: {}", p.display()))),
+        Err(e) => log(&format!("could not remove the old database kept since the move: {e}")),
+    }
     // 0.12's data, moved over once (in the window: "Moving your settings to the new storage…")
     if brevduva_migrate::state(&data) != brevduva_migrate::State::Nothing {
         let (d, a) = (data.clone(), app.clone());
