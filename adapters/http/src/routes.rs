@@ -145,6 +145,10 @@ pub(crate) async fn lookup_servers(State(app): Shared, Query(q): Query<Email>) -
     answer(app.core.lookup_servers(&q.email).await)
 }
 
+pub(crate) async fn desktop_unread(State(app): Shared) -> Response {
+    answer(app.core.desktop_unread().await)
+}
+
 pub(crate) async fn nextcloud(State(app): Shared) -> Response {
     answer(app.core.nextcloud().await)
 }
