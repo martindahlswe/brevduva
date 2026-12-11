@@ -17,3 +17,4 @@ export const ToNextcloud = later(() => import("./ToNextcloud.tsx").then((m) => m
 export const ShareFolder = later(() => import("./ShareFolder.tsx").then((m) => m.ShareFolder));
 export const Help = later(() => import("./Help.tsx").then((m) => m.Help));
 export const Scheduled = later(() => import("./Scheduled.tsx").then((m) => m.Scheduled));
+export const WaitingReply = later(() => import("./WaitingReply.tsx").then((m) => m.WaitingReply));

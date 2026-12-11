@@ -19,7 +19,8 @@ import { Resizer } from "./Resizer.tsx";
 import { desktop, onDesktop, tellDesktopReady } from "./embed.ts";
 import { ncBaseUrl } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
-import { Help, Scheduled } from "./modals.tsx";
+import { Help, Scheduled, WaitingReply } from "./modals.tsx";
+import { refreshFollowUps, useFollowUps } from "./followUps.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels, type Saved } from "./labels.ts";
 import { useMenuBar, useMenuBarActions } from "./menuBar.ts";
@@ -124,6 +125,8 @@ function MailApp() {
   const [allFolders, setAllFolders] = useState<Folder[]>([]); // every account's folders, for the unified inbox
   const [scheduled, setScheduled] = useState<ScheduledItem[]>([]);
   const [schedOpen, setSchedOpen] = useState(false);
+  const followUps = useFollowUps(); // sent messages waiting for a reply
+  const [waitingOpen, setWaitingOpen] = useState(false);
 
   // ---- search: the box applies typed text after a short pause (typing re-renders only the box); picking a folder ends the search ----
   const searchBox = useRef<SearchHandle>(null);
@@ -170,6 +173,14 @@ function MailApp() {
     return () => clearInterval(t);
   }, [accountId, folders.length, loadFolders]);
 
+  /** Shows a message by its id: its folder, with it open. */
+  const openMessage = useCallback(async (id: string) => {
+    const m = await api<any>(`/messages/${encodeURIComponent(id)}`).catch(() => null);
+    if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
+    wantFolder.current = String(m.folderId);
+    setAccountId(m.accountId); setFolderId(String(m.folderId)); setView("mail"); setMode("mail"); setFocus(m);
+  }, [toast, setMode]);
+
   // ---- the desktop app tells us what to open (a mailto: link, a notification, its menu) and that we are ready ----
   useEffect(() => {
     const off = onDesktop("brevduva:navigate", async ({ open }) => {
@@ -178,12 +189,7 @@ function MailApp() {
       // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
       if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts") setMode(open.view);
       if (open?.settings) setView("settings");
-      if (open?.message) {
-        const m = await api<any>(`/messages/${encodeURIComponent(open.message)}`).catch(() => null);
-        if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
-        wantFolder.current = String(m.folderId);
-        setAccountId(m.accountId); setFolderId(String(m.folderId)); setView("mail"); setFocus(m);
-      }
+      if (open?.message) openMessage(String(open.message));
     });
     tellDesktopReady();
     return off;
@@ -194,6 +200,7 @@ function MailApp() {
   const checkOutbox = useCallback(async () => {
     const list = await api<{ id: string; subject: string; status: string; error: string | null; to: string[]; sendAt: string; scheduled?: boolean }[]>("/outbox").catch(() => []);
     setScheduled(list.filter((o) => o.status === "pending" && o.scheduled));
+    refreshFollowUps(); // (reminders change with the outbox's event too)
     for (const o of list) {
       if (o.status !== "failed" || reported.current.has(o.id)) continue;
       reported.current.add(o.id);
@@ -476,10 +483,11 @@ function MailApp() {
           <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
             <Icon name="compose" size={16} /> New message
           </button>
-          {(accounts.length > 1 || scheduled.length > 0) && (
+          {(accounts.length > 1 || scheduled.length > 0 || followUps.length > 0) && (
             <div className="nav-views" aria-label="Across all accounts">
               {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">All inboxes</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{unifiedFolder.unseen.toLocaleString()}</span>}</button>}
               {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name="clock" size={16} /><span className="nav-name">Scheduled</span><span className="nav-count">{scheduled.length}</span></button>}
+              {followUps.length > 0 && <button className="nav-item" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">Waiting for reply</span><span className="nav-count">{followUps.length}</span></button>}
             </div>
           )}
           {accounts.length > 1 && (
@@ -531,6 +539,7 @@ function MailApp() {
       )}
       {composeShown && compose && <Suspense fallback={null}><Compose accounts={accounts} init={compose} undoSeconds={undoSend} onSent={onSent} onClose={() => setCompose(null)} onChanged={loadFolders} popOut={canPopOut} /></Suspense>}
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
+      {waitingOpen && <WaitingReply items={followUps} onOpen={openMessage} onClose={() => setWaitingOpen(false)} />}
       {help && <Help views={views} onClose={() => setHelp(false)} />}
     </div>
   );

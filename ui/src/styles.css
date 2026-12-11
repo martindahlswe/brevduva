@@ -658,6 +658,7 @@ pre.source.card { overflow: auto; }
 .star-on { color: var(--c-warning); }
 .msg-subject .icon { color: var(--c-muted); }
 .msg-subject .star-on { color: var(--c-warning); }
+.msg-subject .muted-on { flex: none; }
 .dropzone { display: grid; justify-items: center; gap: 4px; padding: 22px 16px; text-align: center; border: 2px dashed var(--c-border-strong); border-radius: var(--r-lg); cursor: pointer; color: var(--c-muted); transition: background .12s, border-color .12s; }
 .dropzone:hover, .dropzone.over { background: var(--c-accent-soft); border-color: var(--c-primary); color: var(--c-primary); }
 .dropzone b { color: var(--c-text); }
