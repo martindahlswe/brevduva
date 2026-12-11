@@ -1,47 +1,98 @@
-//! Notifications for new mail, as refresh() in src/main.ts: the service says which messages to announce (and which of
-//! the ones shown have been read since), at most five are shown and the rest summed up, and a click opens the message.
+//! Notifications: new mail, as refresh() in src/main.ts (the service says which messages to announce, and which of the
+//! ones shown have been read since; at most five are shown and the rest summed up; a click opens the message), and
+//! reminders for calendar events (the service works out which alarms are due, asked at the turn of each minute).
 //!
-//! macOS: UNUserNotificationCenter, which reports clicks. It works only in an app bundle (the binary on its own has no
-//! bundle identifier, and the framework then throws instead of failing): run the spike as an .app (see
-//! docs/webview-spike.md).
-//! Linux: the desktop's notification service (notify-rust), with a default action for the click.
-//! Windows: toasts that open a brevduva:message/<id> link when clicked (the installer registers the scheme): Windows starts
-//! the app with it, and the copy already running gets it (single instance), also from the notification centre after a
-//! restart. A toast's own click event only fires while the app still holds the toast. They go under the app's ID, which
-//! the installer's Start menu shortcut registers, tagged with the message's id so they can be withdrawn.
+//! Buttons: new mail has Reply (the app's reply composer), Archive (when the account has an Archive folder) and Mark as
+//! read; those two are the message list's own change, made through the service (queued when offline), and the
+//! notification goes. A reminder has Join (when the event has an online meeting; the page joins it as the menu bar
+//! does) and Snooze, which the service hands out again five minutes later. A click on a reminder opens the event in
+//! the calendar. Alarms missed while the computer slept come as one notice.
+//!
+//! macOS: UNUserNotificationCenter, which reports clicks and buttons (categories with actions; Reply and Join bring the
+//! app forward, the others don't). It works only in an app bundle (the binary on its own has no bundle identifier,
+//! and the framework then throws instead of failing): run the spike as an .app (see docs/webview-spike.md).
+//! Linux: the desktop's notification service (notify-rust), with a default action for the click and an action per
+//! button (shown by desktops that show actions: GNOME and KDE do).
+//! Windows: toasts that open a brevduva: link when clicked, brevduva:message/<id>, and from their buttons
+//! brevduva:archive/<id>, brevduva:read/<id>, brevduva:reply/<id>, brevduva:join/<id>, brevduva:snooze/<id> (the
+//! installer registers the scheme): Windows starts the app with it, and the copy already running gets it (single
+//! instance), also from the notification centre after a restart. A toast's own click event only fires while the app
+//! still holds the toast. They go under the app's ID, which the installer's Start menu shortcut registers, tagged with
+//! the notification's id so they can be withdrawn.
 
-use serde_json::Value;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+    time::Duration,
+};
+
+use serde_json::{json, Value};
 use tauri::AppHandle;
 
-/// One new message to announce, as the service sends it.
-struct NewMail {
-    id: String,
-    subject: String,
-    from: String,
-    account: String,
+/// What a notification is, for its buttons.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    /// No buttons (a summary, the updater's).
+    Plain,
+    /// A new message: Reply, Mark as read, and Archive when there's an Archive folder.
+    Mail { archive: bool },
+    /// An event's reminder: Snooze, and Join when it has an online meeting.
+    Reminder { join: bool },
 }
+
+/// One notification to show.
+pub struct Note<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub subtitle: &'a str,
+    pub body: &'a str,
+    pub kind: Kind,
+}
+
+/// The buttons, in the order they're shown: (action id, label).
+pub fn buttons(kind: Kind) -> Vec<(&'static str, &'static str)> {
+    match kind {
+        Kind::Plain => vec![],
+        Kind::Mail { archive: true } => vec![("reply", "Reply"), ("archive", "Archive"), ("read", "Mark as Read")],
+        Kind::Mail { archive: false } => vec![("reply", "Reply"), ("read", "Mark as Read")],
+        Kind::Reminder { join: true } => vec![("join", "Join"), ("snooze", "Snooze 5 min")],
+        Kind::Reminder { join: false } => vec![("snooze", "Snooze 5 min")],
+    }
+}
+
+/// A notification with no buttons (the updater's, the checks').
+pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
+    show_note(&Note { id, title, subtitle, body, kind: Kind::Plain });
+}
+
+/// The reminders shown, by notification id ("r-<n>"), for their buttons (a restart forgets them: a click then opens
+/// the calendar).
+static REMINDERS: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
+static NEXT: AtomicU64 = AtomicU64::new(1);
 
 /// Asks the service what to announce and withdraws what has been read; called with each reading of the unread count.
 pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::tray::Service) {
     let got = service.json(client, true, "/api/desktop/notifications").await;
     let Some(n) = got else { return };
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
-    let fresh: Vec<NewMail> = n["new"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|m| m["id"].is_string())
-                .map(|m| NewMail { id: text(&m["id"]), subject: text(&m["subject"]), from: text(&m["from"]), account: text(&m["account"]) })
-                .collect()
-        })
-        .unwrap_or_default();
+    let fresh: Vec<&Value> = n["new"].as_array().map(|a| a.iter().filter(|m| m["id"].is_string()).collect()).unwrap_or_default();
     let done: Vec<String> = n["done"].as_array().map(|a| a.iter().map(text).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
     if !fresh.is_empty() || !done.is_empty() {
         eprintln!("[spike] new mail: {} to announce, {} read since", fresh.len(), done.len());
     }
     withdraw(&done);
     for m in fresh.iter().take(5) {
-        show(&m.id, if m.from.is_empty() { "New mail" } else { &m.from }, &m.account, if m.subject.is_empty() { "(no subject)" } else { &m.subject });
+        let (id, from, subject) = (text(&m["id"]), text(&m["from"]), text(&m["subject"]));
+        show_note(&Note {
+            id: &id,
+            title: if from.is_empty() { "New mail" } else { &from },
+            subtitle: m["account"].as_str().unwrap_or(""),
+            body: if subject.is_empty() { "(no subject)" } else { &subject },
+            kind: Kind::Mail { archive: m["canArchive"].as_bool().unwrap_or(false) },
+        });
     }
     if fresh.len() > 5 {
         let id = format!("more-{}", chrono::Utc::now().timestamp_millis());
@@ -50,29 +101,122 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::t
     let _ = app;
 }
 
-/// A click on a notification: its message opens (a summary just brings the window up).
+/// Event reminders: asks the service at the turn of each minute (a little after, so an alarm at 12:50:00 is due).
+pub async fn remind(app: AppHandle, client: reqwest::Client) {
+    loop {
+        let now = chrono::Utc::now().timestamp_millis();
+        let wait = 60_000 - now.rem_euclid(60_000) + 300;
+        tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+        let Some(service) = crate::tray::service(&app) else { continue };
+        let Some(r) = service.json(&client, true, "/api/desktop/reminders").await else { continue };
+        let due = r["due"].as_array().cloned().unwrap_or_default();
+        let missed = r["missed"].as_array().cloned().unwrap_or_default();
+        if !due.is_empty() || !missed.is_empty() {
+            eprintln!("[spike] reminders: {} due, {} missed", due.len(), missed.len());
+        }
+        for d in due {
+            show_reminder(d, "");
+        }
+        match missed.len() {
+            0 => {}
+            1 => show_reminder(missed[0].clone(), "Missed: "),
+            n => {
+                let titles: Vec<&str> = missed.iter().filter_map(|m| m["title"].as_str()).take(2).collect();
+                let body = if n > 2 { format!("{} and {} more", titles.join(", "), n - 2) } else { titles.join(" and ") };
+                let id = format!("missed-{}", chrono::Utc::now().timestamp_millis());
+                show(&id, "Missed reminders", "", &body);
+            }
+        }
+    }
+}
+
+fn show_reminder(r: Value, prefix: &str) {
+    let id = format!("r-{}", NEXT.fetch_add(1, Ordering::SeqCst));
+    let title = format!("{prefix}{}", r["title"].as_str().unwrap_or("Event"));
+    let body = r["body"].as_str().unwrap_or("").to_string();
+    let join = r["joinable"].as_bool().unwrap_or(false);
+    REMINDERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.clone(), r);
+    show_note(&Note { id: &id, title: &title, subtitle: "", body: &body, kind: Kind::Reminder { join } });
+}
+
+/// A click on a notification: its message opens (a summary just brings the window up), or its event.
 pub(crate) fn clicked(app: &AppHandle, id: &str) {
-    eprintln!("[spike] notification clicked: {id}");
+    acted(app, id, "");
+}
+
+/// A click ("") or a button of a notification.
+pub(crate) fn acted(app: &AppHandle, id: &str, action: &str) {
+    eprintln!("[spike] notification {}: {id}", if action.is_empty() { "clicked" } else { action });
     // the updater's own notification is macOS only (updater.rs)
     #[cfg(target_os = "macos")]
     if id == crate::updater::NOTIFICATION {
         crate::updater::clicked(app);
         return;
     }
+    if id.starts_with("missed-") {
+        crate::navigate(app, json!({ "view": "calendar" }));
+        return;
+    }
+    if id.starts_with("r-") {
+        let r = REMINDERS.lock().unwrap().get_or_insert_with(HashMap::new).get(id).cloned();
+        let Some(r) = r else {
+            // from before a restart: the calendar, at least
+            crate::navigate(app, json!({ "view": "calendar" }));
+            return;
+        };
+        let start = chrono::DateTime::from_timestamp_millis(r["start"].as_i64().unwrap_or(0)).map(|d| d.to_rfc3339()).unwrap_or_default();
+        match action {
+            "snooze" => {
+                withdraw(&[id.to_string()]);
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let body = json!({ "reminder": r, "minutes": 5 });
+                    if send(&app, "/api/desktop/reminders/snooze", body).await.is_none() {
+                        eprintln!("[spike] could not snooze the reminder");
+                    }
+                });
+            }
+            "join" => crate::navigate(app, json!({ "event": r["eventId"], "start": start, "join": true })),
+            _ => crate::navigate(app, json!({ "event": r["eventId"], "start": start })),
+        }
+        return;
+    }
     if id.starts_with("more-") || id.is_empty() {
         crate::show(app);
-    } else {
-        crate::navigate(app, serde_json::json!({ "message": id }));
+        return;
+    }
+    match action {
+        "archive" | "read" => {
+            withdraw(&[id.to_string()]);
+            let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
+            tauri::async_runtime::spawn(async move {
+                if send(&app, "/api/desktop/notifications/act", json!({ "id": id, "action": action })).await.is_none() {
+                    eprintln!("[spike] notification {action} of {id} failed");
+                }
+            });
+        }
+        "reply" => crate::navigate(app, json!({ "reply": id })),
+        _ => crate::navigate(app, json!({ "message": id })),
     }
 }
 
-#[cfg(target_os = "macos")]
-pub use mac::{delivered, setup, show, withdraw};
+/// POSTs to the service, waiting for it to be up (a button may start the app: Windows, and macOS after a restart).
+async fn send(app: &AppHandle, path: &str, body: Value) -> Option<Value> {
+    for _ in 0..120 {
+        if let Some(service) = crate::tray::service(app) {
+            return service.post(&reqwest::Client::new(), path, &body).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    None
+}
 
+#[cfg(target_os = "macos")]
+pub use mac::{delivered, setup, show_note, withdraw};
 #[cfg(target_os = "linux")]
-pub use linux::{delivered, setup, show, withdraw};
+pub use linux::{delivered, setup, show_note, withdraw};
 #[cfg(windows)]
-pub use win::{delivered, setup, show, withdraw};
+pub use win::{delivered, setup, show_note, withdraw};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -80,12 +224,51 @@ mod mac {
 
     use block2::RcBlock;
     use objc2::{define_class, msg_send, rc::Retained, runtime::{Bool, ProtocolObject}, AllocAnyThread, DefinedClass};
-    use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
+    use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSSet, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions, UNNotificationRequest,
-        UNNotificationResponse, UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction, UNNotificationActionOptions,
+        UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
+        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
     };
     use tauri::AppHandle;
+
+    use super::{buttons, Kind, Note};
+
+    /// The category of a kind of notification (its buttons), or None for none.
+    fn category(kind: Kind) -> Option<&'static str> {
+        match kind {
+            Kind::Plain => None,
+            Kind::Mail { archive: true } => Some("mail"),
+            Kind::Mail { archive: false } => Some("mail-no-archive"),
+            Kind::Reminder { join: true } => Some("reminder-join"),
+            Kind::Reminder { join: false } => Some("reminder"),
+        }
+    }
+
+    /// The categories, each with its buttons: Reply and Join bring the app forward, the others work in the background.
+    fn categories() -> Retained<NSSet<UNNotificationCategory>> {
+        let kinds = [Kind::Mail { archive: true }, Kind::Mail { archive: false }, Kind::Reminder { join: true }, Kind::Reminder { join: false }];
+        let list: Vec<Retained<UNNotificationCategory>> = kinds
+            .iter()
+            .filter_map(|&k| {
+                let actions: Vec<Retained<UNNotificationAction>> = buttons(k)
+                    .into_iter()
+                    .map(|(id, label)| {
+                        let options = if matches!(id, "reply" | "join") { UNNotificationActionOptions::Foreground } else { UNNotificationActionOptions::empty() };
+                        UNNotificationAction::actionWithIdentifier_title_options(&NSString::from_str(id), &NSString::from_str(label), options)
+                    })
+                    .collect();
+                Some(UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                    &NSString::from_str(category(k)?),
+                    &NSArray::from_retained_slice(&actions),
+                    &NSArray::new(),
+                    UNNotificationCategoryOptions::empty(),
+                ))
+            })
+            .collect();
+        NSSet::from_retained_slice(&list)
+    }
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and the delegate keeps no Objective-C state of its own.
@@ -97,11 +280,20 @@ mod mac {
         unsafe impl NSObjectProtocol for Delegate {}
 
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
-            /// A click on a notification (or on its default action).
+            /// A click on a notification (its default action), or one of its buttons.
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(&self, _center: &UNUserNotificationCenter, response: &UNNotificationResponse, handler: &block2::DynBlock<dyn Fn()>) {
                 let id = response.notification().request().identifier().to_string();
-                super::clicked(self.ivars(), &id);
+                let action = response.actionIdentifier();
+                // SAFETY: the framework's constant strings, there for as long as the framework is loaded.
+                let (default, dismiss) = unsafe { (UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier) };
+                if *action == *dismiss {
+                    // (only sent for categories that ask for it: none do)
+                } else if *action == *default {
+                    super::clicked(self.ivars(), &id);
+                } else {
+                    super::acted(self.ivars(), &id, &action.to_string());
+                }
                 handler.call(());
             }
 
@@ -143,6 +335,7 @@ mod mac {
         };
         let delegate = Delegate::new(app.clone());
         center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        center.setNotificationCategories(&categories());
         let _ = DELEGATE.set(Retained::into_raw(delegate) as usize); // kept for good
         let done = RcBlock::new(|granted: Bool, err: *mut NSError| {
             // SAFETY: the framework passes null or a valid error for the duration of the call.
@@ -165,17 +358,20 @@ mod mac {
         }
     }
 
-    pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
+    pub fn show_note(n: &Note) {
         let Some(center) = center() else { return };
         let content = UNMutableNotificationContent::new();
-        content.setTitle(&NSString::from_str(title));
-        if !subtitle.is_empty() {
-            content.setSubtitle(&NSString::from_str(subtitle));
+        content.setTitle(&NSString::from_str(n.title));
+        if !n.subtitle.is_empty() {
+            content.setSubtitle(&NSString::from_str(n.subtitle));
         }
-        content.setBody(&NSString::from_str(body));
+        content.setBody(&NSString::from_str(n.body));
         content.setSound(Some(&UNNotificationSound::defaultSound()));
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(id), &content, None);
-        let id = id.to_string();
+        if let Some(c) = category(n.kind) {
+            content.setCategoryIdentifier(&NSString::from_str(c));
+        }
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(n.id), &content, None);
+        let id = n.id.to_string();
         let done = RcBlock::new(move |err: *mut NSError| {
             if !err.is_null() {
                 eprintln!("[spike] notification {id} was not shown (not allowed?)");
@@ -219,6 +415,8 @@ mod linux {
 
     use tauri::AppHandle;
 
+    use super::{buttons, Kind, Note};
+
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// What is on screen: the message's id → the notification service's id for it.
     static SHOWN: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
@@ -230,29 +428,33 @@ mod linux {
         let _ = APP.set(app.clone());
     }
 
-    /// Shows it and, on a thread of its own, waits for its click (or for it to go).
-    pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
+    /// Shows it and, on a thread of its own, waits for its click or a button (or for it to go).
+    pub fn show_note(n: &Note) {
         let Some(app) = APP.get().cloned() else { return };
-        let (id, title) = (id.to_string(), title.to_string());
+        let (id, title, kind) = (n.id.to_string(), n.title.to_string(), n.kind);
         // the account under the subject, as there is no subtitle
-        let body = if subtitle.is_empty() { body.to_string() } else { format!("{body}\n{subtitle}") };
+        let body = if n.subtitle.is_empty() { n.body.to_string() } else { format!("{}\n{}", n.body, n.subtitle) };
         std::thread::spawn(move || {
-            let shown_now = notify_rust::Notification::new()
-                .appname(crate::APP_NAME)
+            let mut note = notify_rust::Notification::new();
+            note.appname(crate::APP_NAME)
                 .summary(&title)
                 .body(&body)
-                .icon("mail-unread")
                 .hint(notify_rust::Hint::DesktopEntry("Brevduva".into()))
-                .hint(notify_rust::Hint::Category("email.arrived".into()))
-                .action("default", "Open")
-                .show();
-            match shown_now {
+                .action("default", "Open");
+            match kind {
+                Kind::Reminder { .. } => note.icon("appointment-soon").hint(notify_rust::Hint::Category("x-brevduva.reminder".into())),
+                _ => note.icon("mail-unread").hint(notify_rust::Hint::Category("email.arrived".into())),
+            };
+            for (action, label) in buttons(kind) {
+                note.action(action, label);
+            }
+            match note.show() {
                 Ok(handle) => {
                     shown().insert(id.clone(), handle.id());
-                    handle.wait_for_action(|action| {
-                        if action == "default" {
-                            super::clicked(&app, &id);
-                        }
+                    handle.wait_for_action(|action| match action {
+                        "default" => super::clicked(&app, &id),
+                        "__closed" => {}
+                        a => super::acted(&app, &id, a),
                     });
                     shown().remove(&id);
                 }
@@ -299,6 +501,8 @@ mod win {
         UI::Notifications::{ToastNotification, ToastNotificationManager},
     };
 
+    use super::{buttons, Note};
+
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// What was shown, for checks.
     static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -329,18 +533,26 @@ mod win {
         format!("{:016x}", h.finish())
     }
 
-    pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
+    /// A brevduva: link with the id in it (percent-encoded).
+    fn link(what: &str, id: &str) -> String {
+        let enc: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+        format!("brevduva:{what}/{enc}")
+    }
+
+    pub fn show_note(n: &Note) {
         let Some(app) = APP.get() else { return };
-        let link = if id.starts_with("more-") {
-            "brevduva:show".to_string()
-        } else {
-            let enc: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-            format!("brevduva:message/{enc}")
-        };
+        let (id, title, subtitle, body) = (n.id, n.title, n.subtitle, n.body);
+        // a click: the message, the event; a summary just brings the window up
+        let click = if id.starts_with("more-") || id.starts_with("missed-") { "brevduva:show".to_string() } else { link("message", id) };
         let account = if subtitle.is_empty() { String::new() } else { format!(r#"<text placement="attribution">{}</text>"#, xml(subtitle)) };
+        let actions: String = buttons(n.kind)
+            .into_iter()
+            .map(|(action, label)| format!(r#"<action content="{}" activationType="protocol" arguments="{}"/>"#, xml(label), xml(&link(action, id))))
+            .collect();
+        let actions = if actions.is_empty() { String::new() } else { format!("<actions>{actions}</actions>") };
         let toast = format!(
-            r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual></toast>"#,
-            xml(&link), xml(title), xml(body)
+            r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual>{actions}</toast>"#,
+            xml(&click), xml(title), xml(body)
         );
         let shown = (|| -> windows::core::Result<()> {
             let doc = XmlDocument::new()?;

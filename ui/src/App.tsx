@@ -184,6 +184,14 @@ function MailApp() {
         wantFolder.current = String(m.folderId);
         setAccountId(m.accountId); setFolderId(String(m.folderId)); setView("mail"); setFocus(m);
       }
+      // a notification's buttons: Reply to a new message, an event's reminder (opened, or its meeting joined)
+      if (typeof open?.reply === "string") {
+        const m = await api<any>(`/messages/${encodeURIComponent(open.reply)}`).catch(() => null);
+        if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
+        const { replyInit } = await import("./replies.ts");
+        setCompose(replyInit(m, accountsRef.current, String(m.accountId), false));
+      }
+      if (typeof open?.event === "string") openEvent.current(open.event, String(open.start ?? ""), open.join === true);
     });
     tellDesktopReady();
     return off;
@@ -401,6 +409,29 @@ function MailApp() {
   const menuBar = useMenuBar(accounts, loaded, folders);
   const [calendarAsk, setCalendarAsk] = useState<{ n: number; open?: CalEvent; create?: boolean } | null>(null);
   const clearCalendarAsk = useCallback(() => setCalendarAsk(null), []);
+  // an event from the menu bar or a reminder: opened in the calendar, or its meeting joined. One outside the menu bar's
+  // days (a reminder days ahead) is looked for around its start.
+  const openEvent = useRef(async (_id: string, _start: string, _join: boolean) => {});
+  openEvent.current = async (id, start, join) => {
+    let e = await menuBar.event(id);
+    const at = Date.parse(start);
+    if (!e && !Number.isNaN(at)) {
+      const day = 86_400_000, from = new Date(at - day).toISOString(), to = new Date(at + day).toISOString();
+      const r = await api<{ events: CalEvent[] }>(`/calendar/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`).catch(() => null);
+      e = r?.events.find((x) => x.id === id) ?? null;
+    }
+    if (!e) { toast({ kind: "error", message: "That event could not be found. It may have been moved or deleted." }); return; }
+    if (join) {
+      const j = joinable(e, ncBaseUrl());
+      if (!j) toast({ kind: "error", message: `“${e.title}” has no meeting link.` });
+      else if ("talk" in j) openTalk(j.talk, toast, e.title);
+      else openMeeting(j.url);
+      return;
+    }
+    if (!views) return;
+    const s = new Date(e.start), day = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}-${String(s.getDate()).padStart(2, "0")}`;
+    setCalendarDay(`${day}#${Date.now()}`); setMode("calendar"); setCalendarAsk({ n: Date.now(), open: e });
+  };
   useMenuBarActions(async (a) => {
     if (a.kind === "compose") {
       if (accountsRef.current.length) setCompose({ accountId: live.current.accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." });
@@ -414,18 +445,7 @@ function MailApp() {
       if (!views) return;
       setMode("calendar"); setCalendarAsk({ n: Date.now(), create: true });
     } else if (a.kind === "event" || a.kind === "join") {
-      const e = await menuBar.event(a.id);
-      if (!e) { toast({ kind: "error", message: "That event could not be found. It may have been moved or deleted." }); return; }
-      if (a.kind === "join") {
-        const j = joinable(e, ncBaseUrl());
-        if (!j) toast({ kind: "error", message: `“${e.title}” has no meeting link.` });
-        else if ("talk" in j) openTalk(j.talk, toast, e.title);
-        else openMeeting(j.url);
-        return;
-      }
-      if (!views) return;
-      const s = new Date(e.start), day = `${s.getFullYear()}-${String(s.getMonth() + 1).padStart(2, "0")}-${String(s.getDate()).padStart(2, "0")}`;
-      setCalendarDay(`${day}#${Date.now()}`); setMode("calendar"); setCalendarAsk({ n: Date.now(), open: e });
+      await openEvent.current(a.id, "", a.kind === "join");
     }
   });
   const foldersRef = useRef(folders); foldersRef.current = folders;
