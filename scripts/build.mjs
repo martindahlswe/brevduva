@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { INVITES } from "./invites.mjs";
+import { STYLES } from "./styles.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -29,6 +30,7 @@ rmSync(dist, { recursive: true, force: true });
 const UA = JSON.stringify(`Brevduva/${pkg.version}`);
 const IDENTITY = [
   ...INVITES,
+  ...STYLES,
   { file: "mail.ts", from: `clientInfo: { name: "NCMail",`, to: `clientInfo: { name: "Brevduva",` },
   // the app's token comes in Brevduva's header (proxy.rs, the launcher), as the Rust service (adapters/http) takes it
   { file: "desktop.ts", from: `req.headers["x-ncmail-desktop"]`, to: `req.headers["x-brevduva-desktop"]` },
@@ -42,6 +44,7 @@ const IDENTITY = [
   { file: "calendar/vcal.ts", from: `"PRODID:-//NCMail//vCalendar 1.0//EN"`, to: `"PRODID:-//Brevduva//vCalendar 1.0//EN"` },
   { file: "calendar/tnef.ts", from: `"PRODID:-//NCMail//TNEF//EN"`, to: `"PRODID:-//Brevduva//TNEF//EN"` },
   { file: "dav/vcard.ts", from: `"PRODID:-//NCMail//NCMail//EN"`, to: `"PRODID:-//Brevduva//Brevduva//EN"` },
+
 ];
 
 // The app's icon for the page's header (after the traffic lights), as a data: URL the page can show as it is

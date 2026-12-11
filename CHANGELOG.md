@@ -6,6 +6,15 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-11
+
+### Fixed
+- **Moving mail by dragging it onto a folder** works again. Since 0.12.0 the window took every drag for itself, so the
+  folder never saw the drop.
+- **Signatures and other mail from Outlook** no longer have a blank line between every line. Brevduva now uses the
+  message's own simple formatting rules (such as Outlook's paragraph spacing), as macOS Mail does; mail read before is
+  shown the new way when you open it again.
+
 ## [0.12.3] - 2026-12-10
 
 ### Changed
@@ -320,7 +329,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v0.12.4...HEAD
+[0.12.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.4
 [0.12.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.3
 [0.12.2]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.2
 [0.12.1]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.1
