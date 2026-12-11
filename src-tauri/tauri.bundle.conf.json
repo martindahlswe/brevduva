@@ -1,10 +1,7 @@
 {
   "bundle": {
     "resources": {
-      "../resources/web": "web",
-      "../resources/service": "service",
-      "../resources/node": "node",
-      "../resources/backend": "backend"
+      "../resources/web": "web"
     }
   }
 }

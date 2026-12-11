@@ -1,9 +1,101 @@
 // window.brevduvaDesktop for the Tauri window: what src/preload.ts gives the page under Electron (see
 // ui/src/embed.ts for the page's side). Injected before the page's own scripts; __NATIVE__ is filled in by
-// the Rust side with how the window was made. Only the app's own page (on the loopback proxy) gets it.
+// the Rust side with how the window was made. Only the app's own page gets it: on the app's own scheme
+// (brevduva-app://localhost, on Windows http://brevduva-app.localhost), or with BREVDUVA_BACKEND=node on the loopback proxy.
 (() => {
-  if (location.protocol !== "http:" || location.hostname !== "127.0.0.1") return;
+  const scheme = location.protocol === "brevduva-app:" || location.host === "brevduva-app.localhost";
+  if (!scheme && (location.protocol !== "http:" || location.hostname !== "127.0.0.1")) return;
   const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args || {});
+  // On the app's scheme the live updates (/api/events) can't stream as an answer: they come over a Tauri channel
+  // (service.rs events), read here as an EventSource, so the page needn't know. Messages carry their order (index);
+  // {"lagged":true} means the window fell behind, and the stream reconnects after 3 seconds, as an event stream does.
+  if (scheme) {
+    const Native = window.EventSource;
+    const I = window.__TAURI_INTERNALS__;
+    class AppEvents extends EventTarget {
+      constructor(url, init) {
+        super();
+        const u = new URL(url, location.href);
+        if (u.origin !== location.origin || u.pathname !== "/api/events") return new Native(url, init);
+        this.url = u.href;
+        this.withCredentials = false;
+        this.readyState = 0;
+        this.onopen = this.onmessage = this.onerror = null;
+        this.open();
+      }
+      open() {
+        let next = 0;
+        const held = new Map();
+        this.id = I.transformCallback((p) => {
+          held.set(p.index, p);
+          while (held.has(next)) {
+            const q = held.get(next);
+            held.delete(next);
+            next++;
+            if (q.end) { this.fail(false); return; }
+            if (this.readyState === 2) return;
+            if (q.message === '{"lagged":true}') { this.fail(false); return; }
+            this.fire("message", new MessageEvent("message", { data: q.message, origin: location.origin }));
+          }
+        });
+        invoke("events", { channel: `__CHANNEL__:${this.id}` }).then(
+          () => { if (this.readyState !== 2) { this.readyState = 1; this.fire("open"); } },
+          () => this.fail(false),
+        );
+      }
+      fail(closed) {
+        if (this.readyState === 2) return;
+        I.unregisterCallback(this.id);
+        this.readyState = closed ? 2 : 0;
+        this.fire("error");
+        if (!closed) setTimeout(() => { if (this.readyState !== 2) this.open(); }, 3000);
+      }
+      fire(type, ev = new Event(type)) {
+        this.dispatchEvent(ev);
+        const h = this[`on${type}`];
+        if (typeof h === "function") h.call(this, ev);
+      }
+      close() {
+        if (this.readyState === 2) return;
+        this.readyState = 2;
+        I.unregisterCallback(this.id);
+      }
+    }
+    Object.assign(AppEvents, { CONNECTING: 0, OPEN: 1, CLOSED: 2 });
+    window.EventSource = AppEvents;
+
+    // WKWebView hands a scheme's handler no body for a FormData with a file in it, or a Blob (they're streamed, and
+    // only whole bodies get through): such a body is made into bytes here first, with the multipart type and boundary
+    // the browser would have sent. Uploads, attachments and key imports go this way.
+    const streamed = (b) => b instanceof FormData || b instanceof Blob;
+    const asBytes = async (b) => {
+      const r = new Response(b);
+      return { bytes: await r.arrayBuffer(), type: r.headers.get("content-type") };
+    };
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      if (init && streamed(init.body)) {
+        const { bytes, type } = await asBytes(init.body);
+        const headers = new Headers(init.headers);
+        if (type && !(init.body instanceof Blob && headers.has("content-type"))) headers.set("content-type", type);
+        return nativeFetch(input, { ...init, body: bytes, headers });
+      }
+      return nativeFetch(input, init);
+    };
+    const nativeSend = XMLHttpRequest.prototype.send;
+    const nativeHeader = XMLHttpRequest.prototype.setRequestHeader;
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+      if (name.toLowerCase() === "content-type") this.__type = true;
+      return nativeHeader.call(this, name, value);
+    };
+    XMLHttpRequest.prototype.send = function (body) {
+      if (!streamed(body)) return nativeSend.call(this, body);
+      asBytes(body).then(({ bytes, type }) => {
+        if (type && !(body instanceof Blob && this.__type)) nativeHeader.call(this, "content-type", type);
+        nativeSend.call(this, bytes);
+      }, () => nativeSend.call(this, body));
+    };
+  }
   const listen = (event, fn) => { window.__TAURI__.event.listen(event, (e) => fn(e.payload)); };
   // The app's own pages (the composer, Settings: popout.ts) open as windows the app makes (open_app_window), each with
   // its own channel to the app; the page gets a handle that can close it and knows when it has closed. Other addresses

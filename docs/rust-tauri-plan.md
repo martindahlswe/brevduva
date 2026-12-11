@@ -183,7 +183,7 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | Notifications that open the message on click | UNUserNotificationCenter (macOS), `notify-rust` (Linux), WinRT toasts that open a `brevduva:message/<id>` link (Windows; the toast's own click event fires only while the app holds it); ✅ click checked on all three, and withdrawn when read |
 | `safeStorage` key | `keyring` crate (Keychain, Credential Manager, Secret Service) |
 | Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
-| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front; on Linux straight from `cert9.db` when `certutil` isn't installed) ✅ on macOS, ✅ Windows (in the VM), ✅ Linux with and without `certutil` (`run.sh certstore`) |
+| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front; on Linux straight from `cert9.db` when `certutil` isn't installed) ✅ on macOS, ✅ Windows (in the VM), ✅ Linux with and without `certutil` (`run.sh certstore`). 1.0 reads them in the shell (`certstore.rs`), and without `certutil` straight from `cert9.db` as 0.12 did (rusqlite, read-only) |
 | Talk app detection (`talk.ts`) | ported as is |
 | Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)), built by the release workflow; ✅ 0.12.0 → 0.12.1 on all three systems |
 | Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script (`src/notice.js`) ✅ |
@@ -234,8 +234,11 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 5. **Cleanup.** Once the Tauri app has started cleanly twice, the Chromium profile folders (`Cache`, `GPUCache`,
    `Local Storage`, `Session Storage` and so on) are deleted. ✅ `leftovers.rs`: on the second start whose mail service came
    up, only names Chromium writes are deleted, and not while an Electron Brevduva holds the folder (its `SingletonLock`
-   points at a live process, or on Windows its `lockfile` is open). Windows keeps `Local State` until the key has its
-   own entry (item 3). Checked by unit tests and in the Linux container (`run.sh leftovers`).
+   points at a live process, or on Windows its `lockfile` is open). `Local State` always stays, as does `secret-key.enc`
+   (decided 11 December 2026): on Windows it holds the DPAPI-wrapped key `secret-key.enc` needs, so if the app's own key
+   entry is lost (a moved profile, cleared credentials) the next start reads the key from there again and keeps it again
+   (`data_key` in service.rs), where before the stored passwords would have been lost. It's a few hundred bytes. Checked
+   by unit tests and in the Linux container (`run.sh leftovers`).
 
 ### Visual parity in the webview (the biggest risk in phase 1)
 
@@ -270,9 +273,18 @@ TypeScript types in `ui/` are generated from Rust instead of written by hand.
 
 1. **adapter-http first.** axum serves **the same routes, JSON and event stream** as NCMail's service, by calling the
    core, on loopback with the same token check. The UI doesn't change, and the conformance suite runs against it.
-2. **adapter-tauri next, route by route.** `ui/src/api.ts` gets a transport switch: a route that has a Tauri command
-   goes through `invoke`, the rest through `fetch`. Events move to a Tauri `Channel`. When the last route has moved, 1.0
-   loads the UI from the app bundle, and has no loopback port and no token. adapter-http stays, used only by the tests.
+2. **adapter-tauri next** ✅ (11 December 2026, in 1.0). Built differently from the first idea (`invoke` route by
+   route, with a transport switch in `ui/src/api.ts`): the page is loaded from a URI scheme of the app's own
+   (`brevduva-app://localhost`, on Windows `http://brevduva-app.localhost`), and everything it asks there, by `fetch` or
+   by address (attachments, pictures, downloads, uploads), is answered by adapter-http's router called in-process
+   (`adapters/tauri`). The same routes and JSON the conformance runs test, no socket and no token, and the UI unchanged.
+   The event stream can't be answered whole, so it comes over a Tauri `Channel` (the `events` command), which the
+   shell's bridge script reads as an `EventSource` for `/api/events`. The loopback proxy (`proxy.rs`) stays only for
+   `BREVDUVA_BACKEND=node`. What the page remembered moves once from the loopback origin to the scheme (`pagemove.rs`).
+   Two things a scheme does differently from a socket: WKWebView hands the handler no body for a `FormData` with a file
+   in it or a `Blob` (they're streamed), so the bridge script makes such bodies into bytes first, with the same multipart
+   type; and WebKit makes no download from a load on a custom scheme, so an `/api/…` address the page goes to (not
+   `?inline=1`) is fetched in-process by the shell and saved through the Save dialog (`service::download`).
 3. **adapter-uniffi** is not part of 1.0. Keeping the core free of HTTP and Tauri is what keeps it possible.
 
 Rule for the core: no `axum`, `tauri`, `http` or UI types in any `core/` crate's public API. A CI check
@@ -318,6 +330,27 @@ One `brevduva.sqlite` in the data folder, in WAL mode. Schema changes are number
 
 Performance check before going further: search and list queries on a corpus of 500,000 headers must be at least as fast
 as PostgreSQL. That's the case to prove in the first weeks of phase 2 (see "Order of work").
+
+Done (11 December 2026), with `adapters/http/conformance/speed.mjs`: the same 500,000-message Inbox in 0.12 (NCMail on
+PostgreSQL, from `legacy/seed.mjs`) and 1.0 (the release Rust service, filled by `seed.rs` in a `bench` build, which
+isn't in release builds), the same 17 list and search requests over HTTP, median of 9. All 17 are at least as fast in
+1.0. It took migration 14:
+- the indexes NCMail had for the list's other sorts, starred mail and conversations, with the list query's own
+  expressions and `collate text` (without them, sorting by sender or subject read the whole folder);
+- an FTS5 trigram index on the header search text (`detail='none'`, about 20 MB at 500,000), used for terms of three
+  or more characters; the search starts from its hits (`+m.folder_id` keeps SQLite off the folder's date index);
+- the conversation index covers what the list counts (unread, flags, senders), and the counts are one grouped query
+  for the page's conversations instead of reading every message of each, some thousands long.
+
+| request (500,000 messages) | 0.12 (PostgreSQL) | 1.0 (SQLite) |
+|---|---|---|
+| Inbox, first page / 40 pages down | 1.1 / 1.0 ms | 0.5 / 0.6 ms |
+| by sender, first page / 10 pages down | 0.8 / 0.9 ms | 0.6 / 1.2 ms (within the 2 ms slack) |
+| conversations | 25.3 ms | 17.3 ms |
+| search: a word in many / a number / nothing matches | 388 / 2.9 / 3.2 ms | 188 / 1.1 / 0.8 ms |
+| search: `from:` / this folder only | 649 / 278 ms | 111 / 190 ms |
+
+Filling the store goes through the triggers, so seeding 500,000 took 110 s against 75 s without the trigram index.
 
 ### Order of work inside phase 2
 
@@ -498,9 +531,18 @@ Each step ends with the matching conformance tests passing against the Rust serv
    members. Your email address in Nextcloud counts as yours for invitations. Side by side with NCMail: 742 answers,
    all the same, against a fake Nextcloud for each service (`conformance/fake-nextcloud.mjs`: login flow, OCS, Files,
    Talk, Teams; calendars and contacts passed on to the test stack's Radicale), and what each service wrote there
-   (files, Talk calls, tasks and events, chat messages, app passwords taken back) compared too. Not tested against a
-   real Nextcloud; NCMail's start-up step that connects the calendars of users linked before 0.7 isn't needed here
-   (the data move copies `dav_accounts`).
+   (files, Talk calls, tasks and events, chat messages, app passwords taken back) compared too. Against a real
+   Nextcloud (33.0.11 in the local test containers, a test user, brevduva-service from e0ff143; 11 December 2026), all
+   29 checks pass with no code changes. They cover the address, a wrong app password refused, connecting with an app
+   password, the status, the login flow started and polled, the integrations, files at the top and in a folder, a file
+   attached (the same bytes), a path outside the user's files refused, calendars and task lists, a contact known, added
+   and not added twice, an attachment saved twice ("kvitto (1).pdf"), an event and a task from a mail (found by a
+   REPORT), and disconnecting (the app password revoked). Not covered: approving the login flow in a browser, and Talk
+   (not installed there). Known, and the same in NCMail: a user with no "contacts" book yet (never logged in to the web
+   page) gets "Nextcloud refused the contact (404)" when adding one, because books[0] is then Nextcloud's read-only
+   system book (`z-server-generated--system`). Skipping `z-server-generated`/`z-app-generated` books would give "You
+   have no address book" instead. NCMail's start-up step that connects the calendars of users linked before 0.7 isn't
+   needed here (the data move copies `dav_accounts`).
 12. The app runs the Rust core 🔧 (11 December 2026): `src-tauri/src/service.rs` replaces 0.12's launcher
    (`legacy/backend.mjs`, still there with `BREVDUVA_BACKEND=node`). The core runs inside the app, with adapter-http on
    loopback and the same token, so the page, the proxy, the tray and the notifications don't change; the routes now
@@ -514,8 +556,49 @@ Each step ends with the matching conformance tests passing against the Rust serv
    app's smoke check (`BREVDUVA_EXE=target/debug/brevduva node src-tauri/checks/smoke.mjs`) and
    `move.mjs --app`: a 0.12 folder opened by the app, moved, and the page's answers the same as NCMail's.
    The test app (`stage.mjs --bundle`, bundle ID ending in `.test`) has a data folder of its own ("Brevduva Test")
-   and doesn't update itself. Still to do: the core's own log file (`service.log`); compression and ETags;
-   the bundle (`stage.mjs` still ships Node and NCMail's service); Windows and Linux not run yet.
+   and doesn't update itself. The core logs what fails in the background to `logs/service.log` (`core/src/log.rs`,
+   10 MB, then `.1`, as the launcher did); the routes' answers are compressed (brotli or gzip over 1 KB) and carry
+   `@fastify/etag`'s SHA-1 ETags with 304s (`adapters/http/src/compress.rs`); the bundle carries only the web build and
+   PostgreSQL (for the move), no Node and no NCMail service (`stage.mjs`). The page is on the app's own scheme
+   (adapter-tauri, above): no port and no token. Checked on macOS: `move.mjs --app` (all the same, through the scheme)
+   and `checks/page-memory.mjs` (0.12's page on the loopback proxy, then 1.0 twice: the page's memory moved once, live
+   updates over the channel, a request's body), and `checks/scheme-files.mjs` (2 MB up as a dropped file goes, fetched
+   back and downloaded, the same bytes); the same three in the Linux container (WebKitGTK, `linux/inside.sh scheme`).
+   The 1.0 app of c1eb166 (before adapter-tauri, still on the loopback port) on an Ubuntu 26.04 ARM64 VM: start, sync,
+   an Outlook signature with no gaps, attachments, both real Electron key files (no keyring v10 and GNOME Keyring v11,
+   the keys match), the app keeping its own key entry, the move of a seeded 0.12 folder, and certutil certificates.
+   Windows 11 VM, f337157 built for x86_64 (11 December 2026). On an empty folder: the page on the app's own scheme
+   (`http://brevduva-app.localhost`), a test user synced (3 messages in 1.0 s), an Outlook signature with no gaps, an
+   attachment intact, and the list drawn 307 ms after the mail came. On a copy of a real 0.12 folder:
+   - start 1 read Electron's key with DPAPI, kept it in Credential Manager, moved the data (486 folders) and moved the
+     page's 8 remembered things to the scheme;
+   - start 2 took the key from its own entry and removed Electron's leftovers, keeping `Local State` and
+     `secret-key.enc`;
+   - with the Credential Manager entry deleted, start 3 read `secret-key.enc` through `Local State` again, kept the key
+     again, and the account synced.
+   Linux certificates without `certutil` are read straight from `cert9.db` again, as 0.12 did (`certstore.rs`,
+   `run.sh certstore`: the test certificate reaches `trusted-certs.pem` with and without `certutil`).
+   The heavy screens with the Rust core pass in the container (WebKitGTK), on an Inbox of 50,000 filled by `seed.rs`
+   through the core's own `store_rows` (`inside.sh run`, a `bench` build with `BREVDUVA_BENCH_SEED`): first rows in
+   295 ms, scrolling at 60 frames a second (median 17 ms, p95 19 ms), a jump in 52 ms, the 400-story newsletter
+   loaded in 203 ms and drawn in 354 ms. The 500,000-header speed check passes too (see "Storage").
+   The update path to 1.0 on Linux (11 December 2026, `linux/inside.sh update1`, in the container with no network):
+   "release 1.0.0" is an AppImage (`stage.mjs --bundles appimage`: the .deb makes Tauri download a GStreamer plugin)
+   signed with the throwaway key. Tauri's AppImage tools (linuxdeploy, AppRun, the appimage plugin, and the AppImage
+   runtime through `LDAI_RUNTIME_FILE`) are kept in the container's volume: `inside.sh tools` is the one step with
+   network. Results:
+   - 0.11's updater installed 1.0.0; 1.0 read the key from `secret-key.enc` (Chromium's fixed key, no keyring) and moved
+     the data: accounts 1, folders 6, dav_accounts 1, dav_collections 3;
+   - 0.12.4 (`OLD=0.12.4`, what users run now), 0.12.2 (the default) and 0.12.1 each found 1.0.0 through the updater
+     plugin, installed it over its AppImage and restarted; 1.0 drew the "updated" notice, read `secret-key.enc` and
+     moved the data (accounts 1, identities 1, folders 6, dav_accounts 1, dav_collections 3); `postgres-before-1.0`
+     kept beside `brevduva.sqlite`. 0.12.2 and 0.12.4 are built from their tags (ncmail at the pinned commit) as they
+     were released, with `--bench --config insecure.json` (the check's update server is `http`), throwaway keys, and
+     only the AppImage (their `stage.mjs` always adds the .deb, which needs a download): the parts on the Mac
+     (`pnpm install --offline`, the UI, `scripts/build.mjs --stage`, `legacy/build.mjs`), then `inside.sh release`
+     from that tree.
+   Still to do:
+   - adapter-tauri on the Ubuntu VM.
 
 ### Testing the Rust service
 
@@ -654,3 +737,5 @@ The webview spike decided first: **go** (9 December 2026), on macOS, Windows and
 7. ~~**Signing:** a paid Apple Developer ID (and a Windows code-signing certificate)?~~ Settled (10 December 2026): no
    paid accounts for now. Releases go to GitHub signed ad hoc on macOS (right-click > Open the first time) and unsigned
    on Windows (SmartScreen warns), as 0.11 was; a Developer ID may come later if an employer pays for one.
+8. ~~**adapter-tauri in 1.0 or later?**~~ Settled (11 December 2026): in 1.0. 1.0 has no loopback port and no token;
+   the page's saved settings (`localStorage`, kept by the same port until now) move to the new origin once.

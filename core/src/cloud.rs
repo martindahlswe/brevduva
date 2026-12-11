@@ -352,7 +352,7 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             if let Err(e) = core.connect_nextcloud_dav().await {
-                eprintln!("brevduva: connecting Nextcloud calendars and contacts failed: {e}");
+                crate::note!("connecting Nextcloud calendars and contacts failed: {e}");
             }
         });
         Ok(())
@@ -416,7 +416,7 @@ impl Core {
             return Err(e);
         }
         if let Err(e) = self.sync_contacts(&a, false).await {
-            eprintln!("brevduva: copying contacts failed: {e}");
+            crate::note!("copying contacts failed: {e}");
         }
         Ok(Some(a.id))
     }
@@ -623,7 +623,8 @@ impl Core {
             return Err(refuse(Refusal::Forbidden, "Only a moderator of this conversation can change it."));
         }
         let now_public = now["public"] == json!(true);
-        if let Some(n) = name.filter(|n| now["name"].as_str() != Some(n.as_str())) {
+        // Talk keeps an event room's name with its event and refuses to rename it, so a renamed event leaves it be
+        if let Some(n) = name.filter(|n| now["name"].as_str() != Some(n.as_str()) && now["eventRoom"] != json!(true)) {
             self.ocs(&l, "PUT", &at, Some(json!({ "roomName": n }))).await?;
         }
         if public == Some(true) && !now_public {

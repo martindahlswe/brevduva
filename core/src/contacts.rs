@@ -548,7 +548,7 @@ impl Core {
             return Err(e);
         }
         if let Err(e) = self.sync_contacts(&a, false).await {
-            eprintln!("brevduva: copying contacts failed: {e}");
+            crate::note!("copying contacts failed: {e}");
         }
         self.dav_out_one(&a.id).await
     }
