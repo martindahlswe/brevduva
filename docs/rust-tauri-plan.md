@@ -589,12 +589,12 @@ Each step ends with the matching conformance tests passing against the Rust serv
    network. Results:
    - 0.11's updater installed 1.0.0; 1.0 read the key from `secret-key.enc` (Chromium's fixed key, no keyring) and moved
      the data: accounts 1, folders 6, dav_accounts 1, dav_collections 3;
-   - 0.12.1 (`OLD=0.12.1`) found 1.0.0 through the updater plugin, installed it over its AppImage and restarted; 1.0 drew
-     the "updated" notice, read `secret-key.enc` and moved the data (accounts 1, identities 1, folders 6, dav_accounts 1,
-     dav_collections 3); `postgres-before-1.0` kept beside `brevduva.sqlite`.
+   - 0.12.2 (and 0.12.1, `OLD=0.12.1`) found 1.0.0 through the updater plugin, installed it over its AppImage and
+     restarted; 1.0 drew the "updated" notice, read `secret-key.enc` and moved the data (accounts 1, identities 1,
+     folders 6, dav_accounts 1, dav_collections 3); `postgres-before-1.0` kept beside `brevduva.sqlite`. The 0.12.2 here
+     is built from the `v0.12.2` tag (ncmail at its pinned commit) as it was released, with `--bench --config
+     insecure.json`, and only its AppImage (its `stage.mjs` always adds the .deb, which needs a download).
    Still to do:
-   - The update path to 1.0 from 0.12.2 itself: the container's 0.12.2 was built without the test config that allows
-     the check's `http` update server, so it refuses it; `OLD=0.12.2` needs a 0.12.2 build with `--config insecure.json`.
    - adapter-tauri on the Ubuntu VM.
 
 ### Testing the Rust service
