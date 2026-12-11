@@ -4,9 +4,9 @@
 //!
 //! On the first start after 0.12 the data folder still has `postgres/`: its data is moved into SQLite first
 //! (brevduva-migrate), with the progress in the window, and then the core opens. The launcher's other jobs come along:
-//! the data key (the app's keychain entry, else 0.12's plain file, else a new one), people's certificates from this
-//! computer's certificate store (certstore.rs, now, every ten minutes and when the window comes to the front), and the
-//! web build, served by the same routes.
+//! the data key (the app's keychain entry, else 0.12's plain file, else Electron's safeStorage, else a new one), people's
+//! certificates from this computer's certificate store (certstore.rs, now, every ten minutes and when the window comes
+//! to the front), and the web build, served by the same routes.
 //!
 //! `BREVDUVA_BACKEND=node` still starts the old launcher, to compare with.
 
@@ -39,7 +39,8 @@ fn splash(app: &AppHandle, text: &str) {
 }
 
 /// The key that encrypts stored passwords: the app's own keychain entry (kept since 0.12), else the plain file 0.12
-/// and Electron keep when there is no keychain, else a new folder's new key (kept as 0.12 keeps it).
+/// and Electron keep when there is no keychain, else Electron's safeStorage (`secret-key.enc`), else a new folder's new
+/// key (kept as 0.12 keeps it).
 fn data_key(data: &Path) -> Result<[u8; 32], String> {
     let (text, how) = match keystore::get(data) {
         Some(k) => (k, "the app's own keychain entry"),
@@ -47,8 +48,12 @@ fn data_key(data: &Path) -> Result<[u8; 32], String> {
             (std::fs::read_to_string(data.join("secret-key")).map_err(|e| format!("could not read the data key: {e}"))?, "secret-key")
         }
         None if data.join("secret-key.enc").is_file() => {
-            // Electron's safeStorage: 0.12 moves the key to the app's own entry on its first start
-            return Err("This data folder's key is still in the older Brevduva's keychain item. Open Brevduva 0.12 once, then this version.".into());
+            // Electron's safeStorage (0.11 and before; and on Linux without a keyring the app's own entry can't be kept,
+            // so it's read from there each time): read, then kept in the app's own entry where there is one, as 0.12 did
+            let (key, how) = brevduva_migrate::safestorage::read_data_key(data).map_err(|e| format!("could not read the data key Electron kept: {e}"))?;
+            log(&format!("read the key with {how}"));
+            keystore::set(data, &key);
+            (key, "secret-key.enc")
         }
         None => {
             let mut k = [0u8; 32];
@@ -75,13 +80,15 @@ fn data_key(data: &Path) -> Result<[u8; 32], String> {
         .ok_or_else(|| format!("the key in {} is not one Brevduva made", data.display()))
 }
 
-/// The PostgreSQL programs (only for moving 0.12's data) and the web build: the app's resources, or the repository's.
+/// The PostgreSQL programs (only for moving 0.12's data) and the web build: the app's resources, or the repository's
+/// (BREVDUVA_PG_BIN and BREVDUVA_WEB say where else).
 fn parts(app: &AppHandle) -> (PathBuf, PathBuf) {
     match bundled(app) {
         Some(res) => (res.join("postgres").join("bin"), res.join("web")),
         None => {
             let root = repo_root();
-            (root.join("resources").join("postgres").join("bin"), std::env::var_os("BREVDUVA_WEB").map(PathBuf::from).unwrap_or_else(|| root.join("ui").join("dist")))
+            let pg = std::env::var_os("BREVDUVA_PG_BIN").map(PathBuf::from).unwrap_or_else(|| root.join("resources").join("postgres").join("bin"));
+            (pg, std::env::var_os("BREVDUVA_WEB").map(PathBuf::from).unwrap_or_else(|| root.join("ui").join("dist")))
         }
     }
 }

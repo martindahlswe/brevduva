@@ -87,13 +87,21 @@ fn platform() -> &'static str {
 }
 
 /// The data folder: the same one the Electron app uses (src/main.ts), so 0.12 opens the mail and settings that are
-/// there. A debug build uses the development folder, as Electron's development build does. BREVDUVA_SPIKE_DATA points
-/// the checks at a folder of their own.
+/// there. A debug build uses the development folder, as Electron's development build does, and the test app its own.
+/// BREVDUVA_SPIKE_DATA points the checks at a folder of their own.
 fn data_dir(app: &AppHandle) -> PathBuf {
     if let Some(d) = std::env::var_os("BREVDUVA_SPIKE_DATA") {
         return PathBuf::from(d);
     }
-    let name = if cfg!(debug_assertions) { format!("{APP_NAME} (development)") } else { APP_NAME.to_string() };
+    // the test app (stage.mjs --bundle: its own bundle ID, ending in .test) has a folder of its own, so trying a build
+    // never touches the installed Brevduva's data
+    let name = if cfg!(debug_assertions) {
+        format!("{APP_NAME} (development)")
+    } else if app.config().identifier.ends_with(".test") {
+        format!("{APP_NAME} Test")
+    } else {
+        APP_NAME.to_string()
+    };
     app.path().config_dir().expect("a config folder").join(name)
 }
 

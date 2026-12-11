@@ -20,6 +20,11 @@ sha2 = "0.10"
 hmac = { workspace = true }
 pbkdf2 = { workspace = true }
 md5 = { package = "md-5", version = "0.10" }
+# Electron's safeStorage (safestorage.rs): the versions core/secure uses
+aes = { workspace = true }
+cbc = { workspace = true }
+aes-gcm = { workspace = true }
+sha1 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

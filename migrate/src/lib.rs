@@ -10,6 +10,7 @@
 //! afresh, so an imported invitation keeps where its mail was on the server and finds it again after the sync.
 
 pub mod pg;
+pub mod safestorage;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -269,6 +270,11 @@ pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Rep
     let copies = copies();
     for c in &copies {
         progress(&format!("reading {}", c.table));
+        // the 0.12 desktop app makes desktop_settings when it starts: a folder it never opened has none (no settings)
+        if c.table == "settings" && conn.query("select to_regclass('desktop_settings') is null")?.first().and_then(|r| r.first().cloned().flatten()).as_deref() == Some("t") {
+            read.push((c, Vec::new()));
+            continue;
+        }
         let rows = conn.query(&format!("select row_to_json(t)::text from ({}) t", c.sql))?;
         let mut objs = Vec::with_capacity(rows.len());
         for r in rows {

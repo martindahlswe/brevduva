@@ -256,6 +256,13 @@ pub async fn check(app: AppHandle, manual: bool) {
         }
         return;
     }
+    // the test app (stage.mjs --bundle) would otherwise replace itself with the published release
+    if app.config().identifier.ends_with(".test") && endpoint().is_none() {
+        if manual {
+            dialog(&app, false, "Test builds do not update.", "Build a new test app from the source instead.");
+        }
+        return;
+    }
     set(&app, State::Busy("Checking for Updates…".into()));
     let current = current_version(&app);
     let found = async {

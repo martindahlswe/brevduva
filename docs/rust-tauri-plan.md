@@ -224,6 +224,10 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
    in the container (GNOME Keyring and without one). ✅ The key then moves to the app's own entry (`keystore.rs`: the login
    keychain, the Credential Manager, the Secret Service through `secret-tool`), with `secret-key.check` so a stale
    entry is never used; `secret-key.enc` stays for Electron. Checked in the Linux container (`run.sh keystore`).
+   1.0 reads it in Rust (`migrate/src/safestorage.rs`, step 12), so a 0.11 folder, and a Linux one whose key could
+   never move to the app's own entry, still opens. Tested with the blobs the real Electron 45 wrote in the Linux
+   container (GNOME Keyring and without one) and, on macOS, the keychain lookup with a throwaway item; Windows only by
+   unit tests (DPAPI through PowerShell, as the launcher did).
 4. **What the page remembered.** Layout, last folder and reader settings are in the page's `localStorage` (46 uses),
    inside Chromium's profile, and a new webview starts empty. Read `Local Storage/leveldb` from the old profile once and
    hand the entries to the new page on first load. The cache in IndexedDB is dropped; it refills by itself.
@@ -503,13 +507,14 @@ Each step ends with the matching conformance tests passing against the Rust serv
    also serve the page (`adapters/http/src/web.rs`: NCMail's caching, pre-compressed copies, single-page fallback, and
    its security headers on every answer). On the first start after 0.12 the data move runs before the core opens
    (`brevduva_migrate::run`, "Moving your settings to the new storage…" in the window); a failed move leaves
-   `postgres/` as it was and the window says so. The data key comes from the app's keychain entry or 0.12's plain
-   file (a new folder gets a new one); people's certificates from the certificate store are read by the app
+   `postgres/` as it was and the window says so. The data key comes from the app's keychain entry, 0.12's plain
+   file, or Electron's `secret-key.enc` (`migrate/src/safestorage.rs`, a port of `legacy/safestorage.mjs`, then kept in
+   the app's own entry where there is one); a new folder gets a new one; people's certificates from the certificate store are read by the app
    (`src-tauri/src/certstore.rs`, from `src/certstore.ts`) and handed to the core (`set_trusted_certs`). Checked: the
    app's smoke check (`BREVDUVA_EXE=target/debug/brevduva node src-tauri/checks/smoke.mjs`) and
    `move.mjs --app`: a 0.12 folder opened by the app, moved, and the page's answers the same as NCMail's.
-   Still to do: a 0.11 folder whose key is only in Electron's safeStorage (the launcher's `safestorage.mjs`, not yet in
-   Rust: such a folder is asked to open 0.12 once); the core's own log file (`service.log`); compression and ETags;
+   The test app (`stage.mjs --bundle`, bundle ID ending in `.test`) has a data folder of its own ("Brevduva Test")
+   and doesn't update itself. Still to do: the core's own log file (`service.log`); compression and ETags;
    the bundle (`stage.mjs` still ships Node and NCMail's service); Windows and Linux not run yet.
 
 ### Testing the Rust service
