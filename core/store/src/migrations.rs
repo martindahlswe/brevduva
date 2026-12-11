@@ -453,6 +453,32 @@ const MIGRATIONS: &[&str] = &[
        insert into messages_trigram (messages_trigram, rowid, search_text) values ('delete', old.id, old.search_text);
        insert into messages_trigram (rowid, search_text) values (new.id, new.search_text);
      end;",
+    // 15 (1.1.2): follow-up reminders and muted conversations. A follow-up remembers a message you sent by its
+    // Message-ID (as thread_keys keeps it: lower case, with <>), whom it went to, and when to bring it back if nobody
+    // has answered. A muted conversation is remembered by its thread keys, and since when (mail dated later skips the
+    // Inbox). The outbox keeps the Message-ID and the follow-up time of a message that waits to be sent. Times are
+    // milliseconds.
+    "create table follow_ups (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       msgid text not null,
+       subject text not null default '',
+       to_addrs text not null default '[]',
+       sent_at integer not null,
+       due integer not null,
+       attempts integer not null default 0,
+       created_at integer not null,
+       unique (account_id, msgid)
+     ) strict;
+     create index follow_ups_due on follow_ups (due);
+     create table muted_keys (
+       account_id text not null references accounts(id) on delete cascade,
+       msgid text not null,
+       muted_at integer not null,
+       primary key (account_id, msgid)
+     ) strict;
+     alter table outbox add column message_id text;
+     alter table outbox add column follow_up_at integer;",
 ];
 
 pub(crate) const fn latest() -> i64 {

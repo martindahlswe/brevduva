@@ -514,6 +514,22 @@ pub(crate) async fn bulk(State(app): Shared, Body(input): JsonBody) -> Response 
     answer(app.core.bulk(input).await)
 }
 
+pub(crate) async fn mute(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.mute(input).await)
+}
+
+pub(crate) async fn follow_ups(State(app): Shared) -> Response {
+    answer(app.core.follow_ups().await)
+}
+
+pub(crate) async fn add_follow_up(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_follow_up(input).await)
+}
+
+pub(crate) async fn cancel_follow_up(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.cancel_follow_up(&id).await)
+}
+
 pub(crate) async fn labels(State(app): Shared, Path(id): Path<String>) -> Response {
     answer(app.core.labels(&id).await)
 }
