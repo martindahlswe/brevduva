@@ -3,7 +3,8 @@
 //! message is put in the Inbox, unread, so you see it again (on every device: the copy is on the mail server). The
 //! original stays in Sent, so archiving or deleting the copy is all it takes to put it away again.
 //!  - a reply is a message of the conversation (by its thread keys, threads.rs), not from one of your own addresses and
-//!    not in Junk, that names the sent message in In-Reply-To or References, or is dated after it
+//!    not in Junk, that names the sent message in In-Reply-To or References, or is dated after it; never a copy of the
+//!    sent message itself (its Message-ID), as a mailing list sends it back with its From rewritten (DMARC)
 //!  - due reminders are looked at with the snoozes (every 20 seconds); one whose sent message can't be found or copied
 //!    yet is tried again in 10 minutes, and given up after a day of tries
 
@@ -26,7 +27,7 @@ pub(crate) const REPLIED: &str = "exists (
     select 1 from thread_keys k join messages m on m.thread_id = k.thread_id join folders mf on mf.id = m.folder_id
     where k.account_id = f.account_id and k.msgid = f.msgid and mf.account_id = f.account_id
       and coalesce(mf.special_use, '') <> '\\Junk'
-      and lower(coalesce(m.message_id, '')) <> f.msgid
+      and lower(trim(coalesce(m.message_id, ''))) <> f.msgid
       and lower(m.from_addr) not in (select lower(email) from identities where account_id = f.account_id
                                      union select lower(email) from accounts where id = f.account_id)
       and (m.date > f.sent_at or lower(trim(coalesce(m.in_reply_to, ''))) = f.msgid
@@ -382,6 +383,19 @@ pub(crate) mod tests {
         add(&c, 1, 2, "<bo2@y.test>", "<me1@x.test>", &["<bo1@y.test>", "<me1@x.test>"], "bo@y.test", 5_000);
         assert_eq!(cancel_replied(&c, Some("a")).unwrap(), 1);
         assert_eq!(waiting(&c), 0);
+    }
+
+    #[test]
+    fn your_own_message_back_from_a_list_is_no_reply() {
+        let c = db();
+        add(&c, 2, 1, "<Me1@x.test>", "", &[], "me@x.test", 10_000);
+        remind(&c, "<Me1@x.test>", 10_000);
+        // the list sends it back to you, its From rewritten (DMARC): "Me via List <list@lists.test>", same Message-ID
+        add(&c, 1, 1, " <me1@X.test> ", "", &[], "list@lists.test", 11_000);
+        assert_eq!(cancel_replied(&c, None).unwrap(), 0);
+        // someone's answer through the list does count
+        add(&c, 1, 2, "<bo2@y.test>", "<me1@x.test>", &["<me1@x.test>"], "list@lists.test", 12_000);
+        assert_eq!(cancel_replied(&c, None).unwrap(), 1);
     }
 
     #[test]
