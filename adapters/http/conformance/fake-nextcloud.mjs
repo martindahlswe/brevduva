@@ -144,7 +144,9 @@ export async function fakeNextcloud(port, davUser, radicale) {
       const r = room(m[1]);
       if (!r) return ocs(res, 404, []);
       const what = `${req.method} ${m[2] ?? ""}`;
-      s.written.push({ talk: what, token: m[1], body: b });
+      // as Talk does (checked against Talk 23): an event's room keeps the event's name
+      if (what === "PUT " && r.objectType === "event") return ocs(res, 400, { error: "event" });
+      if (req.method !== "GET") s.written.push({ talk: what, token: m[1], body: b }); // a read writes nothing
       if (what === "GET ") return ocs(res, 200, r);
       if (what === "PUT ") { r.displayName = r.name = b.roomName; return ocs(res, 200, []); }
       if (what === "DELETE ") { s.rooms = s.rooms.filter((x) => x !== r); return ocs(res, 200, []); }
