@@ -604,7 +604,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     const keys = new Set(rows.map(keyOf)), snapshot = items;
     const leaves = muted && (isUnified || folder.specialUse === "\\Inbox");
     setItems((cur) => (leaves ? cur.filter((i) => !keys.has(keyOf(i))) : cur.map((i) => (keys.has(keyOf(i)) ? { ...i, muted, ...(muted ? { seen: true, unseenCount: 0 } : {}) } : i))));
+    // the open conversation's own copy of its row too, or the reader's Mute/Unmute goes stale
+    const markOpen = (m: boolean) => setSelection((s) => (s && keys.has(s.key) ? { ...s, item: { ...s.item, muted: m } } : s));
     if (leaves) setSelection((s) => (s && keys.has(s.key) ? null : s));
+    else markOpen(muted);
     if (rows === selectedItems) clearSel();
     try {
       const done: { ids: string[]; undo: string | null }[] = [];
@@ -617,6 +620,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       const undo = async () => {
         try {
           for (const d of done) { await muteThreads(d.ids, !muted); if (d.undo) await undoMove(d.undo); }
+          if (!leaves) markOpen(!muted);
           onFolderUpdate(); setReloadTick((t) => t + 1); clearLastUndo();
         } catch (e: any) { toast({ message: e.message, kind: "error" }); }
       };
@@ -627,6 +631,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     } catch (e: any) {
       toast({ message: e.message, kind: "error" });
       setItems(snapshot);
+      if (!leaves) markOpen(!muted);
     }
   };
   const muteToggle = (rows: MessageItem[]) => muteRows(rows, !rows.every((r) => r.muted));
