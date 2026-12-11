@@ -454,7 +454,7 @@ impl Core {
                     }
                     a.logout().await;
                 }
-                Err(e) => eprintln!("brevduva: shared folders' rights not read: {e}"),
+                Err(e) => crate::note!("shared folders' rights not read: {e}"),
             }
         }
         let quarantine: HashSet<String> = known.iter().filter(|(_, k)| k.quarantined).map(|(p, _)| p.clone()).collect();
@@ -1051,7 +1051,7 @@ impl Core {
             && let Err(e) = self.replay_pending(account_id).await
             && !matches!(e, Error::Refused(Refusal::Unavailable | Refusal::Lost, _))
         {
-            eprintln!("brevduva: queued changes: {e}");
+            crate::note!("queued changes: {e}");
         }
     }
 
@@ -1146,7 +1146,7 @@ pub(crate) fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, 
         )
         .optional()?;
     if drops == Some(2) {
-        eprintln!("brevduva: the mail server closed the connection twice when asked about a shared folder; not asking again for a week");
+        crate::note!("the mail server closed the connection twice when asked about a shared folder; not asking again for a week");
     }
     Ok(drops.is_some_and(|d| d >= 2))
 }

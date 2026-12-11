@@ -270,9 +270,18 @@ TypeScript types in `ui/` are generated from Rust instead of written by hand.
 
 1. **adapter-http first.** axum serves **the same routes, JSON and event stream** as NCMail's service, by calling the
    core, on loopback with the same token check. The UI doesn't change, and the conformance suite runs against it.
-2. **adapter-tauri next, route by route.** `ui/src/api.ts` gets a transport switch: a route that has a Tauri command
-   goes through `invoke`, the rest through `fetch`. Events move to a Tauri `Channel`. When the last route has moved, 1.0
-   loads the UI from the app bundle, and has no loopback port and no token. adapter-http stays, used only by the tests.
+2. **adapter-tauri next** ✅ (11 December 2026, in 1.0). Built differently from the first idea (`invoke` route by
+   route, with a transport switch in `ui/src/api.ts`): the page is loaded from a URI scheme of the app's own
+   (`brevduva-app://localhost`, on Windows `http://brevduva-app.localhost`), and everything it asks there, by `fetch` or
+   by address (attachments, pictures, downloads, uploads), is answered by adapter-http's router called in-process
+   (`adapters/tauri`). The same routes and JSON the conformance runs test, no socket and no token, and the UI unchanged.
+   The event stream can't be answered whole, so it comes over a Tauri `Channel` (the `events` command), which the
+   shell's bridge script reads as an `EventSource` for `/api/events`. The loopback proxy (`proxy.rs`) stays only for
+   `BREVDUVA_BACKEND=node`. What the page remembered moves once from the loopback origin to the scheme (`pagemove.rs`).
+   Two things a scheme does differently from a socket: WKWebView hands the handler no body for a `FormData` with a file
+   in it or a `Blob` (they're streamed), so the bridge script makes such bodies into bytes first, with the same multipart
+   type; and WebKit makes no download from a load on a custom scheme, so an `/api/…` address the page goes to (not
+   `?inline=1`) is fetched in-process by the shell and saved through the Save dialog (`service::download`).
 3. **adapter-uniffi** is not part of 1.0. Keeping the core free of HTTP and Tauri is what keeps it possible.
 
 Rule for the core: no `axum`, `tauri`, `http` or UI types in any `core/` crate's public API. A CI check
@@ -514,8 +523,18 @@ Each step ends with the matching conformance tests passing against the Rust serv
    app's smoke check (`BREVDUVA_EXE=target/debug/brevduva node src-tauri/checks/smoke.mjs`) and
    `move.mjs --app`: a 0.12 folder opened by the app, moved, and the page's answers the same as NCMail's.
    The test app (`stage.mjs --bundle`, bundle ID ending in `.test`) has a data folder of its own ("Brevduva Test")
-   and doesn't update itself. Still to do: the core's own log file (`service.log`); compression and ETags;
-   the bundle (`stage.mjs` still ships Node and NCMail's service); Windows and Linux not run yet.
+   and doesn't update itself. The core logs what fails in the background to `logs/service.log` (`core/src/log.rs`,
+   10 MB, then `.1`, as the launcher did); the routes' answers are compressed (brotli or gzip over 1 KB) and carry
+   `@fastify/etag`'s SHA-1 ETags with 304s (`adapters/http/src/compress.rs`); the bundle carries only the web build and
+   PostgreSQL (for the move), no Node and no NCMail service (`stage.mjs`). The page is on the app's own scheme
+   (adapter-tauri, above): no port and no token. Checked on macOS: `move.mjs --app` (all the same, through the scheme)
+   and `checks/page-memory.mjs` (0.12's page on the loopback proxy, then 1.0 twice: the page's memory moved once, live
+   updates over the channel, a request's body), and `checks/scheme-files.mjs` (2 MB up as a dropped file goes, fetched
+   back and downloaded, the same bytes); the same three in the Linux container (WebKitGTK, `linux/inside.sh scheme`).
+   The 1.0 app of c1eb166 (before adapter-tauri, still on the loopback port) on an Ubuntu 26.04 ARM64 VM: start, sync,
+   an Outlook signature with no gaps, attachments, both real Electron key files (no keyring v10 and GNOME Keyring v11,
+   the keys match), the app keeping its own key entry, the move of a seeded 0.12 folder, and certutil certificates.
+   Still to do: Windows not run yet; adapter-tauri not run on the VMs yet.
 
 ### Testing the Rust service
 
@@ -654,3 +673,5 @@ The webview spike decided first: **go** (9 December 2026), on macOS, Windows and
 7. ~~**Signing:** a paid Apple Developer ID (and a Windows code-signing certificate)?~~ Settled (10 December 2026): no
    paid accounts for now. Releases go to GitHub signed ad hoc on macOS (right-click > Open the first time) and unsigned
    on Windows (SmartScreen warns), as 0.11 was; a Developer ID may come later if an employer pays for one.
+8. ~~**adapter-tauri in 1.0 or later?**~~ Settled (11 December 2026): in 1.0. 1.0 has no loopback port and no token;
+   the page's saved settings (`localStorage`, kept by the same port until now) move to the new origin once.

@@ -13,6 +13,7 @@ pub use brevduva_sieve as sieve;
 pub use brevduva_store as store;
 
 pub mod accounts;
+pub mod log;
 mod events;
 pub mod messages;
 pub mod reading;

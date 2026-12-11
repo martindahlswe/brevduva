@@ -32,7 +32,8 @@ case "${1:-}" in
     run=/work/bench/run && rm -rf $run && mkdir -p $run && cp -a "/work/bench/seeded/Brevduva (development)" $run/
     export BREVDUVA_SPIKE_DATA="$run/Brevduva (development)" BREVDUVA_SPIKE_SCRIPT="/work/src-tauri/checks/$check"
     export BREVDUVA_SPIKE_SHOTS=/work/bench/shots && mkdir -p $BREVDUVA_SPIKE_SHOTS
-    export NO_AT_BRIDGE=1
+    # the seeded folder is 0.12's (PostgreSQL): 1.0 moves it into SQLite on the first start
+    export NO_AT_BRIDGE=1 BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin
     # a 1440x900 screen; the window is 1280x820
     timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/target/release/brevduva 2>&1 \
       | grep -E "^\[(spike|test)|panicked|error|Error|WARN|failed" | grep -vE "ECONNREFUSED|IDLE watcher|equality operator" | head -200 || true ;;
@@ -215,6 +216,14 @@ case "${1:-}" in
         xvfb-run -a /opt/electron/node_modules/electron/dist/electron --no-sandbox /work/src-tauri/checks/updates/write-key.cjs "$d" --password-store=$store 2>/dev/null | grep wrote
         node /work/src-tauri/checks/updates/read-key.mjs "$d"
       done' ;;
+  scheme)
+    # 1.0's page on the app's own scheme (adapters/tauri; WebKitGTK): the smoke check, then 0.12's page on the loopback
+    # proxy handing what it remembered over to the scheme, with live updates and a request's body (checks/page-memory.mjs),
+    # and a file up and down again (checks/scheme-files.mjs)
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    export NO_AT_BRIDGE=1 BREVDUVA_EXE=/work/target/release/brevduva BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin
+    timeout "${TIMEOUT:-900}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" bash -c \
+      'node /work/src-tauri/checks/smoke.mjs; node /work/src-tauri/checks/page-memory.mjs; node /work/src-tauri/checks/scheme-files.mjs' 2>&1 | grep -vE "^\[(tauri|backend|postgres|service|spike|shell|test)" ;;
   electron|tauri)
     # a check through checks/bench-heavy.mjs in one shell, on the same virtual display, to compare the two
     rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/

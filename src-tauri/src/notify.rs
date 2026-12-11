@@ -22,19 +22,8 @@ struct NewMail {
 }
 
 /// Asks the service what to announce and withdraws what has been read; called with each reading of the unread count.
-pub async fn check(app: &AppHandle, client: &reqwest::Client, origin: &str, token: &str) {
-    let got = async {
-        let r = client
-            .post(format!("{origin}/api/desktop/notifications"))
-            .header("x-brevduva-desktop", token)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
-        serde_json::from_slice::<Value>(&r.bytes().await.ok()?).ok()
-    }
-    .await;
+pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::tray::Service) {
+    let got = service.json(client, true, "/api/desktop/notifications").await;
     let Some(n) = got else { return };
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let fresh: Vec<NewMail> = n["new"]

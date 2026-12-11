@@ -163,7 +163,7 @@ impl Core {
                 core.run_index(&id).await
             };
             if let Err(e) = run.await {
-                eprintln!("brevduva: body indexing failed: {e}");
+                crate::note!("body indexing failed: {e}");
             }
             core.index.running.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
         });
