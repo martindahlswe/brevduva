@@ -19,7 +19,8 @@ export function WaitingReply({ items, onOpen, onClose }: { items: FollowUp[]; on
   const cancel = async (f: FollowUp) => {
     try {
       await cancelReminder(f.id);
-      const again = f.messageId ? async () => { try { await remindMe(f.messageId!, new Date(f.due)); } catch (e: any) { toast({ message: e.message, kind: "error" }); } } : undefined;
+      // an overdue one comes back due in a minute (a time already past is refused), so it still goes off now
+      const again = f.messageId ? async () => { try { await remindMe(f.messageId!, new Date(Math.max(Date.parse(f.due), Date.now() + 60_000))); } catch (e: any) { toast({ message: e.message, kind: "error" }); } } : undefined;
       toast({ message: "Reminder cancelled", action: again ? { label: "Undo", run: again } : undefined });
     } catch (e: any) { toast({ message: e.message, kind: "error" }); }
   };
