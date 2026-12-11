@@ -183,7 +183,7 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
 | Notifications that open the message on click | UNUserNotificationCenter (macOS), `notify-rust` (Linux), WinRT toasts that open a `brevduva:message/<id>` link (Windows; the toast's own click event fires only while the app holds it); ✅ click checked on all three, and withdrawn when read |
 | `safeStorage` key | `keyring` crate (Keychain, Credential Manager, Secret Service) |
 | Accent colour (`systemPreferences`, `linuxlook.ts`) | `NSColor.controlAccentColor` (objc2), `UISettings` (windows-rs), the XDG portal on Linux |
-| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front; on Linux straight from `cert9.db` when `certutil` isn't installed) ✅ on macOS, ✅ Windows (in the VM), ✅ Linux with and without `certutil` (`run.sh certstore`) |
+| Cert store (`certstore.ts`) | `security-framework`, the Windows cert store, NSS via `certutil`, writing the same `trusted-certs.pem`; for now the launcher runs `certstore.ts` itself (at the start, every 10 minutes and when the window comes to the front; on Linux straight from `cert9.db` when `certutil` isn't installed) ✅ on macOS, ✅ Windows (in the VM), ✅ Linux with and without `certutil` (`run.sh certstore`). 1.0 reads them in the shell (`certstore.rs`), and without `certutil` straight from `cert9.db` as 0.12 did (rusqlite, read-only) |
 | Talk app detection (`talk.ts`) | ported as is |
 | Updater (`update.ts`, `updater.ts`) | `tauri-plugin-updater` with a signed `latest.json` in each GitHub release (`updater.rs`, [releasing-tauri.md](releasing-tauri.md)), built by the release workflow; ✅ 0.12.0 → 0.12.1 on all three systems |
 | Update notice (`noticeview.ts` from preload) | the same TypeScript, injected as an initialization script (`src/notice.js`) ✅ |
@@ -510,9 +510,18 @@ Each step ends with the matching conformance tests passing against the Rust serv
    members. Your email address in Nextcloud counts as yours for invitations. Side by side with NCMail: 742 answers,
    all the same, against a fake Nextcloud for each service (`conformance/fake-nextcloud.mjs`: login flow, OCS, Files,
    Talk, Teams; calendars and contacts passed on to the test stack's Radicale), and what each service wrote there
-   (files, Talk calls, tasks and events, chat messages, app passwords taken back) compared too. Not tested against a
-   real Nextcloud; NCMail's start-up step that connects the calendars of users linked before 0.7 isn't needed here
-   (the data move copies `dav_accounts`).
+   (files, Talk calls, tasks and events, chat messages, app passwords taken back) compared too. Against a real
+   Nextcloud (33.0.11 in the local test containers, a test user, brevduva-service from e0ff143; 11 December 2026), all
+   29 checks pass with no code changes. They cover the address, a wrong app password refused, connecting with an app
+   password, the status, the login flow started and polled, the integrations, files at the top and in a folder, a file
+   attached (the same bytes), a path outside the user's files refused, calendars and task lists, a contact known, added
+   and not added twice, an attachment saved twice ("kvitto (1).pdf"), an event and a task from a mail (found by a
+   REPORT), and disconnecting (the app password revoked). Not covered: approving the login flow in a browser, and Talk
+   (not installed there). Known, and the same in NCMail: a user with no "contacts" book yet (never logged in to the web
+   page) gets "Nextcloud refused the contact (404)" when adding one, because books[0] is then Nextcloud's read-only
+   system book (`z-server-generated--system`). Skipping `z-server-generated`/`z-app-generated` books would give "You
+   have no address book" instead. NCMail's start-up step that connects the calendars of users linked before 0.7 isn't
+   needed here (the data move copies `dav_accounts`).
 12. The app runs the Rust core 🔧 (11 December 2026): `src-tauri/src/service.rs` replaces 0.12's launcher
    (`legacy/backend.mjs`, still there with `BREVDUVA_BACKEND=node`). The core runs inside the app, with adapter-http on
    loopback and the same token, so the page, the proxy, the tray and the notifications don't change; the routes now
@@ -537,7 +546,25 @@ Each step ends with the matching conformance tests passing against the Rust serv
    The 1.0 app of c1eb166 (before adapter-tauri, still on the loopback port) on an Ubuntu 26.04 ARM64 VM: start, sync,
    an Outlook signature with no gaps, attachments, both real Electron key files (no keyring v10 and GNOME Keyring v11,
    the keys match), the app keeping its own key entry, the move of a seeded 0.12 folder, and certutil certificates.
-   Still to do: Windows not run yet; adapter-tauri not run on the VMs yet.
+   Windows 11 VM, f337157 built for x86_64 (11 December 2026). On an empty folder: the page on the app's own scheme
+   (`http://brevduva-app.localhost`), a test user synced (3 messages in 1.0 s), an Outlook signature with no gaps, an
+   attachment intact, and the list drawn 307 ms after the mail came. On a copy of a real 0.12 folder:
+   - start 1 read Electron's key with DPAPI, kept it in Credential Manager, moved the data (486 folders) and moved the
+     page's 8 remembered things to the scheme;
+   - start 2 took the key from its own entry and removed Electron's leftovers, keeping `Local State` and
+     `secret-key.enc`;
+   - with the Credential Manager entry deleted, start 3 read `secret-key.enc` through `Local State` again, kept the key
+     again, and the account synced.
+   Linux certificates without `certutil` are read straight from `cert9.db` again, as 0.12 did (`certstore.rs`,
+   `run.sh certstore`: the test certificate reaches `trusted-certs.pem` with and without `certutil`).
+   Still to do:
+   - The update path to 1.0 (`linux/inside.sh update1`: 0.11's updater and 0.12.2's plugin each to "release 1.0.0",
+     then 1.0 reading `secret-key.enc` and moving the data) is written but not run. The container can't make the
+     AppImage without network, because Tauri downloads its AppImage tools (linuxdeploy) when it bundles.
+   - The heavy screens with the Rust core. `checks/heavy-screens.js` on a seeded 0.12 folder finds an empty Inbox in
+     1.0, because the move carries settings and not the mail cache. It needs a store filled as a sync fills it, which
+     is also what the 500,000-header speed check needs.
+   - adapter-tauri on the Ubuntu VM.
 
 ### Testing the Rust service
 

@@ -4,6 +4,8 @@
 #   inside.sh build              copy the sources in and build the spike (release, with the bench hook)
 #   inside.sh seed               make /work/bench/seeded with legacy/seed.mjs
 #   inside.sh run <check.js>     run the spike on a virtual display with that check on a fresh copy of the seeded data
+#   inside.sh release <version>  the release files, signed with a throwaway key (see the case for the arguments)
+#   inside.sh update1            0.11 and 0.12 each updating to "release 1.0.0", then 1.0 moving the data
 set -euo pipefail
 arch=$(dpkg --print-architecture | sed 's/amd64/x64/')
 
@@ -38,13 +40,12 @@ case "${1:-}" in
     timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/target/release/brevduva 2>&1 \
       | grep -E "^\[(spike|test)|panicked|error|Error|WARN|failed" | grep -vE "ECONNREFUSED|IDLE watcher|equality operator" | head -200 || true ;;
   release)
-    # the Linux release files (stage.mjs --release --prebuilt), for "$2" (a version), from the web app, service and
-    # launcher built on the host (resources/web, resources/service, legacy/dist), signed with the key in /work/updates;
-    # into /work/updates/files-<version>. Extra arguments go to stage.mjs (--bench, --config <file>).
+    # the Linux release files (stage.mjs --release --prebuilt), for "$2" (a version), from the web app built on the host
+    # (ui/dist), signed with the throwaway key in /work/updates; into /work/updates/files-<version>. Extra arguments go to
+    # stage.mjs (--bench, --config <file>).
     sync
-    rsync -a --delete /repo/src-tauri/legacy/dist/ /work/src-tauri/legacy/dist/
-    mkdir -p /work/resources && for d in web service; do rsync -a --delete /repo/resources/$d/ /work/resources/$d/; done
-    rm -rf /work/resources/postgres
+    mkdir -p /work/resources && rsync -a --delete --exclude '*.map' /repo/ui/dist/ /work/resources/web/
+    rm -rf /work/resources/postgres /work/resources/service /work/resources/backend /work/resources/node
     command -v cargo-tauri >/dev/null || cargo install -q tauri-cli --version "^2" --locked
     mkdir -p /work/updates && [ -f /work/updates/test.key ] || cargo tauri signer generate --ci -p test -w /work/updates/test.key >/dev/null
     echo '{"plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}}' > /work/updates/insecure.json
@@ -108,6 +109,51 @@ case "${1:-}" in
           grep -o "new message:.*" $log | head -1 | sed "s/^/'$desk': /"
           pkill -f Brevduva.AppImage; pkill -f "brevduva"; true' || true
     done ;;
+  update1)
+    # the update path to 1.0 (docs/releasing-tauri.md): 0.11 (Electron's updater) and 0.12 (the updater plugin) each
+    # straight to "release 1.0.0" (inside.sh release 1.0.0 --bench --config /work/updates/insecure.json), each on a
+    # seeded 0.12 folder whose key the real Electron kept in secret-key.enc (no keyring, so v10). 1.0's first start reads
+    # that key and moves the data into SQLite. 0.12.2 is files-0.12.2, from an earlier "release 0.12.2".
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    u=/work/updates
+    export NO_AT_BRIDGE=1 APPIMAGE_EXTRACT_AND_RUN=1 BREVDUVA_UPDATE_DELAY=15 BREVDUVA_UPDATE_ENDPOINT=http://127.0.0.1:8765/latest.json
+    export BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin
+    Xvfb :78 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:78
+    eval "$(dbus-launch --sh-syntax)"
+    node /work/src-tauri/checks/updates/server.mjs $u 8765 1.0.0 1.0.0 > $u/server-1.0.log 2>&1 &
+    sleep 1
+    folder() { # a seeded 0.12 folder, its key in secret-key.enc as Electron keeps it
+      cp -a "/work/bench/seeded/Brevduva (development)" "$1"
+      BD_KEY="$(cat "$1/secret-key")" /opt/electron/node_modules/electron/dist/electron --no-sandbox \
+        /work/src-tauri/checks/updates/write-key.cjs "$1" --password-store=basic 2>/dev/null | grep wrote || true
+      rm "$1/secret-key" "$1/expected.json"
+    }
+    moved() { # what 1.0's first start did with the folder
+      grep -E "the data key came from|read the key with|moved the data over|the mail service is ready|could not|panicked" "$1/data/logs/desktop.log" | sed 's/^/  /' | head -16
+      echo "  data folder: $(ls "$1/data" | grep -E "^(brevduva.sqlite|postgres|postgres-before-1.0|secret-key.*)$" | tr '\n' ' ')"
+    }
+    stop() { pkill -f "$1/Brevduva.AppImage" || true; pkill -f appimage_extracted || true; sleep 3; }
+    echo "--- 0.11 to 1.0"
+    t=$u/to-1.0-from-0.11 && rm -rf $t && mkdir -p $t
+    cp /bin/true $t/Brevduva.AppImage # stands in for the installed 0.11 AppImage: 0.11's updater replaces the file
+    (cd /repo && node --experimental-strip-types src-tauri/checks/updates/old-updater.ts $t/Brevduva.AppImage http://127.0.0.1:8765) | tail -3
+    cmp -s $t/Brevduva.AppImage $u/files-1.0.0/Brevduva-1.0.0-*.AppImage && echo "  0.11's updater installed 1.0.0" || echo "  NOT 1.0.0"
+    folder $t/data
+    BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/started.js $t/Brevduva.AppImage > $t/app.log 2>&1 &
+    for i in $(seq 1 240); do grep -q "\] done\|could not start\|panicked" $t/app.log && break; sleep 1; done
+    grep -E "^\[test" $t/app.log | sed 's/^/  /'; stop $t; moved $t
+    echo "--- 0.12 to 1.0"
+    t=$u/to-1.0-from-0.12 && rm -rf $t && mkdir -p $t
+    cp $u/files-0.12.2/Brevduva-0.12.2-*.AppImage $t/Brevduva.AppImage
+    folder $t/data
+    sed 's/^const NEXT = .*/const NEXT = "1.0.0";/' /work/src-tauri/checks/updates/restart.js > $t/restart.js
+    BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=$t/restart.js $t/Brevduva.AppImage > $t/app.log 2>&1 &
+    for i in $(seq 1 "${TIMEOUT:-500}"); do grep -q "UPDATED to\|TIMEOUT" $t/app.log && break; sleep 1; done
+    sleep 15 # it quits itself
+    grep -E "^\[test" $t/app.log | sed 's/^/  /'; stop $t
+    cmp -s $t/Brevduva.AppImage $u/files-1.0.0/Brevduva-1.0.0-*.AppImage && echo "  the AppImage is 1.0.0 now" || echo "  the AppImage is NOT 1.0.0"
+    grep -E "updated from|install|restart" "$t/data/logs/desktop.log" | tail -4 | sed 's/^/  /'; moved $t
+    echo "--- server"; sort $u/server-1.0.log | uniq -c ;;
   update)
     # the update path on Linux (docs/releasing-tauri.md), with the release files of "release 0.12.0" and "release 0.12.1"
     # (built with --bench): Electron 0.11's updater replaces an AppImage with 0.12.0, which then finds 0.12.1 through the
