@@ -4,6 +4,41 @@ import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
 import { Field, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
 
+/** The reminders the event editor offers (minutes before the start; null: none). */
+export const REMINDERS: { value: number | null; label: string }[] = [
+  { value: null, label: "None" }, { value: 0, label: "At the start" }, { value: 5, label: "5 minutes before" }, { value: 10, label: "10 minutes before" },
+  { value: 15, label: "15 minutes before" }, { value: 30, label: "30 minutes before" }, { value: 60, label: "1 hour before" }, { value: 120, label: "2 hours before" },
+  { value: 1440, label: "1 day before" }, { value: 2880, label: "2 days before" },
+];
+
+/** Settings > Calendars and contacts > Reminders: the reminder new events start with (saved as it is chosen). */
+export function ReminderSettings() {
+  const [value, setValue] = useState<string | null>(null);
+  const { run, busy, note, setErr } = useRun();
+  useEffect(() => { api<{ defaultReminder: number | null }>("/calendar/settings").then((s) => setValue(String(s.defaultReminder))).catch((e) => setErr(e.message)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const change = (v: string) => {
+    const before = value;
+    setValue(v);
+    run(async () => { await api("/calendar/settings", { method: "PATCH", body: JSON.stringify({ defaultReminder: v === "null" ? null : Number(v) }) }); }, "Default reminder saved")
+      .then((ok) => { if (!ok) setValue(before); });
+  };
+  return (
+    <section className="card">
+      <h3>Reminders</h3>
+      {value !== null && (
+        <div className="form-grid g1">
+          <Field label="Default reminder for new events" hint="All-day events start without one. You can change it for each event.">
+            <select value={value} disabled={busy} onChange={(e) => change(e.target.value)}>
+              {REMINDERS.map((r) => <option key={String(r.value)} value={String(r.value)}>{r.label}</option>)}
+            </select>
+          </Field>
+        </div>
+      )}
+      {note}
+    </section>
+  );
+}
+
 interface State { linked: boolean; isDefault: boolean; collectionId: string | null; legacy: boolean; baseUrl: string; username: string; calendarName: string; autoImport: boolean }
 interface Cal { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string }
 

@@ -678,8 +678,21 @@ pub(crate) async fn answer_event(State(app): Shared, Query(q): Query<EventQuery>
     answer(app.core.answer_event(q.id.as_deref().unwrap_or_default(), input).await)
 }
 
+/// No content, unless the people invited could not be told (then what went wrong, with 200).
 pub(crate) async fn remove_event(State(app): Shared, Query(q): Query<EventQuery>) -> Response {
-    gone(app.core.remove_event(q.id.as_deref().unwrap_or_default(), q.scope.as_deref()).await)
+    match app.core.remove_event(q.id.as_deref().unwrap_or_default(), q.scope.as_deref()).await {
+        Ok(v) if v.get("invitationError").is_some() => Json(v).into_response(),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn calendar_settings(State(app): Shared) -> Response {
+    answer(app.core.calendar_settings().await)
+}
+
+pub(crate) async fn set_calendar_settings(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_calendar_settings(input).await)
 }
 
 pub(crate) async fn invite_calendar(State(app): Shared, Path(id): Path<String>) -> Response {

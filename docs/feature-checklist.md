@@ -73,7 +73,10 @@ by the spike's and the review's checks), ➖ the page loads it but nobody has tr
 | --- | --- | --- |
 | Day, week, month and agenda views | page | ✅ 2,703 events |
 | CalDAV accounts (Nextcloud and others), the cached copy, offline changes | service | ✅ cache read; ✅ sync with Nextcloud 33 |
-| Creating and editing events, repeating events | page + service | ✅ creating, with people invited (Nextcloud 33 emails them); ☑️ |
+| Creating and editing events, repeating events | page + service | ✅ creating; ☑️ |
+| New events in your time zone (TZID and VTIMEZONE), a time zone chosen per event | page + core | ⏳ new in 1.1.2: the Rust core's tests only (a weekly 09:00 stays 09:00 across both DST changes) |
+| Reminders: chosen per event (one VALARM), a default for new events, others' alarms kept | page + core | ⏳ new in 1.1.2: the Rust core's tests only |
+| People invited to an event (ATTENDEE, ORGANIZER) and told: by a server with scheduling (RFC 6638: Nextcloud, Fastmail, iCloud), else by mail from your account (iTIP REQUEST and CANCEL) | page + core | ⏳ 1.0.0's Rust core dropped the list (nobody was invited); written again in 1.1.2, the core's tests only, not yet tried against Nextcloud or Radicale |
 | Invitations from mail into a calendar (iCalendar, vCalendar, winmail.dat), answers carried back | service | ☑️ |
 | Online meetings: Join meeting, Teams and Google Meet details | page + service | ☑️ |
 

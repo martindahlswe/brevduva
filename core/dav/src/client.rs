@@ -61,6 +61,8 @@ pub struct Response {
     pub status: u16,
     pub url: String,
     pub etag: Option<String>,
+    /// The DAV header: what the server can do (OPTIONS).
+    pub dav: String,
     pub body: String,
 }
 
@@ -141,8 +143,9 @@ pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response
             return Err(fail(400, "The server did not accept the user name and password. Some servers need an app password (Nextcloud, iCloud, Fastmail)."));
         }
         let etag = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let dav = r.headers().get_all("dav").iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(", ");
         let body = read_body(r, init.max_bytes, &host).await?;
-        return Ok(Response { status, url: u.to_string(), etag, body });
+        return Ok(Response { status, url: u.to_string(), etag, dav, body });
     }
     Err(fail(502, format!("{} kept redirecting.", host_of(&u))))
 }
@@ -324,6 +327,60 @@ pub async fn discover(c: &Creds, address: &str) -> Result<Discovered, DavError> 
         return Err(fail(400, "That server has no calendars or address books for this user (here: ones kept on another server are not used)."));
     }
     Ok(Discovered { principal, calendar_home: cal.unwrap_or_default(), addressbook_home: card.unwrap_or_default() })
+}
+
+/// What a calendar server does about invitations (RFC 6638).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scheduling {
+    /// It sends the invitations itself when an event with people invited is saved (calendar-auto-schedule).
+    pub auto: bool,
+    /// The user's addresses as the server knows them (calendar-user-address-set, mailto: taken off): an event it
+    /// schedules must name one of them as its organizer.
+    pub addresses: Vec<String>,
+}
+
+/// Whether the server sends invitations itself, from the DAV header of the calendar home (OPTIONS), and the user's
+/// addresses from their principal.
+pub async fn scheduling(c: &Creds, calendar_home: &str) -> Result<Scheduling, DavError> {
+    let r = request(c, calendar_home, Request::new("OPTIONS")).await?;
+    if !r.ok() {
+        return Err(fail(502, format!("The calendar server answered {} when asked what it can do.", r.status)));
+    }
+    let auto = auto_schedules(&r.dav);
+    let mut addresses = Vec::new();
+    if auto {
+        // the principal names them (on the same origin only, like everything an answer names)
+        let p = request(c, calendar_home, Request::xml("PROPFIND", "0", propfind("<d:current-user-principal/>"))).await?;
+        let principal = multistatus(&p.body).iter().find_map(|x| same_origin(&x.href_in("current-user-principal"), &p.url));
+        if let Some(principal) = principal {
+            let a = request(c, &principal, Request::xml("PROPFIND", "0", propfind("<c:calendar-user-address-set/>"))).await?;
+            addresses = user_addresses(&a.body);
+        }
+    }
+    Ok(Scheduling { auto, addresses })
+}
+
+fn auto_schedules(dav: &str) -> bool {
+    dav.split(',').any(|t| t.trim().eq_ignore_ascii_case("calendar-auto-schedule"))
+}
+
+/// The mailto: addresses of a calendar-user-address-set answer.
+fn user_addresses(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in multistatus(body) {
+        for ch in r.prop("calendar-user-address-set").map(|p| p.children.as_slice()).unwrap_or_default() {
+            if ch.name == "href"
+                && ch.text.len() > 7
+                && ch.text[..7].eq_ignore_ascii_case("mailto:")
+            {
+                let a = decode_component(&ch.text[7..]);
+                if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&a)) {
+                    out.push(a);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -579,5 +636,16 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         assert_eq!(dav_url("dav.example.com/x").unwrap(), "https://dav.example.com/x");
         assert_eq!(dav_url("ftp://x").unwrap_err().status, 400);
         assert_eq!(decode_component("Min%20kalender"), "Min kalender");
+    }
+
+    #[test]
+    fn scheduling_answers() {
+        // Nextcloud (Sabre) and a server without RFC 6638
+        assert!(auto_schedules("1, 3, extended-mkcol, access-control, calendarserver-principal-property-search, calendar-access, calendar-proxy, calendar-auto-schedule, calendar-availability"));
+        assert!(!auto_schedules("1, 2, 3, calendar-access, addressbook, extended-mkcol"));
+        let body = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/remote.php/dav/principals/users/ann/</d:href>
+          <d:propstat><d:prop><c:calendar-user-address-set><d:href>mailto:ann@example.org</d:href><d:href>/remote.php/dav/principals/users/ann/</d:href>
+          <d:href>MAILTO:Ann@Example.org</d:href></c:calendar-user-address-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        assert_eq!(user_addresses(body), ["ann@example.org"]);
     }
 }
