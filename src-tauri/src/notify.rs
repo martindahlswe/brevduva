@@ -26,7 +26,7 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, origin: &str, toke
     let got = async {
         let r = client
             .post(format!("{origin}/api/desktop/notifications"))
-            .header("x-ncmail-desktop", token)
+            .header("x-brevduva-desktop", token)
             .send()
             .await
             .ok()?

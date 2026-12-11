@@ -16,3 +16,12 @@ brevduva-dav = { workspace = true }
 brevduva-secure = { workspace = true }
 brevduva-sieve = { workspace = true }
 brevduva-nextcloud = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+serde_json = { workspace = true }

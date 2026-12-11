@@ -1,5 +1,5 @@
 //! The system's accent colour, for the page's macOS, GNOME and KDE themes (--system-accent): in the window's native
-//! info when it's made, and sent again as `ncmail:accent` when it changes, as src/main.ts and src/linuxlook.ts do.
+//! info when it's made, and sent again as `brevduva:accent` when it changes, as src/main.ts and src/linuxlook.ts do.
 //! macOS for now; Windows (UISettings) and Linux (the XDG desktop portal) come in Phase 1.
 
 use serde_json::Value;
@@ -40,7 +40,7 @@ mod mac {
 
     pub fn watch(app: AppHandle) {
         let block = RcBlock::new(move |_note: NonNull<NSNotification>| {
-            let _ = app.emit_to(crate::MAIN, "ncmail:accent", super::current());
+            let _ = app.emit_to(crate::MAIN, "brevduva:accent", super::current());
         });
         let center = NSDistributedNotificationCenter::defaultCenter();
         let name = NSString::from_str("AppleColorPreferencesChangedNotification");

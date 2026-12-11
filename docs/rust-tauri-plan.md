@@ -139,6 +139,8 @@ written twice. The core is better built against SQLite from day one, and checked
    - Remove the code only NCMail needs: the Nextcloud iframe handoff (`inFrame`, `setParentOrigin`, the parent-window
      messages), the multi-user login and session screens.
    - Keep `window.ncmailDesktop` as the bridge (renaming it to `brevduva` can happen later; there's no need to now).
+     ✅ Renamed on 10 December 2026 (decision 6): `window.brevduvaDesktop`, the `X-Brevduva-Desktop` header (the Node
+     service reads it through a build-time patch, `scripts/build.mjs`) and `brevduva:*` events.
 5. **Repository layout** (Cargo workspace next to the UI). ✅ The workspace is at the root (`Cargo.toml`, one `target/`),
    with every crate below as a stub that says what it's for; `adapters/uniffi` and `testing/` come when they're needed.
    The `core/` crates know nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks it). Only `adapters/` and
@@ -317,11 +319,74 @@ as PostgreSQL. That's the case to prove in the first weeks of phase 2 (see "Orde
 
 Each step ends with the matching conformance tests passing against the Rust service:
 
-1. `store` (schema, migrations, secrets) + the core's skeleton + adapter-http with health, token, events stream
-2. Accounts, identities, discovery, prefs, desktop settings
-3. **IMAP sync** (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
-   important part, so it starts early
-4. Message reading: bodies, parts, sanitising, remote images, phishing banner, link check, unsubscribe
+1. `store` (schema, migrations, secrets) + the core's skeleton + adapter-http with health, token, events stream ✅
+   (10 December 2026): `core/store` (`brevduva.sqlite` in WAL mode, numbered migrations on `user_version`, a newer
+   schema refused; secrets in NCMail's `v1:` form, read back from a value NCMail wrote), `Core::open(data_dir, key)` with
+   `health()`, settings and `events()`, and `adapters/http` (`/api/health`, `/api/auth/me`, `/api/events` behind the
+   `X-Brevduva-Desktop` token, 10 streams at most, then a 429), run on its own as `brevduva-service`.
+   `adapters/http/conformance/compare.mjs` sends the same requests to NCMail's service and the Rust one: all 11 answers
+   the same. The conformance checks grow with each step.
+2. Accounts, identities, discovery, prefs, desktop settings ✅ (10 December 2026): store migration 2 (accounts with
+   their passwords sealed, identities, prefs); the core's accounts and identities with NCMail's rules (a blank password
+   kept only for the same server and login, the login address following the account's email, one default identity, at
+   least one left, 20 accounts at most); signing in to test an account (IMAP on imap-next with TLS, STARTTLS or
+   neither; SMTP on lettre; rustls with ring and the system's certificates); server lookup (autoconfig, SRV records,
+   Thunderbird's list); signature cleaning on ammonia with sanitize-html's rules; the Nextcloud address checked against
+   its `status.php`. `compare.mjs` now runs step 2 as one story against the test stack's Dovecot and Mailpit: all 53
+   answers the same (`supportsAcl` is left out until the first sync, step 3). The core may now use an HTTP client
+   (reqwest); `scripts/check-core.sh` still bans axum and Tauri.
+3. **IMAP sync** ✅ (folders, headers, flags, IDLE, the window of synced months, shared folders): the hardest and most
+   important part, so it starts early. First part ✅ (10 December 2026): store migration 3 (folders, messages); the
+   folder list with NCMail's roles (SPECIAL-USE flags, then imapflow's names in many languages, generated from
+   imapflow 2.12.2's `special-use.js` into `core/mail/src/special_use_names.rs`), modified UTF-7 names, namespaces,
+   counts by pipelined STATUS; each folder's mirror as NCMail's `syncFolderWith` does it (new UIDs newest first in
+   chunks of 500, flags by CHANGEDSINCE where the server has CONDSTORE, deletions by a count check then a UID diff, a
+   new UIDVALIDITY drops the copy, the first sync of a folder over 500 messages limited to the window of months);
+   headers decoded by mail-parser; an account's first sync starts when it's added; the routes for syncing, the folder
+   list, one folder, the sync window and the message list (orders, filters, keyset pages; text sorts by a collation
+   that puts accents with their letters, as PostgreSQL did). `compare.mjs` seeds a mailbox (u02), syncs it in both,
+   changes it on the server and syncs again: all 87 answers the same, two known differences reported apart
+   (conversations wait for step 5; a malformed cursor is a 400 where NCMail fails with a 500). Second part ✅
+   (10 December 2026): someone else's folders get your rights (MYRIGHTS, over a small line client of its own,
+   `core/mail/src/acl.rs`, because imap-next has no ACL commands; step 9's sharing will use it too), and those the
+   server refuses counts for or won't open are marked (migration 4) and left out of the list while nothing of them is
+   mirrored; mail of a folder you may no longer read is dropped. One IDLE connection per account on the Inbox, with
+   reconnects and a catch-up sync each time; the background cycle (folder list, counts and Inbox every 3 minutes while
+   IDLE is up, every minute otherwise, then Sent and Drafts); loading older mail (`sync-older`, the sync window's
+   `loadNow`); imports of over 1000 messages take turns, two at a time, ten minutes at most each (`/api/sync/status`);
+   `/api/idle`. The comparison adds a folder shared by another user (readable) and one only visible, new mail delivered
+   over IDLE with no sync asked for, and a folder of 520 messages whose first sync leaves 510 on the server, then loaded
+   in two goes: all 106 answers the same. Third part, step 3 done ✅ (10 December 2026): a sync whose connection drops
+   midway is tried again (a folder twice more, 15 and 30 seconds later, counting as syncing meanwhile, before its
+   error shows; an account's at once on a new connection); someone else's folder whose server closes the connection
+   twice in a day while asked about it (MYRIGHTS, STATUS, opening it) isn't asked again for a week, keeping its last
+   known rights or read-only (unit-tested; the test server can't be made to crash). Signing in over TLS and STARTTLS
+   is checked against a real Dovecot with TLS on (`core/mail/tests/tls/run.sh`: a throwaway certificate authority,
+   trusted by the test build only; both the IMAP session and the ACL client sign in both ways, an unknown authority
+   is refused in plain words). Two differences from NCMail, on purpose: a sync announced by IDLE runs on a new
+   connection, not on the IDLE one; and the turns for big imports aren't reached by the comparison (it stays under
+   1000 messages).
+4. Message reading ✅ (10 December 2026): bodies, parts, sanitising, remote images, phishing banner, link check,
+   unsubscribe: a message opens from its source, parsed with mailparser's rules (text and HTML put together
+   the same way, `cid:` pictures written in, attachments numbered the same) and kept sealed in the database, bound to
+   its message, so it opens again without the server; 30 days of bodies are kept ahead of opening after each sync, as
+   the desktop app had them. The HTML is cleaned with ammonia under NCMail's rules (the same tags, attributes, style
+   properties and link schemes; remote images held back by the page until allowed). The sender checks are NCMail's:
+   the receiving server's SPF, DKIM and DMARC results, look-alike domains, an address in the name, a known name from
+   another address; sync now records the people you write with for them (and for suggestions later). Unsubscribe
+   offers (one click only with a covering DKIM signature, else mail or the list's page), List-Post, read-receipt
+   offers, image senders, "View source" and `.eml`, attachments (download and safe preview), and marking read,
+   starring, moving and deleting (online; the offline queue is step 7). The link check is the page's own. Store
+   migration 5 also makes folders and messages again with ids that are never reused (as NCMail's sequences): a
+   removed account's folder id was handed to the next account's Archive, and a late sync of the old id synced it.
+   Large messages (over 2 MB) open part by part, as in NCMail: from the server's
+   structure, only the text, the MIME headers and the pictures the HTML shows are fetched, put back together and
+   parsed as usual (the other attachments' sizes are the server's, marked as estimates), and one attachment downloads
+   alone. Side by side with NCMail: 153 answers, all the same (a 4 MB message with both services limited to 3 MB opens,
+   and its files download, only that way), with two more known differences (the text made from HTML-only mail; a 500
+   for an id that isn't a number). Step 4 is done ✅. Waiting for later steps: unsubscribing by mail and sending read receipts
+   (step 6, with sending), signed and encrypted mail (step 10; shown as it arrives until then), saving attachments
+   to Nextcloud (step 11).
 5. Search (FTS5) and threads
 6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
 7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions
@@ -337,7 +402,9 @@ Each step ends with the matching conformance tests passing against the Rust serv
 - **Golden files:** a corpus of real-world messages (HTML newsletters, broken MIME, winmail.dat, signed, encrypted,
   calendar invites) goes through both services, and their JSON output (sanitised HTML, parts, text, invite data) is
   diffed. Sanitiser differences show up as visual differences in the reader, so this matters for parity.
-- **Rust unit tests** in each crate, `cargo test` in CI on all three systems.
+- **Rust unit tests** in each crate, `cargo test` in CI on all three systems (✅ the store, the core, adapter-http, mail and nextcloud).
+- **Side by side** (`adapters/http/conformance/compare.mjs`): until NCMail's suite is ported to a base URL, each step's
+  routes are asked of both services and their answers compared.
 
 ## Moving data from PostgreSQL to SQLite (release B)
 
@@ -346,7 +413,8 @@ mail. Approach: **release B still carries the PostgreSQL binaries**, starts the 
 on its socket, and copies with `tokio-postgres`. No exporter has to be shipped in advance, and nothing depends on the
 user having run a particular version before.
 
-The copy happens in two tiers:
+Only the user's data is copied (decided on 10 December 2026: required data only). Caches are not: the mail, contacts
+and calendars resync from their servers, and the user sees the mailboxes fill again.
 
 1. **Required: the user's data.** If any of it fails, the migration stops, PostgreSQL's data stays untouched, and the
    app says so and offers to send the log.
@@ -354,17 +422,19 @@ The copy happens in two tiers:
    `nextcloud_links`, `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`,
    `labels`, `saved_searches`, `templates`, `snoozes`, `image_senders`, `mail_server_config`, and everything waiting to be
    sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `invite_queue`, `calendar_imports`**.
-2. **Best effort: caches.** `folders`, `messages`, `thread_keys`, `message_bodies` (sealed bodies copied as is),
-   `message_text`, `contacts`, `nc_contacts`, `dav_contacts`, `dav_objects`. If a table fails, it starts empty and resyncs
-   from the server. The user sees the mail list fill again, and loses nothing.
+2. ~~**Best effort: caches.**~~ Not copied: `folders`, `messages`, `thread_keys`, `message_bodies`, `message_text`,
+   `contacts`, `nc_contacts`, `dav_contacts`, `dav_objects` start empty and resync from the servers. The required tier
+   still points into them by ID (the outbox, pending changes and snoozes name messages and folders), so those rows are
+   matched again after the first sync by what identifies them on the server (folder path, UIDVALIDITY and UID,
+   Message-ID); a pending change whose message is gone is dropped and logged.
 
 Rules:
 
 - The secret key stays the same (it moved to the new keychain entry in release A), so encrypted columns move without
   being decrypted.
-- IDs are kept (bigint → integer), so pending changes, the outbox and threads still point to the right rows.
-- Progress shows in the splash ("Moving your mail to the new storage… 40%"). A mailbox with 500,000 headers should take
-  under a minute; measure it on the corpus.
+- IDs of the copied rows are kept (bigint → integer); rows that point into the caches are matched again as above.
+- Progress shows in the splash ("Moving your settings to the new storage…"). With only the required data it takes
+  seconds; the resync afterwards is the long part, shown as the first sync is.
 - When it's done, `postgres/` is renamed `postgres-before-1.0/`, and SQLite records the migration.
 - **Downgrading:** 0.12 still starts from `postgres-before-1.0/` if renamed back, but without what changed since. The
   release notes say so, and the folder is deleted automatically in 1.2 (or after 90 days).
@@ -427,17 +497,19 @@ For one developer working with Claude. These are ranges to plan around, not prom
 The webview spike decided first: **go** (9 December 2026), on macOS, Windows and Linux; see
 [webview-spike.md](webview-spike.md). After that:
 
-1. **Release A (Tauri + Node service + PostgreSQL): ship it to users, keep it internal, or skip it for one bigger 1.0?**
-   Recommended: ship it. It takes the Electron → Tauri move out of the 1.0 release.
-2. **Migration fidelity:** required data plus best-effort caches, as above (recommended), or required data only, with
-   caches always resynced (simpler, but users see empty mailboxes refill)?
-3. **Version numbers:** 0.12 for the Tauri shell and 1.0 for the Rust service, or something else?
-4. **Linux webview:** is WebKitGTK acceptable, or should Linux get extra time (or a later release) if it can't reach
-   parity?
+1. ~~**Release A (Tauri + Node service + PostgreSQL): ship it to users, keep it internal, or skip it for one bigger 1.0?**~~
+   Settled: shipped, as 0.12.0 (10 December 2026).
+2. ~~**Migration fidelity:** required data plus best-effort caches, or required data only?~~ Settled (10 December
+   2026): required data only; the caches resync.
+3. ~~**Version numbers:** 0.12 for the Tauri shell and 1.0 for the Rust service, or something else?~~ Settled (10
+   December 2026): 0.12 for the Tauri shell, 1.0 for the Rust service.
+4. ~~**Linux webview:** is WebKitGTK acceptable, or should Linux get extra time (or a later release) if it can't reach
+   parity?~~ Settled (10 December 2026): WebKitGTK is acceptable; Linux ships with the others.
 5. ~~**macOS/GNOME/KDE themes in NCMail:** keep them in webmail, or move them to Brevduva only?~~ Settled: NCMail isn't
    changed any more, so they stay there as they are, and Brevduva keeps its own copy in `ui/`.
-6. **Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names: during
-   phase 1, or leave them alone?
+6. ~~**Renaming the bridge** (`window.ncmailDesktop`, `X-Ncmail-Desktop`, `ncmail:*` IPC names) to Brevduva names?~~
+   Settled (10 December 2026): renamed (`window.brevduvaDesktop`, `X-Brevduva-Desktop`, `brevduva:*`). The Rust
+   service takes `X-Brevduva-Desktop` from the start.
 7. ~~**Signing:** a paid Apple Developer ID (and a Windows code-signing certificate)?~~ Settled (10 December 2026): no
    paid accounts for now. Releases go to GitHub signed ad hoc on macOS (right-click > Open the first time) and unsigned
    on Windows (SmartScreen warns), as 0.11 was; a Developer ID may come later if an employer pays for one.

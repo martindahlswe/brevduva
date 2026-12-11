@@ -1,0 +1,197 @@
+//! The schema, as numbered migrations: `user_version` says how many have run. A migration is never changed once released;
+//! a change is a new one at the end. Each runs in a transaction with its `user_version` bump, so a failed one leaves the
+//! database as it was.
+
+use crate::StoreError;
+
+/// Each step of the schema, oldest first.
+const MIGRATIONS: &[&str] = &[
+    // 1: the desktop app's own settings (NCMail's desktop_settings: the Nextcloud address)
+    "create table settings (key text primary key, value text not null) strict;",
+    // 2: mail accounts (passwords sealed with the folder's key), their sender identities, and the person's preferences.
+    // Times are milliseconds since 1970 (UTC); ids are UUIDs as text, as NCMail's.
+    "create table accounts (
+       id text primary key,
+       name text not null,
+       email text not null,
+       imap_host text not null, imap_port integer not null, imap_security text not null,
+       imap_username text not null, imap_password_enc text not null,
+       smtp_host text not null, smtp_port integer not null, smtp_security text not null,
+       smtp_username text not null, smtp_password_enc text not null,
+       sync_months integer,
+       index_bodies integer not null default 0,
+       supports_acl integer not null default 0,
+       created_at integer not null
+     ) strict;
+     create table identities (
+       id text primary key,
+       account_id text not null references accounts(id) on delete cascade,
+       name text not null,
+       email text not null,
+       is_default integer not null default 0,
+       signature_html text not null default '',
+       signature_is_html integer not null default 0,
+       signature_text text not null default '',
+       reply_to text not null default '',
+       created_at integer not null
+     ) strict;
+     create unique index identities_one_default on identities (account_id) where is_default;
+     create unique index identities_account_email on identities (account_id, lower(email));
+     create table prefs (
+       id integer primary key check (id = 1),
+       notify_new_mail integer not null default 1,
+       read_receipts text not null default 'ask'
+     ) strict;",
+    // 3: the mirror of each account's folders and message headers (phase 2 step 3). Flags are a JSON array (with \\Seen and \\Flagged
+    // also as columns, for the lists' filters and counts); times are
+    // milliseconds. A folder's sync position: uidvalidity, uidnext, highestmodseq; mail older than window_start isn't
+    // mirrored yet (unsynced_older says how much). thread_id and base_subject are filled by threading (step 5).
+    "create table folders (
+       id integer primary key,
+       account_id text not null references accounts(id) on delete cascade,
+       path text not null,
+       name text not null,
+       delimiter text,
+       special_use text,
+       selectable integer not null default 1,
+       uidvalidity integer,
+       uidnext integer,
+       highestmodseq integer,
+       total integer not null default 0,
+       unseen integer not null default 0,
+       last_synced_at integer,
+       status_checked_at integer,
+       sync_error text,
+       window_start integer,
+       unsynced_older integer not null default 0,
+       namespace text not null default 'personal',
+       shared_owner text,
+       rights text,
+       unique (account_id, path)
+     ) strict;
+     create table messages (
+       id integer primary key,
+       folder_id integer not null references folders(id) on delete cascade,
+       uid integer not null,
+       message_id text,
+       in_reply_to text,
+       refs text not null default '[]',
+       subject text not null default '',
+       from_name text not null default '',
+       from_addr text not null default '',
+       to_addrs text not null default '[]',
+       cc_addrs text not null default '[]',
+       date integer not null,
+       flags text not null default '[]',
+       seen integer not null default 0,
+       flagged integer not null default 0,
+       size integer not null default 0,
+       has_attachments integer not null default 0,
+       thread_id integer,
+       base_subject text,
+       search_text text not null default '',
+       unique (folder_id, uid)
+     ) strict;
+     create index messages_folder_date on messages (folder_id, date desc, id desc);
+     create index messages_unseen_date on messages (folder_id, date desc, id desc) where not seen;",
+    // 4: someone else's folders the server lists but refuses (STATUS refused: unavailable; opening refused: open refused),
+    // when opening was last tried, and dropped connections (phase 2 step 3)
+    "alter table folders add column unavailable_at integer;
+     alter table folders add column open_refused_at integer;
+     alter table folders add column open_checked_at integer;
+     alter table folders add column drops integer not null default 0;
+     alter table folders add column dropped_at integer;",
+    // 5: reading mail (phase 2 step 4). Folders and messages are made again with ids that are never handed out twice
+    // (AUTOINCREMENT, as NCMail's sequences): work still holding the id of something removed (a retry, a window's cache)
+    // must find nothing, not another account's folder. They're only a mirror of the server, so they sync again. Then
+    // parsed bodies, sealed and bound to their message; senders whose remote images load without asking; and the people
+    // you write with (suggestions, and the look-alike check), filled by sync.
+    "drop table messages;
+     drop table folders;
+     create table folders (
+       id integer primary key autoincrement,
+       account_id text not null references accounts(id) on delete cascade,
+       path text not null,
+       name text not null,
+       delimiter text,
+       special_use text,
+       selectable integer not null default 1,
+       uidvalidity integer,
+       uidnext integer,
+       highestmodseq integer,
+       total integer not null default 0,
+       unseen integer not null default 0,
+       last_synced_at integer,
+       status_checked_at integer,
+       sync_error text,
+       window_start integer,
+       unsynced_older integer not null default 0,
+       namespace text not null default 'personal',
+       shared_owner text,
+       rights text,
+       unavailable_at integer,
+       open_refused_at integer,
+       open_checked_at integer,
+       drops integer not null default 0,
+       dropped_at integer,
+       unique (account_id, path)
+     ) strict;
+     create table messages (
+       id integer primary key autoincrement,
+       folder_id integer not null references folders(id) on delete cascade,
+       uid integer not null,
+       message_id text,
+       in_reply_to text,
+       refs text not null default '[]',
+       subject text not null default '',
+       from_name text not null default '',
+       from_addr text not null default '',
+       to_addrs text not null default '[]',
+       cc_addrs text not null default '[]',
+       date integer not null,
+       flags text not null default '[]',
+       seen integer not null default 0,
+       flagged integer not null default 0,
+       size integer not null default 0,
+       has_attachments integer not null default 0,
+       thread_id integer,
+       base_subject text,
+       search_text text not null default '',
+       unique (folder_id, uid)
+     ) strict;
+     create index messages_folder_date on messages (folder_id, date desc, id desc);
+     create index messages_unseen_date on messages (folder_id, date desc, id desc) where not seen;
+     create table message_bodies (
+       message_id integer primary key references messages(id) on delete cascade,
+       v integer not null,
+       sealed text not null
+     ) strict;
+     create table image_senders (sender text primary key) strict;
+     create table contacts (
+       account_id text not null references accounts(id) on delete cascade,
+       email text not null,
+       name text not null default '',
+       from_count integer not null default 0,
+       to_count integer not null default 0,
+       last_date integer not null default 0,
+       primary key (account_id, email)
+     ) strict;",
+];
+
+pub(crate) const fn latest() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+pub(crate) fn run(conn: &mut rusqlite::Connection) -> Result<(), StoreError> {
+    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if found > latest() {
+        return Err(StoreError::Newer { found, known: latest() });
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}

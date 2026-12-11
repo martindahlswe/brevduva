@@ -1,5 +1,5 @@
 //! The menu bar icon (a Mac) and the tray icon (Windows, Linux): what they show, worked out from what the page tells the
-//! app (window.ncmailDesktop.setMenuBar). A line-for-line port of `src/menubar.ts`, with the same tests: the page sends
+//! app (window.brevduvaDesktop.setMenuBar). A line-for-line port of `src/menubar.ts`, with the same tests: the page sends
 //! each Inbox's unread count and the meetings from now to the end of tomorrow, and the countdown is worked out here every
 //! minute, so the page needs no timer. Nothing here uses Tauri; main.rs draws it.
 
@@ -32,7 +32,7 @@ pub struct State {
     pub events: Vec<Event>,
 }
 
-/// What a click on a line asks the page to do (sent back as `ncmail:menubar-action`, the same JSON as Electron's).
+/// What a click on a line asks the page to do (sent back as `brevduva:menubar-action`, the same JSON as Electron's).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Action {

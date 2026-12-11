@@ -1,0 +1,448 @@
+//! IMAP connections (imap-next): connecting with TLS, STARTTLS or neither, signing in and reading the server's
+//! capabilities. Sync builds on [`Session`] in step 3.
+
+use imap_next::client::{Client, Event, Options};
+use imap_next::imap_types::command::{Command, CommandBody};
+use imap_next::imap_types::core::Tag;
+use imap_next::imap_types::response::{Code, Data, Greeting, GreetingKind, Status, StatusBody, StatusKind};
+use imap_next::stream::Stream;
+use tokio::net::TcpStream;
+
+use crate::{CONNECT_TIMEOUT, Capabilities, Security, Server, tls};
+
+pub use imap_next::imap_types::search::SearchKey;
+
+/// SEARCH BEFORE a day.
+pub fn before(day: chrono::NaiveDate) -> SearchKey<'static> {
+    SearchKey::Before(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
+}
+
+/// SEARCH SINCE a day.
+pub fn since(day: chrono::NaiveDate) -> SearchKey<'static> {
+    SearchKey::Since(imap_next::imap_types::datetime::NaiveDate::unvalidated(day))
+}
+
+const WHAT: &str = "mail server";
+
+/// Something went wrong with the mail server.
+#[derive(Debug, thiserror::Error)]
+pub enum ImapError {
+    /// No connection (address, port, TLS, time).
+    #[error("{0}")]
+    Connect(String),
+    /// The server said NO or BAD; the sentence is already in plain words.
+    #[error("{0}")]
+    Refused(String),
+    /// The connection went away in the middle (the server hung up or crashed, the network changed, the laptop
+    /// slept): usually back a moment later, so worth trying again.
+    #[error("{0}")]
+    Lost(String),
+}
+
+/// A signed-in connection.
+pub struct Session {
+    stream: Stream,
+    client: Client,
+    pub(crate) capabilities: Vec<String>,
+    next_tag: u32,
+    /// Response codes of untagged OKs (SELECT's UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ), until read.
+    pub(crate) untagged_codes: Vec<Code<'static>>,
+}
+
+/// Signs in and says what the server supports, then signs out.
+pub async fn check(server: &Server) -> Result<Capabilities, ImapError> {
+    let s = Session::open(server).await?;
+    let caps = s.capabilities();
+    s.logout().await;
+    Ok(caps)
+}
+
+impl Session {
+    /// Connects and signs in, within [`CONNECT_TIMEOUT`].
+    pub async fn open(server: &Server) -> Result<Session, ImapError> {
+        tokio::time::timeout(CONNECT_TIMEOUT, Self::open_now(server))
+            .await
+            .map_err(|_| ImapError::Connect(format!("The {WHAT} {} did not answer in time.", server.host)))?
+    }
+
+    async fn open_now(server: &Server) -> Result<Session, ImapError> {
+        let tcp = TcpStream::connect((server.host.as_str(), server.port))
+            .await
+            .map_err(|e| ImapError::Connect(crate::connect_error(WHAT, &server.host, server.port, &e)))?;
+        let mut s = match server.security {
+            Security::Tls => Session::new(Stream::tls(upgrade(tcp, &server.host).await?), false),
+            Security::Starttls | Security::None => Session::new(Stream::insecure(tcp), false),
+        };
+        let greeting = s.greeting().await?;
+        s.take_capabilities_from(greeting.code.as_ref());
+        if server.security == Security::Starttls {
+            s.run(CommandBody::StartTLS).await?;
+            let tcp = TcpStream::from(s.stream);
+            // after STARTTLS there's no second greeting; what was learnt before the upgrade can't be trusted
+            s = Session::new(Stream::tls(upgrade(tcp, &server.host).await?), true);
+        }
+        if greeting.kind != GreetingKind::PreAuth {
+            let login = CommandBody::login(server.username.clone(), server.password.clone()).map_err(|_| {
+                ImapError::Refused("The user name or password has characters the mail server can't be sent.".into())
+            })?;
+            let (_, ok) = s.run(login).await.map_err(signing_in)?;
+            s.take_capabilities_from(ok.code.as_ref());
+        }
+        if s.capabilities.is_empty() || !s.capabilities.iter().any(|c| c.starts_with("IMAP4")) {
+            let (data, _) = s.run(CommandBody::Capability).await?;
+            for d in data {
+                if let Data::Capability(caps) = d {
+                    s.capabilities = caps.as_ref().iter().map(|c| c.to_string().to_ascii_uppercase()).collect();
+                }
+            }
+        }
+        Ok(s)
+    }
+
+    fn new(stream: Stream, discard_greeting: bool) -> Session {
+        let mut options = Options::default();
+        options.crlf_relaxed = true;
+        options.discard_greeting = discard_greeting;
+        let client = Client::new(options);
+        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new() }
+    }
+
+    /// What the server supports.
+    pub fn capabilities(&self) -> Capabilities {
+        let has = |c: &str| self.capabilities.iter().any(|x| x == c);
+        Capabilities {
+            condstore: has("CONDSTORE") || has("QRESYNC"),
+            qresync: has("QRESYNC"),
+            idle: has("IDLE"),
+            move_: has("MOVE"),
+        }
+    }
+
+    /// Signs out (politely: an error here changes nothing).
+    pub async fn logout(mut self) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.run(CommandBody::Logout)).await;
+    }
+
+    fn take_capabilities_from(&mut self, code: Option<&Code<'_>>) {
+        if let Some(Code::Capability(caps)) = code {
+            self.capabilities = caps.as_ref().iter().map(|c| c.to_string().to_ascii_uppercase()).collect();
+        }
+    }
+
+    async fn greeting(&mut self) -> Result<Greeting<'static>, ImapError> {
+        loop {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::GreetingReceived { greeting } if greeting.kind == GreetingKind::Bye => {
+                    return Err(ImapError::Refused(format!(
+                        "The {WHAT} turned the connection away: {}",
+                        greeting.text.inner()
+                    )));
+                }
+                Event::GreetingReceived { greeting } => return Ok(greeting),
+                _ => {}
+            }
+        }
+    }
+
+    /// Sends one command and waits for its answer: the untagged data that came with it and the final OK.
+    pub async fn run(&mut self, body: CommandBody<'static>) -> Result<(Vec<Data<'static>>, StatusBody<'static>), ImapError> {
+        let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
+        self.next_tag += 1;
+        let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
+        let mut data = Vec::new();
+        loop {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::DataReceived { data: d } => data.push(d),
+                Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(c), .. }) } => self.untagged_codes.push(c),
+                Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => {
+                    return match t.body.kind {
+                        StatusKind::Ok => Ok((data, t.body)),
+                        _ => Err(refused(&t.body, "do this")),
+                    };
+                }
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                Event::CommandRejected { handle: h, status, .. } if h == handle => {
+                    let body = match status {
+                        Status::Tagged(t) => t.body,
+                        Status::Untagged(b) => b,
+                        Status::Bye(b) => StatusBody { kind: StatusKind::Bad, code: b.code, text: b.text },
+                    };
+                    return Err(refused(&body, "do this"));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// What ended an IDLE.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdleEnd {
+    /// The server announced a change (new mail, a deletion, a flag).
+    Changed,
+    /// Nothing happened within the time asked for (servers end IDLE after 30 minutes; renew before).
+    Quiet,
+    /// Asked to stop.
+    Stopped,
+}
+
+impl Session {
+    /// Waits in IDLE on the selected folder until the server announces a change, `max` passes, or `stop` is
+    /// notified; then ends IDLE (DONE) and waits for the server's OK, so the session can be used again.
+    pub async fn idle(&mut self, max: std::time::Duration, stop: &tokio::sync::Notify) -> Result<IdleEnd, ImapError> {
+        let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
+        self.next_tag += 1;
+        let handle = self.client.enqueue_command(Command { tag: tag.clone(), body: CommandBody::Idle });
+        // until the server says go ahead
+        loop {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::IdleAccepted { handle: h, .. } if h == handle => break,
+                Event::IdleRejected { handle: h, status } if h == handle => {
+                    let body = match status {
+                        Status::Tagged(t) => t.body,
+                        Status::Untagged(b) => b,
+                        Status::Bye(b) => StatusBody { kind: StatusKind::Bad, code: b.code, text: b.text },
+                    };
+                    return Err(refused(&body, "wait for new mail"));
+                }
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                _ => {}
+            }
+        }
+        let deadline = tokio::time::sleep(max);
+        tokio::pin!(deadline);
+        let mut end = IdleEnd::Quiet;
+        loop {
+            tokio::select! {
+                e = self.stream.next(&mut self.client) => match e.map_err(lost)? {
+                    Event::DataReceived { .. } => { end = IdleEnd::Changed; break; }
+                    Event::StatusReceived { status: Status::Bye(b) } => {
+                        return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    }
+                    _ => {}
+                },
+                _ = &mut deadline => break,
+                _ = stop.notified() => { end = IdleEnd::Stopped; break; }
+            }
+        }
+        self.client.set_idle_done();
+        loop {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::DataReceived { .. } if end == IdleEnd::Quiet => end = IdleEnd::Changed,
+                Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => return Ok(end),
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Session {
+    /// Whether the server has `cap` (upper case, as CONDSTORE).
+    pub fn has(&self, cap: &str) -> bool {
+        self.capabilities.iter().any(|c| c == cap)
+    }
+
+    /// Sends several commands at once (pipelined) and waits for all of them: each one's data and outcome, in order.
+    /// Data that came while several were open goes to the last command that was still open when it came, which is
+    /// right for commands whose answers name what they're about (STATUS, MYRIGHTS).
+    pub async fn run_many(
+        &mut self,
+        bodies: Vec<CommandBody<'static>>,
+    ) -> Result<Vec<Result<Vec<Data<'static>>, ImapError>>, ImapError> {
+        let mut tags = Vec::new();
+        for body in bodies {
+            let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
+            self.next_tag += 1;
+            self.client.enqueue_command(Command { tag: tag.clone(), body });
+            tags.push(tag);
+        }
+        let mut out: Vec<Option<Result<Vec<Data<'static>>, ImapError>>> = (0..tags.len()).map(|_| None).collect();
+        let mut data: Vec<Vec<Data<'static>>> = (0..tags.len()).map(|_| Vec::new()).collect();
+        while out.iter().any(Option::is_none) {
+            match self.stream.next(&mut self.client).await.map_err(lost)? {
+                Event::DataReceived { data: d } => {
+                    let open = out.iter().rposition(Option::is_none).unwrap_or(0);
+                    data[open].push(d);
+                }
+                Event::StatusReceived { status: Status::Tagged(t) } => {
+                    if let Some(i) = tags.iter().position(|x| *x == t.tag) {
+                        out[i] = Some(match t.body.kind {
+                            StatusKind::Ok => Ok(std::mem::take(&mut data[i])),
+                            _ => Err(refused(&t.body, "do this")),
+                        });
+                    }
+                }
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                _ => {}
+            }
+        }
+        Ok(out.into_iter().map(|o| o.expect("all answered")).collect())
+    }
+}
+
+pub(crate) async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStream<TcpStream>, ImapError> {
+    let config = tls::config().map_err(ImapError::Connect)?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| ImapError::Connect(format!("\"{host}\" is not a server address.")))?;
+    let s = tokio_rustls::TlsConnector::from(config)
+        .connect(name, tcp)
+        .await
+        .map_err(|e| ImapError::Connect(tls::handshake_error(WHAT, host, &e)))?;
+    Ok(tokio_rustls::TlsStream::Client(s))
+}
+
+fn lost<E: std::fmt::Display>(e: imap_next::stream::Error<E>) -> ImapError {
+    use imap_next::stream::Error;
+    match e {
+        Error::Closed => ImapError::Lost(format!("The {WHAT} closed the connection.")),
+        Error::Io(e) => ImapError::Lost(format!("The connection to the {WHAT} was lost ({e}).")),
+        Error::Tls(e) => ImapError::Lost(format!("The secure connection to the {WHAT} failed ({e}).")),
+        Error::State(e) => ImapError::Connect(format!("The {WHAT} sent an answer that couldn't be read ({e}).")),
+    }
+}
+
+/// The sign-in was refused: whatever the reason given, the login didn't work (as imapflow's `authenticationFailed`).
+fn signing_in(e: ImapError) -> ImapError {
+    match e {
+        ImapError::Refused(_) => ImapError::Refused(plain("AUTHENTICATIONFAILED").unwrap_or_default().into()),
+        e => e,
+    }
+}
+
+/// Plain words for a server's reason (RFC 5530 response codes), as NCMail's `describeImapError`.
+fn plain(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "NOPERM" => "You do not have permission for this on the mail server.",
+        "NONEXISTENT" => "This folder is no longer on the mail server.",
+        "TRYCREATE" => "That folder does not exist on the mail server.",
+        "ALREADYEXISTS" => "A folder with that name already exists there.",
+        "OVERQUOTA" => "The mailbox is full: it is over its storage quota on the mail server.",
+        "LIMIT" => "The mail server refused because a limit was reached (too many messages or folders at once).",
+        "INUSE" => "The mail server says this folder is in use by something else right now. Try again in a moment.",
+        "UNAVAILABLE" => "The mail server cannot reach this mailbox right now. Try again later.",
+        "SERVERBUG" => "The mail server had an internal error with this folder. Its administrator can find the details in the mail server's log.",
+        "CORRUPTION" => "The mail server found this folder damaged. Its administrator can repair it.",
+        "AUTHENTICATIONFAILED" => "The mail server did not accept the sign-in. Check the password (or app password) in the account settings.",
+        "AUTHORIZATIONFAILED" => "The mail server accepted the sign-in but does not let this account in.",
+        "EXPIRED" => "The password for this account has expired on the mail server.",
+        "PRIVACYREQUIRED" => "The mail server requires an encrypted connection. Change the security setting of this account.",
+        "CONTACTADMIN" => "The mail server asks you to contact its administrator.",
+        "CANNOT" => "The mail server cannot do this.",
+        "EXPUNGEISSUED" => "Some of these messages were deleted on the mail server meanwhile.",
+        _ => return None,
+    })
+}
+
+fn code_name(code: &Code<'_>) -> String {
+    match code {
+        Code::OverQuota => "OVERQUOTA".into(),
+        Code::TryCreate => "TRYCREATE".into(),
+        Code::Other(o) => String::from_utf8_lossy(o.inner()).split_whitespace().next().unwrap_or("").to_ascii_uppercase(),
+        _ => String::new(),
+    }
+}
+
+/// The server's words without protocol noise: Dovecot's timings and timestamps.
+fn clean(text: &str) -> String {
+    let mut out = text.to_string();
+    if let Some(i) = out.find(" (0.") {
+        out.truncate(i);
+    }
+    if out.starts_with('[') {
+        if let Some(i) = out.find("] ") {
+            if out[1..i].chars().all(|c| c.is_ascii_digit() || " -:".contains(c)) {
+                out = out[i + 2..].to_string();
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
+}
+
+pub(crate) fn refused(body: &StatusBody<'_>, what: &str) -> ImapError {
+    let code = body.code.as_ref().map(code_name).unwrap_or_default();
+    let text = clean(body.text.inner());
+    if let Some(p) = plain(&code) {
+        let generic = text.is_empty()
+            || text.to_lowercase().contains("internal error")
+            || text.to_lowercase().contains("refer to server log")
+            || code == "AUTHENTICATIONFAILED";
+        return ImapError::Refused(if generic { p.into() } else { format!("{p} (The mail server said: {text})") });
+    }
+    if !text.is_empty() && !text.eq_ignore_ascii_case("command failed") && !text.eq_ignore_ascii_case("command failed.") {
+        return ImapError::Refused(format!("The {WHAT} refused to {what}: {text}"));
+    }
+    ImapError::Refused(format!("The {WHAT} refused to {what}."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn words_for_refusals() {
+        assert_eq!(clean("[2026-11-27 21:45:47] Mailbox is busy (0.011 + 0.000 + 0.010 secs)."), "Mailbox is busy");
+        assert_eq!(plain("OVERQUOTA").unwrap(), "The mailbox is full: it is over its storage quota on the mail server.");
+    }
+}
+
+/// Signing in over TLS against a real server: run by core/mail/tests/tls/run.sh, which starts a Dovecot with TLS on
+/// and passes its throwaway authority in BREVDUVA_TLS_TEST_CA.
+#[cfg(test)]
+mod tls_tests {
+    use super::*;
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+    fn server(port: u16, security: Security, host: &str) -> Server {
+        Server {
+            host: host.into(),
+            port,
+            security,
+            username: "u@example.test".into(),
+            password: "test".into(),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the TLS Dovecot of core/mail/tests/tls/run.sh"]
+    async fn tls_against_dovecot() {
+        // before any trust is added: the server's certificate comes from an authority nobody trusts
+        let untrusted = Session::open(&server(12993, Security::Tls, "localhost")).await.err().expect("refused");
+        println!("unknown authority: {untrusted}");
+        assert!(untrusted.to_string().contains("isn't trusted"), "{untrusted}");
+
+        let ca = std::env::var("BREVDUVA_TLS_TEST_CA").expect("BREVDUVA_TLS_TEST_CA");
+        let roots: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&ca).expect("the CA file").map(|c| c.expect("a certificate")).collect();
+        crate::tls::TEST_ROOTS.set(roots).expect("set once");
+
+        for (port, security, host) in [
+            (12993, Security::Tls, "localhost"),
+            (12143, Security::Starttls, "localhost"),
+            (12993, Security::Tls, "127.0.0.1"),
+        ] {
+            let s = Session::open(&server(port, security, host)).await.unwrap_or_else(|e| panic!("{security:?} {host}: {e}"));
+            assert!(s.has("IMAP4REV1"), "{:?}", s.capabilities);
+            println!("{security:?} to {host}:{port}: signed in, {} capabilities", s.capabilities.len());
+            s.logout().await;
+            let mut a = crate::acl::AclSession::open(&server(port, security, host)).await.unwrap_or_else(|e| panic!("ACL {security:?}: {e}"));
+            assert!(a.run(&["NOOP"]).await.is_ok());
+            a.logout().await;
+            println!("{security:?} to {host}:{port}: the ACL client signed in too");
+        }
+        // without TLS the server won't take the password
+        let plain = Session::open(&server(12143, Security::None, "localhost")).await.err().expect("refused");
+        assert!(plain.to_string().contains("did not accept the sign-in"), "{plain}");
+        println!("no TLS: {plain}");
+        let bad = Session::open(&Server { password: "wrong".into(), ..server(12993, Security::Tls, "localhost") }).await.err().expect("refused");
+        assert!(bad.to_string().contains("did not accept the sign-in"), "{bad}");
+        println!("wrong password: {bad}");
+    }
+}

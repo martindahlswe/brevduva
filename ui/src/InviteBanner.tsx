@@ -36,7 +36,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
   const [busy, setBusy] = useState(false);
   const nc = useNc();
   const load = () => api<Invite | null>(`/messages/${messageId}/invite`).then(setInv).catch(() => setInv(null));
-  useEffect(() => { load(); const h = () => load(); window.addEventListener("ncmail:refresh", h); return () => window.removeEventListener("ncmail:refresh", h); }, [messageId]);
+  useEffect(() => { load(); const h = () => load(); window.addEventListener("brevduva:refresh", h); return () => window.removeEventListener("brevduva:refresh", h); }, [messageId]);
   if (!inv) return null;
   const cancelled = inv.method === "CANCEL" || inv.status === "CANCELLED";
   const meeting = cancelled ? null : talkLinkIn(nc.baseUrl, inv.location, inv.description); // a Talk meeting on the user's own Nextcloud
@@ -81,7 +81,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
         </div>
       )}
       {inv.linked && (!inv.imported || removed) && !cancelled && <button className="btn sm" disabled={busy} onClick={add}>Add to calendar</button>}
-      {inv.imported && inv.answer !== "removed" && inv.inApp && <button className="btn sm" onClick={() => window.dispatchEvent(new CustomEvent("ncmail:show-date", { detail: inv.start.slice(0, 10) }))}>Show in calendar</button>}
+      {inv.imported && inv.answer !== "removed" && inv.inApp && <button className="btn sm" onClick={() => window.dispatchEvent(new CustomEvent("brevduva:show-date", { detail: inv.start.slice(0, 10) }))}>Show in calendar</button>}
       {inv.imported && inv.answer !== "removed" && !inv.inApp && inv.calendarAppUrl && <a className="btn sm" href={inv.calendarAppUrl} target="_blank" rel="noreferrer">Open calendar</a>}
     </div>
   );

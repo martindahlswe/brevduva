@@ -14,7 +14,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export const liveEvents = { open: false };
 /** Ask the open list, conversation and banners to reload; several asks within a moment become one. */
 let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-export const refreshSoon = (ms = 300) => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => window.dispatchEvent(new Event("ncmail:refresh")), ms); };
+export const refreshSoon = (ms = 300) => { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => window.dispatchEvent(new Event("brevduva:refresh")), ms); };
 
 export interface Folder {
   id: string; accountId: string; path: string; delimiter: string | null; name: string; specialUse: string | null;

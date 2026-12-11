@@ -10,3 +10,22 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+imap-next = { workspace = true }
+mail-parser = { workspace = true }
+chrono = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+lettre = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+hickory-resolver = { workspace = true }
+ammonia = { workspace = true }
+reqwest = { workspace = true }
+url = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }

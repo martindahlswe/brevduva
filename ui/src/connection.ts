@@ -32,7 +32,7 @@ function start() {
   const on = () => { state = { ...state, online: navigator.onLine }; emit(); poll(); };
   window.addEventListener("online", on);
   window.addEventListener("offline", on);
-  window.addEventListener("ncmail:refresh", () => { setTimeout(poll, 500); }); // after an action: is it waiting?
+  window.addEventListener("brevduva:refresh", () => { setTimeout(poll, 500); }); // after an action: is it waiting?
 }
 
 export function useReach(accountId: string | null | undefined, accountIds: string[] = []): Reach {

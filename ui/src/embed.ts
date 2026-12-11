@@ -2,7 +2,7 @@ type Listener = (m: any) => void;
 const listeners = new Set<Listener>();
 /**
  * The desktop app asks the page to open things (a mailto: link, a message from a notification, "New Message" in its
- * menu) and gets told when the page is ready: its shell offers that as window.ncmailDesktop (src/preload.ts under
+ * menu) and gets told when the page is ready: its shell offers that as window.brevduvaDesktop (src/preload.ts under
  * Electron, src-tauri/src/bridge.js under Tauri).
  */
 /**
@@ -42,9 +42,9 @@ type DesktopBridge = {
   /** the Mac app prints a message's print page in a window of its own (its webview ignores print()); rejects where the page prints itself */
   printDocument?: (html: string, title: string) => Promise<void>;
 };
-export const desktop: DesktopBridge | undefined = (window as any).ncmailDesktop;
-desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "ncmail:navigate", open })));
-/** What the desktop app asked the page to do ("ncmail:navigate"). */
+export const desktop: DesktopBridge | undefined = (window as any).brevduvaDesktop;
+desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "brevduva:navigate", open })));
+/** What the desktop app asked the page to do ("brevduva:navigate"). */
 export const onDesktop = (type: string, fn: (m: any) => void) => { const l: Listener = (m) => { if (m.type === type) fn(m); }; listeners.add(l); return () => { listeners.delete(l); }; };
 
 export const tellDesktopReady = () => { desktop?.ready(); };

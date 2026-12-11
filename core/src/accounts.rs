@@ -1,0 +1,693 @@
+//! Mail accounts and their sender identities (NCMail's `/api/accounts` and `/api/accounts/:id/identities`): the same
+//! rules, on SQLite. One person, so no owner column.
+
+use crate::store::rusqlite::{self, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
+
+use crate::mail::{Security, Server, TestResult};
+use crate::store::{self, iso, new_id, now_ms};
+use crate::{Core, Error, Issue, Refusal, blocking};
+
+/// Mail accounts one person may add. Each one holds IMAP connections and a mirror.
+pub const MAX_ACCOUNTS: i64 = 20;
+
+/// A server as the account form sends it. The password may be blank when editing or testing (keep the stored one).
+#[derive(Clone, Deserialize)]
+pub struct ServerInput {
+    pub host: String,
+    pub port: i64,
+    pub security: String,
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+/// A server as the page sees it: never the password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ServerSummary {
+    pub host: String,
+    pub port: i64,
+    pub security: String,
+    pub username: String,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountInput {
+    pub name: String,
+    pub sender_name: Option<String>,
+    pub email: String,
+    pub imap: ServerInput,
+    pub smtp: ServerInput,
+    #[serde(default)]
+    pub sync_months: Option<i64>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct AccountUpdate {
+    pub name: String,
+    pub email: String,
+    pub imap: ServerInput,
+    pub smtp: ServerInput,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestInput {
+    pub account_id: Option<String>,
+    pub imap: ServerInput,
+    pub smtp: ServerInput,
+}
+
+/// An address the account can send as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub email: String,
+    pub is_default: bool,
+    pub signature_html: String,
+    pub signature_text: String,
+    pub signature_is_html: bool,
+    pub reply_to: String,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityInput {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub signature_html: Option<String>,
+    pub signature_text: Option<String>,
+    pub signature_is_html: Option<bool>,
+    pub reply_to: Option<String>,
+    pub is_default: Option<bool>,
+}
+
+/// An account as the page sees it (NCMail's `AccountSummary`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub identities: Vec<Identity>,
+    pub index_bodies: bool,
+    pub supports_acl: bool,
+    pub imap: ServerSummary,
+    pub smtp: ServerSummary,
+    pub created_at: String,
+}
+
+/// An edited account, and whether its mailbox changed (its mirror is then synced again from the start).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Updated {
+    #[serde(flatten)]
+    pub account: Account,
+    pub resynced: bool,
+}
+
+// --- checks, with zod's words where the page could show them ---
+
+fn issue(path: &[&str], message: &str) -> Issue {
+    Issue { path: path.iter().map(|s| s.to_string()).collect(), message: message.into() }
+}
+
+/// An email address as zod's `.email()` accepts it.
+pub fn valid_email(s: &str) -> bool {
+    let Some((local, domain)) = s.rsplit_once('@') else { return false };
+    let local_ok = !local.is_empty()
+        && !local.starts_with('.')
+        && !s.contains("..")
+        && local.chars().all(|c| c.is_ascii_alphanumeric() || "_'+-.".contains(c))
+        && local.chars().last().is_some_and(|c| c.is_ascii_alphanumeric() || "_+-".contains(c));
+    let labels: Vec<&str> = domain.split('.').collect();
+    let domain_ok = labels.len() >= 2
+        && labels[..labels.len() - 1].iter().all(|l| {
+            l.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+                && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+        && labels.last().is_some_and(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_alphabetic()));
+    local_ok && domain_ok
+}
+
+fn check_server(s: &ServerInput, at: &str, need_password: bool, issues: &mut Vec<Issue>) {
+    if s.host.is_empty() {
+        issues.push(issue(&[at, "host"], "String must contain at least 1 character(s)"));
+    }
+    if !(1..=65535).contains(&s.port) {
+        issues.push(issue(&[at, "port"], "Port must be between 1 and 65535"));
+    }
+    if Security::parse(&s.security).is_none() {
+        issues.push(issue(&[at, "security"], "Invalid enum value. Expected 'tls' | 'starttls' | 'none'"));
+    }
+    if s.username.is_empty() {
+        issues.push(issue(&[at, "username"], "String must contain at least 1 character(s)"));
+    }
+    if need_password && s.password.is_empty() {
+        issues.push(issue(&[at, "password"], "String must contain at least 1 character(s)"));
+    }
+}
+
+fn done(issues: Vec<Issue>) -> Result<(), Error> {
+    if issues.is_empty() { Ok(()) } else { Err(Error::Invalid(issues)) }
+}
+
+fn refused(r: Refusal, s: &str) -> Error {
+    Error::Refused(r, s.into())
+}
+
+fn to_server(s: &ServerInput) -> Server {
+    Server {
+        host: s.host.clone(),
+        port: s.port as u16,
+        security: Security::parse(&s.security).unwrap_or(Security::Tls),
+        username: s.username.clone(),
+        password: s.password.clone(),
+    }
+}
+
+/// The same server and login: a blank password may then keep the stored one.
+fn same_server(a: &ServerInput, b: &Server) -> bool {
+    a.host.trim().eq_ignore_ascii_case(b.host.trim()) && a.port == i64::from(b.port) && a.username == b.username
+}
+
+fn check_identity(b: &IdentityInput, partial: bool, issues: &mut Vec<Issue>) {
+    match &b.name {
+        Some(n) if n.is_empty() => issues.push(issue(&["name"], "String must contain at least 1 character(s)")),
+        None if !partial => issues.push(issue(&["name"], "Required")),
+        _ => {}
+    }
+    match &b.email {
+        Some(e) if !valid_email(e) => issues.push(issue(&["email"], "Invalid email")),
+        None if !partial => issues.push(issue(&["email"], "Required")),
+        _ => {}
+    }
+    if b.signature_html.as_ref().is_some_and(|s| s.encode_utf16().count() > 400_000) {
+        issues.push(issue(&["signatureHtml"], "String must contain at most 400000 character(s)"));
+    }
+    if b.signature_text.as_ref().is_some_and(|s| s.encode_utf16().count() > 20_000) {
+        issues.push(issue(&["signatureText"], "String must contain at most 20000 character(s)"));
+    }
+    if b.reply_to.as_ref().is_some_and(|r| !r.is_empty() && !valid_email(r)) {
+        issues.push(issue(&["replyTo"], "Invalid email"));
+    }
+}
+
+// --- rows ---
+
+fn identity(r: &Row) -> rusqlite::Result<Identity> {
+    Ok(Identity {
+        id: r.get("id")?,
+        account_id: r.get("account_id")?,
+        name: r.get("name")?,
+        email: r.get("email")?,
+        is_default: r.get("is_default")?,
+        signature_html: r.get("signature_html")?,
+        signature_text: r.get("signature_text")?,
+        signature_is_html: r.get("signature_is_html")?,
+        reply_to: r.get("reply_to")?,
+    })
+}
+
+fn server_summary(r: &Row, p: &str) -> rusqlite::Result<ServerSummary> {
+    Ok(ServerSummary {
+        host: r.get(format!("{p}_host").as_str())?,
+        port: r.get(format!("{p}_port").as_str())?,
+        security: r.get(format!("{p}_security").as_str())?,
+        username: r.get(format!("{p}_username").as_str())?,
+    })
+}
+
+fn account(r: &Row) -> rusqlite::Result<Account> {
+    Ok(Account {
+        id: r.get("id")?,
+        name: r.get("name")?,
+        email: r.get("email")?,
+        identities: Vec::new(),
+        index_bodies: r.get("index_bodies")?,
+        supports_acl: r.get("supports_acl")?,
+        imap: server_summary(r, "imap")?,
+        smtp: server_summary(r, "smtp")?,
+        created_at: iso(r.get("created_at")?),
+    })
+}
+
+const IDENTITY_ORDER: &str = "order by is_default desc, created_at, rowid";
+
+fn identities_of(c: &rusqlite::Connection, account_id: &str) -> rusqlite::Result<Vec<Identity>> {
+    let mut q = c.prepare(&format!("select * from identities where account_id = ?1 {IDENTITY_ORDER}"))?;
+    q.query_map([account_id], identity)?.collect()
+}
+
+fn account_by_id(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Account>> {
+    let Some(mut a) = c.query_row("select * from accounts where id = ?1", [id], account).optional()? else {
+        return Ok(None);
+    };
+    a.identities = identities_of(c, id)?;
+    Ok(Some(a))
+}
+
+fn unique_violation(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+}
+
+const SAME_ADDRESS: &str = "That address is already configured for this account";
+
+impl Core {
+    /// Every account, oldest first, each with its identities (the default first).
+    pub async fn accounts(&self) -> Result<Vec<Account>, Error> {
+        let store = self.store.clone();
+        Ok(blocking(move || {
+            store.with(|c| -> rusqlite::Result<Vec<Account>> {
+                let mut q = c.prepare("select * from accounts order by created_at, rowid")?;
+                let mut all: Vec<Account> = q.query_map([], account)?.collect::<rusqlite::Result<_>>()?;
+                for a in &mut all {
+                    a.identities = identities_of(c, &a.id)?;
+                }
+                Ok(all)
+            })
+        })
+        .await?
+        .map_err(store::StoreError::from)?)
+    }
+
+    /// Adds an account, with its address as its first (default) identity, and starts its first sync.
+    pub async fn add_account(&self, a: AccountInput) -> Result<Account, Error> {
+        let account = self.add_account_now(a).await?;
+        let (core, id) = (self.clone(), account.id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = core.sync_account(&id).await {
+                eprintln!("brevduva: the first sync of an account failed: {e}");
+            }
+            core.reconcile_idle().await;
+        });
+        Ok(account)
+    }
+
+    async fn add_account_now(&self, a: AccountInput) -> Result<Account, Error> {
+        let mut issues = Vec::new();
+        if a.name.is_empty() {
+            issues.push(issue(&["name"], "String must contain at least 1 character(s)"));
+        }
+        if a.sender_name.as_ref().is_some_and(String::is_empty) {
+            issues.push(issue(&["senderName"], "String must contain at least 1 character(s)"));
+        }
+        if !valid_email(&a.email) {
+            issues.push(issue(&["email"], "Invalid email"));
+        }
+        check_server(&a.imap, "imap", true, &mut issues);
+        check_server(&a.smtp, "smtp", true, &mut issues);
+        if a.sync_months.is_some_and(|m| !(0..=600).contains(&m)) {
+            issues.push(issue(&["syncMonths"], "Number must be between 0 and 600"));
+        }
+        done(issues)?;
+        let imap_pw = self.secrets.seal(&a.imap.password)?;
+        let smtp_pw = self.secrets.seal(&a.smtp.password)?;
+        let store = self.store.clone();
+        blocking(move || {
+            store.with(|c| -> Result<Account, Error> {
+                let tx = c.transaction().map_err(store::StoreError::from)?;
+                let n: i64 = tx.query_row("select count(*) from accounts", [], |r| r.get(0)).map_err(store::StoreError::from)?;
+                if n >= MAX_ACCOUNTS {
+                    return Err(refused(
+                        Refusal::Conflict,
+                        &format!("You can have at most {MAX_ACCOUNTS} mail accounts. Remove one to add another."),
+                    ));
+                }
+                let (id, now) = (new_id(), now_ms());
+                tx.execute(
+                    "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                       smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, sync_months, created_at)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    params![id, a.name, a.email, a.imap.host, a.imap.port, a.imap.security, a.imap.username, imap_pw,
+                        a.smtp.host, a.smtp.port, a.smtp.security, a.smtp.username, smtp_pw, a.sync_months, now],
+                )
+                .map_err(store::StoreError::from)?;
+                tx.execute(
+                    "insert into identities (id, account_id, name, email, is_default, created_at) values (?1, ?2, ?3, ?4, 1, ?5)",
+                    params![new_id(), id, a.sender_name.as_deref().unwrap_or(&a.name), a.email, now],
+                )
+                .map_err(store::StoreError::from)?;
+                let account = account_by_id(&tx, &id).map_err(store::StoreError::from)?.expect("just added");
+                tx.commit().map_err(store::StoreError::from)?;
+                Ok(account)
+            })
+        })
+        .await?
+    }
+
+    /// The account's servers with their passwords (for connecting).
+    pub async fn account_servers(&self, id: &str) -> Result<(Server, Server), Error> {
+        let (store, id) = (self.store.clone(), id.to_string());
+        let row = blocking(move || {
+            store.with(|c| {
+                c.query_row(
+                    "select imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                            smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc from accounts where id = ?1",
+                    [&id],
+                    |r| {
+                        let s = |i: usize| -> rusqlite::Result<(String, i64, String, String, String)> {
+                            Ok((r.get(i)?, r.get(i + 1)?, r.get(i + 2)?, r.get(i + 3)?, r.get(i + 4)?))
+                        };
+                        Ok((s(0)?, s(5)?))
+                    },
+                )
+                .optional()
+            })
+        })
+        .await?
+        .map_err(store::StoreError::from)?;
+        let Some((i, s)) = row else { return Err(refused(Refusal::NotFound, "Account not found")) };
+        let server = |(host, port, security, username, enc): (String, i64, String, String, String)| -> Result<Server, Error> {
+            Ok(Server {
+                host,
+                port: port as u16,
+                security: Security::parse(&security).unwrap_or(Security::Tls),
+                username,
+                password: self.secrets.open(&enc)?,
+            })
+        };
+        Ok((server(i)?, server(s)?))
+    }
+
+    /// Edits an account. Blank passwords keep the stored ones, but only for the same server and login. If the IMAP
+    /// server or login changed, the mirror belongs to another mailbox: it is dropped and synced again.
+    pub async fn update_account(&self, id: &str, a: AccountUpdate) -> Result<Updated, Error> {
+        let mut issues = Vec::new();
+        if a.name.is_empty() {
+            issues.push(issue(&["name"], "String must contain at least 1 character(s)"));
+        }
+        if !valid_email(&a.email) {
+            issues.push(issue(&["email"], "Invalid email"));
+        }
+        check_server(&a.imap, "imap", false, &mut issues);
+        check_server(&a.smtp, "smtp", false, &mut issues);
+        done(issues)?;
+        let (cur_imap, cur_smtp) = self.account_servers(id).await?;
+        if a.imap.password.is_empty() && !same_server(&a.imap, &cur_imap) {
+            return Err(refused(Refusal::BadInput, "Enter the password for the new mail server."));
+        }
+        if a.smtp.password.is_empty() && !same_server(&a.smtp, &cur_smtp) {
+            return Err(refused(Refusal::BadInput, "Enter the password for the new outgoing mail server."));
+        }
+        let seal = |s: &ServerInput, cur: &Server| self.secrets.seal(if s.password.is_empty() { &cur.password } else { &s.password });
+        let (imap_pw, smtp_pw) = (seal(&a.imap, &cur_imap)?, seal(&a.smtp, &cur_smtp)?);
+        let resynced = !a.imap.host.eq_ignore_ascii_case(&cur_imap.host)
+            || a.imap.username.to_lowercase() != cur_imap.username.to_lowercase();
+        let (store, id) = (self.store.clone(), id.to_string());
+        let account = blocking(move || {
+            store.with(|c| -> Result<Account, Error> {
+                let tx = c.transaction().map_err(store::StoreError::from)?;
+                let old_email: Option<String> = tx
+                    .query_row("select email from accounts where id = ?1", [&id], |r| r.get(0))
+                    .optional()
+                    .map_err(store::StoreError::from)?;
+                let Some(old_email) = old_email else { return Err(refused(Refusal::NotFound, "Account not found")) };
+                tx.execute(
+                    "update accounts set name = ?2, email = ?3,
+                       imap_host = ?4, imap_port = ?5, imap_security = ?6, imap_username = ?7, imap_password_enc = ?8,
+                       smtp_host = ?9, smtp_port = ?10, smtp_security = ?11, smtp_username = ?12, smtp_password_enc = ?13
+                     where id = ?1",
+                    params![id, a.name, a.email, a.imap.host, a.imap.port, a.imap.security, a.imap.username, imap_pw,
+                        a.smtp.host, a.smtp.port, a.smtp.security, a.smtp.username, smtp_pw],
+                )
+                .map_err(store::StoreError::from)?;
+                // the account's email is also one of its sender addresses: keep them in step
+                if a.email.to_lowercase() != old_email.to_lowercase() {
+                    let find = |email: &str| {
+                        tx.query_row(
+                            "select id, is_default from identities where account_id = ?1 and lower(email) = lower(?2)",
+                            [&id, email],
+                            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+                        )
+                        .optional()
+                    };
+                    let (old, dup) = (find(&old_email).map_err(store::StoreError::from)?, find(&a.email).map_err(store::StoreError::from)?);
+                    let r = match (old, dup) {
+                        // the new address is already a sender address: fold the old one into it
+                        (Some((old_id, was_default)), Some((dup_id, _))) => tx
+                            .execute("delete from identities where id = ?1", [&old_id])
+                            .and_then(|_| {
+                                if was_default {
+                                    tx.execute("update identities set is_default = 1 where id = ?1", [&dup_id])
+                                } else {
+                                    Ok(0)
+                                }
+                            }),
+                        (Some((old_id, _)), None) => tx.execute("update identities set email = ?2 where id = ?1", [&old_id, &a.email]),
+                        (None, None) => tx.execute(
+                            "insert into identities (id, account_id, name, email, is_default, created_at)
+                             values (?1, ?2, ?3, ?4, not exists (select 1 from identities where account_id = ?2), ?5)",
+                            params![new_id(), id, a.name, a.email, now_ms()],
+                        ),
+                        (None, Some(_)) => Ok(0),
+                    };
+                    r.map_err(store::StoreError::from)?;
+                }
+                // another mailbox: the mirror belongs to the old one (messages cascade)
+                if resynced {
+                    tx.execute("delete from folders where account_id = ?1", [&id]).map_err(store::StoreError::from)?;
+                }
+                let account = account_by_id(&tx, &id).map_err(store::StoreError::from)?.expect("just edited");
+                tx.commit().map_err(store::StoreError::from)?;
+                Ok(account)
+            })
+        })
+        .await??;
+        // its IDLE connection starts again with the new settings (as NCMail does on every edit)
+        let (core, id) = (self.clone(), account.id.clone());
+        tokio::spawn(async move {
+            core.restart_idle(&id).await;
+            if resynced {
+                let _ = core.sync_account(&id).await;
+            }
+        });
+        Ok(Updated { account, resynced })
+    }
+
+    /// Removes an account with everything of it (identities, folders, messages), and stops its IDLE connection. An
+    /// unknown id is already gone.
+    pub async fn remove_account(&self, id: &str) -> Result<(), Error> {
+        let (store, id) = (self.store.clone(), id.to_string());
+        blocking(move || store.with(|c| c.execute("delete from accounts where id = ?1", [&id]))).await?.map_err(store::StoreError::from)?;
+        self.reconcile_idle().await;
+        Ok(())
+    }
+
+    /// Signs in to both servers with the given settings. When editing (`account_id`), a blank password means the
+    /// stored one, but only for the same server and login it was entered for: a stored password is never sent to a
+    /// server named for the first time.
+    pub async fn test_servers(&self, t: TestInput) -> Result<TestResult, Error> {
+        let mut issues = Vec::new();
+        if t.account_id.as_ref().is_some_and(|id| !store::is_id(id)) {
+            issues.push(issue(&["accountId"], "Invalid uuid"));
+        }
+        check_server(&t.imap, "imap", false, &mut issues);
+        check_server(&t.smtp, "smtp", false, &mut issues);
+        done(issues)?;
+        let (mut imap, mut smtp) = (to_server(&t.imap), to_server(&t.smtp));
+        if let Some(id) = &t.account_id
+            && (imap.password.is_empty() || smtp.password.is_empty())
+        {
+            let (si, ss) = self.account_servers(id).await?;
+            if imap.password.is_empty() && same_server(&t.imap, &si) {
+                imap.password = si.password;
+            }
+            if smtp.password.is_empty() && same_server(&t.smtp, &ss) {
+                smtp.password = ss.password;
+            }
+        }
+        if imap.password.is_empty() || smtp.password.is_empty() {
+            return Err(refused(Refusal::BadInput, "Enter the password for both servers"));
+        }
+        Ok(crate::mail::test_servers(&imap, &smtp).await)
+    }
+
+    /// The account's sender identities, the default first.
+    pub async fn identities(&self, account_id: &str) -> Result<Vec<Identity>, Error> {
+        let (store, id) = (self.store.clone(), account_id.to_string());
+        Ok(blocking(move || store.with(|c| identities_of(c, &id))).await?.map_err(store::StoreError::from)?)
+    }
+
+    /// Adds a sender address (the default if it's the account's first).
+    pub async fn add_identity(&self, account_id: &str, b: IdentityInput) -> Result<Identity, Error> {
+        let mut issues = Vec::new();
+        check_identity(&b, false, &mut issues);
+        done(issues)?;
+        let html = b.signature_html.as_deref().filter(|s| !s.is_empty()).map(crate::mail::signature::clean).unwrap_or_default();
+        let (store, account_id) = (self.store.clone(), account_id.to_string());
+        blocking(move || {
+            store.with(|c| -> Result<Identity, Error> {
+                let exists: bool = c
+                    .query_row("select exists (select 1 from accounts where id = ?1)", [&account_id], |r| r.get(0))
+                    .map_err(store::StoreError::from)?;
+                if !exists {
+                    return Err(refused(Refusal::NotFound, "Account not found"));
+                }
+                let id = new_id();
+                let r = c.execute(
+                    "insert into identities (id, account_id, name, email, is_default, signature_html, signature_text, reply_to, signature_is_html, created_at)
+                     values (?1, ?2, ?3, ?4, not exists (select 1 from identities where account_id = ?2), ?5, ?6, ?7, ?8, ?9)",
+                    params![id, account_id, b.name, b.email, html, b.signature_text.unwrap_or_default(),
+                        b.reply_to.unwrap_or_default(), b.signature_is_html.unwrap_or(false), now_ms()],
+                );
+                match r {
+                    Err(e) if unique_violation(&e) => return Err(refused(Refusal::Conflict, SAME_ADDRESS)),
+                    r => r.map_err(store::StoreError::from)?,
+                };
+                Ok(c.query_row("select * from identities where id = ?1", [&id], identity).map_err(store::StoreError::from)?)
+            })
+        })
+        .await?
+    }
+
+    /// Changes what's sent of a sender address; `is_default: true` makes it the default.
+    pub async fn update_identity(&self, account_id: &str, identity_id: &str, b: IdentityInput) -> Result<Identity, Error> {
+        let mut issues = Vec::new();
+        check_identity(&b, true, &mut issues);
+        done(issues)?;
+        let html = b.signature_html.as_deref().map(crate::mail::signature::clean);
+        let (store, account_id, identity_id) = (self.store.clone(), account_id.to_string(), identity_id.to_string());
+        blocking(move || {
+            store.with(|c| -> Result<Identity, Error> {
+                let tx = c.transaction().map_err(store::StoreError::from)?;
+                let cur: Option<bool> = tx
+                    .query_row("select is_default from identities where id = ?1 and account_id = ?2", [&identity_id, &account_id], |r| r.get(0))
+                    .optional()
+                    .map_err(store::StoreError::from)?;
+                let Some(cur_default) = cur else { return Err(refused(Refusal::NotFound, "Identity not found")) };
+                match b.is_default {
+                    Some(true) => {
+                        tx.execute("update identities set is_default = 0 where account_id = ?1", [&account_id]).map_err(store::StoreError::from)?;
+                    }
+                    Some(false) if cur_default => return Err(refused(Refusal::BadInput, "Pick another identity as default instead")),
+                    _ => {}
+                }
+                let r = tx.execute(
+                    "update identities set name = coalesce(?3, name), email = coalesce(?4, email),
+                       is_default = case when ?5 is 1 then 1 else is_default end,
+                       signature_html = coalesce(?6, signature_html), signature_text = coalesce(?7, signature_text),
+                       reply_to = coalesce(?8, reply_to), signature_is_html = coalesce(?9, signature_is_html)
+                     where id = ?1 and account_id = ?2",
+                    params![identity_id, account_id, b.name, b.email, b.is_default, html, b.signature_text, b.reply_to, b.signature_is_html],
+                );
+                match r {
+                    Err(e) if unique_violation(&e) => return Err(refused(Refusal::Conflict, SAME_ADDRESS)),
+                    r => r.map_err(store::StoreError::from)?,
+                };
+                let out = tx.query_row("select * from identities where id = ?1", [&identity_id], identity).map_err(store::StoreError::from)?;
+                tx.commit().map_err(store::StoreError::from)?;
+                Ok(out)
+            })
+        })
+        .await?
+    }
+
+    /// Removes a sender address; the account keeps at least one, and the next oldest becomes the default.
+    pub async fn remove_identity(&self, account_id: &str, identity_id: &str) -> Result<(), Error> {
+        let (store, account_id, identity_id) = (self.store.clone(), account_id.to_string(), identity_id.to_string());
+        blocking(move || {
+            store.with(|c| -> Result<(), Error> {
+                let tx = c.transaction().map_err(store::StoreError::from)?;
+                let all: Vec<(String, bool)> = {
+                    let mut q = tx
+                        .prepare("select id, is_default from identities where account_id = ?1 order by created_at, rowid")
+                        .map_err(store::StoreError::from)?;
+                    q.query_map([&account_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .and_then(Iterator::collect)
+                        .map_err(store::StoreError::from)?
+                };
+                let Some((_, was_default)) = all.iter().find(|(id, _)| *id == identity_id) else {
+                    return Err(refused(Refusal::NotFound, "Identity not found"));
+                };
+                if all.len() == 1 {
+                    return Err(refused(Refusal::BadInput, "An account needs at least one sender address"));
+                }
+                tx.execute("delete from identities where id = ?1", [&identity_id]).map_err(store::StoreError::from)?;
+                if *was_default {
+                    let next = all.iter().find(|(id, _)| *id != identity_id).expect("another one");
+                    tx.execute("update identities set is_default = 1 where id = ?1", [&next.0]).map_err(store::StoreError::from)?;
+                }
+                tx.commit().map_err(store::StoreError::from)?;
+                Ok(())
+            })
+        })
+        .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(host: &str) -> ServerInput {
+        ServerInput { host: host.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() }
+    }
+
+    fn input(email: &str) -> AccountInput {
+        AccountInput {
+            name: "Work".into(),
+            sender_name: Some("Me Myself".into()),
+            email: email.into(),
+            imap: server("imap.example.com"),
+            smtp: server("smtp.example.com"),
+            sync_months: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn accounts_and_identities_follow_ncmails_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let a = core.add_account(input("me@example.com")).await.unwrap();
+        assert_eq!(a.identities.len(), 1);
+        assert!(a.identities[0].is_default && a.identities[0].name == "Me Myself");
+        assert_eq!(core.account_servers(&a.id).await.unwrap().0.password, "pw");
+        assert!(matches!(core.add_account(AccountInput { email: "nope".into(), ..input("") }).await, Err(Error::Invalid(_))));
+
+        let second = core
+            .add_identity(&a.id, IdentityInput { name: Some("Alias".into()), email: Some("alias@example.com".into()), ..Default::default() })
+            .await
+            .unwrap();
+        assert!(!second.is_default);
+        let dup = IdentityInput { name: Some("X".into()), email: Some("ALIAS@example.com".into()), ..Default::default() };
+        assert!(matches!(core.add_identity(&a.id, dup).await, Err(Error::Refused(Refusal::Conflict, _))));
+        let first = a.identities[0].id.clone();
+        let no = IdentityInput { is_default: Some(false), ..Default::default() };
+        assert!(matches!(core.update_identity(&a.id, &first, no).await, Err(Error::Refused(Refusal::BadInput, _))));
+        let html = IdentityInput { is_default: Some(true), signature_html: Some("<b onclick=x>Hi</b>".into()), ..Default::default() };
+        let s = core.update_identity(&a.id, &second.id, html).await.unwrap();
+        assert!(s.is_default && s.signature_html == "<b>Hi</b>");
+        assert_eq!(core.identities(&a.id).await.unwrap()[0].id, second.id);
+
+        // the login address changes: its identity follows; a blank password stays for the same server only
+        let mut up = AccountUpdate { name: "Work".into(), email: "new@example.com".into(), imap: server("imap.example.com"), smtp: server("smtp.example.com") };
+        up.imap.password.clear();
+        let u = core.update_account(&a.id, up.clone()).await.unwrap();
+        assert!(!u.resynced && u.account.identities.iter().any(|i| i.email == "new@example.com"));
+        assert_eq!(core.account_servers(&a.id).await.unwrap().0.password, "pw");
+        up.imap.host = "imap.other.example".into();
+        assert!(matches!(core.update_account(&a.id, up).await, Err(Error::Refused(Refusal::BadInput, _))));
+
+        core.remove_identity(&a.id, &second.id).await.unwrap();
+        let left = core.identities(&a.id).await.unwrap();
+        assert!(left.len() == 1 && left[0].is_default);
+        assert!(matches!(core.remove_identity(&a.id, &left[0].id).await, Err(Error::Refused(Refusal::BadInput, _))));
+        core.remove_account(&a.id).await.unwrap();
+        assert!(core.accounts().await.unwrap().is_empty());
+        assert!(core.identities(&a.id).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn email_addresses_as_zod() {
+        for ok in ["a@b.co", "first.last+tag@mail.example.org", "o'neil@example.com"] {
+            assert!(valid_email(ok), "{ok}");
+        }
+        for bad in ["", "a", "a@b", "a@b.c", ".a@b.co", "a..b@b.co", "a.@b.co", "a@-b.co", "a b@b.co"] {
+            assert!(!valid_email(bad), "{bad}");
+        }
+    }
+}
