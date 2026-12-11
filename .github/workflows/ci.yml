@@ -130,7 +130,10 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       - name: The test stack's mail servers
-        run: pnpm --dir ncmail test:up
+        # Docker Hub now and then refuses a pull for a moment: three tries
+        run: |
+          for i in 1 2 3; do pnpm --dir ncmail test:up && exit 0; sleep 20; done
+          exit 1
       - run: pnpm build
       - name: The app's resources (the page, PostgreSQL for the move)
         run: node src-tauri/stage.mjs
