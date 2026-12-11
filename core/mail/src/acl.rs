@@ -158,7 +158,13 @@ impl AclSession {
                 if up.starts_with("OK") {
                     return Ok(data);
                 }
-                return Err(ImapError::Refused(format!("The {WHAT} refused: {}", rest.get(3..).unwrap_or(rest).trim())));
+                // "NO [CODE ...] text" or "BAD text"
+                let words = rest.get(3..).unwrap_or("").trim_start();
+                let (code, text) = match words.strip_prefix('[').and_then(|w| w.split_once(']')) {
+                    Some((c, t)) => (c.split_whitespace().next().unwrap_or("").to_ascii_uppercase(), t.trim_start()),
+                    None => (String::new(), words),
+                };
+                return Err(crate::imap::describe(&code, text, "do this"));
             }
             if l.0.starts_with('*') {
                 if l.0.to_ascii_uppercase().starts_with("* BYE") {
@@ -179,9 +185,72 @@ impl AclSession {
         }
     }
 
+    /// Who may do what in a folder: (identifier, rights).
+    pub async fn get_acl(&mut self, path: &str) -> Result<Vec<(String, String)>, ImapError> {
+        let lines = self.run(&["GETACL", &utf7::encode(path)]).await?;
+        let mut out = Vec::new();
+        for l in lines {
+            let words = words(&l.0);
+            if words.len() >= 3 && words[0] == "*" && words[1].eq_ignore_ascii_case("ACL") {
+                // * ACL <mailbox> <identifier> <rights> ...
+                for pair in words[3..].chunks(2) {
+                    if let [who, rights] = pair {
+                        out.push((who.clone(), rights.clone()));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn set_acl(&mut self, path: &str, identifier: &str, rights: &str) -> Result<(), ImapError> {
+        self.run(&["SETACL", &utf7::encode(path), identifier, rights]).await.map(|_| ())
+    }
+
+    pub async fn delete_acl(&mut self, path: &str, identifier: &str) -> Result<(), ImapError> {
+        self.run(&["DELETEACL", &utf7::encode(path), identifier]).await.map(|_| ())
+    }
+
     pub async fn logout(mut self) {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.run(&["LOGOUT"])).await;
     }
+}
+
+/// The words of an answer line: atoms, and quoted strings (literals arrive as those) unquoted.
+fn words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = line.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c == ' ' {
+            chars.next();
+        } else if c == '"' {
+            chars.next();
+            let mut w = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => {
+                        if let Some(n) = chars.next() {
+                            w.push(n);
+                        }
+                    }
+                    '"' => break,
+                    c => w.push(c),
+                }
+            }
+            out.push(w);
+        } else {
+            let mut w = String::new();
+            while let Some(&c) = chars.peek() {
+                if c == ' ' {
+                    break;
+                }
+                w.push(c);
+                chars.next();
+            }
+            out.push(w);
+        }
+    }
+    out
 }
 
 /// The rights in `* MYRIGHTS <mailbox> <rights>`: the last word.

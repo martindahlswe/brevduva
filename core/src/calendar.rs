@@ -296,6 +296,7 @@ impl Core {
 
     /// Sends the queued changes of one calendar, oldest first, each only onto the version it was made on (If-Match): a
     /// change made in another app meanwhile wins, and the one made here is reported instead of overwriting it.
+    #[allow(clippy::type_complexity)]
     async fn replay_dav(&self, cal_id: &str, c: &Creds) -> Result<(), DavError> {
         let id = cal_id.to_string();
         let rows: Vec<(i64, String, String, Option<Vec<u8>>, String)> = self

@@ -335,6 +335,32 @@ for (const user of ["u05@example.test", "u06@example.test"]) {
   } finally { await c.logout(); }
 }
 const net = await import("node:net");
+// step 9: a mailbox for each service again (u07 for NCMail, u08 for Rust) with no folders of its own, no filters and a
+// fresh "Delad" (so it is shared with nobody)
+async function sieveReset(user) {
+  const sock = net.connect(14190, "127.0.0.1");
+  let buf = "";
+  sock.on("data", (d) => { buf += d.toString("utf8"); });
+  const waitOk = async () => { for (let i = 0; i < 100 && !/^(OK|NO|BYE)\b.*\r\n$/m.test(buf); i++) await new Promise((r) => setTimeout(r, 20)); buf = ""; };
+  await waitOk();
+  for (const line of [`AUTHENTICATE "PLAIN" "${Buffer.from(`\0${user}\0test`).toString("base64")}"`, 'SETACTIVE ""', 'DELETESCRIPT "ncmail"', "LOGOUT"]) {
+    sock.write(`${line}\r\n`);
+    await waitOk();
+  }
+  sock.destroy();
+}
+for (const user of ["u07@example.test", "u08@example.test"]) {
+  const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
+  await c.connect();
+  try {
+    const mine = (await c.list()).filter((f) => !f.specialUse && f.path !== "INBOX" && !/^(Shared|Public)\//.test(f.path));
+    for (const f of mine.sort((a, b) => b.path.length - a.path.length)) await c.mailboxDelete(f.path).catch(() => {});
+    // what an earlier run left in Trash
+    for (const f of (await c.list()).filter((f) => /^Trash\//.test(f.path)).sort((a, b) => b.path.length - a.path.length)) await c.mailboxDelete(f.path).catch(() => {});
+    await c.mailboxCreate("Delad");
+  } finally { await c.logout(); }
+  await sieveReset(user);
+}
 /** A TCP proxy to the IMAP server that can be cut (connections refused, open ones dropped) and joined again. */
 function proxy(port) {
   const open = new Set();
@@ -353,6 +379,22 @@ function proxy(port) {
 }
 const proxies = [proxy(11205), proxy(11206)];
 for (const p of proxies) await p.up();
+const acc9 = { name: "Filter", senderName: "Filter", email: "{mbox9}",
+  imap: { host: "127.0.0.1", port: 11143, security: "none", username: "{mbox9}", password: "test" },
+  smtp: { host: "127.0.0.1", port: 11025, security: "none", username: "{mbox9}", password: "test" } };
+/** The mailbox's own address differs (u07, u08): the same answer otherwise. */
+const me9 = (a) => JSON.parse(JSON.stringify(a).replace(/u0[78]@example\.test/g, "(me)"));
+const rules9 = {
+  vacation: { enabled: true, subject: "Borta \"en\" vecka", body: "Hej!\nJag är borta.\n.\nMvh", days: 3, from: "2027-01-01", to: "2027-01-08" },
+  rules: [
+    { id: "r1", name: "Nyhetsbrev", match: "any", conditions: [{ field: "list-id", op: "contains", value: "news" }, { field: "from", op: "starts-with", value: "nyhet*?" }],
+      actions: [{ type: "move", value: "Arkivet/2026" }, { type: "read" }, { type: "label", value: "arbete" }] },
+    { id: "r2", name: "Stort\nnamn", conditions: [{ field: "size", op: "over", value: "12" }], actions: [{ type: "star" }, { type: "forward", value: "bo@example.test" }, { type: "stop" }] },
+    { id: "r3", enabled: false, conditions: [{ field: "subject", op: "is", value: "x" }], actions: [{ type: "discard" }] },
+    { id: "r4", conditions: [{ field: "to", op: "not-contains", value: "me" }, { field: "cc", op: "ends-with", value: "@x.test" }], actions: [{ type: "discard" }, { type: "label", value: "BAD label" }] },
+    { id: "r5", conditions: [{ field: "subject", op: "is", value: "y" }], actions: [{ type: "forward", value: "not an address" }, { type: "label", value: "ok-1" }] },
+  ],
+};
 const ch1 = { name: "Ändra", senderName: "Ändra", email: "{mbox}",
   imap: { host: "127.0.0.1", port: "{pport}", security: "none", username: "{mbox}", password: "test" },
   smtp: { host: "127.0.0.1", port: 11025, security: "none", username: "{mbox}", password: "test" } };
@@ -1042,12 +1084,93 @@ const checks = [
   { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "ftp://x.test", username: "a", password: "b" } },
   { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "https://x.test", username: "a" } },
   { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: 5 } },
+  // step 9: folders, filters and out-of-office (Sieve), sharing
+  { method: "POST", path: "/api/accounts", body: acc9, save: (b) => ({ f9: b.id }), compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{f9}/folders", until: synced, compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }),
+    save: (b) => ({ in9: b.find((f) => f.specialUse === "\\Inbox").id, trash9: b.find((f) => f.specialUse === "\\Trash").id, del9: b.find((f) => f.path === "Delad").id }) },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: " Arkiv " }, save: (b) => ({ ark: b.id }) },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "arkiv" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "2026", parentId: "{ark}" }, save: (b) => ({ ark26: b.id }) },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "a/b" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x*" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "  " } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "inbox" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: ".." } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "y".repeat(201) } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: {} },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x", parentId: "abc" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x", parentId: "999999" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x", parentId: "{in3}" } },
+  { path: "/api/accounts/{f9}/folders", compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }) },
+  { method: "PATCH", path: "/api/folders/{in9}", body: { name: "Post" } },
+  { method: "PATCH", path: "/api/folders/{trash9}", body: { name: "Sopor" } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Arkiv" } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { parentId: "{ark26}" } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: null } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Delad" } },
+  // the Sieve service is on another port here: first unreachable (no filters to follow), then set
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Arkivet" } },
+  { path: "/api/accounts/{f9}/sieve", compare: (a) => ({ status: a.status, available: a.body?.available, connection: a.body?.connection }) },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { port: 0, security: "x" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "elsewhere.test", port: 14190, security: "none" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}", password: "wrong" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}", password: "test" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: " 127.0.0.1 ", port: 14190, security: "none" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { path: "/api/accounts/{f9}/sieve/script" },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve", body: { rules: [{ id: "x", conditions: [], actions: [{ type: "nope" }] }], vacation: { days: 40 } } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve", body: 5 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve", body: rules9, compare: me9 },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { path: "/api/accounts/{f9}/sieve/script", compare: me9 },
+  // renamed: the filter that files into it follows
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Arkiv 2" } },
+  { path: "/api/accounts/{f9}/sieve", compare: (a) => a.body?.config?.rules?.map((r) => r.actions) },
+  { method: "PATCH", path: "/api/folders/{ark26}", body: { name: "2027" } },
+  { method: "PATCH", path: "/api/folders/{ark26}", body: { parentId: null } },
+  { path: "/api/accounts/{f9}/sieve", compare: (a) => a.body?.config?.rules?.map((r) => r.actions) },
+  { method: "PATCH", path: "/api/folders/{ark26}", body: { parentId: "{ark}" } },
+  { path: "/api/accounts/{f9}/folders", compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }) },
+  // deleted: first to Trash (the filter still files into the old place), then for good
+  { method: "DELETE", path: "/api/folders/{ark}" },
+  { method: "DELETE", path: "/api/folders/{ark}" },
+  { method: "DELETE", path: "/api/folders/{ark}?permanent=1" },
+  { method: "DELETE", path: "/api/folders/{in9}?permanent=1" },
+  { method: "DELETE", path: "/api/folders/999999" },
+  { path: "/api/accounts/{f9}/folders", compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }) },
+  { method: "POST", path: "/api/accounts/{f9}/sieve/disable" },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { path: "/api/accounts/{nope}/sieve" },
+  // sharing "Delad" with u10
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "u10@example.test", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: " u11@example.test ", access: "write" } },
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "u11@example.test", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "{mbox9}", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "anyone", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "a b", access: "both" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: {} },
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { method: "DELETE", path: "/api/folders/{del9}/acl/u10@example.test" },
+  { method: "DELETE", path: "/api/folders/{del9}/acl/owner" },
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { path: "/api/folders/{in3}/acl" },
+  { path: "/api/folders/999999/acl" },
+  { method: "DELETE", path: "/api/accounts/{f9}" },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox: "u05@example.test", pport: 11205, davuser: "dav1" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox: "u06@example.test", pport: 11206, davuser: "dav2" } }]]);
+const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2" } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }
@@ -1081,7 +1204,7 @@ try {
     const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  NCMail: ${JSON.stringify(a)}\n  Rust:   ${JSON.stringify(b)}`}`);
     // SHOW=<text>: print the (matching) answer of checks whose label contains it
-    if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${JSON.stringify(a).slice(0, Number(process.env.SHOW_CHARS) || 600)}`);
+    if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${String(JSON.stringify(a)).slice(0, Number(process.env.SHOW_CHARS) || 600)}`);
   }
 } finally {
   for (const p of proxies) await p.down().catch(() => {});

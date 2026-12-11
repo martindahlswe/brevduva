@@ -452,7 +452,17 @@ Each step ends with the matching conformance tests passing against the Rust serv
    account is "not found" (404) rather than a server error. Not tested against a server: the offline queue for
    calendar changes (Radicale stayed reachable), and the older kind of invitation link that names a Nextcloud server,
    user and password of its own (Nextcloud only; "use my Nextcloud connection" waits for step 11).
-9. Sieve filters and vacation, ACL sharing
+9. Sieve filters and vacation, ACL sharing ✅ (11 December 2026): filters and the out-of-office reply are a Sieve
+   script on the mail server, written from the settings as NCMail writes it and with them inside it (so either app
+   reads what the other saved; the script keeps NCMail's name), reached over ManageSieve (`core/sieve`: STARTTLS,
+   AUTHENTICATE PLAIN, literals; at most 2 MB a reply, within 60 seconds) with the mail login, or a login of its own
+   for another server (the mail password never goes to a server it wasn't entered for). The server checks a script
+   before it is saved. Folders are created, renamed, moved and deleted (to Trash first) here too, with NCMail's
+   rules for names and special folders; the mirror follows at once and keeps its ids. A renamed folder takes its
+   filters along (they would otherwise make the old one again), within 3 seconds or in the background; a deleted one
+   says how many filters still file into it. Sharing a folder with another user of the same server (GETACL, SETACL,
+   DELETEACL): to read or to change. Store migration 10: `sieve_settings`. Side by side with NCMail (Dovecot with
+   Pigeonhole): 583 answers, all the same, among them the scripts themselves.
 10. OpenPGP, S/MIME, trusted certificates
 11. Nextcloud: login flow, files, attach and save, Talk
 

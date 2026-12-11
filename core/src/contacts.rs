@@ -644,6 +644,8 @@ impl Core {
     }
 
     /// `GET /api/contacts`: people from your address books first, then the people you wrote to and who wrote to you.
+    // min then max, not clamp: a limit of "NaN" is 20 in NCMail (clamp would make it 0)
+    #[allow(clippy::manual_clamp)]
     pub async fn contacts(&self, q: Option<&str>, limit: Option<&str>, account: Option<&str>) -> Result<Value, Error> {
         let q = q.unwrap_or_default().trim().to_lowercase();
         if q.is_empty() {
@@ -1030,6 +1032,7 @@ impl Core {
     }
 
     /// Groups whose name matches what was typed, with their members' addresses (the composer offers the whole group).
+    #[allow(clippy::type_complexity)]
     pub async fn find_groups(&self, q: Option<&str>) -> Result<Value, Error> {
         let q = q.unwrap_or_default().trim().to_lowercase();
         if q.is_empty() {

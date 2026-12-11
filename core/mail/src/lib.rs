@@ -127,7 +127,7 @@ pub async fn test_servers(imap: &Server, smtp: &Server) -> TestResult {
 }
 
 /// A connection that couldn't be made, in words a person can act on. `what` is "mail server" or "outgoing mail server".
-pub(crate) fn connect_error(what: &str, host: &str, port: u16, e: &std::io::Error) -> String {
+pub fn connect_error(what: &str, host: &str, port: u16, e: &std::io::Error) -> String {
     use std::io::ErrorKind::*;
     match e.kind() {
         ConnectionRefused => format!("The {what} {host} refused the connection on port {port}. Check the port."),

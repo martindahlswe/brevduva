@@ -590,6 +590,7 @@ impl Core {
 
     /// Adds the queued invitations that are due (of one account, or all). Each is claimed first, so two runs never take
     /// the same one.
+    #[allow(clippy::type_complexity)]
     pub async fn process_invites(&self, account_id: Option<&str>) -> Result<(), Error> {
         let (a, now) = (account_id.map(str::to_string), store::now_ms());
         let claimed: Vec<(i64, String, i64)> = self

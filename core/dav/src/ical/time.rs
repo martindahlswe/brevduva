@@ -499,7 +499,7 @@ impl Time {
     }
 
     /// `2024-01-02` or `2024-01-02T03:04:05`, with `Z` in UTC.
-    #[allow(clippy::inherent_to_string_shadow_display)]
+    #[allow(clippy::inherent_to_string_shadow_display, clippy::inherent_to_string)]
     pub fn to_string(&mut self) -> String {
         let t = self.fields();
         let mut r = format!("{}-{}-{}", t.year, pad2(t.month), pad2(t.day));

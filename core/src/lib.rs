@@ -22,6 +22,8 @@ pub mod changes;
 pub mod compose;
 pub mod calendar;
 pub mod invites;
+pub mod filters;
+pub mod folders;
 pub mod contacts;
 pub mod labels;
 pub mod outbox;
@@ -116,6 +118,7 @@ pub struct Core {
     changes: Arc<changes::Changes>,
     contact_syncs: Arc<contacts::ContactSyncs>,
     cal_syncs: Arc<calendar::CalSyncs>,
+    locks: Arc<filters::Locks>,
     /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
     background: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -127,7 +130,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), background: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), background: Arc::default() })
     }
 
     /// The database answers.

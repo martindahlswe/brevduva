@@ -375,6 +375,15 @@ const MIGRATIONS: &[&str] = &[
        created_at integer not null
      ) strict;
      create index invite_queue_due on invite_queue (next_at);",
+    // 10 (Phase 2 step 9): where an account's filters live, when not on its mail server with its mail login
+    "create table sieve_settings (
+       account_id text primary key references accounts(id) on delete cascade,
+       host text not null default '',
+       port integer not null default 4190,
+       security text not null default 'starttls',
+       username text not null default '',
+       password_enc text
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

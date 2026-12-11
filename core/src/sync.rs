@@ -382,7 +382,7 @@ impl Core {
     /// Someone else's folders get your rights in them (MYRIGHTS, asked every time: a right taken back must count at
     /// once); those the server refuses counts for, or refuses to open, are marked so the list can leave them out.
     /// Returns whether anything the list shows changed.
-    async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
+    pub(crate) async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
         let listed = s.list().await.map_err(refused)?;
         let acl = s.has("ACL");
         let now = now_ms();
@@ -1131,12 +1131,12 @@ const LOST_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(15)
 const QUARANTINE_RIGHTS: &str = "lr";
 const DAY_MS: i64 = 86_400_000;
 
-fn quarantined(drops: i64, dropped_at: Option<i64>, now: i64) -> bool {
+pub(crate) fn quarantined(drops: i64, dropped_at: Option<i64>, now: i64) -> bool {
     drops >= 2 && dropped_at.is_some_and(|t| now - t < 7 * DAY_MS)
 }
 
 /// Records a dropped connection for a folder; returns whether it's now quarantined.
-fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, now: i64) -> rusqlite::Result<bool> {
+pub(crate) fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, now: i64) -> rusqlite::Result<bool> {
     let drops: Option<i64> = c
         .query_row(
             "update folders set drops = case when dropped_at > ?3 - 86400000 then drops + 1 else 1 end, dropped_at = ?3

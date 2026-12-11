@@ -795,3 +795,54 @@ mod multipart_tests {
         assert_eq!((n.as_str(), t.as_str(), c.as_slice()), ("rä.txt", "text/plain", "hej\r\ndå".as_bytes()));
     }
 }
+
+// step 9: folders, sharing, filters and out-of-office
+
+pub(crate) async fn create_folder(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    created(app.core.create_folder(&id, input).await)
+}
+
+pub(crate) async fn rename_folder(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.rename_folder_route(&id, input).await)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Permanent {
+    permanent: Option<String>,
+}
+
+pub(crate) async fn delete_folder(State(app): Shared, Path(id): Path<String>, Query(q): Query<Permanent>) -> Response {
+    answer(app.core.delete_folder(&id, q.permanent.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn folder_acl(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.folder_acl(&id).await)
+}
+
+pub(crate) async fn share_folder(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.share_folder(&id, input).await)
+}
+
+pub(crate) async fn unshare_folder(State(app): Shared, Path((id, user)): Path<(String, String)>) -> Response {
+    gone(app.core.unshare_folder(&id, &user).await)
+}
+
+pub(crate) async fn sieve(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.sieve(&id).await)
+}
+
+pub(crate) async fn set_sieve(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_sieve(&id, input).await)
+}
+
+pub(crate) async fn disable_sieve(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.disable_sieve(&id).await)
+}
+
+pub(crate) async fn set_sieve_connection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_sieve_connection(&id, input).await)
+}
+
+pub(crate) async fn sieve_script(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.sieve_script(&id).await)
+}

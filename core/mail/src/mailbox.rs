@@ -471,6 +471,37 @@ impl Session {
         Ok(())
     }
 
+    /// Makes a folder, keeping the server's response code when it refuses.
+    pub async fn create_coded(&mut self, path: &str) -> Result<(), crate::imap::Coded> {
+        self.run_coded(CommandBody::Create { mailbox: mailbox(path) }).await.map(|_| ())
+    }
+
+    /// Renames (or moves) a folder; its subfolders come along.
+    pub async fn rename_coded(&mut self, from: &str, to: &str) -> Result<(), crate::imap::Coded> {
+        self.run_coded(CommandBody::Rename { from: mailbox(from), to: mailbox(to) }).await.map(|_| ())
+    }
+
+    /// Deletes one folder (not what's inside it).
+    pub async fn delete_coded(&mut self, path: &str) -> Result<(), crate::imap::Coded> {
+        self.run_coded(CommandBody::Delete { mailbox: mailbox(path) }).await.map(|_| ())
+    }
+
+    /// The prefix and delimiter of your own folders (NAMESPACE): ("", None) when the server doesn't say.
+    pub async fn personal_namespace(&mut self) -> (String, Option<char>) {
+        if !self.has("NAMESPACE") {
+            return (String::new(), None);
+        }
+        let Ok((data, _)) = self.run(CommandBody::Namespace).await else { return (String::new(), None) };
+        for d in data {
+            if let Data::Namespace { personal, .. } = d
+                && let Some(n) = personal.first()
+            {
+                return (istr(&n.prefix), n.delimiter.map(|c| c.inner()));
+            }
+        }
+        (String::new(), None)
+    }
+
     /// Moves a message from the open folder to `dest`: MOVE where the server has it, else a copy and a delete.
     pub async fn move_to(&mut self, uid: u32, dest: &str) -> Result<(), ImapError> {
         if self.has("MOVE") {
