@@ -71,6 +71,45 @@ impl Service {
             Service::Core(a) => a.json(if post { tauri::http::Method::POST } else { tauri::http::Method::GET }, path).await,
         }
     }
+
+    /// A route's JSON, POSTed with a JSON body (a notification's buttons).
+    pub async fn post(&self, client: &reqwest::Client, path: &str, body: &Value) -> Option<Value> {
+        let bytes = serde_json::to_vec(body).ok()?;
+        match self {
+            Service::Http { origin, token } => {
+                let r = client
+                    .post(format!("{origin}{path}"))
+                    .header("x-brevduva-desktop", token)
+                    .header("content-type", "application/json")
+                    .body(bytes)
+                    .send()
+                    .await
+                    .ok()?
+                    .error_for_status()
+                    .ok()?;
+                serde_json::from_slice(&r.bytes().await.ok()?).ok()
+            }
+            Service::Core(a) => {
+                let req = tauri::http::Request::builder()
+                    .method(tauri::http::Method::POST)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(bytes)
+                    .ok()?;
+                let res = a.answer(req).await;
+                if !res.status().is_success() {
+                    eprintln!("[spike] {path}: {} {}", res.status(), String::from_utf8_lossy(res.body()));
+                    return None;
+                }
+                serde_json::from_slice(res.body()).ok()
+            }
+        }
+    }
+}
+
+/// The mail service, once it's up.
+pub fn service(app: &AppHandle) -> Option<Service> {
+    tray(app).service.lock().unwrap().clone()
 }
 
 fn tray(app: &AppHandle) -> &Tray {
@@ -320,6 +359,8 @@ pub fn start(app: &AppHandle, service: Service) {
     draw(app);
     let client = reqwest::Client::new();
     let poke = tray(app).poke.clone();
+    // event reminders, at the turn of each minute
+    tauri::async_runtime::spawn(crate::notify::remind(app.clone(), client.clone()));
 
     // the reader: waits for a poke, lets a burst of events settle, reads the count
     {

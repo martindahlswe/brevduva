@@ -1005,3 +1005,30 @@ pub(crate) async fn nextcloud_contact_known(State(app): Shared, Query(q): Query<
 pub(crate) async fn nextcloud_add_contact(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.nextcloud_add_contact(input).await)
 }
+
+// ---- the desktop app's notifications ----
+
+/// New mail to announce, and announced mail since read (the desktop app's notifications).
+pub(crate) async fn desktop_notifications(State(app): Shared) -> Response {
+    answer(app.core.desktop_notifications().await)
+}
+
+pub(crate) async fn notification_action(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.notification_action(input).await)
+}
+
+pub(crate) async fn notify_settings(State(app): Shared) -> Response {
+    answer(app.core.notify_settings().await)
+}
+
+pub(crate) async fn set_notify_settings(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_notify_settings(input).await)
+}
+
+pub(crate) async fn desktop_reminders(State(app): Shared) -> Response {
+    answer(app.core.desktop_reminders().await)
+}
+
+pub(crate) async fn snooze_reminder(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.snooze_reminder(input).await)
+}

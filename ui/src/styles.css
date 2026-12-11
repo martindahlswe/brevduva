@@ -183,6 +183,8 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .form-grid.g3.servers { grid-template-columns: minmax(0, 2fr) minmax(70px, .7fr) minmax(190px, 1.3fr); }
 .check-row { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .check-row input { margin-top: 2px; }
+/* choices under a check-row that only count when it is on (new mail per account) */
+.check-sub { display: grid; gap: 8px; margin: 10px 0 12px 28px; }
 
 /* menus & toasts */
 .menu { position: relative; display: inline-flex; }

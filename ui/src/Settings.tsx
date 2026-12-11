@@ -28,7 +28,7 @@ export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
-  { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what is kept on this computer, and whose images load by themselves." },
+  { id: "privacy", label: "Notifications and privacy", blurb: "Notifications for new mail and calendar events, what is kept on this computer, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
 ];
 
@@ -41,26 +41,59 @@ const TABS: { id: AccountTab; label: string; blurb: string }[] = [
   { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
 ];
 
-/** New mail as the computer's own notifications. */
-function Notifications() {
+type NotifySettings = { mutedAccounts: string[]; eventReminders: boolean };
+
+/** New mail (for each account) and calendar events' reminders as the computer's own notifications. */
+function Notifications({ accounts }: { accounts: AccountSummary[] }) {
   const [on, setOn] = useState<boolean | null>(null);
+  const [more, setMore] = useState<NotifySettings | null>(null);
   const { run, note, setErr } = useRun();
   useEffect(() => {
     api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
+    // (only the desktop app shows notifications; an older service has no such settings)
+    if (desktop) api<NotifySettings>("/desktop/notify").then(setMore).catch(() => {});
   }, [setErr]);
   if (on === null) return null;
   const change = async (v: boolean) => {
     setOn(v);
     if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), "Saved"))) setOn(!v);
   };
+  const changeMore = async (patch: Partial<NotifySettings>) => {
+    if (!more) return;
+    const before = more;
+    setMore({ ...more, ...patch });
+    if (!(await run(() => api("/desktop/notify", { method: "PATCH", body: JSON.stringify(patch) }), "Saved"))) setMore(before);
+  };
+  const muted = new Set(more?.mutedAccounts ?? []);
   return (
     <section className="card">
       <h3>Notifications</h3>
       <label className="check-row">
         <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} />
         <span><b>Show a notification for new mail</b>
-          <span className="field-hint">New unread mail in your inboxes appears in your computer's notifications, with the sender and subject. It goes away once you read the message.</span></span>
+          <span className="field-hint">New unread mail in your inboxes appears in your computer's notifications, with the sender and subject, and buttons to reply, archive or mark it as read. It goes away once you read the message.</span></span>
       </label>
+      {on && more && accounts.length > 1 && (
+        <div className="check-sub" role="group" aria-label="New mail from these accounts">
+          {accounts.map((a) => (
+            <label key={a.id} className="check-row">
+              <input type="checkbox" checked={!muted.has(a.id)} onChange={(e) => {
+                const next = new Set(muted);
+                if (e.target.checked) next.delete(a.id); else next.add(a.id);
+                changeMore({ mutedAccounts: [...next] });
+              }} />
+              <span>{a.name}<span className="field-hint">{a.email}</span></span>
+            </label>
+          ))}
+        </div>
+      )}
+      {more && (
+        <label className="check-row">
+          <input type="checkbox" checked={more.eventReminders} onChange={(e) => changeMore({ eventReminders: e.target.checked })} />
+          <span><b>Remind me of calendar events</b>
+            <span className="field-hint">Events with a reminder set appear in your computer's notifications when it is due, with a button to join an online meeting or snooze the reminder for 5 minutes. Reminders missed while the computer was asleep come as one notification.</span></span>
+        </label>
+      )}
       {note}
     </section>
   );
@@ -200,11 +233,11 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
   );
 }
 
-function Privacy() {
+function Privacy({ accounts }: { accounts: AccountSummary[] }) {
   const [remember, setRemember] = useSavedPref("persist");
   return (
     <div className="stack">
-      <Notifications />
+      <Notifications accounts={accounts} />
       <section className="card">
         <h3>Privacy</h3>
         <label className="check-row">
@@ -361,7 +394,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   let title = "", blurb = "", panel: React.ReactNode = null;
   if (pref) {
     title = pref.label; blurb = pref.blurb;
-    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy /> : <Look />;
+    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : <Look />;
   }
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
   if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }
