@@ -88,7 +88,7 @@ impl Core {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(crate::invites::poll_ms().max(1000))).await;
                 if let Err(e) = core.poll_answers(None).await {
-                    eprintln!("brevduva: calendar poll failed: {e}");
+                    crate::note!("calendar poll failed: {e}");
                 }
             }
         });
@@ -97,7 +97,7 @@ impl Core {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(crate::invites::retry_every_ms())).await;
                 if let Err(e) = core.process_invites(None).await {
-                    eprintln!("brevduva: invitation retry failed: {e}");
+                    crate::note!("invitation retry failed: {e}");
                 }
             }
         });
@@ -155,7 +155,7 @@ impl Core {
                     let core = core.clone();
                     tokio::spawn(async move {
                         if let Err(e) = core.sync_account(&a.id).await {
-                            eprintln!("brevduva: background sync failed: {e}");
+                            crate::note!("background sync failed: {e}");
                             return;
                         }
                         for f in core.special_folders(&a.id, &["\\Sent", "\\Drafts"]).await.unwrap_or_default() {
@@ -291,7 +291,7 @@ impl Core {
         tokio::spawn(async move {
             tokio::time::sleep(COALESCE).await;
             if let Err(e) = core.sync_folder(&inbox.to_string()).await {
-                eprintln!("brevduva: Inbox sync after IDLE failed ({account}): {e}");
+                crate::note!("Inbox sync after IDLE failed ({account}): {e}");
             }
         });
     }

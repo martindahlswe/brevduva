@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 # the mail service (phase 2 step 12): the core, its routes on loopback, and moving 0.12's data over
 brevduva-core = { workspace = true }
 brevduva-http = { workspace = true }
+brevduva-tauri-adapter = { workspace = true }
 brevduva-migrate = { workspace = true }
 tauri = { version = "2", features = ["macos-private-api", "devtools", "tray-icon", "image-png", "webview-data-url"] }
 serde = { version = "1", features = ["derive"] }
@@ -24,6 +25,7 @@ reqwest = { version = "0.13", default-features = false, features = ["stream"] }
 futures-util = "0.3"
 rand = "0.9"
 base64 = "0.22"
+rusqlite = { workspace = true }
 sha2 = "0.11"
 open = "5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
@@ -62,4 +64,4 @@ webview2-com = "0.39"
 
 [features]
 # the test hook (BREVDUVA_SPIKE_SCRIPT, spike_log) in a release build, to time the heavy screens without debug overhead
-bench = []
+bench = ["brevduva-core/bench"]

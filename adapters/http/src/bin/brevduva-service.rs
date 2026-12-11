@@ -6,6 +6,7 @@
 //!   BREVDUVA_PORT   the port on 127.0.0.1 (0 picks a free one)
 //!   BREVDUVA_NO_BACKGROUND=1  no IDLE connections or background syncs
 //!   BREVDUVA_PG_BIN the PostgreSQL programs: a data folder of the old app (with postgres/) is moved over first
+//!   BREVDUVA_BENCH_SEED=<n>  (built with --features bench) fill the first account's empty Inbox with n messages
 //! It prints `listening on http://127.0.0.1:<port>` once it answers.
 
 use base64::Engine;
@@ -53,6 +54,10 @@ async fn run() -> Result<(), String> {
         }
     }
     let core = brevduva_core::Core::open(std::path::Path::new(&data), key).await.map_err(|e| e.to_string())?;
+    #[cfg(feature = "bench")]
+    if let Some(n) = std::env::var("BREVDUVA_BENCH_SEED").ok().and_then(|v| v.parse::<u32>().ok()) {
+        eprintln!("brevduva: bench: {}", core.bench_seed(n).await.map_err(|e| e.to_string())?);
+    }
     // IDLE and the background cycle, as in the app (BREVDUVA_NO_BACKGROUND=1 leaves them off)
     if std::env::var("BREVDUVA_NO_BACKGROUND").ok().as_deref() != Some("1") {
         core.start_background();

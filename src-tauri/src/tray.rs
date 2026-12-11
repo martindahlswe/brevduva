@@ -43,10 +43,34 @@ pub struct Tray {
     actions: Mutex<Vec<Action>>,
     /// Bumped at each draw: a timer set for an older draw does nothing.
     generation: AtomicU64,
-    /// The service (origin, token), once it's up.
-    service: Mutex<Option<(String, String)>>,
+    /// The mail service, once it's up.
+    service: Mutex<Option<Service>>,
     /// Wakes the unread-count reader.
     poke: Arc<Notify>,
+}
+
+/// The mail service, as the tray and the notifications reach it.
+#[derive(Clone)]
+pub enum Service {
+    /// 0.12's launcher (BREVDUVA_BACKEND=node): NCMail's service on loopback, with the app's token.
+    Http { origin: String, token: String },
+    /// The core inside the app: its routes asked in-process, its events read directly.
+    Core(Box<brevduva_tauri_adapter::Adapter>),
+}
+
+impl Service {
+    /// A route's JSON (GET, or POST with no body).
+    pub async fn json(&self, client: &reqwest::Client, post: bool, path: &str) -> Option<Value> {
+        match self {
+            Service::Http { origin, token } => {
+                let url = format!("{origin}{path}");
+                let req = if post { client.post(url) } else { client.get(url) };
+                let r = req.header("x-brevduva-desktop", token).send().await.ok()?.error_for_status().ok()?;
+                serde_json::from_slice(&r.bytes().await.ok()?).ok()
+            }
+            Service::Core(a) => a.json(if post { tauri::http::Method::POST } else { tauri::http::Method::GET }, path).await,
+        }
+    }
 }
 
 fn tray(app: &AppHandle) -> &Tray {
@@ -276,12 +300,8 @@ fn badge(app: &AppHandle, unread: u64) {
 
 /// Reads the service's unread count now (soon after a poke, at most every 800 ms; and every minute).
 async fn read_unread(app: &AppHandle, client: &reqwest::Client) {
-    let Some((origin, token)) = tray(app).service.lock().unwrap().clone() else { return };
-    let got = async {
-        let r = client.get(format!("{origin}/api/desktop/unread")).header("x-brevduva-desktop", &token).send().await.ok()?;
-        serde_json::from_slice::<Value>(&r.bytes().await.ok()?).ok()?["unread"].as_u64()
-    }
-    .await;
+    let Some(service) = tray(app).service.lock().unwrap().clone() else { return };
+    let got = service.json(client, false, "/api/desktop/unread").await.and_then(|v| v["unread"].as_u64());
     let Some(n) = got else { return };
     badge(app, n);
     let changed = tray(app).unread.lock().unwrap().replace(n) != Some(n);
@@ -295,8 +315,8 @@ async fn read_unread(app: &AppHandle, client: &reqwest::Client) {
 
 /// Once the service is up: the icon appears, and the unread count follows the service's event stream (the same one
 /// the page uses), with a reading every minute in case the stream drops.
-pub fn start(app: &AppHandle, origin: String, token: String) {
-    *tray(app).service.lock().unwrap() = Some((origin.clone(), token.clone()));
+pub fn start(app: &AppHandle, service: Service) {
+    *tray(app).service.lock().unwrap() = Some(service.clone());
     draw(app);
     let client = reqwest::Client::new();
     let poke = tray(app).poke.clone();
@@ -311,8 +331,8 @@ pub fn start(app: &AppHandle, origin: String, token: String) {
                 read_unread(&app, &client).await;
                 // and the notifications for new mail, as refresh() in src/main.ts does with the count
                 let service = tray(&app).service.lock().unwrap().clone();
-                if let Some((origin, token)) = service {
-                    crate::notify::check(&app, &client, &origin, &token).await;
+                if let Some(service) = service {
+                    crate::notify::check(&app, &client, &service).await;
                 }
             }
         });
@@ -328,6 +348,22 @@ pub fn start(app: &AppHandle, origin: String, token: String) {
         });
     }
     // the event stream: any event may have changed the count; reconnects when the stream drops
+    let (origin, token) = match service {
+        Service::Core(a) => {
+            let mut rx = a.core().events();
+            tauri::async_runtime::spawn(async move {
+                use tokio::sync::broadcast::error::RecvError;
+                loop {
+                    match rx.recv().await {
+                        Ok(_) | Err(RecvError::Lagged(_)) => poke.notify_one(),
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            });
+            return;
+        }
+        Service::Http { origin, token } => (origin, token),
+    };
     tauri::async_runtime::spawn(async move {
         use futures_util::StreamExt;
         loop {

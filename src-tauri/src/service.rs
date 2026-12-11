@@ -1,6 +1,7 @@
-//! The mail service inside the app (phase 2 step 12): the Rust core with its HTTP routes on loopback, in place of 0.12's
-//! launcher (legacy/backend.mjs, which started PostgreSQL and NCMail's service with Node). The page, the proxy in front
-//! of it (proxy.rs), the tray and the notifications talk to it exactly as they talked to NCMail's service.
+//! The mail service inside the app (phase 2 step 12): the Rust core, in place of 0.12's launcher (legacy/backend.mjs,
+//! which started PostgreSQL and NCMail's service with Node). There is no port: the window's page is on the app's own
+//! scheme, whose requests the Tauri adapter answers in-process (adapters/tauri), its live updates come over a channel
+//! (the `events` command), and the tray and the notifications ask the same routes in-process.
 //!
 //! On the first start after 0.12 the data folder still has `postgres/`: its data is moved into SQLite first
 //! (brevduva-migrate), with the progress in the window, and then the core opens. The launcher's other jobs come along:
@@ -17,12 +18,18 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use tauri::{AppHandle, Manager};
 
+use brevduva_tauri_adapter::Adapter;
+
 use crate::{MAIN, Shared, bundled, data_dir, keystore, log, repo_root};
 
-/// The core while it runs: how to stop it, and the task serving it.
+/// The core while it runs, with its routes.
 pub struct Running {
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    task: tauri::async_runtime::JoinHandle<()>,
+    adapter: Adapter,
+}
+
+/// The core's routes, once it runs.
+pub fn adapter(app: &AppHandle) -> Option<Adapter> {
+    app.state::<Shared>().core.lock().unwrap().as_ref().map(|r| r.adapter.clone())
 }
 
 /// Whether this start uses the Rust core (the default) or 0.12's launcher.
@@ -93,8 +100,8 @@ fn parts(app: &AppHandle) -> (PathBuf, PathBuf) {
     }
 }
 
-/// Moves 0.12's data over if it's there, opens the core and serves it on loopback. Returns its origin.
-pub async fn start(app: &AppHandle, token: &str) -> Result<String, String> {
+/// Moves 0.12's data over if it's there and opens the core. Returns the page's origin (the app's own scheme).
+pub async fn start(app: &AppHandle) -> Result<String, String> {
     let data = data_dir(app);
     log(&format!("data folder: {}", data.display()));
     #[cfg(unix)]
@@ -140,6 +147,8 @@ pub async fn start(app: &AppHandle, token: &str) -> Result<String, String> {
         splash(app, "");
     }
 
+    // what goes wrong in the background, in the logs folder as under 0.12
+    brevduva_core::log::to_file(data.join("logs").join("service.log"));
     // people's certificates from this computer, for signed mail (as the launcher read them)
     let certs = data.join("trusted-certs.pem");
     brevduva_core::set_trusted_certs(certs.clone(), crate::certstore::source());
@@ -152,21 +161,17 @@ pub async fn start(app: &AppHandle, token: &str) -> Result<String, String> {
     });
 
     let core = brevduva_core::Core::open(&data, key).await.map_err(|e| format!("could not open the mail storage: {e}"))?;
-    core.start_background();
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| e.to_string())?;
-    let origin = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
-    let router = brevduva_http::router_with_page(core, Some(token.to_string()), Some(web));
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let task = tauri::async_runtime::spawn(async move {
-        if let Err(e) = brevduva_http::serve(listener, router, async {
-            let _ = stopped.await;
-        })
-        .await
-        {
-            log(&format!("the mail service stopped: {e}"));
+    // the checks' big mailbox (core/src/seed.rs), in bench builds only
+    #[cfg(feature = "bench")]
+    if let Some(n) = std::env::var("BREVDUVA_BENCH_SEED").ok().and_then(|v| v.parse::<u32>().ok()) {
+        match core.bench_seed(n).await {
+            Ok(what) => log(&format!("bench: {what}")),
+            Err(e) => log(&format!("bench: could not fill the Inbox: {e}")),
         }
-    });
-    *app.state::<Shared>().core.lock().unwrap() = Some(Running { stop: Some(stop), task });
+    }
+    core.start_background();
+    let origin = brevduva_tauri_adapter::origin();
+    *app.state::<Shared>().core.lock().unwrap() = Some(Running { adapter: Adapter::new(core, Some(web)) });
 
     // "certs" from the window coming to the front: read the store again
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
@@ -179,7 +184,7 @@ pub async fn start(app: &AppHandle, token: &str) -> Result<String, String> {
         }
     });
     *app.state::<Shared>().to_backend.lock().unwrap() = Some(tx);
-    log(&format!("the mail service is ready on {origin}"));
+    log(&format!("the mail service is ready, in the app ({origin})"));
     Ok(origin)
 }
 
@@ -192,18 +197,139 @@ fn refresh_certs(file: PathBuf) {
     });
 }
 
-/// Stops serving (open requests finish), waiting a while at most.
-pub fn stop(app: &AppHandle) {
-    let running = app.state::<Shared>().core.lock().unwrap().take();
-    if let Some(mut r) = running {
-        if let Some(s) = r.stop.take() {
-            let _ = s.send(());
+/// The window's request on the app's scheme, answered by the core's routes (or 503 while it starts).
+pub fn answer(app: &AppHandle, req: tauri::http::Request<Vec<u8>>, responder: tauri::UriSchemeResponder) {
+    if req.uri().path() == crate::pagemove::IMPORT_PATH {
+        if let Some(html) = crate::pagemove::import_page() {
+            let mut r = tauri::http::Response::new(html.into_bytes());
+            r.headers_mut().insert(tauri::http::header::CONTENT_TYPE, tauri::http::HeaderValue::from_static("text/html; charset=utf-8"));
+            responder.respond(r);
+            return;
         }
-        tauri::async_runtime::block_on(async {
-            if tokio::time::timeout(Duration::from_secs(5), &mut r.task).await.is_err() {
-                log("the mail service did not stop in time");
-                r.task.abort();
+    }
+    let adapter = adapter(app);
+    tauri::async_runtime::spawn(async move {
+        match adapter {
+            Some(a) => responder.respond(a.answer(req).await),
+            None => {
+                let mut r = tauri::http::Response::new(b"Brevduva is starting".to_vec());
+                *r.status_mut() = tauri::http::StatusCode::SERVICE_UNAVAILABLE;
+                responder.respond(r);
+            }
+        }
+    });
+}
+
+/// The page's live updates (bridge.js gives it an EventSource for /api/events that reads them): each event as the
+/// stream's `data:` JSON, until the window is gone.
+/// One stream per webview: a page that loads again (or reconnects) asks anew, and the stream it had stops, as its
+/// channel's callback went with the old page and sending to it would go on succeeding.
+#[tauri::command]
+pub async fn events(app: AppHandle, webview: tauri::Webview, channel: tauri::ipc::Channel<String>) -> Result<(), String> {
+    static STREAMS: std::sync::Mutex<Option<std::collections::HashMap<String, tokio::task::AbortHandle>>> = std::sync::Mutex::new(None);
+    let a = adapter(&app).ok_or("Brevduva is starting")?;
+    let handle = a.forward_events(move |data| channel.send(data).is_ok());
+    let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(old) = streams.get_or_insert_with(Default::default).insert(webview.label().to_string(), handle) {
+        old.abort();
+    }
+    Ok(())
+}
+
+/// Stops the core: the window's requests get 503 from now on.
+pub fn stop(app: &AppHandle) {
+    app.state::<Shared>().core.lock().unwrap().take();
+}
+
+/// A download the page asked for on the app's scheme: it went to a same-origin `/api/…` address answered with
+/// `Content-Disposition: attachment` (an attachment, a message's .eml, a saved upload). WebKit makes no download from a
+/// load on a custom scheme (it drops the navigation), so the shell asks the core for it in-process and saves it as the
+/// download handler did: in a Save dialog (BREVDUVA_SPIKE_DOWNLOADS: straight into that folder, for the checks).
+pub fn is_download(url: &tauri::Url) -> bool {
+    url.path().starts_with("/api/") && !url.query_pairs().any(|(k, _)| k == "inline")
+}
+
+pub fn download(app: &AppHandle, url: tauri::Url) {
+    let Some(a) = adapter(app) else { return };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let path = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_string(),
+        };
+        let Ok(req) = tauri::http::Request::builder().uri(path).body(Vec::new()) else { return };
+        let res = a.answer(req).await;
+        let disposition = res.headers().get(tauri::http::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        if !res.status().is_success() || !disposition.to_ascii_lowercase().starts_with("attachment") {
+            let why = serde_json::from_slice::<serde_json::Value>(res.body()).ok().and_then(|v| v["error"].as_str().map(str::to_owned)).unwrap_or_else(|| res.status().to_string());
+            log(&format!("could not download {}: {why}", url.path()));
+            let _ = app.run_on_main_thread(move || {
+                rfd::MessageDialog::new().set_title("Download").set_description(format!("Brevduva could not download this: {why}")).show();
+            });
+            return;
+        }
+        let name = file_name(&disposition);
+        let body = res.into_body();
+        #[cfg(any(debug_assertions, feature = "bench"))]
+        if let Some(dir) = std::env::var_os("BREVDUVA_SPIKE_DOWNLOADS") {
+            let to = PathBuf::from(dir).join(&name);
+            match std::fs::write(&to, &body) {
+                Ok(()) => eprintln!("[spike] download completed: {name} to {}", to.display()),
+                Err(e) => eprintln!("[spike] download failed: {e}"),
+            }
+            return;
+        }
+        let a2 = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("Save").set_file_name(&name);
+            if let Ok(dir) = a2.path().download_dir() {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(w) = a2.get_webview_window(MAIN) {
+                dialog = dialog.set_parent(&w);
+            }
+            if let Some(to) = dialog.save_file() {
+                match std::fs::write(&to, &body) {
+                    Ok(()) => log(&format!("downloaded {name} to {}", to.display())),
+                    Err(e) => {
+                        log(&format!("could not save {name}: {e}"));
+                        rfd::MessageDialog::new().set_title("Download").set_description(format!("Brevduva could not save {name}: {e}")).show();
+                    }
+                }
             }
         });
+    });
+}
+
+/// The file name in a Content-Disposition (the routes write both forms: filename*=UTF-8''… wins), without folders.
+fn file_name(disposition: &str) -> String {
+    let mut plain = None;
+    let mut utf8 = None;
+    for part in disposition.split(';').map(str::trim) {
+        if let Some(v) = part.strip_prefix("filename*=") {
+            utf8 = v.strip_prefix("UTF-8''").or_else(|| v.strip_prefix("utf-8''")).map(crate::percent_decode);
+        } else if let Some(v) = part.strip_prefix("filename=") {
+            plain = Some(v.trim_matches('"').to_string());
+        }
+    }
+    let name = utf8.or(plain).unwrap_or_default();
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
+    if name.is_empty() || name == "." || name == ".." { "download".into() } else { name }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_names_from_the_routes() {
+        assert_eq!(file_name("attachment; filename=\"r_sum_.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf"), "résumé.pdf");
+        assert_eq!(file_name("attachment; filename=\"Hello.eml\""), "Hello.eml");
+        assert_eq!(file_name("attachment; filename*=UTF-8''..%2F..%2Fetc%2Fpasswd"), "passwd");
+        assert_eq!(file_name("attachment"), "download");
+        let u = |s: &str| tauri::Url::parse(s).unwrap();
+        assert!(is_download(&u("brevduva-app://localhost/api/messages/1/attachments/0")));
+        assert!(!is_download(&u("brevduva-app://localhost/api/messages/1/attachments/0?inline=1")));
+        assert!(!is_download(&u("brevduva-app://localhost/inbox")));
     }
 }

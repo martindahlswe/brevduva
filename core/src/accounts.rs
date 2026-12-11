@@ -280,7 +280,7 @@ impl Core {
         let (core, id) = (self.clone(), account.id.clone());
         tokio::spawn(async move {
             if let Err(e) = core.sync_account(&id).await {
-                eprintln!("brevduva: the first sync of an account failed: {e}");
+                crate::note!("the first sync of an account failed: {e}");
             }
             core.reconcile_idle().await;
         });

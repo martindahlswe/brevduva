@@ -238,7 +238,8 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
   }
 
   // src-tauri/legacy/notice.ts
-  if (location.protocol === "http:" && location.hostname === "127.0.0.1") {
+  var own = location.protocol === "brevduva-app:" || location.host === "brevduva-app.localhost" || location.protocol === "http:" && location.hostname === "127.0.0.1";
+  if (own) {
     const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args ?? {});
     let shown = null;
     const act = (action) => {

@@ -426,6 +426,33 @@ const MIGRATIONS: &[&str] = &[
        header text,
        primary key (account_id, uid, recurrence_id)
      ) strict;",
+    // 14 (the 500,000-header speed check): what NCMail indexes for the list's other sorts, starred mail,
+    // conversations and header search. The
+    // expressions and the collation are the list query's own (messages.rs SORTS, `collate text`), or SQLite can't use them
+    "create index messages_sort_from on messages (folder_id, lower(coalesce(nullif(from_name, ''), from_addr)) collate text, id);
+     create index messages_sort_subject on messages (folder_id, lower(subject) collate text, id);
+     create index messages_sort_size on messages (folder_id, size desc, id desc);
+     create index messages_flagged_date on messages (folder_id, date desc, id desc) where flagged;
+     create index messages_folder_thread on messages (folder_id, thread_id, date desc, id desc);
+     -- a conversation's counts and senders for the list (messages.rs add_thread_stats) from the index alone
+     drop index messages_thread;
+     create index messages_thread on messages (thread_id, date, id, folder_id, seen, flagged, has_attachments, from_name, from_addr)
+       where thread_id is not null;
+     -- NCMail's trigram index for header search (search.rs header_like): a substring of three characters or more is
+     -- found without reading every row. Kept in step with messages by triggers; detail none keeps it small
+     create virtual table messages_trigram using fts5 (search_text, content = 'messages', content_rowid = 'id',
+       tokenize = 'trigram', detail = 'none');
+     insert into messages_trigram (messages_trigram) values ('rebuild');
+     create trigger messages_trigram_add after insert on messages begin
+       insert into messages_trigram (rowid, search_text) values (new.id, new.search_text);
+     end;
+     create trigger messages_trigram_remove after delete on messages begin
+       insert into messages_trigram (messages_trigram, rowid, search_text) values ('delete', old.id, old.search_text);
+     end;
+     create trigger messages_trigram_change after update of search_text on messages begin
+       insert into messages_trigram (messages_trigram, rowid, search_text) values ('delete', old.id, old.search_text);
+       insert into messages_trigram (rowid, search_text) values (new.id, new.search_text);
+     end;",
 ];
 
 pub(crate) const fn latest() -> i64 {

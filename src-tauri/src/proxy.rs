@@ -6,7 +6,8 @@
 //! `/__brevduva/auth?k=<secret>`, which sets an HttpOnly, SameSite=Strict cookie, and every other request without that
 //! cookie is refused. Bodies stream in both directions, so uploads and the server-sent event stream work.
 //!
-//! Phase 2 replaces all of this: adapter-http serves the routes itself, then adapter-tauri needs no port at all.
+//! Only for BREVDUVA_BACKEND=node now: the Rust core's page is on the app's own scheme, with no port at all
+//! (adapters/tauri, service.rs).
 
 use std::sync::Arc;
 

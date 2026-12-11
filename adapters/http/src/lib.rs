@@ -6,6 +6,7 @@
 //! identities, preferences, the add-account form's server lookup and the Nextcloud address (step 2, [`routes`]).
 
 mod routes;
+mod compress;
 pub mod web;
 
 use std::convert::Infallible;
@@ -167,6 +168,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         })
         // JSON bodies (a message with pictures in its text included); uploads read their own, larger, limit
         .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
+        .layer(middleware::from_fn(compress::compress))
         .layer(middleware::from_fn_with_state(app.clone(), from_the_app))
         .layer(middleware::from_fn(web::headers))
         .with_state(app)

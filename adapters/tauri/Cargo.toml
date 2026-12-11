@@ -1,6 +1,6 @@
 [package]
 name = "brevduva-tauri-adapter"
-description = "Brevduva: the core as Tauri commands and event channels"
+description = "Brevduva: the core inside the app's window, with no port: its routes over a URI scheme of the app's own, and its events over a Tauri channel"
 version.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -10,4 +10,12 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# brevduva-core and the rest come with the first code (phase 2)
+brevduva-core = { workspace = true }
+brevduva-http = { workspace = true }
+axum = { workspace = true }
+tower = { workspace = true }
+tokio = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

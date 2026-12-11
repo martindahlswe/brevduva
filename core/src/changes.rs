@@ -409,7 +409,7 @@ impl Core {
             if let Err(e) = self.replay_pending(&a).await
                 && !matches!(e, Error::Refused(Refusal::Unavailable | Refusal::Lost, _))
             {
-                eprintln!("brevduva: sending queued changes failed: {e}");
+                crate::note!("sending queued changes failed: {e}");
             }
         }
     }
@@ -860,7 +860,7 @@ impl Core {
                 Ok::<(), Error>(())
             };
             if let Err(e) = woke.await {
-                eprintln!("brevduva: could not wake snoozed messages; trying again later: {e}");
+                crate::note!("could not wake snoozed messages; trying again later: {e}");
                 // tried again in a while, so other accounts' snoozes keep waking meanwhile
                 let later = store::now_ms() + SNOOZE_RETRY_MS;
                 let _ = self.read(move |c| c.execute("update snoozes set until = ?2 where id in (select value from json_each(?1))", params![ids, later])).await;

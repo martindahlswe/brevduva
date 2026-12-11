@@ -514,7 +514,7 @@ impl Core {
         if let Some(uid) = draft_uid
             && let Err(e) = self.delete_draft(account_id, uid).await
         {
-            eprintln!("brevduva: could not remove sent draft: {e}");
+            crate::note!("could not remove sent draft: {e}");
         }
         Ok(json!({ "ok": true }))
     }
@@ -693,7 +693,7 @@ impl Core {
         let uid = m.uid;
         // the server may not keep keywords
         if let Err(e) = self.in_folder(&m, true, async |s| s.store_flags(uid, &[mdn::MDN_SENT], &[]).await).await {
-            eprintln!("brevduva: could not mark the receipt as answered: {e}");
+            crate::note!("could not mark the receipt as answered: {e}");
         }
         let mid = m.id;
         self.read(move |c| {

@@ -1,15 +1,15 @@
-//! Brevduva on Tauri: the webview spike (docs/rust-tauri-plan.md, Phase 0 step 3).
+//! Brevduva on Tauri (docs/rust-tauri-plan.md).
 //!
-//! What it does, in the order src/main.ts does it under Electron:
+//! What it does, in the order src/main.ts did it under Electron:
 //!  1. opens the window on a splash page, with the page's header as the title bar on a Mac (inset traffic lights, vibrancy);
-//!  2. starts the bundled PostgreSQL and NCMail's service through legacy/backend.mjs (Node), in a data folder of its own;
-//!  3. starts the loopback proxy that adds the service's token (proxy.rs), and loads the app through it;
-//!  4. gives the page window.brevduvaDesktop (bridge.js) and the menus that drive it (View > Mail, Calendar, Contacts…).
-//!
+//!  2. opens the mail service in the app: the Rust core (service.rs), after moving 0.12's PostgreSQL data into SQLite once;
+//!  3. loads the page from the app's own scheme, whose requests the core's routes answer in-process (adapters/tauri):
+//!     no port and no token (the first time, what the page remembered on the loopback origin comes along: pagemove.rs);
+//!  4. gives the page window.brevduvaDesktop (bridge.js) and the menus that drive it (View > Mail, Calendar, Contacts…);
 //!  5. draws the menu bar icon and the dock badge (tray.rs, menubar.rs) and passes on the system accent colour (accent.rs).
 //!
-//! It answers one question: does the current UI look and run as well in the system webview as in Electron? Notifications,
-//! the updater, the keychain, the cert store and Talk detection come in Phase 1.
+//! With BREVDUVA_BACKEND=node it runs as 0.12 did instead, for comparing: PostgreSQL and NCMail's service through
+//! legacy/backend.mjs (Node), and the page on the loopback proxy that adds the service's token (proxy.rs).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -17,6 +17,7 @@ mod accent;
 mod certstore;
 mod menubar;
 mod notify;
+mod pagemove;
 mod keystore;
 mod leftovers;
 mod pagestore;
@@ -52,11 +53,11 @@ const MAIN: &str = "main";
 struct Shared {
     /// legacy/backend.mjs: PostgreSQL and the service. Closing its stdin stops both.
     backend: Mutex<Option<Child>>,
-    /// The Rust core, serving on loopback (service.rs), when it runs in place of the launcher.
+    /// The Rust core and its routes (service.rs), when it runs in place of the launcher.
     core: Mutex<Option<service::Running>>,
     /// Lines for the launcher's stdin ("certs": read the certificate store again). Dropping it closes the stdin.
     to_backend: Mutex<Option<tokio::sync::mpsc::UnboundedSender<&'static str>>>,
-    /// The proxy's origin, once the app's page is up.
+    /// The page's origin (the app's scheme, or with the launcher the proxy's), once it's up.
     origin: Mutex<Option<String>>,
     /// Requests to open something, held until the page says it is ready (as in src/main.ts).
     nav: Mutex<Nav>,
@@ -442,10 +443,10 @@ fn node_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("node"))
 }
 
-/// A bundled app's resources (Node, the launcher, the service, the web build, PostgreSQL; src-tauri/stage.mjs), or None
-/// when it runs from the repository.
+/// A bundled app's resources (the web build and PostgreSQL, for moving 0.12's data; src-tauri/stage.mjs), or None when
+/// it runs from the repository.
 fn bundled(app: &AppHandle) -> Option<PathBuf> {
-    app.path().resource_dir().ok().map(plain_path).filter(|r| r.join("backend").join("backend.mjs").is_file())
+    app.path().resource_dir().ok().map(plain_path).filter(|r| r.join("web").join("index.html").is_file())
 }
 
 /// Windows: a path without the long-path prefix (\\?\C:\... becomes C:\...), which Tauri's resource folder has. Node
@@ -490,14 +491,6 @@ fn utc_now() -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z", s / 3600, s / 60 % 60, s % 60)
 }
 
-/// The mail service: the Rust core in the app (service.rs), or with BREVDUVA_BACKEND=node 0.12's launcher. Returns its
-/// origin.
-async fn start_backend(app: &AppHandle, token: &str) -> Result<String, String> {
-    if service::rust() {
-        return service::start(app, token).await;
-    }
-    start_launcher(app, token).await
-}
 
 /// Starts legacy/backend.mjs (PostgreSQL and NCMail's service) and waits for its "ready" line.
 async fn start_launcher(app: &AppHandle, token: &str) -> Result<String, String> {
@@ -510,6 +503,7 @@ async fn start_launcher(app: &AppHandle, token: &str) -> Result<String, String> 
         None => (node_binary(), root.join("src-tauri/legacy/dist/backend.mjs")),
     };
     if !script.exists() {
+        // 1.0's bundle has no Node, launcher or NCMail service (BREVDUVA_BACKEND=node is for the repository's build)
         return Err(format!("{} is missing: run node src-tauri/legacy/build.mjs", script.display()));
     }
     let data = data_dir(app);
@@ -577,7 +571,17 @@ async fn start(app: AppHandle) {
     let token = random(43);
     let secret = random(43);
     let result = async {
-        let upstream = start_backend(&app, &token).await?;
+        // the Rust core in the app (service.rs): the page on the app's own scheme, no port and no token
+        if service::rust() {
+            let origin = service::start(&app).await?;
+            let adapter = service::adapter(&app).ok_or("the mail service stopped")?;
+            // what the page remembered on the loopback origin, moved over once (pagemove.rs)
+            let old = pagemove::read_old(&app).await;
+            let url = Url::parse(&pagemove::first_page(&app, &origin, old)).map_err(|e| e.to_string())?;
+            return Ok::<_, String>((origin, url, tray::Service::Core(Box::new(adapter))));
+        }
+        // with BREVDUVA_BACKEND=node, 0.12's launcher behind the loopback proxy
+        let upstream = start_launcher(&app, &token).await?;
         // the same port as last time (config.json "port", shared with the Electron app): the page's origin, and with it what
         // the page remembers (theme, layout, last folder), stays the same between starts
         let port = read_config(&app)["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
@@ -587,18 +591,18 @@ async fn start(app: AppHandle) {
                 write_config(&app, "port", json!(p));
             }
         }
-        Ok::<_, String>((upstream, origin))
+        let url = Url::parse(&format!("{origin}{}?k={secret}", proxy::AUTH_PATH)).map_err(|e| e.to_string())?;
+        Ok((origin, url, tray::Service::Http { origin: upstream, token: token.clone() }))
     }
     .await;
     match result {
-        Ok((upstream, origin)) => {
+        Ok((origin, url, service)) => {
             eprintln!("[spike] the app is at {origin}");
             *app.state::<Shared>().origin.lock().unwrap() = Some(origin.clone());
-            let url = Url::parse(&format!("{origin}{}?k={secret}", proxy::AUTH_PATH)).unwrap();
             if let Some(w) = app.get_webview_window(MAIN) {
                 let _ = w.navigate(url);
             }
-            tray::start(&app, upstream, token.clone());
+            tray::start(&app, service);
             let data = data_dir(&app);
             tauri::async_runtime::spawn_blocking(move || leftovers::after_clean_start(&data));
         }
@@ -813,6 +817,12 @@ fn mailto(url: &Url) -> Value {
 
 /// The app's own pages stay in the window; web and mail links go to the system.
 fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
+    // a download on the app's scheme, which WebKit wouldn't make: the shell saves it (service.rs)
+    // (with the launcher the page is on the loopback proxy, where the webview downloads by itself: on_download)
+    if service::adapter(app).is_some() && is_own(app, url) && service::is_download(url) {
+        service::download(app, url.clone());
+        return false;
+    }
     if is_own(app, url) || matches!(url.scheme(), "tauri" | "about" | "data") || url.host_str() == Some("tauri.localhost") {
         return true;
     }
@@ -1010,7 +1020,7 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview:
                 return false;
             }
             let name = destination.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "download".into());
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "bench"))]
             if let Some(dir) = std::env::var_os("BREVDUVA_SPIKE_DOWNLOADS") {
                 *destination = PathBuf::from(dir).join(&name);
                 eprintln!("[spike] download: {name} to {}", destination.display());
@@ -1529,7 +1539,9 @@ fn main() {
         .manage(Shared::default())
         .manage(updater::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory])
+        // the core's routes, for the page on the app's own scheme (adapters/tauri)
+        .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| service::answer(ctx.app_handle(), req, responder))
         .menu(build_menu)
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {

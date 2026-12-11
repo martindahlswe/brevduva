@@ -28,6 +28,10 @@ base64 = { workspace = true }
 url = { workspace = true }
 mail-parser = { workspace = true }
 
+[features]
+# a big mailbox for the checks (seed.rs); never in a release
+bench = []
+
 [dev-dependencies]
 tempfile = { workspace = true }
 serde_json = { workspace = true }

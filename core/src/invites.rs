@@ -580,7 +580,7 @@ impl Core {
                     let mine = core.my_emails(&acc).await?;
                     for r in &list {
                         if let Err(e) = core.sync_answer(&link, r, &mine).await {
-                            eprintln!("brevduva: calendar answer check failed: {e}");
+                            crate::note!("calendar answer check failed: {e}");
                             break;
                         }
                     }
@@ -637,7 +637,7 @@ impl Core {
                 Ok::<(), Error>(())
             };
             if let Err(e) = run.await {
-                eprintln!("brevduva: invitation import failed: {e}");
+                crate::note!("invitation import failed: {e}");
             }
         });
     }
@@ -737,7 +737,7 @@ impl Core {
                         }
                         for r in self.import_message(&link, &raw, Some(id), false).await? {
                             if r.reason.as_deref().is_some_and(|x| x.starts_with("not sent by the organizer")) {
-                                eprintln!("brevduva: a calendar update was not applied automatically ({})", r.reason.unwrap_or_default());
+                                crate::note!("a calendar update was not applied automatically ({})", r.reason.unwrap_or_default());
                             }
                         }
                         Ok(())
@@ -769,7 +769,7 @@ impl Core {
     async fn invite_failed(&self, id: i64, attempts: i64, error: &str, permanent: bool) -> Result<(), Error> {
         let n = attempts + 1;
         if permanent || n >= MAX_ATTEMPTS {
-            eprintln!("brevduva: could not add an invitation to the calendar; giving up ({error})");
+            crate::note!("could not add an invitation to the calendar; giving up ({error})");
             return self.invite_done(id).await;
         }
         let wait = (retry_ms().saturating_mul(1i64 << (n - 1).min(40))).min(3_600_000);

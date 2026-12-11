@@ -130,7 +130,7 @@ try {
            '[{"name":"Bench","address":"bench@example.org"}]'::jsonb,
            now() - make_interval(secs => ($2 - g) * (3 * 365 * 86400.0 / $2)),
            array_remove(array[case when g > $2 - $3 or g % 97 = 0 then null else '\\Seen' end, case when g % 33 = 0 then '\\Flagged' end], null),
-           2000 + (g * 7919) % 90000, g % 10 = 0, nextval('thread_seq'),
+           2000 + (g::bigint * 7919) % 90000, g % 10 = 0, nextval('thread_seq'),
            lower(subj || ' ' || nm)
     from generate_series(1, $2) g,
          lateral (select n as nm from names offset (g * 7) % 18 limit 1) a,

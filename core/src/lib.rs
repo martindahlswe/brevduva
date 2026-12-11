@@ -13,6 +13,7 @@ pub use brevduva_sieve as sieve;
 pub use brevduva_store as store;
 
 pub mod accounts;
+pub mod log;
 mod events;
 pub mod messages;
 pub mod reading;
@@ -35,6 +36,8 @@ pub mod settings;
 pub mod sync;
 pub mod background;
 pub mod cloud;
+#[cfg(feature = "bench")]
+pub mod seed;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

@@ -4,9 +4,10 @@
 //! under Electron (pagestore.rs) on a start before.
 //!
 //! Only names Chromium writes are deleted; the app's own files (`config.json`, `postgres`, `uploads`, `logs`, `run`,
-//! `secret-key*`, `trusted-certs.pem`) and anything unknown stay. Windows keeps `Local State` until the app keeps the key
-//! in its own entry (keystore.rs, which writes `secret-key.check`): the key's DPAPI copy is in it. Nothing is deleted
-//! while an Electron Brevduva runs on the same folder.
+//! `secret-key*`, `trusted-certs.pem`) and anything unknown stay. So does Chromium's `Local State`, always: on Windows
+//! it holds the DPAPI-wrapped key that `secret-key.enc` needs, so if the app's own key entry is ever lost (a moved
+//! profile, cleared credentials) the data key can still be read from there again (service.rs `data_key`); it's a few
+//! hundred bytes. Nothing is deleted while an Electron Brevduva runs on the same folder.
 
 use std::path::Path;
 
@@ -18,7 +19,7 @@ const CHROMIUM: &[&str] = &[
     "Network", "Cookies", "Cookies-journal", "DIPS", "DIPS-wal", "DIPS-shm", "DIPS-journal", "Network Persistent State",
     "TransportSecurity", "Trust Tokens", "Trust Tokens-journal", "Extension State", "Preferences", "Dictionaries",
     "Crashpad", "declarative_performance_observer.db", "declarative_performance_observer.db-journal", "SingletonCookie",
-    "SingletonSocket", "SingletonLock", "lockfile", "Local State",
+    "SingletonSocket", "SingletonLock", "lockfile",
 ];
 /// The starts counted so far, then "done".
 const MARK: &str = "tauri-starts";
@@ -48,9 +49,6 @@ pub fn after_clean_start(data: &Path) {
 fn remove(data: &Path) -> Vec<String> {
     let mut removed = vec![];
     for name in CHROMIUM {
-        if cfg!(windows) && *name == "Local State" && !data.join("secret-key.check").exists() {
-            continue;
-        }
         let path = data.join(name);
         // symlink_metadata: SingletonLock and its kin are symbolic links, often to nothing
         let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
@@ -91,7 +89,7 @@ mod tests {
         for d in ["Cache/x", "Local Storage/leveldb", "postgres", "uploads", "logs", "Something Else"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
-        for f in ["config.json", "secret-key.enc", "trusted-certs.pem", "Cookies", "Preferences", "Local State"] {
+        for f in ["config.json", "secret-key.enc", "secret-key.check", "trusted-certs.pem", "Cookies", "Preferences", "Local State"] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
         #[cfg(unix)]
@@ -105,8 +103,8 @@ mod tests {
         }
         #[cfg(unix)]
         assert!(std::fs::symlink_metadata(dir.join("SingletonLock")).is_err(), "a stale lock is gone");
-        assert_eq!(dir.join("Local State").exists(), cfg!(windows));
-        for kept in ["postgres", "uploads", "logs", "Something Else", "config.json", "secret-key.enc", "trusted-certs.pem"] {
+        // Local State stays on every system, with or without the app's own key entry (secret-key.check)
+        for kept in ["postgres", "uploads", "logs", "Something Else", "config.json", "secret-key.enc", "trusted-certs.pem", "Local State"] {
             assert!(dir.join(kept).exists(), "{kept} stays");
         }
         assert_eq!(std::fs::read_to_string(dir.join(MARK)).unwrap(), "done");

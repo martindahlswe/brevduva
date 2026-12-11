@@ -352,7 +352,7 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             if let Err(e) = core.connect_nextcloud_dav().await {
-                eprintln!("brevduva: connecting Nextcloud calendars and contacts failed: {e}");
+                crate::note!("connecting Nextcloud calendars and contacts failed: {e}");
             }
         });
         Ok(())
@@ -416,7 +416,7 @@ impl Core {
             return Err(e);
         }
         if let Err(e) = self.sync_contacts(&a, false).await {
-            eprintln!("brevduva: copying contacts failed: {e}");
+            crate::note!("copying contacts failed: {e}");
         }
         Ok(Some(a.id))
     }
