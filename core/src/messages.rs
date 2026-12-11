@@ -32,6 +32,9 @@ pub struct Item {
     pub thread: Option<ThreadInfo>,
     #[serde(skip)]
     pub thread_id: Option<i64>,
+    /// Its conversation is muted (mute.rs); left out when not, as NCMail's rows have no such field.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
 }
 
 /// What a conversation row adds.
@@ -112,6 +115,7 @@ pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         preview: None,
         thread: None,
         thread_id: r.get("thread_id")?,
+        muted: false,
     })
 }
 
@@ -226,6 +230,9 @@ impl Core {
         if q.preview.as_deref() == Some("1") && !items.is_empty() {
             self.add_previews(&mut items).await?;
         }
+        if !items.is_empty() {
+            self.add_muted(folder_id, &mut items).await?;
+        }
         let next = match (more, last) {
             (true, Some((it, sk, date))) => Some(Next {
                 v: match (kind, sk) {
@@ -306,6 +313,30 @@ impl Core {
         .map_err(|e| Error::Store(store::StoreError::from(e)))?;
         for it in items.iter_mut() {
             it.preview = Some(it.id.parse::<i64>().ok().and_then(|id| texts.get(&id).cloned()).unwrap_or_default());
+        }
+        Ok(())
+    }
+}
+
+impl Core {
+    /// Marks the rows whose conversation is muted.
+    async fn add_muted(&self, folder_id: &str, items: &mut [Item]) -> Result<(), Error> {
+        let fid = folder_id.parse::<i64>().unwrap_or(-1);
+        let threads: Vec<i64> = items.iter().filter_map(|i| i.thread_id).collect();
+        if threads.is_empty() {
+            return Ok(());
+        }
+        let store = self.store.clone();
+        let muted = blocking(move || {
+            store.with(|c| {
+                let account: String = c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get(0))?;
+                crate::mute::muted_threads(c, &account, &threads)
+            })
+        })
+        .await?
+        .map_err(|e| Error::Store(store::StoreError::from(e)))?;
+        for it in items.iter_mut() {
+            it.muted = it.thread_id.is_some_and(|t| muted.contains(&t));
         }
         Ok(())
     }

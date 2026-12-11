@@ -12,6 +12,7 @@ import { useNc } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
 import { Menu } from "./ui.tsx";
+import { FOLLOW_UP_LABELS, followUpDue, type FollowUpChoice } from "./followUps.ts";
 import { getPref } from "./prefs.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
 import { fmtTime } from "./format.ts";
@@ -33,6 +34,8 @@ export interface ComposeInit {
   ncFiles?: string[];
   /** Ask for a read receipt (when not given: the setting under Settings > Writing). */
   readReceipt?: boolean;
+  /** Remind me if no reply (followUps.ts): when, counted from sending. */
+  followUp?: FollowUpChoice;
   /** The body already ends with the sender's signature (carried over from another composer): none is added. */
   signatureIn?: boolean;
   /** Carried over from the composer in the app to a window of its own (popout.ts): whether the saved draft is one the
@@ -115,6 +118,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const [picker, setPicker] = useState(false);
   const [pickSend, setPickSend] = useState(false);
   const [readReceipt, setReadReceipt] = useState(() => init.readReceipt ?? getPref("readReceipt"));
+  const [followUp, setFollowUp] = useState<FollowUpChoice | null>(init.followUp ?? null);
+  const [pickFollowUp, setPickFollowUp] = useState(false);
 
   // ---- signing and encryption ----
   const memory = (id: string): SecurityChoice => { try { return JSON.parse(localStorage.getItem(`ncmail.sec.${id}`) ?? "null") ?? { sign: false, encrypt: false, protocol: "smime" }; } catch { return { sign: false, encrypt: false, protocol: "smime" }; } };
@@ -368,13 +373,14 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           identityId, to: addrs(to), cc: addrs(cc), bcc: addrs(bcc), subject, text, html,
           inReplyTo: init.inReplyTo, references: init.references ?? [], attachments: attRefs(atts), draftUid: draft, ...(sendAt ? { sendAt: sendAt.toISOString() } : { delaySeconds: undoSeconds }),
           security: wants ? sec : undefined, readReceipt,
+          ...(followUp ? { followUpAt: followUpDue(followUp, sendAt).toISOString() } : {}),
         }),
       });
       dirty.current = false; onChanged(); refresh();
       onSent({
         outboxId: r.queued ? r.outboxId : undefined, delay: sendAt ? 0 : undoSeconds, scheduledFor: sendAt && +sendAt - Date.now() > 120_000 ? whenLabel(sendAt) : undefined,
         snapshot: { accountId: sender!.account.id, identityId, to, cc, bcc, subject, html, inReplyTo: init.inReplyTo, references: init.references,
-          attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })), draftUid: draft, security: wants ? sec : undefined, readReceipt },
+          attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })), draftUid: draft, security: wants ? sec : undefined, readReceipt, followUp: followUp ?? undefined },
       });
       onClose();
     } catch (e: any) { setErr(e.message?.includes("Invalid input") ? "Check the recipients: at least one valid address is required." : e.message); }
@@ -399,7 +405,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       accountId: draftAccount.current ?? l.sender?.account.id, identityId: l.identityId, to: l.to, cc: l.cc, bcc: l.bcc, subject: l.subject,
       html: l.html, signatureIn: true, inReplyTo: init.inReplyTo, references: init.references, note: init.note,
       attachments: l.atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })),
-      draftUid: draftUid.current, security: l.sec, readReceipt: l.readReceipt,
+      draftUid: draftUid.current, security: l.sec, readReceipt: l.readReceipt, followUp: followUp ?? undefined,
       carried: { kept: !!kept.current, edited: edited.current },
     });
     if (!shown) { win.cancel(); setErr("The message could not be handed over to a new window. Go on writing here."); return; }
@@ -447,6 +453,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   };
   const content = (
     <>
+        {pickFollowUp && <PickTime title="Remind me if no reply by" onPick={(d) => { setPickFollowUp(false); setFollowUp(d.toISOString()); }} onClose={() => setPickFollowUp(false)} />}
         {pickSend && <PickTime title="Send at" onPick={(d) => { setPickSend(false); send(false, d); }} onClose={() => setPickSend(false)} />}
         {picker && <NcFilePicker mode="files" title="Attach from Nextcloud" onPick={attachFromNc} onClose={() => setPicker(false)} />}
         {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />Drop files to attach, or drop pictures on the text to put them in it</div>}
@@ -517,6 +524,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             </div>
           )}
           {init.note && <div className="hint compose-note" role="status">{init.note}</div>}
+          {followUp && (
+            <div className="hint compose-note" role="status">
+              <Icon name="bell" size={13} /> If nobody replies {FOLLOW_UP_LABELS[followUp] ? `${FOLLOW_UP_LABELS[followUp]!.toLowerCase()} after it is sent` : `by ${whenLabel(new Date(followUp))}`}, the message comes back to your Inbox.{" "}
+              <button type="button" className="btn link" onClick={() => setFollowUp(null)}>Don't remind me</button>
+            </div>
+          )}
           {readReceipt && <div className="hint compose-note">A read receipt is requested. The recipient's mail program may ask them first, or not send one.</div>}
           {err && <div className="note error">{err}</div>}
         </div>
@@ -543,6 +556,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             <button type="button" className={`btn ghost${wants ? " on" : " icon"}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title="Sign or encrypt this message" aria-label={wants ? undefined : "Security"}>
               <Icon name={sec.encrypt ? "lock" : "shield"} size={16} />{wants && <> {[sec.sign && "Signed", sec.encrypt && "Encrypted"].filter(Boolean).join(" + ")}</>}
             </button>
+            <Menu icon="bell" iconOnly label="Remind me if no reply" items={[
+              { label: "Off", checked: !followUp, onClick: () => setFollowUp(null) },
+              ...Object.keys(FOLLOW_UP_LABELS).map((k) => ({ label: FOLLOW_UP_LABELS[k]!, checked: followUp === k, onClick: () => setFollowUp(k) })),
+              { label: "", divider: true },
+              { label: followUp && !FOLLOW_UP_LABELS[followUp] ? `Pick a date… (${whenLabel(new Date(followUp))})` : "Pick a date…", icon: "calendar" as const, checked: !!followUp && !FOLLOW_UP_LABELS[followUp], onClick: () => setPickFollowUp(true) },
+            ]} />
             <Menu icon="more" iconOnly label="More" align="right" items={[
               { label: "Ask for a read receipt", checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
             ]} />

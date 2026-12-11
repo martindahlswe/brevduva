@@ -802,9 +802,11 @@ impl Core {
         let run = async {
             let mut n = 0;
             let mut invites = Vec::new();
+            let mut stored = Vec::new();
             for chunk in uids.chunks(CHUNK) {
                 let rows = s.fetch_rows(chunk).await.map_err(refused)?;
                 invites.extend(rows.iter().filter(|r| r.invite).map(|r| r.uid));
+                stored.extend(rows.iter().map(|r| r.uid));
                 n += self.store_rows(fid, rows).await?;
             }
             if n > 0 {
@@ -813,6 +815,9 @@ impl Core {
                 if let Ok(a) = account {
                     self.forget_index_counts(&a);
                     self.queue_invites(&a, fid, invites);
+                    // an answer ends its follow-up reminder; a muted conversation's new mail skips the Inbox
+                    self.follow_ups_after_new_mail(&a).await;
+                    self.mute_new_mail(&a, fid, &stored).await;
                 }
             }
             Ok::<usize, Error>(n)
