@@ -18,7 +18,9 @@ const IV = Buffer.alloc(16, 0x20);
 /** AES-128-CBC as Chromium does it on macOS and Linux. */
 export function decryptCbc(blob, password, iterations) {
   const d = createDecipheriv("aes-128-cbc", pbkdf2Sync(password, "saltysalt", iterations, 16, "sha1"), IV);
-  return Buffer.concat([d.update(blob.subarray(3)), d.final()]).toString("utf8");
+  // a wrong password still passes the padding check about once in 256 tries: what comes out must be text too, as in
+  // the Rust reader (migrate/src/safestorage.rs), so the next password is tried
+  return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat([d.update(blob.subarray(3)), d.final()]));
 }
 
 /** AES-256-GCM as Chromium does it on Windows, with the key from Local State. */
