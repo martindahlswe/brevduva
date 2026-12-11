@@ -20,7 +20,8 @@
 //       key in TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH (with TAURI_SIGNING_PRIVATE_KEY_PASSWORD).
 //   For checking: --bench builds with the checks' hooks; --config <file> adds a Tauri config of its own (an update
 //   server on http://127.0.0.1 needs dangerousInsecureTransportProtocol); --prebuilt takes resources/web as it
-//   is (built elsewhere) and only adds this system's PostgreSQL.
+//   is (built elsewhere) and only adds this system's PostgreSQL; --bundles appimage leaves out the .deb on Linux (Tauri
+//   downloads a GStreamer plugin for it, which an offline check can do without).
 // macOS: PostgreSQL isn't in the bundle's resources: Tauri copies what a symlink points to, and the libraries are linked
 // to each other (dedupeLibraries below), so it would be twice the size. It's copied in afterwards, links kept, and the
 // app is signed again. Windows has no links, and Linux packages get the copies. PostgreSQL leaves the bundle in 1.2.
@@ -95,7 +96,7 @@ if (process.argv.includes("--bundle") || release) {
   // the AppImage tool follows every library's links, and PostgreSQL's modules (lib/postgresql) find libpq and the other
   // libraries beside them only when PostgreSQL loads them: it's shown where they are
   if (os === "linux") env.LD_LIBRARY_PATH = [join(res, "postgres", "lib"), process.env.LD_LIBRARY_PATH].filter(Boolean).join(":");
-  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : "appimage,deb";
+  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "appimage,deb");
   // Tauri adds to what an earlier build left (the bundles' folders, such as the AppImage's AppDir, and its copy of the
   // resources next to the binary, which it packs from): each build starts from nothing
   for (const b of [...bundles.split(","), "appimage_deb"]) rmSync(join(root, "target", "release", "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
@@ -189,9 +190,11 @@ function releaseFiles(bundleDir, productName) {
     copyFileSync(one(join(bundleDir, "appimage"), ".AppImage"), image);
     chmodSync(image, 0o755);
     offer(image, `linux-${arch}-appimage`, `linux-${arch}`);
-    const deb = join(out, `Brevduva-${version}-${arch === "x86_64" ? "amd64" : "arm64"}.deb`);
-    copyFileSync(one(join(bundleDir, "deb"), ".deb"), deb);
-    offer(deb, `linux-${arch}-deb`);
+    if ((arg("--bundles") ?? "deb").includes("deb")) {
+      const deb = join(out, `Brevduva-${version}-${arch === "x86_64" ? "amd64" : "arm64"}.deb`);
+      copyFileSync(one(join(bundleDir, "deb"), ".deb"), deb);
+      offer(deb, `linux-${arch}-deb`);
+    }
   }
   const target = `${os === "win32" ? "windows" : os}-${arch}`;
   writeFileSync(join(out, `latest-${target}.json`), JSON.stringify({ version, platforms: entries }, null, 2) + "\n");

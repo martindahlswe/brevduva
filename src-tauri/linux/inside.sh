@@ -47,14 +47,16 @@ case "${1:-}" in
     curl -fsSL -o $c/AppRun-$a $gh/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$a
     curl -fsSL -o $c/linuxdeploy-07333c6-$a/linuxdeploy-07333c6-$a.AppImage $gh/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-$a.AppImage
     curl -fsSL -o $c/linuxdeploy-plugin-appimage-$a/linuxdeploy-plugin-appimage.AppImage $gh/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$a.AppImage
+    # and the AppImage runtime the appimage plugin would fetch when it packs (it reads LDAI_RUNTIME_FILE instead)
+    curl -fsSL -o $c/runtime-$a $gh/AppImage/type2-runtime/releases/download/continuous/runtime-$a
     chmod +x $c/AppRun-$a $c/*/*.AppImage
     find $c -type f -exec ls -l {} \; -exec sha256sum {} \; ;;
   release)
     # the Linux release files (stage.mjs --release --prebuilt), for "$2" (a version), from the web app built on the host
     # (ui/dist), signed with the throwaway key in /work/updates; into /work/updates/files-<version>. Extra arguments go to
-    # stage.mjs (--bench, --config <file>). The AppImage tools Tauri fetches (linuxdeploy, AppRun, the appimage plugin)
-    # are kept in the volume, /work/cache/tauri (see the `tools` case), so the build runs without the network.
-    export XDG_CACHE_HOME=/work/cache
+    # stage.mjs (--bench, --config <file>, --bundles appimage). The AppImage tools Tauri fetches (linuxdeploy, AppRun, the appimage plugin)
+    # and the AppImage runtime are kept in the volume, /work/cache/tauri (the `tools` case), so the build runs offline.
+    export XDG_CACHE_HOME=/work/cache LDAI_RUNTIME_FILE=/work/cache/tauri/runtime-$(uname -m)
     sync
     mkdir -p /work/resources && rsync -a --delete --exclude '*.map' /repo/ui/dist/ /work/resources/web/
     rm -rf /work/resources/postgres /work/resources/service /work/resources/backend /work/resources/node
@@ -154,9 +156,10 @@ case "${1:-}" in
     BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/started.js $t/Brevduva.AppImage > $t/app.log 2>&1 &
     for i in $(seq 1 240); do grep -q "\] done\|could not start\|panicked" $t/app.log && break; sleep 1; done
     grep -E "^\[test" $t/app.log | sed 's/^/  /'; stop $t; moved $t
-    echo "--- 0.12 to 1.0"
+    # OLD: the 0.12 release to start from; it needs a build with --config insecure.json (the server here is http)
+    echo "--- ${OLD:=0.12.2} to 1.0"
     t=$u/to-1.0-from-0.12 && rm -rf $t && mkdir -p $t
-    cp $u/files-0.12.2/Brevduva-0.12.2-*.AppImage $t/Brevduva.AppImage
+    cp $u/files-$OLD/Brevduva-$OLD-*.AppImage $t/Brevduva.AppImage
     folder $t/data
     sed 's/^const NEXT = .*/const NEXT = "1.0.0";/' /work/src-tauri/checks/updates/restart.js > $t/restart.js
     BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=$t/restart.js $t/Brevduva.AppImage > $t/app.log 2>&1 &

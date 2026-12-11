@@ -582,12 +582,19 @@ Each step ends with the matching conformance tests passing against the Rust serv
    through the core's own `store_rows` (`inside.sh run`, a `bench` build with `BREVDUVA_BENCH_SEED`): first rows in
    295 ms, scrolling at 60 frames a second (median 17 ms, p95 19 ms), a jump in 52 ms, the 400-story newsletter
    loaded in 203 ms and drawn in 354 ms. The 500,000-header speed check passes too (see "Storage").
+   The update path to 1.0 on Linux (11 December 2026, `linux/inside.sh update1`, in the container with no network):
+   "release 1.0.0" is an AppImage (`stage.mjs --bundles appimage`: the .deb makes Tauri download a GStreamer plugin)
+   signed with the throwaway key. Tauri's AppImage tools (linuxdeploy, AppRun, the appimage plugin, and the AppImage
+   runtime through `LDAI_RUNTIME_FILE`) are kept in the container's volume: `inside.sh tools` is the one step with
+   network. Results:
+   - 0.11's updater installed 1.0.0; 1.0 read the key from `secret-key.enc` (Chromium's fixed key, no keyring) and moved
+     the data: accounts 1, folders 6, dav_accounts 1, dav_collections 3;
+   - 0.12.1 (`OLD=0.12.1`) found 1.0.0 through the updater plugin, installed it over its AppImage and restarted; 1.0 drew
+     the "updated" notice, read `secret-key.enc` and moved the data (accounts 1, identities 1, folders 6, dav_accounts 1,
+     dav_collections 3); `postgres-before-1.0` kept beside `brevduva.sqlite`.
    Still to do:
-   - The update path to 1.0 (`linux/inside.sh update1`: 0.11's updater and 0.12.2's plugin each to "release 1.0.0",
-     then 1.0 reading `secret-key.enc` and moving the data) is written but not run. Tauri's AppImage tools (linuxdeploy,
-     AppRun, the appimage plugin) are now kept in the container's volume (`inside.sh tools`, the one step with network),
-     but the appimage plugin also downloads the AppImage runtime (`AppImage/type2-runtime`) when it packs, so the
-     1.0.0 AppImage isn't built yet.
+   - The update path to 1.0 from 0.12.2 itself: the container's 0.12.2 was built without the test config that allows
+     the check's `http` update server, so it refuses it; `OLD=0.12.2` needs a 0.12.2 build with `--config insecure.json`.
    - adapter-tauri on the Ubuntu VM.
 
 ### Testing the Rust service
