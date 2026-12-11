@@ -363,6 +363,16 @@ fn sql(e: rusqlite::Error) -> Error {
     Error::Store(store::StoreError::from(e))
 }
 
+/// The snoozes handed out taken off the list as it is now: one snoozed while the reminders were worked out stays.
+fn drop_snoozes(c: &rusqlite::Connection, taken: &[(String, i64)]) -> rusqlite::Result<()> {
+    if taken.is_empty() {
+        return Ok(());
+    }
+    let mut list: Vec<Snoozed> = get(c, SNOOZES)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    list.retain(|s| !taken.iter().any(|(k, u)| *k == s.reminder.key && *u == s.until));
+    put(c, SNOOZES, &serde_json::to_string(&list).unwrap_or_default())
+}
+
 impl Core {
     /// `POST /api/desktop/reminders`: the alarms due now, not shown before (and remembered as shown), the ones missed
     /// while the computer slept, and snoozed ones whose time has come. Asked every minute.
@@ -384,7 +394,8 @@ impl Core {
         .await?
         .map_err(sql)?;
         let mut out = Reminders { due: Vec::new(), missed: Vec::new() };
-        let mut later = Vec::new();
+        // the snoozed ones handed out (or, switched off, dropped): by key and time
+        let mut taken: Vec<(String, i64)> = if on { Vec::new() } else { snoozes.iter().map(|s| (s.reminder.key.clone(), s.until)).collect() };
         if on {
             // from the last check (a day at most), so what was missed while asleep is found
             let from = checked.map_or(now - LATE, |t| t.clamp(now - LOOK_BACK, now - LATE).min(now - LATE));
@@ -413,20 +424,21 @@ impl Core {
             out.missed = missed.into_iter().filter_map(|a| cals.remove(&a.key).map(|c| shown(a, &c))).collect();
             for s in snoozes {
                 if s.until <= now + EARLY {
+                    taken.push((s.reminder.key.clone(), s.until));
                     let mut r = s.reminder;
                     r.body = describe(now, r.start, r.end, r.all_day, &r.location);
                     out.due.push(r);
-                } else {
-                    later.push(s);
                 }
             }
         }
         let store = self.store.clone();
         blocking(move || {
             store.with(|c| -> rusqlite::Result<()> {
-                put(c, FIRED, &serde_json::to_string(&fired).unwrap_or_default())?;
-                put(c, CHECKED, &now.to_string())?;
-                put(c, SNOOZES, &serde_json::to_string(&later).unwrap_or_default())
+                let tx = c.transaction()?;
+                put(&tx, FIRED, &serde_json::to_string(&fired).unwrap_or_default())?;
+                put(&tx, CHECKED, &now.to_string())?;
+                drop_snoozes(&tx, &taken)?;
+                tx.commit()
             })
         })
         .await?
@@ -717,6 +729,18 @@ mod tests {
         assert!(core.reminders_at(now_ms()).await.unwrap().due.is_empty());
         let back = core.reminders_at(now_ms() + 5 * MINUTE).await.unwrap();
         assert_eq!(back.due.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), vec![r.due[0].key.as_str()]);
+        // one snoozed while a check works out the reminders (it read the list before) is kept by the check's write
+        let mut other = r.due[0].clone();
+        other.key = "b|x|1".into();
+        let early = Snoozed { until: now_ms() - MINUTE, reminder: r.due[0].clone() };
+        let during = Snoozed { until: now_ms() + 5 * MINUTE, reminder: other };
+        core.store.with(|c| {
+            put(c, SNOOZES, &serde_json::to_string(&[early.clone(), during]).unwrap()).unwrap();
+            drop_snoozes(c, &[(early.reminder.key.clone(), early.until)]).unwrap();
+            let left: Vec<Snoozed> = serde_json::from_str(&get(c, SNOOZES).unwrap().unwrap()).unwrap();
+            assert_eq!(left.iter().map(|s| s.reminder.key.as_str()).collect::<Vec<_>>(), ["b|x|1"]);
+        });
+        assert_eq!(core.reminders_at(now_ms() + 6 * MINUTE).await.unwrap().due.len(), 1);
         // switched off: nothing
         core.set_notify_settings(json!({ "eventReminders": false })).await.unwrap();
         core.snooze_reminder(json!({ "reminder": r.due[0], "minutes": 1 })).await.unwrap();
