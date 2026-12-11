@@ -581,7 +581,7 @@ impl Core {
         let c = self.dav_creds(&cal.account).await?;
         let queued = self.write_object(&cal.id, &c, &url, Some(&data), true, "").await?;
         let mut out = json!({ "id": event_id(&cal.id, &cal.url, &url, ""), "queued": queued });
-        self.tell_people(&cal, None, Some(&data), &mut out).await;
+        self.tell_people(&cal, None, Some(&data), queued, &mut out).await;
         Ok(out)
     }
 
@@ -647,7 +647,7 @@ impl Core {
         let data = events::update(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref()).map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         let mut out = json!({ "ok": true, "queued": queued });
-        self.tell_people(&t.cal, Some(&t.data), Some(&data), &mut out).await;
+        self.tell_people(&t.cal, Some(&t.data), Some(&data), queued, &mut out).await;
         Ok(out)
     }
 
@@ -674,9 +674,9 @@ impl Core {
         let t = self.target(id).await?;
         let one = !t.rid.is_empty() && (scope == Some("occurrence") || !events::has_master(&t.data).map_err(ical_refused)?);
         let data = if one { events::remove_occurrence(&t.data, &t.rid).map_err(ical_refused)? } else { None };
-        self.write_object(&t.cal.id, &t.creds, &t.url, data.as_deref(), false, &t.etag).await?;
+        let queued = self.write_object(&t.cal.id, &t.creds, &t.url, data.as_deref(), false, &t.etag).await?;
         let mut out = json!({ "ok": true });
-        self.tell_people(&t.cal, Some(&t.data), data.as_deref(), &mut out).await;
+        self.tell_people(&t.cal, Some(&t.data), data.as_deref(), queued, &mut out).await;
         Ok(out)
     }
 
@@ -748,8 +748,9 @@ impl Core {
     /// emailed the people invited itself; for one that doesn't (Radicale, Baïkal), they are sent the invitation, the
     /// change or the cancellation here (RFC 6047 iMIP), from your mail account with the organizer's address. What was
     /// done goes into `out` ("invitations": "server" or "mail", or "invitationError"); the change itself stands.
-    async fn tell_people(&self, cal: &Col, before: Option<&str>, after: Option<&str>, out: &mut Value) {
-        let r = self.tell_people_now(cal, before, after).await;
+    /// `queued`: the server couldn't be reached and the change waits to be sent (see [`telling`]).
+    async fn tell_people(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool, out: &mut Value) {
+        let r = self.tell_people_now(cal, before, after, queued).await;
         if let Value::Object(o) = out {
             match r {
                 Ok(Some(how)) => {
@@ -764,7 +765,7 @@ impl Core {
         }
     }
 
-    async fn tell_people_now(&self, cal: &Col, before: Option<&str>, after: Option<&str>) -> Result<Option<&'static str>, String> {
+    async fn tell_people_now(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool) -> Result<Option<&'static str>, String> {
         let read = |d: Option<&str>| d.map(events::people).transpose().map(Option::unwrap_or_default).map_err(|e| e.message);
         let ((org_b, was), (org_a, now)) = (read(before)?, read(after)?);
         if was.is_empty() && now.is_empty() {
@@ -775,8 +776,14 @@ impl Core {
         if !mine.contains(&org.to_lowercase()) {
             return Ok(None); // someone else's event: telling people is up to them
         }
-        let s = self.scheduling_of(cal).await.map_err(|e| format!("the calendar server could not be asked whether it sends them itself ({e})."))?;
-        if s.auto {
+        let s = if queued {
+            // offline: what the server said last
+            self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(&cal.account.id).map(|(_, s)| s.clone())
+        } else {
+            Some(self.scheduling_of(cal).await.map_err(|e| format!("the calendar server could not be asked whether it sends them itself ({e})."))?)
+        };
+        let how = telling(s.as_ref(), &org, queued);
+        if how == Telling::Server {
             return Ok(Some("server"));
         }
         let has = |list: &[Person], p: &Person| list.iter().any(|x| x.email.eq_ignore_ascii_case(&p.email));
@@ -803,6 +810,9 @@ impl Core {
         }
         if mails.is_empty() {
             return Ok(None);
+        }
+        if how == Telling::Offline {
+            return Err(OFFLINE_INVITES.into());
         }
         let ids = self.identities_for(&cal.id).await.map_err(|e| e.to_string())?;
         let Some((account, name, email)) = ids.into_iter().find(|i| i.2.eq_ignore_ascii_case(&org)) else {
@@ -853,6 +863,30 @@ impl Core {
 }
 
 const NO_SENDER: &str = "Add a mail account first: invitations are sent from your email address.";
+const OFFLINE_INVITES: &str = "the calendar server could not be reached (offline). The change is saved here and goes to the server later; tell \
+    them yourself, or change the event again once you are online.";
+
+/// How the people invited hear of a change.
+#[derive(Debug, PartialEq)]
+enum Telling {
+    /// The calendar server emails them: it schedules (RFC 6638), and the organizer is one of the addresses it knows for
+    /// you (it schedules for no other).
+    Server,
+    /// Mail from here (RFC 6047).
+    Mail,
+    /// Nobody now: the change only waits to be sent (offline), and mailing them a change the server may yet refuse
+    /// would tell them of one that never happened.
+    Offline,
+}
+
+/// `s`: what the server does about invitations (None: not known, offline); `org`: the event's organizer.
+fn telling(s: Option<&client::Scheduling>, org: &str, queued: bool) -> Telling {
+    match s {
+        Some(s) if s.auto && s.addresses.iter().any(|a| a.eq_ignore_ascii_case(org)) => Telling::Server,
+        _ if queued => Telling::Offline,
+        _ => Telling::Mail,
+    }
+}
 
 /// An invitation, change or cancellation as an email (RFC 6047): a few plain words, and the iCalendar part calendar
 /// apps act on (text/calendar with its METHOD).
@@ -969,6 +1003,21 @@ mod tests {
             assert!(!i.issues.is_empty(), "{bad}");
         }
         assert!(email_ok("a.b+c@sub.example.org") && !email_ok("a@b") && !email_ok("<a@b.c>") && !email_ok("a b@c.d"));
+    }
+
+    #[test]
+    fn who_sends_the_invitations() {
+        let auto = |addresses: &[&str]| client::Scheduling { auto: true, addresses: addresses.iter().map(|a| a.to_string()).collect() };
+        let known = auto(&["me@example.org"]);
+        assert_eq!(telling(Some(&known), "Me@Example.org", false), Telling::Server);
+        // an organizer the scheduling server doesn't know, or it knows no address: it won't send them, so mail does
+        assert_eq!(telling(Some(&known), "other@example.org", false), Telling::Mail);
+        assert_eq!(telling(Some(&auto(&[])), "me@example.org", false), Telling::Mail);
+        assert_eq!(telling(Some(&client::Scheduling { auto: false, addresses: vec!["me@example.org".into()] }), "me@example.org", false), Telling::Mail);
+        // offline (the change queued): the server sends them once it has the change; otherwise nobody now
+        assert_eq!(telling(Some(&known), "me@example.org", true), Telling::Server);
+        assert_eq!(telling(None, "me@example.org", true), Telling::Offline);
+        assert_eq!(telling(Some(&auto(&[])), "me@example.org", true), Telling::Offline);
     }
 
     #[test]
