@@ -132,7 +132,7 @@ jobs:
             missing=$(for f in "$exe" $(find /usr/lib /usr/lib64 -path "*postgres/bin/postgres" -type f); do ldd "$f" | grep "not found" | sed "s#^#$f: #" || true; done)
             if [ -n "$missing" ]; then
               echo "missing libraries:"; echo "$missing"
-              echo "the package's SSL libraries:"; find / -xdev \( -name "libssl*" -o -name "libcrypto*" \) 2>/dev/null | xargs -r ls -la
+              echo "SSL libraries on the system:"; find / -xdev \( -name "libssl*" -o -name "libcrypto*" \) 2>/dev/null | xargs -r ls -la
               exit 1
             fi
             command -v secret-tool >/dev/null || { echo "secret-tool is not installed"; exit 1; }
