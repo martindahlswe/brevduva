@@ -145,6 +145,10 @@ pub(crate) async fn lookup_servers(State(app): Shared, Query(q): Query<Email>) -
     answer(app.core.lookup_servers(&q.email).await)
 }
 
+pub(crate) async fn desktop_unread(State(app): Shared) -> Response {
+    answer(app.core.desktop_unread().await)
+}
+
 pub(crate) async fn nextcloud(State(app): Shared) -> Response {
     answer(app.core.nextcloud().await)
 }
@@ -971,4 +975,9 @@ pub(crate) async fn nextcloud_contact_known(State(app): Shared, Query(q): Query<
 
 pub(crate) async fn nextcloud_add_contact(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.nextcloud_add_contact(input).await)
+}
+
+/// New mail to announce, and announced mail since read (the desktop app's notifications).
+pub(crate) async fn desktop_notifications(State(app): Shared) -> Response {
+    answer(app.core.desktop_notifications().await)
 }

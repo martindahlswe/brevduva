@@ -156,10 +156,13 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/image-senders/{sender}", delete(routes::remove_image_sender))
         .route("/api/mail-presets", get(routes::mail_presets))
         .route("/api/mail-presets/lookup", get(routes::lookup_servers))
+        .route("/api/desktop/unread", get(routes::desktop_unread))
         .route(
             "/api/desktop/nextcloud",
             get(routes::nextcloud).put(routes::set_nextcloud).delete(routes::forget_nextcloud),
         )
+        // new mail for the desktop app's notifications (notify.rs)
+        .route("/api/desktop/notifications", post(routes::desktop_notifications))
         .fallback(move |req: Request| async move {
             match web {
                 Some(root) => web::page(root, req).await,
