@@ -9,6 +9,10 @@ rust-version.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# the checks' big mailbox (brevduva-core seed.rs, BREVDUVA_BENCH_SEED); never in a release
+bench = ["brevduva-core/bench"]
+
 [dependencies]
 brevduva-core = { workspace = true }
 brevduva-migrate = { workspace = true }

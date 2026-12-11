@@ -64,4 +64,4 @@ webview2-com = "0.39"
 
 [features]
 # the test hook (BREVDUVA_SPIKE_SCRIPT, spike_log) in a release build, to time the heavy screens without debug overhead
-bench = []
+bench = ["brevduva-core/bench"]

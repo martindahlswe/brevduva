@@ -943,7 +943,7 @@ impl Core {
     }
 
     /// Adds new messages (and, for ones already there, their flags). Returns how many rows came.
-    async fn store_rows(&self, fid: i64, rows: Vec<Row>) -> Result<usize, Error> {
+    pub(crate) async fn store_rows(&self, fid: i64, rows: Vec<Row>) -> Result<usize, Error> {
         let n = rows.len();
         let uids: Vec<u32> = rows.iter().map(|r| r.uid).collect();
         self.write(move |c| {

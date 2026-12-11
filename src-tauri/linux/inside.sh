@@ -34,15 +34,27 @@ case "${1:-}" in
     run=/work/bench/run && rm -rf $run && mkdir -p $run && cp -a "/work/bench/seeded/Brevduva (development)" $run/
     export BREVDUVA_SPIKE_DATA="$run/Brevduva (development)" BREVDUVA_SPIKE_SCRIPT="/work/src-tauri/checks/$check"
     export BREVDUVA_SPIKE_SHOTS=/work/bench/shots && mkdir -p $BREVDUVA_SPIKE_SHOTS
-    # the seeded folder is 0.12's (PostgreSQL): 1.0 moves it into SQLite on the first start
-    export NO_AT_BRIDGE=1 BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin
+    # the seeded folder is 0.12's (PostgreSQL): 1.0 moves it into SQLite on the first start, which brings the account
+    # and its folders but not the mail (that syncs again), so a bench build fills the Inbox itself (core/src/seed.rs)
+    export NO_AT_BRIDGE=1 BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin BREVDUVA_BENCH_SEED=${SEED:-50000}
     # a 1440x900 screen; the window is 1280x820
     timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/target/release/brevduva 2>&1 \
       | grep -E "^\[(spike|test)|panicked|error|Error|WARN|failed" | grep -vE "ECONNREFUSED|IDLE watcher|equality operator" | head -200 || true ;;
+  tools)
+    # once, with the network: the AppImage tools tauri-bundler 2.11 would fetch, into its cache in the volume (its paths)
+    c=/work/cache/tauri a=$(uname -m) gh=https://github.com
+    mkdir -p $c/linuxdeploy-07333c6-$a $c/linuxdeploy-plugin-appimage-$a
+    curl -fsSL -o $c/AppRun-$a $gh/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$a
+    curl -fsSL -o $c/linuxdeploy-07333c6-$a/linuxdeploy-07333c6-$a.AppImage $gh/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-$a.AppImage
+    curl -fsSL -o $c/linuxdeploy-plugin-appimage-$a/linuxdeploy-plugin-appimage.AppImage $gh/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$a.AppImage
+    chmod +x $c/AppRun-$a $c/*/*.AppImage
+    find $c -type f -exec ls -l {} \; -exec sha256sum {} \; ;;
   release)
     # the Linux release files (stage.mjs --release --prebuilt), for "$2" (a version), from the web app built on the host
     # (ui/dist), signed with the throwaway key in /work/updates; into /work/updates/files-<version>. Extra arguments go to
-    # stage.mjs (--bench, --config <file>).
+    # stage.mjs (--bench, --config <file>). The AppImage tools Tauri fetches (linuxdeploy, AppRun, the appimage plugin)
+    # are kept in the volume, /work/cache/tauri (see the `tools` case), so the build runs without the network.
+    export XDG_CACHE_HOME=/work/cache
     sync
     mkdir -p /work/resources && rsync -a --delete --exclude '*.map' /repo/ui/dist/ /work/resources/web/
     rm -rf /work/resources/postgres /work/resources/service /work/resources/backend /work/resources/node

@@ -99,6 +99,18 @@ pub fn check_query(q: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// `search_text` holds `text` (the `like` pattern `p` made of it): through the trigram index where it can serve
+/// (three characters or more, and no character LIKE treats specially, as the index can't take an ESCAPE clause), else
+/// row by row. Both compare lowercased text, so they find the same rows.
+fn header_like(text: &str, p: &str, a: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.chars().count() >= 3 && !lower.contains(['\\', '%', '_']) {
+        format!("{a}.id in (select rowid from messages_trigram where search_text like {p})")
+    } else {
+        format!("{a}.search_text like {p} escape '\\'")
+    }
+}
+
 fn like(s: &str) -> String {
     let mut out = String::from("%");
     for c in s.to_lowercase().chars() {
@@ -166,10 +178,11 @@ pub fn parse_query(q: &str, params: &mut Vec<Value>, skip_free: bool) -> Parsed 
             let p = add(Value::Text(like(text)));
             let sql = match fts_query(text, phrase) {
                 Some(fts) => format!(
-                    "m.id in (select id from messages where search_text like {p} escape '\\' union select rowid from message_text where message_text match {})",
+                    "m.id in (select id from messages x where {} union select rowid from message_text where message_text match {})",
+                    header_like(text, &p, "x"),
                     add(Value::Text(fts))
                 ),
-                None => format!("m.search_text like {p} escape '\\'"),
+                None => header_like(text, &p, "m"),
             };
             out.conds.push(if neg { format!("not ({sql})") } else { sql });
         };
@@ -178,7 +191,7 @@ pub fn parse_query(q: &str, params: &mut Vec<Value>, skip_free: bool) -> Parsed 
             Some("from") => {
                 let p = add(Value::Text(like(&raw)));
                 let who = format!("(ulower(m.from_name) like {p} escape '\\' or ulower(m.from_addr) like {p} escape '\\')");
-                wrap(if neg { who } else { format!("(m.search_text like {p} escape '\\' and {who})") }, &mut out);
+                wrap(if neg { who } else { format!("({} and {who})", header_like(&raw, &p, "m")) }, &mut out);
             }
             Some(o @ ("to" | "cc")) => {
                 let p = add(Value::Text(like(&raw)));
@@ -646,10 +659,13 @@ impl Core {
         let parsed = parse_query(&text, &mut params, bodies);
         let mut wh: Vec<String> = vec!["f.account_id = ?1".into(), READABLE.into()];
         wh.extend(parsed.conds.iter().cloned());
+        // with a term the trigram index finds, the rows it found come first: SQLite would rather walk the folder's
+        // index (all of it, in a big folder) and test each row, so `+` keeps it off that index (header_like)
+        let folder = if parsed.conds.iter().any(|c| !c.starts_with("not (") && c.contains("messages_trigram")) { "+m.folder_id" } else { "m.folder_id" };
         let in_folder = q.scope.as_deref() == Some("folder") && q.folder_id.is_some();
         if in_folder {
             params.push(Value::Integer(q.folder_id.as_deref().and_then(|f| f.parse().ok()).unwrap_or(-1)));
-            wh.push(format!("m.folder_id = ?{}", params.len()));
+            wh.push(format!("{folder} = ?{}", params.len()));
         } else if !parsed.has_in {
             wh.push("(f.special_use is null or f.special_use not in ('\\Trash', '\\Junk'))".into());
         }
@@ -738,7 +754,7 @@ impl Core {
         let at = parsed.notes.len();
         notes.splice(at..at, pull_notes);
 
-        let base = format!("from messages m join folders f on f.id = m.folder_id where {}", wh.join(" and "));
+        let base = format!("from messages m join folders f on f.id = {folder} where {}", wh.join(" and "));
         let (count_sql, count_params) = (format!("select count(*) from (select 1 {base} limit 1001)"), params.clone());
         let mut page_wh = wh.clone();
         let mut page_params = params.clone();
@@ -754,7 +770,7 @@ impl Core {
         page_params.push(Value::Integer(if server_paging { TEXT_RESULT_CAP } else { limit + 1 }));
         let page_sql = format!(
             "select m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, f.id as fid, f.name as fname
-             from messages m join folders f on f.id = m.folder_id where {} order by m.date desc, m.id desc limit ?{}",
+             from messages m join folders f on f.id = {folder} where {} order by m.date desc, m.id desc limit ?{}",
             page_wh.join(" and "),
             page_params.len()
         );
@@ -805,6 +821,41 @@ struct PullResult {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn the_trigram_index_finds_what_a_scan_finds() {
+        use super::{header_like, like};
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.read(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0);
+                 insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
+                 insert into messages (id, folder_id, uid, date, search_text) values
+                   (1, 1, 1, 0, 'invoice #4242 anna svensson'), (2, 1, 2, 0, 'räksmörgås på fredag åsa'),
+                   (3, 1, 3, 0, '50% off_today \\ sale'), (4, 1, 4, 0, 'meeting notes 14242'), (5, 1, 5, 0, 'ab');",
+            )
+        })
+        .await
+        .unwrap();
+        let find = |text: &'static str, indexed: bool| {
+            let sql = if indexed { header_like(text, "?1", "m") } else { "m.search_text like ?1 escape '\\'".to_string() };
+            let p = like(text);
+            core.read(move |c| {
+                let mut q = c.prepare(&format!("select id from messages m where {sql} order by id"))?;
+                q.query_map([p], |r| r.get::<_, i64>(0))?.collect::<Result<Vec<_>, _>>()
+            })
+        };
+        for t in ["4242", "ANNA", "smörgås", "åsa", "50%", "off_", "ab", "zebrafinch", "notes 1", "\\"] {
+            assert_eq!(find(t, true).await.unwrap(), find(t, false).await.unwrap(), "{t}");
+        }
+        assert_eq!(find("4242", true).await.unwrap(), vec![1, 4]);
+        // the triggers: a changed and a removed row are what the index finds after
+        core.read(|c| c.execute_batch("update messages set search_text = 'paid in full' where id = 1; delete from messages where id = 4;")).await.unwrap();
+        assert_eq!(find("4242", true).await.unwrap(), Vec::<i64>::new());
+        assert_eq!(find("paid in", true).await.unwrap(), vec![1]);
+    }
+
     use super::*;
 
     #[test]

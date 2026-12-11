@@ -331,6 +331,27 @@ One `brevduva.sqlite` in the data folder, in WAL mode. Schema changes are number
 Performance check before going further: search and list queries on a corpus of 500,000 headers must be at least as fast
 as PostgreSQL. That's the case to prove in the first weeks of phase 2 (see "Order of work").
 
+Done (11 December 2026), with `adapters/http/conformance/speed.mjs`: the same 500,000-message Inbox in 0.12 (NCMail on
+PostgreSQL, from `legacy/seed.mjs`) and 1.0 (the release Rust service, filled by `seed.rs` in a `bench` build, which
+isn't in release builds), the same 17 list and search requests over HTTP, median of 9. All 17 are at least as fast in
+1.0. It took migration 14:
+- the indexes NCMail had for the list's other sorts, starred mail and conversations, with the list query's own
+  expressions and `collate text` (without them, sorting by sender or subject read the whole folder);
+- an FTS5 trigram index on the header search text (`detail='none'`, about 20 MB at 500,000), used for terms of three
+  or more characters; the search starts from its hits (`+m.folder_id` keeps SQLite off the folder's date index);
+- the conversation index covers what the list counts (unread, flags, senders), and the counts are one grouped query
+  for the page's conversations instead of reading every message of each, some thousands long.
+
+| request (500,000 messages) | 0.12 (PostgreSQL) | 1.0 (SQLite) |
+|---|---|---|
+| Inbox, first page / 40 pages down | 1.1 / 1.0 ms | 0.5 / 0.6 ms |
+| by sender, first page / 10 pages down | 0.8 / 0.9 ms | 0.6 / 1.2 ms (within the 2 ms slack) |
+| conversations | 25.3 ms | 17.3 ms |
+| search: a word in many / a number / nothing matches | 388 / 2.9 / 3.2 ms | 188 / 1.1 / 0.8 ms |
+| search: `from:` / this folder only | 649 / 278 ms | 111 / 190 ms |
+
+Filling the store goes through the triggers, so seeding 500,000 took 110 s against 75 s without the trigram index.
+
 ### Order of work inside phase 2
 
 Each step ends with the matching conformance tests passing against the Rust service:
@@ -557,13 +578,16 @@ Each step ends with the matching conformance tests passing against the Rust serv
      again, and the account synced.
    Linux certificates without `certutil` are read straight from `cert9.db` again, as 0.12 did (`certstore.rs`,
    `run.sh certstore`: the test certificate reaches `trusted-certs.pem` with and without `certutil`).
+   The heavy screens with the Rust core pass in the container (WebKitGTK), on an Inbox of 50,000 filled by `seed.rs`
+   through the core's own `store_rows` (`inside.sh run`, a `bench` build with `BREVDUVA_BENCH_SEED`): first rows in
+   295 ms, scrolling at 60 frames a second (median 17 ms, p95 19 ms), a jump in 52 ms, the 400-story newsletter
+   loaded in 203 ms and drawn in 354 ms. The 500,000-header speed check passes too (see "Storage").
    Still to do:
    - The update path to 1.0 (`linux/inside.sh update1`: 0.11's updater and 0.12.2's plugin each to "release 1.0.0",
-     then 1.0 reading `secret-key.enc` and moving the data) is written but not run. The container can't make the
-     AppImage without network, because Tauri downloads its AppImage tools (linuxdeploy) when it bundles.
-   - The heavy screens with the Rust core. `checks/heavy-screens.js` on a seeded 0.12 folder finds an empty Inbox in
-     1.0, because the move carries settings and not the mail cache. It needs a store filled as a sync fills it, which
-     is also what the 500,000-header speed check needs.
+     then 1.0 reading `secret-key.enc` and moving the data) is written but not run. Tauri's AppImage tools (linuxdeploy,
+     AppRun, the appimage plugin) are now kept in the container's volume (`inside.sh tools`, the one step with network),
+     but the appimage plugin also downloads the AppImage runtime (`AppImage/type2-runtime`) when it packs, so the
+     1.0.0 AppImage isn't built yet.
    - adapter-tauri on the Ubuntu VM.
 
 ### Testing the Rust service

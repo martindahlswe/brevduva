@@ -156,6 +156,14 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
     });
 
     let core = brevduva_core::Core::open(&data, key).await.map_err(|e| format!("could not open the mail storage: {e}"))?;
+    // the checks' big mailbox (core/src/seed.rs), in bench builds only
+    #[cfg(feature = "bench")]
+    if let Some(n) = std::env::var("BREVDUVA_BENCH_SEED").ok().and_then(|v| v.parse::<u32>().ok()) {
+        match core.bench_seed(n).await {
+            Ok(what) => log(&format!("bench: {what}")),
+            Err(e) => log(&format!("bench: could not fill the Inbox: {e}")),
+        }
+    }
     core.start_background();
     let origin = brevduva_tauri_adapter::origin();
     *app.state::<Shared>().core.lock().unwrap() = Some(Running { adapter: Adapter::new(core, Some(web)) });

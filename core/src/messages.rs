@@ -245,34 +245,34 @@ impl Core {
         let store = self.store.clone();
         let stats = blocking(move || {
             store.with(|c| -> rusqlite::Result<std::collections::HashMap<i64, Stats>> {
+                // one row per conversation and sender, counted in SQL from the conversation index alone (it holds
+                // these columns), rather than every message of each conversation: some have thousands
+                let ids = threads.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
                 let mut q = c.prepare(&format!(
-                    "select m.seen, m.flagged, m.has_attachments, coalesce(nullif(m.from_name, ''), m.from_addr)
-                     from messages m join folders f on f.id = m.folder_id
-                     where f.account_id = (select account_id from folders where id = ?1) and m.thread_id = ?2 and {} and {}",
+                    "select m.thread_id, coalesce(nullif(m.from_name, ''), m.from_addr), count(*), sum(not m.seen), max(m.flagged), max(m.has_attachments)
+                     from messages m indexed by messages_thread join folders f on f.id = m.folder_id
+                     where f.account_id = (select account_id from folders where id = ?1) and m.thread_id in ({ids}) and {} and {}
+                     group by 1, 2",
                     hidden_folders(1),
                     crate::threads::READABLE
                 ))?;
-                let mut out = std::collections::HashMap::new();
-                for t in threads {
-                    let mut st = (0i64, 0i64, false, false, Vec::<String>::new());
-                    let rows = q.query_map(rusqlite::params![fid, t], |r| {
-                        Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get::<_, bool>(2)?, r.get::<_, String>(3)?))
-                    })?;
-                    for row in rows {
-                        let (seen, flagged, att, name) = row?;
-                        st.0 += 1;
-                        st.1 += i64::from(!seen);
-                        st.2 |= flagged;
-                        st.3 |= att;
-                        if !st.4.contains(&name) {
-                            st.4.push(name);
-                        }
-                    }
+                let mut out: std::collections::HashMap<i64, Stats> = std::collections::HashMap::new();
+                let rows = q.query_map([fid], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, bool>(4)?, r.get::<_, bool>(5)?))
+                })?;
+                for row in rows {
+                    let (t, name, n, unseen, flagged, att) = row?;
+                    let st = out.entry(t).or_insert_with(|| (0, 0, false, false, Vec::new()));
+                    st.0 += n;
+                    st.1 += unseen;
+                    st.2 |= flagged;
+                    st.3 |= att;
+                    st.4.push(name);
+                }
+                for st in out.values_mut() {
                     // in the order of PostgreSQL's array_agg(distinct ...)
                     st.4.sort_by(|a, b| store::text_order(a, b));
-                    if st.0 > 0 {
-                        out.insert(t, st);
-                    }
+                    st.4.dedup();
                 }
                 Ok(out)
             })

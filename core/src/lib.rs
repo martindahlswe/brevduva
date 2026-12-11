@@ -36,6 +36,8 @@ pub mod settings;
 pub mod sync;
 pub mod background;
 pub mod cloud;
+#[cfg(feature = "bench")]
+pub mod seed;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};

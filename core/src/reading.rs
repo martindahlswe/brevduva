@@ -271,7 +271,7 @@ impl Core {
         }
     }
 
-    async fn store_body(&self, id: i64, mut body: Cached) -> Result<Cached, Error> {
+    pub(crate) async fn store_body(&self, id: i64, mut body: Cached) -> Result<Cached, Error> {
         if body.body.html.is_some() && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION) {
             body.safe = body.body.html.as_deref().map(|h| sanitize::sanitize(h, true));
         }
