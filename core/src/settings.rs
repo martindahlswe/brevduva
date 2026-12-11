@@ -1,5 +1,6 @@
 //! The person's preferences (NCMail's `/api/prefs`), the add-account form's server list and lookup
-//! (`/api/mail-presets`), and the desktop app's Nextcloud address (`/api/desktop/nextcloud`).
+//! (`/api/mail-presets`), the desktop app's Nextcloud address (`/api/desktop/nextcloud`) and the unread count for its
+//! dock badge (`/api/desktop/unread`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -48,6 +49,12 @@ pub struct PresetUser {
 pub struct Lookup {
     pub domain: String,
     pub found: Option<Discovery>,
+}
+
+/// The unread count of `/api/desktop/unread`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unread {
+    pub unread: u64,
 }
 
 /// The Nextcloud address, and the name it gave.
@@ -154,6 +161,22 @@ impl Core {
         Ok(Lookup { domain, found })
     }
 
+    /// Unread mail in the inboxes of the person's own accounts, for the dock badge, the taskbar overlay and the tray
+    /// (NCMail's `/api/desktop/unread`): the folders' unseen counts, as the server last reported them. Shared and
+    /// public folders don't count.
+    pub async fn desktop_unread(&self) -> Result<Unread, Error> {
+        let n = self
+            .read(|c| {
+                c.query_row(
+                    "select coalesce(sum(unseen), 0) from folders where (upper(path) = 'INBOX' or special_use = '\\Inbox') and namespace = 'personal'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+            })
+            .await?;
+        Ok(Unread { unread: n.max(0) as u64 })
+    }
+
     /// The Nextcloud address the user entered ("" when none).
     pub async fn nextcloud(&self) -> Result<Nextcloud, Error> {
         let url = self.setting(NEXTCLOUD_URL).await?.unwrap_or_default();
@@ -204,5 +227,29 @@ mod tests {
         assert_eq!(p, Prefs { notify_new_mail: false, read_receipts: "never".into() });
         assert!(core.set_prefs(PrefsPatch { read_receipts: Some("always".into()), ..Default::default() }).await.is_err());
         assert!(matches!(core.lookup_servers("no-at-sign").await, Err(Error::Refused(Refusal::BadInput, _))));
+    }
+
+    #[tokio::test]
+    async fn the_badge_counts_unread_mail_in_own_inboxes_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert_eq!(core.desktop_unread().await.unwrap(), Unread { unread: 0 });
+        core.read(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values
+                   ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0),
+                   ('b', 'B', 'b@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0);
+                 insert into folders (account_id, path, name, special_use, unseen, namespace) values
+                   ('a', 'INBOX', 'Inbox', '\\Inbox', 3, 'personal'),
+                   ('a', 'Archive', 'Archive', '\\Archive', 40, 'personal'),
+                   ('a', 'Lists', 'Lists', null, 7, 'personal'),
+                   ('b', 'INBOX', 'Inbox', null, 2, 'personal'),
+                   ('b', 'shared/team/INBOX', 'Team', '\\Inbox', 9, 'other');",
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(core.desktop_unread().await.unwrap(), Unread { unread: 5 });
     }
 }
