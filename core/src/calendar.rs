@@ -832,7 +832,7 @@ impl Core {
         };
         for (method, ics, to) in mails {
             let raw = itip_mail(&name, &email, &to, method, &ics);
-            let p = crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new() };
+            let p = crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new(), message_id: String::new() };
             self.deliver(&account, &p, async || Ok(())).await.map_err(|e| e.to_string())?;
         }
         Ok(Some("mail"))
