@@ -1143,13 +1143,15 @@ fn itip_root(root: &Comp, method: &str) -> Comp {
 }
 
 /// The object as an invitation (METHOD:REQUEST): the series and its changed occurrences, without alarms (they are the
-/// organizer's own, RFC 6047).
+/// organizer's own, RFC 6047), stamped as sent now (DTSTAMP, RFC 5546 3.2.2).
 pub fn request(data: &str) -> R<String> {
     let root = ical::parse(data)?;
     let mut out = itip_root(&root, "REQUEST");
+    let now = Time::now_utc();
     for i in vevents(&root) {
         let mut c = root.comps[i].clone();
         c.comps.retain(|a| a.name != "valarm");
+        c.update_time("dtstamp", &now);
         out.comps.push(c);
     }
     Ok(out.to_ics())
@@ -1409,6 +1411,10 @@ mod tests {
         // as an invitation, and called off for one of them
         let req = request(&data).unwrap();
         assert!(req.contains("METHOD:REQUEST\r\n") && req.contains("SUMMARY:Renamed"), "{req}");
+        // stamped as sent now (RFC 5546 DTSTAMP), not when the event was last saved
+        let old = data.replace(&data[data.find("DTSTAMP:").unwrap()..][..24], "DTSTAMP:20200101T000000Z");
+        let req = request(&old).unwrap();
+        assert!(req.contains("DTSTAMP:") && !req.contains("DTSTAMP:20200101T000000Z"), "{req}");
         let can = cancel(&data, Some(&["cy@example.org".into()])).unwrap();
         assert!(can.contains("METHOD:CANCEL\r\n") && can.contains("STATUS:CANCELLED") && can.contains("mailto:cy@example.org") && !can.contains("mailto:ann@"), "{can}");
         // nobody left: the organizer written here goes too
