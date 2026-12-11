@@ -6,10 +6,11 @@
 // Uses the test stack (Dovecot, Mailpit, Radicale) and mailbox u45 (NCMail's own tests use u01–u20, compare.mjs
 // u01–u08 and u41/u42), NCMail on port 4193 and a fake Nextcloud on 18603, so it can run beside compare.mjs.
 //   cargo build --offline -p brevduva-http && node adapters/http/conformance/move.mjs
+// With --app the app opens the folder instead (cargo build --offline -p brevduva; its window shows for a moment).
 
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -166,6 +167,51 @@ await ncmail.done;
 server.kill("SIGINT");
 await server.done;
 
+function check(what, ok, detail) {
+  console.log(`${ok ? "same" : "DIFFERENT"}  ${what}`);
+  if (!ok) { failed++; if (detail) console.log(detail); }
+}
+
+// ---- --app: the app itself opens the folder (a debug build: cargo build --offline -p brevduva), and its page asks
+// the same questions through the app's own proxy
+if (process.argv.includes("--app")) {
+  // a check's data folder uses no keychain: the key as 0.12 keeps it without one
+  writeFileSync(join(data, "secret-key"), KEY, { mode: 0o600 });
+  const script = join(sock, "move-check.js");
+  writeFileSync(script, `(async () => {
+  if (window.__moveCheck || location.search) return;
+  window.__moveCheck = true;
+  const inv = (c, a) => window.__TAURI_INTERNALS__.invoke(c, a || {});
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let t = 0; t < 120000 && !document.querySelector(".header"); t += 200) await sleep(200);
+  const out = {};
+  for (const p of ${JSON.stringify([...GETS, `/api/accounts/${acct}/folders`])}) {
+    const r = await fetch(p);
+    const text = await r.text();
+    out[p] = { status: r.status, body: text ? JSON.parse(text) : undefined };
+  }
+  await inv("spike_log", { msg: "answers " + JSON.stringify(out) });
+  await inv("spike_log", { msg: "done" });
+  await inv("spike_menu", { id: "tray-quit" });
+})();`);
+  const app = run(join(root, "target", "debug", "brevduva"), [], { BREVDUVA_SPIKE_DATA: data, BREVDUVA_SPIKE_SCRIPT: script });
+  const exited = await Promise.race([app.done.then(() => true), sleep(240_000).then(() => false)]);
+  const line = app.log.split("\n").find((l) => l.includes("[test main] answers "));
+  const answers = line ? JSON.parse(line.slice(line.indexOf("answers ") + 8)) : null;
+  console.log(app.log.split("\n").filter((l) => /moved|moving data|not copied|data key/.test(l)).join("\n"));
+  check("the app quit by itself", exited && /\[test main\] done/.test(app.log), app.log.split("\n").slice(-40).join("\n"));
+  check("postgres/ renamed postgres-before-1.0/", !existsSync(join(data, "postgres")) && existsSync(join(data, "postgres-before-1.0", "PG_VERSION")));
+  // contact counts come back with the address books' sync, which the page didn't wait for
+  const noCounts = (a) => JSON.parse(JSON.stringify(a ?? null), (k, v) => (k === "contacts" ? "(synced later)" : v));
+  for (const p of GETS) check(`GET ${p} (in the app)`, isDeepStrictEqual(noCounts(answers?.[p]), noCounts(before[p])), `  NCMail: ${JSON.stringify(before[p])}\n  app:    ${JSON.stringify(answers?.[p])}`);
+  const fa = folderList(answers?.[`/api/accounts/${acct}/folders`]?.body);
+  check("the folder list (in the app)", isDeepStrictEqual(fa, before.folders), `  NCMail: ${JSON.stringify(before.folders)}\n  app:    ${JSON.stringify(fa)}`);
+  await nc.close();
+  if (failed) { keep = true; console.log(`data folder kept: ${data}`); }
+  console.log(failed ? `${failed} different` : "all the same");
+  process.exit(failed ? 1 : 0);
+}
+
 // ---- 1.0's first start on the folder
 const rust = run(join(root, "target", "debug", "brevduva-service"), [], {
   BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_PG_BIN: BIN });
@@ -174,10 +220,6 @@ const url = await until("the Rust service", async () => { if (rust.exitCode !== 
 const RUST = { url, header: "x-brevduva-desktop" };
 console.log(rust.log.split("\n").filter((l) => /moved|not copied/.test(l)).join("\n"));
 
-function check(what, ok, detail) {
-  console.log(`${ok ? "same" : "DIFFERENT"}  ${what}`);
-  if (!ok) { failed++; if (detail) console.log(detail); }
-}
 check("postgres/ renamed postgres-before-1.0/", !existsSync(join(data, "postgres")) && existsSync(join(data, "postgres-before-1.0", "PG_VERSION")));
 // contact counts come from the address books' contents, which sync again: waited for
 // (synced when something asks for contacts, as after any start that finds them stale)

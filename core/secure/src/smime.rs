@@ -480,9 +480,18 @@ type SystemCache = Option<(std::time::SystemTime, u64, Vec<SystemCert>)>;
 /// People's certificates the computer keeps (the macOS keychain, the Windows certificate store): the desktop app
 /// writes them to a PEM file, NCMAIL_TRUSTED_CERTS, and keeps it up to date. Such a certificate vouches only for itself
 /// and only for the addresses it names. The file is read again when it changes.
+/// The app says where that file is, and what to call the place (instead of the environment, which a running app
+/// shouldn't change).
+pub fn set_system_certs(path: std::path::PathBuf, source: &str) {
+    *SYSTEM.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.to_string_lossy().into_owned(), source.to_string()));
+}
+
+static SYSTEM: Mutex<Option<(String, String)>> = Mutex::new(None);
+
 pub fn system_certs() -> Vec<SystemCert> {
     static CACHE: Mutex<SystemCache> = Mutex::new(None);
-    let Ok(path) = std::env::var("NCMAIL_TRUSTED_CERTS") else { return Vec::new() };
+    let set = SYSTEM.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.0.clone());
+    let Some(path) = set.or_else(|| std::env::var("NCMAIL_TRUSTED_CERTS").ok()) else { return Vec::new() };
     if path.is_empty() {
         return Vec::new();
     }
@@ -509,6 +518,9 @@ pub fn system_certs() -> Vec<SystemCert> {
 }
 
 fn system_source() -> String {
+    if let Some((_, source)) = SYSTEM.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        return source.clone();
+    }
     std::env::var("NCMAIL_TRUSTED_CERTS_SOURCE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "this computer's certificate store".into())
 }
 

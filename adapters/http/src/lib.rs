@@ -6,6 +6,7 @@
 //! identities, preferences, the add-account form's server lookup and the Nextcloud address (step 2, [`routes`]).
 
 mod routes;
+pub mod web;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -38,6 +39,11 @@ pub(crate) struct App {
 /// The routes, over `core`. With a `token` (at least 32 characters) every request must carry it in
 /// [`TOKEN_HEADER`]; without one (tests of the routes themselves) none needs to.
 pub fn router(core: Core, token: Option<String>) -> Router {
+    router_with_page(core, token, None)
+}
+
+/// The routes, and with `web` (the web build's folder) the page too, from the same origin, as the app serves it.
+pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path::PathBuf>) -> Router {
     if let Some(t) = &token {
         assert!(t.len() >= 32, "the app's token must be at least 32 characters");
     }
@@ -153,10 +159,16 @@ pub fn router(core: Core, token: Option<String>) -> Router {
             "/api/desktop/nextcloud",
             get(routes::nextcloud).put(routes::set_nextcloud).delete(routes::forget_nextcloud),
         )
-        .fallback(not_found)
+        .fallback(move |req: Request| async move {
+            match web {
+                Some(root) => web::page(root, req).await,
+                None => not_found().await,
+            }
+        })
         // JSON bodies (a message with pictures in its text included); uploads read their own, larger, limit
         .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), from_the_app))
+        .layer(middleware::from_fn(web::headers))
         .with_state(app)
 }
 

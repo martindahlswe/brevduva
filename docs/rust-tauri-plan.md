@@ -497,6 +497,20 @@ Each step ends with the matching conformance tests passing against the Rust serv
    (files, Talk calls, tasks and events, chat messages, app passwords taken back) compared too. Not tested against a
    real Nextcloud; NCMail's start-up step that connects the calendars of users linked before 0.7 isn't needed here
    (the data move copies `dav_accounts`).
+12. The app runs the Rust core 🔧 (11 December 2026): `src-tauri/src/service.rs` replaces 0.12's launcher
+   (`legacy/backend.mjs`, still there with `BREVDUVA_BACKEND=node`). The core runs inside the app, with adapter-http on
+   loopback and the same token, so the page, the proxy, the tray and the notifications don't change; the routes now
+   also serve the page (`adapters/http/src/web.rs`: NCMail's caching, pre-compressed copies, single-page fallback, and
+   its security headers on every answer). On the first start after 0.12 the data move runs before the core opens
+   (`brevduva_migrate::run`, "Moving your settings to the new storage…" in the window); a failed move leaves
+   `postgres/` as it was and the window says so. The data key comes from the app's keychain entry or 0.12's plain
+   file (a new folder gets a new one); people's certificates from the certificate store are read by the app
+   (`src-tauri/src/certstore.rs`, from `src/certstore.ts`) and handed to the core (`set_trusted_certs`). Checked: the
+   app's smoke check (`BREVDUVA_EXE=target/debug/brevduva node src-tauri/checks/smoke.mjs`) and
+   `move.mjs --app`: a 0.12 folder opened by the app, moved, and the page's answers the same as NCMail's.
+   Still to do: a 0.11 folder whose key is only in Electron's safeStorage (the launcher's `safestorage.mjs`, not yet in
+   Rust: such a folder is asked to open 0.12 once); the core's own log file (`service.log`); compression and ETags;
+   the bundle (`stage.mjs` still ships Node and NCMail's service); Windows and Linux not run yet.
 
 ### Testing the Rust service
 

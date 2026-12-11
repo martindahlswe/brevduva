@@ -45,6 +45,12 @@ use tokio::sync::broadcast;
 
 /// The service's version, as `GET /api/health` gives it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Where the app keeps people's certificates from this computer's certificate store (a PEM file it keeps up to date),
+/// and what messages call that store ("your keychain").
+pub fn set_trusted_certs(file: std::path::PathBuf, source: &str) {
+    brevduva_secure::smime::set_system_certs(file, source);
+}
 /// The oldest app this service works with (NCMail's `MIN_APP_VERSION`).
 pub const MIN_APP_VERSION: &str = "0.1.0";
 
