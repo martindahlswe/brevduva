@@ -56,7 +56,7 @@ fn fail(e: Error) -> Response {
         }
         // unexpected failures don't reveal internals to the page; they go to the log
         e => {
-            eprintln!("brevduva-service: {e}");
+            brevduva_core::note!("{e}");
             error(StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on the server", None)
         }
     }
@@ -169,7 +169,7 @@ pub(crate) async fn sync_account(State(app): Shared, Path(id): Path<String>) -> 
     let core = app.core.clone();
     tokio::spawn(async move {
         if let Err(e) = core.sync_account(&id).await {
-            eprintln!("brevduva-service: account sync failed: {e}");
+            brevduva_core::note!("account sync failed: {e}");
         }
     });
     (StatusCode::ACCEPTED, Json(json!({ "started": true }))).into_response()
@@ -228,7 +228,7 @@ pub(crate) async fn sync_folder(State(app): Shared, Path(id): Path<String>, Quer
     let core = app.core.clone();
     tokio::spawn(async move {
         if let Err(e) = core.sync_folder(&id).await {
-            eprintln!("brevduva-service: folder sync failed: {e}");
+            brevduva_core::note!("folder sync failed: {e}");
         }
     });
     (StatusCode::ACCEPTED, Json(json!({ "started": true }))).into_response()

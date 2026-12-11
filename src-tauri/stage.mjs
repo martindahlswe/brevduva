@@ -1,6 +1,6 @@
-// Stages what the Tauri app carries, next to the app's own binary (docs/rust-tauri-plan.md, Phase 1): the same
-// resources/ the Electron build makes (web, service, postgres: scripts/build.mjs --stage), plus Node and the launcher
-// that starts PostgreSQL and the service (legacy/backend.mjs). tauri.bundle.conf.json lists them for the bundle.
+// Stages what the Tauri app carries, next to the app's own binary: the web build (ui/dist) and this system's PostgreSQL,
+// which 1.0 needs only to move 0.12's data into SQLite (docs/rust-tauri-plan.md, Phase 2, step 12). The core runs inside
+// the app, so there is no Node and no NCMail service any more. tauri.bundle.conf.json lists them for the bundle.
 //   node src-tauri/stage.mjs            stage resources/ only
 //   node src-tauri/stage.mjs --bundle   and build the test app (macOS: target/release/bundle/macos/Brevduva Test.app;
 //                                       Windows: an NSIS installer; Linux: an AppImage and a .deb), named so it can sit
@@ -19,14 +19,15 @@
 //       Needs the release key: its public half in src-tauri/updater.pub (or BREVDUVA_UPDATER_PUBKEY), and the private
 //       key in TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH (with TAURI_SIGNING_PRIVATE_KEY_PASSWORD).
 //   For checking: --bench builds with the checks' hooks; --config <file> adds a Tauri config of its own (an update
-//   server on http://127.0.0.1 needs dangerousInsecureTransportProtocol); --prebuilt takes resources/web and
-//   resources/service, and legacy/dist, as they are (built elsewhere) and only adds this system's PostgreSQL and Node.
+//   server on http://127.0.0.1 needs dangerousInsecureTransportProtocol); --prebuilt takes resources/web as it
+//   is (built elsewhere) and only adds this system's PostgreSQL; --bundles appimage leaves out the .deb on Linux (Tauri
+//   downloads a GStreamer plugin for it, which an offline check can do without).
 // macOS: PostgreSQL isn't in the bundle's resources: Tauri copies what a symlink points to, and the libraries are linked
-// to each other (scripts/build.mjs dedupeLibraries), so it would be twice the size. It's copied in afterwards, links kept,
-// and the app is signed again. Windows has no links, and Linux packages get the copies.
-// Phase 1 later replaces the plain Node with a Node single-executable app, and Phase 2 drops Node and PostgreSQL.
+// to each other (dedupeLibraries below), so it would be twice the size. It's copied in afterwards, links kept, and the
+// app is signed again. Windows has no links, and Linux packages get the copies. PostgreSQL leaves the bundle in 1.2.
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,23 +44,28 @@ const pubFile = join(here, "updater.pub");
 const pubkey = process.env.BREVDUVA_UPDATER_PUBKEY || (existsSync(pubFile) ? readFileSync(pubFile, "utf8").trim() : "");
 if (release && !pubkey) throw new Error("--release needs the release key's public half in src-tauri/updater.pub (see docs/releasing-tauri.md)");
 if (release && !process.env.TAURI_SIGNING_PRIVATE_KEY && !process.env.TAURI_SIGNING_PRIVATE_KEY_PATH) throw new Error("--release needs TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH");
-const node = (...args) => execFileSync(process.execPath, args, { cwd: root, stdio: "inherit" });
 // Tauri's command-line tool: `cargo tauri`, or another (BREVDUVA_TAURI, e.g. the npm package's where cargo can't build it)
 const tauriCli = process.env.BREVDUVA_TAURI ? [process.env.BREVDUVA_TAURI] : ["cargo", "tauri"];
 const tauri = (args, opts = {}) => execFileSync(tauriCli[0], [...tauriCli.slice(1), ...args], { cwd: here, stdio: "inherit", shell: os === "win32", ...opts });
 
-if (process.argv.includes("--prebuilt")) {
-  for (const d of ["web", "service"]) if (!existsSync(join(res, d))) throw new Error(`--prebuilt needs resources/${d}`);
-  if (!existsSync(join(here, "legacy", "dist", "backend.mjs"))) throw new Error("--prebuilt needs legacy/dist/backend.mjs");
-  if (!existsSync(join(res, "postgres"))) {
-    // this system's PostgreSQL, as scripts/build.mjs --stage takes it (without the library links: see the top)
-    const pkg = `@embedded-postgres/${os === "win32" ? "windows" : os}-${process.arch}`;
-    const native = join(dirname(createRequire(join(root, "package.json")).resolve(pkg)), "..", "native");
-    cpSync(native, join(res, "postgres"), { recursive: true, filter: (p) => !/[\\/](include|doc|man)([\\/]|$)/.test(p) && !p.endsWith("pg-symlinks.json") });
-  }
+// what 0.12 carried: Node, its launcher and NCMail's service
+for (const d of ["node", "backend", "service"]) rmSync(join(res, d), { recursive: true, force: true });
+const prebuilt = process.argv.includes("--prebuilt");
+if (prebuilt) {
+  if (!existsSync(join(res, "web", "index.html"))) throw new Error("--prebuilt needs resources/web");
 } else {
-  node(join(root, "scripts", "build.mjs"), "--stage"); // dist/ and resources/{web,service,postgres}
-  node(join(here, "legacy", "build.mjs")); // legacy/dist/backend.mjs, src/notice.js
+  const web = join(root, "ui", "dist");
+  if (!existsSync(join(web, "index.html"))) throw new Error("The web app is not built: run pnpm --filter @brevduva/ui build");
+  rmSync(join(res, "web"), { recursive: true, force: true });
+  cpSync(web, join(res, "web"), { recursive: true, filter: (p) => !p.endsWith(".map") });
+}
+if (!prebuilt || !existsSync(join(res, "postgres"))) {
+  // this system's PostgreSQL: the programs, their libraries and the share folder
+  rmSync(join(res, "postgres"), { recursive: true, force: true });
+  const pkg = `@embedded-postgres/${os === "win32" ? "windows" : os}-${process.arch}`;
+  const native = join(dirname(createRequire(join(root, "package.json")).resolve(pkg)), "..", "native");
+  cpSync(native, join(res, "postgres"), { recursive: true, verbatimSymlinks: true, filter: (p) => !/[\\/](include|doc|man)([\\/]|$)/.test(p) && !p.endsWith("pg-symlinks.json") });
+  dedupeLibraries(join(res, "postgres", "lib"));
 }
 
 // Linux: without PostgreSQL's procedural languages (Python, Perl, Tcl), which Brevduva doesn't use: their libraries
@@ -68,14 +74,7 @@ if (os === "linux") {
   const pl = join(res, "postgres", "lib", "postgresql");
   if (existsSync(pl)) for (const f of readdirSync(pl)) if (/pl(python|perl|tcl)/.test(f)) rmSync(join(pl, f));
 }
-for (const d of ["node", "backend"]) rmSync(join(res, d), { recursive: true, force: true });
-mkdirSync(join(res, "node"), { recursive: true });
-mkdirSync(join(res, "backend"), { recursive: true });
-const nodeBin = join(res, "node", os === "win32" ? "node.exe" : "node");
-copyFileSync(process.execPath, nodeBin); // the Node running this script
-chmodSync(nodeBin, 0o755);
-copyFileSync(join(here, "legacy", "dist", "backend.mjs"), join(res, "backend", "backend.mjs"));
-console.log(`staged resources/ with Node ${process.version}`);
+console.log("staged resources/ (web, postgres)");
 
 if (process.argv.includes("--bundle") || release) {
   // the test app has a name and bundle ID of its own, so it can sit beside the installed Brevduva; a release takes over
@@ -88,7 +87,7 @@ if (process.argv.includes("--bundle") || release) {
   // Windows: the app's own brevduva: links, which a click on its notifications opens (notify.rs); the installer
   // registers them, and the uninstaller removes them
   if (os === "win32") overrides.plugins = { "deep-link": { desktop: { schemes: ["brevduva"] } } };
-  if (os !== "darwin") overrides.bundle = { resources: { "../resources/web": "web", "../resources/service": "service", "../resources/node": "node", "../resources/backend": "backend", "../resources/postgres": "postgres" } };
+  if (os !== "darwin") overrides.bundle = { resources: { "../resources/web": "web", "../resources/postgres": "postgres" } };
   const extra = join(root, "target", "tauri.stage.conf.json");
   mkdirSync(dirname(extra), { recursive: true });
   writeFileSync(extra, JSON.stringify(overrides));
@@ -97,7 +96,7 @@ if (process.argv.includes("--bundle") || release) {
   // the AppImage tool follows every library's links, and PostgreSQL's modules (lib/postgresql) find libpq and the other
   // libraries beside them only when PostgreSQL loads them: it's shown where they are
   if (os === "linux") env.LD_LIBRARY_PATH = [join(res, "postgres", "lib"), process.env.LD_LIBRARY_PATH].filter(Boolean).join(":");
-  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : "appimage,deb";
+  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "appimage,deb");
   // Tauri adds to what an earlier build left (the bundles' folders, such as the AppImage's AppDir, and its copy of the
   // resources next to the binary, which it packs from): each build starts from nothing
   for (const b of [...bundles.split(","), "appimage_deb"]) rmSync(join(root, "target", "release", "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
@@ -121,6 +120,27 @@ if (process.argv.includes("--bundle") || release) {
   for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(root, "target", "release", d), { recursive: true, force: true });
   console.log(`built ${built ?? bundleDir}`);
   if (release) releaseFiles(bundleDir, productName);
+}
+
+/**
+ * The PostgreSQL package ships each shared library several times under its versioned names (libicudata.dylib,
+ * libicudata.68.dylib, libicudata.68.2.dylib), because npm packages cannot hold symlinks. One copy is kept and the
+ * other names link to it (about 150 MB less). From scripts/build.mjs, which the Electron build used.
+ */
+function dedupeLibraries(dir) {
+  if (os === "win32") return;
+  const byContent = new Map();
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const st = lstatSync(p);
+    if (!st.isFile()) continue;
+    const key = `${st.size}:${createHash("sha256").update(readFileSync(p)).digest("hex")}`;
+    (byContent.get(key) ?? byContent.set(key, []).get(key)).push(name);
+  }
+  for (const names of byContent.values()) {
+    names.sort((a, b) => b.length - a.length); // the most specific name holds the file
+    for (const other of names.slice(1)) { rmSync(join(dir, other)); symlinkSync(names[0], join(dir, other)); }
+  }
 }
 
 /** The release files for this system (see the top). */
@@ -170,9 +190,11 @@ function releaseFiles(bundleDir, productName) {
     copyFileSync(one(join(bundleDir, "appimage"), ".AppImage"), image);
     chmodSync(image, 0o755);
     offer(image, `linux-${arch}-appimage`, `linux-${arch}`);
-    const deb = join(out, `Brevduva-${version}-${arch === "x86_64" ? "amd64" : "arm64"}.deb`);
-    copyFileSync(one(join(bundleDir, "deb"), ".deb"), deb);
-    offer(deb, `linux-${arch}-deb`);
+    if ((arg("--bundles") ?? "deb").includes("deb")) {
+      const deb = join(out, `Brevduva-${version}-${arch === "x86_64" ? "amd64" : "arm64"}.deb`);
+      copyFileSync(one(join(bundleDir, "deb"), ".deb"), deb);
+      offer(deb, `linux-${arch}-deb`);
+    }
   }
   const target = `${os === "win32" ? "windows" : os}-${arch}`;
   writeFileSync(join(out, `latest-${target}.json`), JSON.stringify({ version, platforms: entries }, null, 2) + "\n");

@@ -165,7 +165,7 @@ impl Core {
             *busy = true;
         }
         if let Err(e) = self.process_due().await {
-            eprintln!("brevduva: outbox failed: {e}");
+            crate::note!("outbox failed: {e}");
         }
         *self.outbox.busy.lock().unwrap_or_else(|p| p.into_inner()) = false;
     }
@@ -254,7 +254,7 @@ impl Core {
                 if let Some(uid) = draft
                     && let Err(e) = self.delete_draft(&account, uid).await
                 {
-                    eprintln!("brevduva: could not remove sent draft: {e}");
+                    crate::note!("could not remove sent draft: {e}");
                 }
                 Ok(())
             })
@@ -266,12 +266,12 @@ impl Core {
         };
         if let Err(e) = result {
             if delivered.load(std::sync::atomic::Ordering::SeqCst) {
-                eprintln!("brevduva: queued message {} was sent, but the copy in Sent was not saved: {e}", r.id);
+                crate::note!("queued message {} was sent, but the copy in Sent was not saved: {e}", r.id);
             } else {
-                eprintln!("brevduva: queued message {} could not be sent: {e}", r.id);
+                crate::note!("queued message {} could not be sent: {e}", r.id);
                 let (id, msg) = (r.id, e.to_string());
                 if let Err(e2) = self.read(move |c| c.execute("update outbox set status = 'failed', error = ?2 where id = ?1 and status = 'sending'", params![id, msg])).await {
-                    eprintln!("brevduva: could not mark queued message as failed: {e2}");
+                    crate::note!("could not mark queued message as failed: {e2}");
                 }
             }
         }

@@ -1,2 +1,145 @@
-//! The Tauri adapter: brevduva-core as Tauri commands and event channels, replacing the HTTP adapter route by route
-//! (`ui/src/api.ts` picks `invoke` for a route that has a command, `fetch` for the rest).
+//! The Tauri adapter: brevduva-core inside the app's window with no port and no token (docs/rust-tauri-plan.md, Core
+//! API and adapters, 2). The window's page is loaded from a URI scheme of the app's own, [`SCHEME`], and everything it
+//! asks there (the routes, the page's files, attachments and pictures it loads by address, uploads) is answered by the
+//! HTTP adapter's router, called in-process: the same routes, JSON and checks the conformance runs test, with no socket
+//! that another program could reach. Only the event stream can't go that way (a scheme's answer is sent whole), so it
+//! comes over a Tauri channel instead ([`Adapter::forward_events`]), and the shell's bridge script gives the page an
+//! `EventSource` for `/api/events` that reads it.
+
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{self, HeaderValue, Method, StatusCode, header};
+use brevduva_core::Core;
+use tokio::sync::broadcast::error::RecvError;
+use tower::ServiceExt;
+
+/// The app's own scheme: `brevduva-app://localhost/` on macOS and Linux; WebView2 on Windows has it as
+/// `http://brevduva-app.localhost/` ([`origin`]).
+pub const SCHEME: &str = "brevduva-app";
+
+/// The page's origin on this system.
+pub fn origin() -> String {
+    if cfg!(windows) { format!("http://{SCHEME}.localhost") } else { format!("{SCHEME}://localhost") }
+}
+
+/// The core and its routes, for the window.
+#[derive(Clone)]
+pub struct Adapter {
+    core: Core,
+    router: Router,
+}
+
+impl Adapter {
+    /// `web`: the web build the page is served from (None: the routes only).
+    pub fn new(core: Core, web: Option<PathBuf>) -> Adapter {
+        // no token: nothing outside the app's own webviews can reach the scheme
+        let router = brevduva_http::router_with_page(core.clone(), None, web);
+        Adapter { core, router }
+    }
+
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    /// The answer to one request the window made on the scheme.
+    pub async fn answer(&self, req: http::Request<Vec<u8>>) -> http::Response<Vec<u8>> {
+        let (parts, body) = req.into_parts();
+        let path = parts.uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| "/".into());
+        if parts.uri.path() == "/api/events" {
+            // streamed, so it can't be answered whole: the window reads it through forward_events
+            return plain(StatusCode::NOT_FOUND, "The events come over the app's channel");
+        }
+        let mut builder = http::Request::builder().method(parts.method).uri(path);
+        for (k, v) in &parts.headers {
+            builder = builder.header(k, v);
+        }
+        let Ok(req) = builder.body(Body::from(body)) else { return plain(StatusCode::BAD_REQUEST, "Bad request") };
+        let Ok(res) = self.router.clone().oneshot(req).await;
+        let (parts, body) = res.into_parts();
+        match to_bytes(body, usize::MAX).await {
+            Ok(bytes) => http::Response::from_parts(parts, bytes.to_vec()),
+            Err(_) => plain(StatusCode::INTERNAL_SERVER_ERROR, "The answer could not be read"),
+        }
+    }
+
+    /// A route's JSON, asked for by the app itself (the tray's unread count, the notifications): what the page would get.
+    pub async fn json(&self, method: Method, path: &str) -> Option<serde_json::Value> {
+        let req = http::Request::builder().method(method).uri(path).body(Vec::new()).ok()?;
+        let res = self.answer(req).await;
+        if !res.status().is_success() {
+            return None;
+        }
+        serde_json::from_slice(res.body()).ok()
+    }
+
+    /// The core's events to `send`, each as the JSON `/api/events` sends as its `data:`, until `send` fails (the window
+    /// is gone). A window that reads slower than the core sends gets `{"lagged":true}` and nothing more, as the stream
+    /// closes then: it reconnects and reloads. The handle stops it (a page that loaded again asks anew).
+    pub fn forward_events(&self, send: impl Fn(String) -> bool + Send + 'static) -> tokio::task::AbortHandle {
+        let mut rx = self.core.events();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(e) => {
+                        if !send(serde_json::to_string(&e).expect("events serialise")) {
+                            return;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {
+                        send("{\"lagged\":true}".into());
+                        return;
+                    }
+                    Err(RecvError::Closed) => return,
+                }
+            }
+        })
+        .abort_handle()
+    }
+}
+
+fn plain(status: StatusCode, text: &str) -> http::Response<Vec<u8>> {
+    let mut r = http::Response::new(text.as_bytes().to_vec());
+    *r.status_mut() = status;
+    r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_routes_and_the_page_without_a_token() {
+        let d = tempfile::tempdir().unwrap();
+        let web = d.path().join("web");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("index.html"), "<!doctype html><title>Brevduva</title>").unwrap();
+        let core = Core::open(&d.path().join("data"), [7; 32]).await.unwrap();
+        let a = Adapter::new(core.clone(), Some(web));
+        let ask = |uri: &str| http::Request::builder().uri(format!("{}{uri}", origin())).body(Vec::new()).unwrap();
+        let r = a.answer(ask("/api/health")).await;
+        assert_eq!(r.status(), StatusCode::OK, "{}", String::from_utf8_lossy(r.body()));
+        assert!(a.json(Method::GET, "/api/health").await.unwrap()["version"].is_string());
+        let page = a.answer(ask("/inbox?x=1")).await;
+        assert!(String::from_utf8_lossy(page.body()).contains("<title>Brevduva</title>"));
+        assert_eq!(a.answer(ask("/api/events")).await.status(), StatusCode::NOT_FOUND);
+        // a JSON body comes through
+        let post = http::Request::builder()
+            .method("PATCH")
+            .uri(format!("{}/api/prefs", origin()))
+            .header("content-type", "application/json")
+            .body(br#"{"notifyNewMail":false}"#.to_vec())
+            .unwrap();
+        let r = a.answer(post).await;
+        assert!(r.status().is_success(), "{} {}", r.status(), String::from_utf8_lossy(r.body()));
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        a.forward_events(move |s| tx.send(s).is_ok());
+        tokio::task::yield_now().await;
+        core.publish(brevduva_core::Event::Outbox { account_id: "1".into() });
+        let got = rx.recv().await.unwrap();
+        assert!(got.contains("\"outbox\""), "{got}");
+    }
+}

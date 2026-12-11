@@ -570,6 +570,7 @@ dependencies = [
  "brevduva-core",
  "brevduva-http",
  "brevduva-migrate",
+ "brevduva-tauri-adapter",
  "chrono",
  "futures-util",
  "notify-rust",
@@ -582,6 +583,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "rfd",
+ "rusqlite",
  "rusty-leveldb",
  "security-framework",
  "serde",
@@ -648,10 +650,13 @@ dependencies = [
  "base64 0.22.1",
  "brevduva-core",
  "brevduva-migrate",
+ "brotli",
+ "flate2",
  "futures-util",
  "http-body-util",
  "serde",
  "serde_json",
+ "sha1",
  "tempfile",
  "tokio",
  "tower",
@@ -775,6 +780,15 @@ dependencies = [
 [[package]]
 name = "brevduva-tauri-adapter"
 version = "0.12.0-dev"
+dependencies = [
+ "axum",
+ "brevduva-core",
+ "brevduva-http",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+]
 
 [[package]]
 name = "brotli"
