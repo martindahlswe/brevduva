@@ -856,6 +856,10 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
     let recurring = repeats(&root.comps[mi])?;
     if rid.is_empty() || !recurring || scope == "series" {
         let times = f.start.is_some() && f.end.is_some();
+        // a series written in another zone: its occurrences keep their wall-clock times, in the new zone
+        let old = root.comps[mi].clone();
+        let old_start = start_of(&old, &z)?;
+        let rezone = recurring && old_start.as_ref().is_some_and(|s| !s.clone().is_date()) && zone_changed(&old, f, &z, zone)?;
         match occurrence_start.filter(|o| !o.is_empty()) {
             Some(occ) if !rid.is_empty() && recurring && times => {
                 // move the series by as much as this occurrence moved, and give it the new length; it keeps its time zone
@@ -863,16 +867,30 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
                 let (start, end) = (f.start.as_deref().unwrap_or_default(), f.end.as_deref().unwrap_or_default());
                 let (Some(s), Some(o), Some(e)) = (ms_of(start, all_day), ms_of(occ, all_day), ms_of(end, all_day)) else { return err("Invalid time value") };
                 let (delta, length) = (s - o, e - s);
-                let Some(ms) = start_of(&root.comps[mi], &z)? else { return no_start() };
-                let s0 = when(&ms) + delta;
+                let Some(ms) = old_start.clone() else { return no_start() };
+                let s0 = match zone {
+                    // as much on the clock: the occurrence's wall-clock time where it was, to the new one in the new zone
+                    Some(zone) if rezone => {
+                        let moved = wall(&in_zone_of(s, Some(&Time::new(2000, 1, 1, 0, 0, 0, false, zone.clone())))) - wall(&in_zone_of(o, Some(&ms)));
+                        at_wall(wall(&ms) + moved, zone).to_ms()
+                    }
+                    _ => when(&ms) + delta,
+                };
                 let out = |ms: i64| if all_day { js_slice(&iso(ms), 0, 10) } else { iso(ms) };
                 let g = EventFields { start: Some(out(s0)), end: Some(out(s0 + length)), ..f.clone() };
                 apply(&mut root.comps[mi], &g, &z, zone)?;
-                if delta != 0 {
+                if rezone {
+                    rezone_slots(&mut root, mi, &old, &z)?;
+                } else if delta != 0 {
                     shift_slots(&mut root, mi, delta, &z)?;
                 }
             }
-            _ => apply(&mut root.comps[mi], f, &z, zone)?,
+            _ => {
+                apply(&mut root.comps[mi], f, &z, zone)?;
+                if rezone {
+                    rezone_slots(&mut root, mi, &old, &z)?;
+                }
+            }
         }
         set_repeat(&mut root.comps[mi], f.repeat.as_deref())?;
         stamp(&mut root.comps[mi], true);
@@ -939,6 +957,98 @@ fn shift_slots(root: &mut Comp, mi: usize, delta: i64, z: &Zones) -> R<()> {
     for p in m.props.iter_mut().filter(|p| p.name == "exdate") {
         let ts: Vec<Time> = p.times(z, "vevent")?.iter().map(moved).collect();
         p.set_times(&ts);
+    }
+    Ok(())
+}
+
+/// A time's date and time of day on the clock of its own zone, as ms (as if that clock were UTC).
+fn wall(t: &Time) -> i64 {
+    let f = t.clone().fields();
+    Time::new(f.year, f.month, f.day, f.hour, f.minute, f.second, false, Zone::Utc).to_ms()
+}
+
+/// A wall-clock time (as wall() gives it) in a zone.
+fn at_wall(ms: i64, zone: &Zone) -> Time {
+    let f = Time::from_ms(ms, true).fields();
+    Time::new(f.year, f.month, f.day, f.hour, f.minute, f.second, false, zone.clone())
+}
+
+/// The occurrences of a series (its EXDATEs not left out) up to the wall-clock time `until`, by wall-clock time in the
+/// series' zone.
+fn slots_until(m: &Comp, z: &Zones, until: i64) -> R<std::collections::HashSet<i64>> {
+    let mut m = m.clone();
+    m.remove_all("exdate");
+    let Some(start) = start_of(&m, z)? else { return no_start() };
+    let mut it = RecurExpansion::new(&m, z, &start)?;
+    let mut out = std::collections::HashSet::new();
+    let mut budget = Budget::default();
+    while let Some(t) = it.next()? {
+        let w = wall(&t.convert_to_zone(&start.zone));
+        if w > until || out.len() >= MAX_STEPS || !budget.spend() {
+            break;
+        }
+        out.insert(w);
+    }
+    Ok(out)
+}
+
+/// The series is written in another zone now (`old` is it before): the occurrences changed or left out on their own
+/// (RECURRENCE-ID, EXDATE) name their slots by the moments they had, so each is moved to the same slot of the series in
+/// its new zone, the one at the same wall-clock time (moved by as much on the clock as the series' start was). A slot
+/// that is no longer one of the series' (a time the clocks skip in the new zone, an RDATE) refuses the change, as the
+/// changed or left-out occurrence would come apart from it.
+fn rezone_slots(root: &mut Comp, mi: usize, old: &Comp, z: &Zones) -> R<()> {
+    let z2 = Zones::of(root);
+    let (Some(s0), Some(s1)) = (start_of(old, z)?, start_of(&root.comps[mi], &z2)?) else { return no_start() };
+    let moved = wall(&s1) - wall(&s0);
+    let uid = root.comps[mi].text("uid");
+    let exceptions: Vec<usize> = vevents(root).into_iter().filter(|&i| !is_master(&root.comps[i]) && root.comps[i].text("uid") == uid).collect();
+    // every slot named, as its wall-clock time in the old zone
+    let mut named: Vec<(Time, i64)> = Vec::new();
+    for &i in &exceptions {
+        if let Some(t) = rid_of(&root.comps[i], z)? {
+            named.push((t.clone(), wall(&t.convert_to_zone(&s0.zone))));
+        }
+    }
+    for p in old.all("exdate") {
+        for t in p.times(z, "vevent")? {
+            named.push((t.clone(), wall(&t.convert_to_zone(&s0.zone))));
+        }
+    }
+    if named.is_empty() || named.iter().any(|(t, _)| t.clone().is_date()) {
+        return Ok(());
+    }
+    let until = named.iter().map(|n| n.1).max().unwrap_or(0);
+    let before = slots_until(old, z, until)?;
+    let after = slots_until(&root.comps[mi], &z2, until + moved + DAY_MS)?;
+    let to = |t: &Time, w: i64| -> R<Time> {
+        if !before.contains(&w) {
+            return Ok(portable(t)); // named no slot before either: left as it is
+        }
+        if !after.contains(&(w + moved)) {
+            return refuse(400, "This repeating event has occurrences changed or deleted on their own that its new time zone has no matching time for, so its time zone can't be changed. Change the time zone of a copy of it instead.");
+        }
+        Ok(portable(&at_wall(w + moved, &s1.zone)))
+    };
+    let mut k = 0;
+    for &i in &exceptions {
+        if rid_of(&root.comps[i], z)?.is_some() {
+            let t = to(&named[k].0, named[k].1)?;
+            if let Some(p) = root.comps[i].first_mut("recurrence-id") {
+                p.remove_param("tzid"); // written in UTC now
+                p.set_time(&t);
+            }
+            k += 1;
+        }
+    }
+    let mut ex = Vec::new();
+    for (t, w) in &named[k..] {
+        ex.push(to(t, *w)?);
+    }
+    let m = &mut root.comps[mi];
+    m.remove_all("exdate");
+    for t in &ex {
+        m.add_time("exdate", t);
     }
     Ok(())
 }
@@ -1218,6 +1328,52 @@ mod tests {
         // an all-day event has no zone
         let d = new_object("d", &EventFields { all_day: Some(true), start: Some("2026-03-19".into()), end: Some("2026-03-20".into()), ..f.clone() }).unwrap();
         assert!(d.contains("DTSTART;VALUE=DATE:20260319\r\n") && !d.contains("VTIMEZONE"), "{d}");
+    }
+
+    #[test]
+    fn series_to_another_zone() {
+        // weekly at 09:00 in Stockholm; 2 July moved to 10:00, 9 July left out
+        let f = EventFields {
+            title: Some("Weekly".into()),
+            start: Some("2026-03-19T08:00:00.000Z".into()),
+            end: Some("2026-03-19T09:00:00.000Z".into()),
+            repeat: Some("weekly".into()),
+            time_zone: Some("Europe/Stockholm".into()),
+            ..Default::default()
+        };
+        let data = new_object("tz", &f).unwrap();
+        let moved = EventFields { title: Some("Moved".into()), start: Some("2026-07-02T08:00:00.000Z".into()), end: Some("2026-07-02T09:00:00.000Z".into()), ..Default::default() };
+        let data = update(&data, "2026-07-02T09:00:00", "occurrence", &moved, None).unwrap();
+        let data = remove_occurrence(&data, "2026-07-09T09:00:00").unwrap().unwrap();
+        let july = |d: &str| -> Vec<(String, String)> {
+            let from = js_date_parse("2026-06-29T00:00:00Z").unwrap();
+            expand(d, from, from + 21 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| (e.title, e.start)).collect()
+        };
+        let s = |t: &str, at: &str| (t.to_string(), at.to_string());
+        assert_eq!(july(&data), [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T07:00:00.000Z")]);
+        // the series to 09:00 in New York, from the series itself and from one of its occurrences: the moved occurrence
+        // stays moved, the one left out stays out
+        let want = [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T13:00:00.000Z")];
+        let ny = EventFields { start: Some("2026-03-19T13:00:00.000Z".into()), end: Some("2026-03-19T14:00:00.000Z".into()), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let a = update(&data, "", "series", &ny, None).unwrap();
+        assert!(a.contains("DTSTART;TZID=America/New_York:20260319T090000\r\n"), "{a}");
+        assert_eq!(july(&a), want, "{a}");
+        let ny16 = EventFields { start: Some("2026-07-16T13:00:00.000Z".into()), end: Some("2026-07-16T14:00:00.000Z".into()), ..ny.clone() };
+        let b = update(&data, "2026-07-16T09:00:00", "series", &ny16, Some("2026-07-16T07:00:00.000Z")).unwrap();
+        assert!(b.contains("DTSTART;TZID=America/New_York:20260319T090000\r\n"), "{b}");
+        assert_eq!(july(&b), want, "{b}");
+        // and back, an hour later
+        let back = EventFields { start: Some("2026-07-16T08:00:00.000Z".into()), end: Some("2026-07-16T09:00:00.000Z".into()), time_zone: Some("Europe/Stockholm".into()), ..Default::default() };
+        let c = update(&b, "2026-07-16T13:00:00Z", "series", &back, Some("2026-07-16T13:00:00.000Z")).unwrap();
+        assert_eq!(july(&c), [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T08:00:00.000Z")], "{c}");
+        // 02:30 on the day New York's clocks skip it: left out still
+        let early = new_object("e", &EventFields { start: Some("2026-03-01T02:30:00.000Z".into()), end: Some("2026-03-01T03:00:00.000Z".into()), repeat: Some("daily".into()), time_zone: Some("UTC".into()), ..Default::default() }).unwrap();
+        let early = remove_occurrence(&early, "2026-03-08T02:30:00Z").unwrap().unwrap();
+        let there = EventFields { start: Some("2026-03-01T07:30:00.000Z".into()), end: Some("2026-03-01T08:00:00.000Z".into()), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let early = update(&early, "", "series", &there, None).unwrap();
+        let from = js_date_parse("2026-03-07T00:00:00Z").unwrap();
+        let days: Vec<String> = expand(&early, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| e.start).collect();
+        assert_eq!(days, ["2026-03-07T07:30:00.000Z", "2026-03-09T06:30:00.000Z"], "{early}");
     }
 
     fn person(email: &str, name: &str) -> Person {
