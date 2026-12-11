@@ -52,6 +52,89 @@ impl Core {
         }
         let core = self.clone();
         tokio::spawn(async move {
+            // messages left without a conversation (a sync that stopped halfway)
+            if let Ok(accounts) = core.accounts().await {
+                for a in accounts {
+                    let store = core.store.clone();
+                    let _ = crate::blocking(move || store.with(|c| crate::threads::backfill(c, &a.id))).await;
+                }
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            // anything that came due while the app was closed goes first
+            loop {
+                core.outbox_tick().await;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                core.replay_tick().await;
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                core.wake_snoozes().await;
+                tokio::time::sleep(crate::changes::snooze_tick()).await;
+            }
+        });
+        // your answers to invitations, read from the calendar; invitations that could not be added yet
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(crate::invites::poll_ms().max(1000))).await;
+                if let Err(e) = core.poll_answers(None).await {
+                    eprintln!("brevduva: calendar poll failed: {e}");
+                }
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(crate::invites::retry_every_ms())).await;
+                if let Err(e) = core.process_invites(None).await {
+                    eprintln!("brevduva: invitation retry failed: {e}");
+                }
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                core.sweep_uploads();
+                tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+        let core = self.clone();
+        tokio::spawn(async move {
+            loop {
+                core.index_tick().await;
+                tokio::time::sleep(crate::bodyindex::TICK).await;
+            }
+        });
+        // calendar copies: changes made offline every half minute, every shown calendar every few minutes
+        let every = std::env::var("BREVDUVA_DAV_SYNC_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(5 * 60_000);
+        if every > 0 {
+            let core = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    core.calendar_tick(false).await;
+                }
+            });
+            let core = self.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(every)).await;
+                    core.calendar_tick(true).await;
+                }
+            });
+        }
+        let core = self.clone();
+        tokio::spawn(async move {
             loop {
                 core.reconcile_idle().await;
                 tokio::time::sleep(RECONCILE_EVERY).await;

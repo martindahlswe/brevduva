@@ -1,0 +1,583 @@
+//! A CalDAV (RFC 4791) and CardDAV (RFC 6352) client for any server: Nextcloud, Radicale, Baïkal, Fastmail, iCloud and
+//! the like. Calendars and address books are found the standard way (RFC 6764): the address the user gave, or its
+//! /.well-known/caldav and /.well-known/carddav, names the user's principal, and the principal names the homes.
+//!
+//! Answers are read only up to a size, and credentials never follow a redirect to another host. Addresses the server
+//! names in its answers (the principal, the homes, collections, objects) are used only on the same origin as the request
+//! they came from: the password is never sent to another server because an answer pointed there.
+
+use std::time::Duration;
+
+use base64::Engine;
+use url::Url;
+
+#[derive(Debug, Clone, Default)]
+pub struct Creds {
+    pub username: String,
+    pub password: String,
+}
+
+/// A refusal with the status NCMail answers it with, in plain words.
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
+pub struct DavError {
+    pub status: u16,
+    pub message: String,
+    /// The server couldn't be reached (not: it said no).
+    pub unreachable: bool,
+}
+
+pub fn fail(status: u16, message: impl Into<String>) -> DavError {
+    DavError { status, message: message.into(), unreachable: false }
+}
+
+const MAX_XML: usize = 4 * 1024 * 1024;
+pub const MAX_DATA: usize = 32 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(20);
+pub const DATA_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The address as typed, as a URL: https:// added when left out, no user name or password in it.
+pub fn dav_url(input: &str) -> Result<String, DavError> {
+    let mut s = input.trim().to_string();
+    let has_scheme = s.find("://").is_some_and(|i| {
+        let sch = &s[..i];
+        !sch.is_empty() && sch.chars().next().is_some_and(|c| c.is_ascii_alphabetic()) && sch.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+    });
+    if !has_scheme {
+        s = format!("https://{s}");
+    }
+    let mut u = Url::parse(&s).map_err(|_| fail(400, "That is not a web address. Enter the server's address, for example https://dav.example.com"))?;
+    if u.scheme() != "https" && u.scheme() != "http" {
+        return Err(fail(400, "The address must start with https:// or http://"));
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err(fail(400, "Leave the user name and password out of the address."));
+    }
+    u.set_fragment(None);
+    Ok(u.to_string())
+}
+
+pub struct Response {
+    pub status: u16,
+    pub url: String,
+    pub etag: Option<String>,
+    pub body: String,
+}
+
+impl Response {
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+pub struct Request<'a> {
+    pub method: &'a str,
+    pub headers: Vec<(&'a str, String)>,
+    pub body: Option<String>,
+    pub max_bytes: usize,
+    pub follow: bool,
+    pub timeout: Duration,
+}
+
+impl<'a> Request<'a> {
+    pub fn new(method: &'a str) -> Self {
+        Request { method, headers: Vec::new(), body: None, max_bytes: MAX_XML, follow: false, timeout: TIMEOUT }
+    }
+    fn xml(method: &'a str, depth: &str, body: String) -> Self {
+        let mut r = Request::new(method);
+        r.headers = vec![("depth", depth.to_string()), ("content-type", "application/xml; charset=utf-8".into())];
+        r.body = Some(body);
+        r
+    }
+}
+
+fn host_of(u: &Url) -> String {
+    match u.port() {
+        Some(p) => format!("{}:{p}", u.host_str().unwrap_or_default()),
+        None => u.host_str().unwrap_or_default().to_string(),
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
+}
+
+/// One request; redirects are followed (for /.well-known) only on the same host and never from https to http.
+pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response, DavError> {
+    let mut u = Url::parse(url).map_err(|_| fail(400, "That is not a web address."))?;
+    let http = client();
+    for hop in 0.. {
+        let mut rb = http.request(reqwest::Method::from_bytes(init.method.as_bytes()).unwrap_or(reqwest::Method::GET), u.clone()).timeout(init.timeout).header("user-agent", "Brevduva");
+        if !c.username.is_empty() || !c.password.is_empty() {
+            let token = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", c.username, c.password));
+            rb = rb.header("authorization", format!("Basic {token}"));
+        }
+        for (k, v) in &init.headers {
+            rb = rb.header(*k, v);
+        }
+        if let Some(b) = &init.body {
+            rb = rb.body(b.clone());
+        }
+        let host = host_of(&u);
+        let r = rb.send().await.map_err(|e| DavError {
+            status: 502,
+            message: if e.is_timeout() { format!("{host} did not answer in time.") } else { format!("Could not reach {host} ({}).", reason(&e)) },
+            unreachable: true,
+        })?;
+        let status = r.status().as_u16();
+        if init.follow && [301, 302, 303, 307, 308].contains(&status) && hop < 5 {
+            let Some(loc) = r.headers().get("location").and_then(|v| v.to_str().ok()) else { break };
+            let next = u.join(loc).map_err(|_| fail(502, format!("{host} kept redirecting.")))?;
+            if next.host_str() != u.host_str() {
+                return Err(fail(400, format!("{host} sends calendar and contacts requests to {}. Enter that address instead.", host_of(&next))));
+            }
+            if u.scheme() == "https" && next.scheme() != "https" {
+                return Err(fail(400, format!("{host} redirects to an unencrypted address, so the sign-in was stopped.")));
+            }
+            u = next;
+            continue;
+        }
+        if status == 401 {
+            return Err(fail(400, "The server did not accept the user name and password. Some servers need an app password (Nextcloud, iCloud, Fastmail)."));
+        }
+        let etag = r.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
+        let body = read_body(r, init.max_bytes, &host).await?;
+        return Ok(Response { status, url: u.to_string(), etag, body });
+    }
+    Err(fail(502, format!("{} kept redirecting.", host_of(&u))))
+}
+
+async fn read_body(mut r: reqwest::Response, max: usize, host: &str) -> Result<String, DavError> {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        match r.chunk().await {
+            Ok(Some(c)) => {
+                if buf.len() + c.len() > max {
+                    return Err(fail(502, "The server sent more data than this answer can hold."));
+                }
+                buf.extend_from_slice(&c);
+            }
+            Ok(None) => break,
+            Err(e) if e.is_timeout() => return Err(fail(502, format!("{host} took too long to send its answer."))),
+            Err(e) => return Err(fail(502, format!("Could not read the server's answer ({}).", reason(&e)))),
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn reason(e: &reqwest::Error) -> String {
+    let mut s: &dyn std::error::Error = e;
+    while let Some(src) = s.source() {
+        s = src;
+    }
+    let t = s.to_string();
+    if t.contains("Connection refused") { "ECONNREFUSED".into() } else { t }
+}
+
+fn propfind(props: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:card="urn:ietf:params:xml:ns:carddav" xmlns:cs="http://calendarserver.org/ns/" xmlns:ic="http://apple.com/ns/ical/"><d:prop>{props}</d:prop></d:propfind>"#
+    )
+}
+
+/// One response of a multistatus answer, with the properties that came back with 200.
+#[derive(Debug, Clone, Default)]
+pub struct Prop {
+    pub name: String,
+    pub text: String,
+    /// child elements: (local name, attribute name="...", text)
+    pub children: Vec<Child>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Child {
+    pub name: String,
+    pub attr_name: String,
+    pub text: String,
+    pub children: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MsResponse {
+    pub href: String,
+    pub props: Vec<Prop>,
+}
+
+impl MsResponse {
+    pub fn prop(&self, name: &str) -> Option<&Prop> {
+        self.props.iter().find(|p| p.name == name)
+    }
+    fn text(&self, name: &str) -> String {
+        self.prop(name).map(|p| p.text.clone()).unwrap_or_default()
+    }
+    /// The first href inside a property.
+    fn href_in(&self, name: &str) -> String {
+        self.prop(name).and_then(|p| p.children.iter().find(|c| c.name == "href")).map(|c| c.text.clone()).unwrap_or_default()
+    }
+}
+
+fn own_text(n: roxmltree::Node) -> String {
+    n.descendants().filter(|d| d.is_text()).map(|d| d.text().unwrap_or_default()).collect::<String>().trim().to_string()
+}
+
+pub fn multistatus(body: &str) -> Vec<MsResponse> {
+    let Ok(doc) = roxmltree::Document::parse_with_options(body, roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() }) else { return Vec::new() };
+    let el = |n: &roxmltree::Node, name: &str| n.is_element() && n.tag_name().name() == name;
+    let mut out = Vec::new();
+    let Some(root) = doc.root().children().find(|n| el(n, "multistatus")) else { return out };
+    for resp in root.children().filter(|n| el(n, "response")) {
+        let href = resp.children().find(|n| el(n, "href")).map(own_text).unwrap_or_default();
+        let mut props = Vec::new();
+        for ps in resp.children().filter(|n| el(n, "propstat")) {
+            let ok = ps.children().find(|n| el(n, "status")).map(own_text).unwrap_or_default().contains(" 200");
+            if !ok {
+                continue;
+            }
+            for prop in ps.children().filter(|n| el(n, "prop")) {
+                for p in prop.children().filter(|n| n.is_element()) {
+                    let children = p
+                        .children()
+                        .filter(|n| n.is_element())
+                        .map(|c| Child {
+                            name: c.tag_name().name().to_string(),
+                            attr_name: c.attribute("name").unwrap_or_default().to_string(),
+                            text: own_text(c),
+                            children: c.children().filter(|g| g.is_element()).map(|g| g.tag_name().name().to_string()).collect(),
+                        })
+                        .collect();
+                    props.push(Prop { name: p.tag_name().name().to_string(), text: own_text(p), children });
+                }
+            }
+        }
+        out.push(MsResponse { href, props });
+    }
+    out
+}
+
+/// An address from an answer, made absolute against the address that answered; None when there's none or it's on
+/// another origin.
+pub fn same_origin(href: &str, base: &str) -> Option<String> {
+    if href.is_empty() {
+        return None;
+    }
+    let b = Url::parse(base).ok()?;
+    let u = b.join(href).ok()?;
+    (u.origin() == b.origin()).then(|| u.to_string())
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Discovered {
+    pub principal: String,
+    pub calendar_home: String,
+    pub addressbook_home: String,
+}
+
+/// Finds the user's calendar home and address book home from the address they entered.
+pub async fn discover(c: &Creds, address: &str) -> Result<Discovered, DavError> {
+    let start = Url::parse(&dav_url(address)?).map_err(|_| fail(400, "That is not a web address."))?;
+    let root = format!("{}://{}", start.scheme(), host_of(&start));
+    let mut tries: Vec<String> = Vec::new();
+    for t in [start.to_string(), format!("{root}/.well-known/caldav"), format!("{root}/.well-known/carddav"), format!("{root}/remote.php/dav/")] {
+        if !tries.contains(&t) {
+            tries.push(t);
+        }
+    }
+    let (mut principal, mut last_status) = (String::new(), 0);
+    for t in &tries {
+        let mut req = Request::xml("PROPFIND", "0", propfind("<d:current-user-principal/>"));
+        req.follow = true;
+        let r = match request(c, t, req).await {
+            Ok(r) => r,
+            // wrong password or a refused redirect: say so; unreachable: try the next
+            Err(e) if e.status == 400 => return Err(e),
+            Err(_) => continue,
+        };
+        last_status = r.status;
+        if r.status != 207 {
+            continue;
+        }
+        if let Some(p) = multistatus(&r.body).iter().find_map(|x| same_origin(&x.href_in("current-user-principal"), &r.url)) {
+            principal = p;
+            break;
+        }
+    }
+    let host = host_of(&start);
+    if principal.is_empty() {
+        return Err(fail(
+            400,
+            if last_status != 0 {
+                format!("No calendar or contacts service answered at {host} ({last_status}). Check the address: some servers need the full path, for example https://dav.example.com/dav/.")
+            } else {
+                format!("Could not reach {host}.")
+            },
+        ));
+    }
+    let r = request(c, &principal, Request::xml("PROPFIND", "0", propfind("<c:calendar-home-set/><card:addressbook-home-set/>"))).await?;
+    if r.status != 207 {
+        return Err(fail(502, format!("The server answered {} when asked for your calendars and address books.", r.status)));
+    }
+    let ms = multistatus(&r.body);
+    let first = ms.first().cloned().unwrap_or_default();
+    let cal = same_origin(&first.href_in("calendar-home-set"), &r.url);
+    let card = same_origin(&first.href_in("addressbook-home-set"), &r.url);
+    if cal.is_none() && card.is_none() {
+        return Err(fail(400, "That server has no calendars or address books for this user (here: ones kept on another server are not used)."));
+    }
+    Ok(Discovered { principal, calendar_home: cal.unwrap_or_default(), addressbook_home: card.unwrap_or_default() })
+}
+
+#[derive(Debug, Clone)]
+pub struct Collection {
+    pub url: String,
+    pub name: String,
+    pub color: String,
+    pub read_only: bool,
+}
+
+/// Percent-decoding of a path segment (lossy).
+pub fn decode_component(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The calendars (that can hold events) or address books in a home.
+pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<Collection>, DavError> {
+    if home.is_empty() {
+        return Ok(Vec::new());
+    }
+    let r = request(
+        c,
+        home,
+        Request::xml("PROPFIND", "1", propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>")),
+    )
+    .await?;
+    if r.status != 207 {
+        return Err(fail(502, format!("The server answered {} when listing your {}.", r.status, if kind == "calendar" { "calendars" } else { "address books" })));
+    }
+    let mut out = Vec::new();
+    for x in multistatus(&r.body) {
+        let types: Vec<String> = x.prop("resourcetype").map(|p| p.children.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+        if !types.iter().any(|t| t == kind) {
+            continue;
+        }
+        let components: Vec<String> = x
+            .prop("supported-calendar-component-set")
+            .map(|p| p.children.iter().filter(|c| c.name == "comp").map(|c| c.attr_name.to_uppercase()).filter(|n| !n.is_empty()).collect())
+            .unwrap_or_default();
+        // task lists and the like
+        if kind == "calendar" && !components.is_empty() && !components.iter().any(|c| c == "VEVENT") {
+            continue;
+        }
+        let read_only = match x.prop("current-user-privilege-set") {
+            Some(p) => {
+                let granted: Vec<String> = p.children.iter().filter(|c| c.name == "privilege").flat_map(|c| c.children.clone()).collect();
+                !granted.iter().any(|g| ["write", "write-content", "all", "bind"].contains(&g.as_str()))
+            }
+            None => false,
+        };
+        let Some(url) = same_origin(&x.href, &r.url) else { continue };
+        let ct = x.text("calendar-color");
+        let color = if ct.len() >= 7 && ct.starts_with('#') && ct[1..7].bytes().all(|b| b.is_ascii_hexdigit()) { ct[..7].to_lowercase() } else { String::new() };
+        let last = url.trim_end_matches('/').rsplit('/').next().map(decode_component).unwrap_or_default();
+        let name = [x.text("displayname"), last, if kind == "calendar" { "Calendar".into() } else { "Contacts".into() }].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
+        out.push(Collection { url, name, color, read_only });
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone)]
+pub struct DavObject {
+    pub url: String,
+    pub etag: String,
+    pub data: String,
+}
+
+fn objects(r: &Response, data_prop: &str) -> Vec<DavObject> {
+    multistatus(&r.body)
+        .into_iter()
+        .filter_map(|x| {
+            let data = x.prop(data_prop)?.text.clone();
+            let url = same_origin(&x.href, &r.url)?;
+            Some(DavObject { url, etag: x.text("getetag"), data })
+        })
+        .collect()
+}
+
+/// Every contact card in an address book.
+pub async fn addressbook_query(c: &Creds, book: &str) -> Result<Vec<DavObject>, DavError> {
+    let body = r#"<?xml version="1.0" encoding="utf-8"?><card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop></card:addressbook-query>"#;
+    let mut req = Request::xml("REPORT", "1", body.into());
+    req.max_bytes = MAX_DATA;
+    req.timeout = DATA_TIMEOUT;
+    let r = request(c, book, req).await?;
+    if r.status != 207 {
+        return Err(fail(502, format!("The contacts server answered {}.", r.status)));
+    }
+    Ok(objects(&r, "address-data"))
+}
+
+pub async fn get_object(c: &Creds, url: &str) -> Result<Option<DavObject>, DavError> {
+    let mut req = Request::new("GET");
+    req.max_bytes = MAX_DATA;
+    let r = request(c, url, req).await?;
+    if r.status == 404 {
+        return Ok(None);
+    }
+    if !r.ok() {
+        return Err(fail(502, format!("The calendar server answered {}.", r.status)));
+    }
+    Ok(Some(DavObject { url: url.into(), etag: r.etag.unwrap_or_default(), data: r.body }))
+}
+
+/// Create (only if absent) or replace (only if still the version read, when its ETag is known) one object.
+pub async fn put_object(c: &Creds, url: &str, data: &str, create: bool, etag: Option<&str>, content_type: &str) -> Result<String, DavError> {
+    let mut req = Request::new("PUT");
+    req.headers.push(("content-type", content_type.into()));
+    if create {
+        req.headers.push(("if-none-match", "*".into()));
+    } else if let Some(e) = etag.filter(|e| !e.is_empty()) {
+        req.headers.push(("if-match", e.into()));
+    }
+    req.body = Some(data.into());
+    let r = request(c, url, req).await?;
+    if r.status == 412 {
+        return Err(fail(409, if create { "Something with that name already exists on the server." } else { "It was changed somewhere else in the meantime. Reload and try again." }));
+    }
+    if r.status == 403 {
+        return Err(fail(403, "The server does not allow changes here (a read-only calendar?)."));
+    }
+    if !r.ok() {
+        return Err(fail(502, format!("The server refused the change ({}).", r.status)));
+    }
+    Ok(r.etag.unwrap_or_default())
+}
+
+pub async fn delete_object(c: &Creds, url: &str, etag: Option<&str>) -> Result<(), DavError> {
+    let mut req = Request::new("DELETE");
+    if let Some(e) = etag.filter(|e| !e.is_empty()) {
+        req.headers.push(("if-match", e.into()));
+    }
+    let r = request(c, url, req).await?;
+    if r.status == 412 {
+        return Err(fail(409, "It was changed somewhere else in the meantime. Reload and try again."));
+    }
+    if r.status == 403 {
+        return Err(fail(403, "The server does not allow changes here (a read-only calendar?)."));
+    }
+    if !r.ok() && r.status != 404 {
+        return Err(fail(502, format!("The server refused to delete it ({}).", r.status)));
+    }
+    Ok(())
+}
+
+/// Every object in a collection with its ETag: what changed since the last sync is what has another ETag.
+pub async fn list_etags(c: &Creds, collection: &str, what: &str) -> Result<Vec<(String, String)>, DavError> {
+    let mut req = Request::xml("PROPFIND", "1", propfind("<d:getetag/><d:resourcetype/>"));
+    req.max_bytes = MAX_DATA;
+    req.timeout = DATA_TIMEOUT;
+    let r = request(c, collection, req).await?;
+    if r.status != 207 {
+        return Err(fail(502, format!("The {what} server answered {}.", r.status)));
+    }
+    let path = |u: &str| Url::parse(u).map(|u| u.path().trim_end_matches('/').to_string()).unwrap_or_default();
+    let me = path(collection);
+    Ok(multistatus(&r.body)
+        .into_iter()
+        .filter_map(|x| {
+            let url = same_origin(&x.href, &r.url)?;
+            let is_collection = x.prop("resourcetype").is_some_and(|p| p.children.iter().any(|c| c.name == "collection"));
+            (!is_collection && path(&url) != me).then(|| (url, x.text("getetag")))
+        })
+        .collect())
+}
+
+fn href_list(urls: &[String]) -> String {
+    urls.iter()
+        .map(|u| {
+            let p = Url::parse(u).map(|u| u.path().to_string()).unwrap_or_default();
+            format!("<d:href>{}</d:href>", p.replace('&', "&amp;").replace('<', "&lt;"))
+        })
+        .collect()
+}
+
+/// The calendar objects at these addresses, in one request (RFC 4791 calendar-multiget).
+pub async fn multiget(c: &Creds, calendar: &str, urls: &[String]) -> Result<Vec<DavObject>, DavError> {
+    if urls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><c:calendar-multiget xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop>{}</c:calendar-multiget>"#,
+        href_list(urls)
+    );
+    let mut req = Request::xml("REPORT", "1", body);
+    req.max_bytes = MAX_DATA;
+    let r = request(c, calendar, req).await?;
+    if r.status != 207 {
+        return Err(fail(502, format!("The calendar server answered {}.", r.status)));
+    }
+    Ok(objects(&r, "calendar-data"))
+}
+
+/// The contact cards at these addresses, in one request (RFC 6352 addressbook-multiget). None when the server doesn't
+/// do multiget, so the caller can read the book in one go instead.
+pub async fn addressbook_multiget(c: &Creds, book: &str, urls: &[String]) -> Result<Option<Vec<DavObject>>, DavError> {
+    if urls.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><card:addressbook-multiget xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop>{}</card:addressbook-multiget>"#,
+        href_list(urls)
+    );
+    let mut req = Request::xml("REPORT", "1", body);
+    req.max_bytes = MAX_DATA;
+    req.timeout = DATA_TIMEOUT;
+    let r = request(c, book, req).await?;
+    if [400, 403, 405, 415, 501].contains(&r.status) {
+        return Ok(None);
+    }
+    if r.status != 207 {
+        return Err(fail(502, format!("The contacts server answered {}.", r.status)));
+    }
+    Ok(Some(objects(&r, "address-data")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers() {
+        let body = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/u/work/</d:href>
+          <d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Jobb</d:displayname>
+          <c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set>
+          <c:calendar-data>BEGIN:VCALENDAR&#13;
+END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+          <d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"#;
+        let ms = multistatus(body);
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].text("displayname"), "Jobb");
+        assert_eq!(ms[0].prop("resourcetype").unwrap().children.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["collection", "calendar"]);
+        assert_eq!(ms[0].prop("supported-calendar-component-set").unwrap().children[0].attr_name, "VEVENT");
+        assert_eq!(ms[0].text("calendar-data"), "BEGIN:VCALENDAR\r\nEND:VCALENDAR");
+        assert!(ms[0].prop("getetag").is_none());
+        assert_eq!(same_origin("/x/", "https://a.test/dav/").as_deref(), Some("https://a.test/x/"));
+        assert_eq!(same_origin("https://b.test/x/", "https://a.test/dav/"), None);
+        assert_eq!(dav_url("dav.example.com/x").unwrap(), "https://dav.example.com/x");
+        assert_eq!(dav_url("ftp://x").unwrap_err().status, 400);
+        assert_eq!(decode_component("Min%20kalender"), "Min kalender");
+    }
+}

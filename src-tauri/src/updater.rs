@@ -5,6 +5,7 @@
 //!      ask for the latest release;
 //!   2. when it is newer, download it (the plugin checks its signature, and that the signature is for that version);
 //!   3. install it when the app quits, after the service and the database have stopped, or now with "Restart now".
+//!
 //! A copy that can't replace itself (a Mac app run from the disk image or Downloads, a folder it can't write to) only
 //! says there is a new version and links to it. The user is told by the notice inside the window (notice.js, drawn by
 //! src/noticeview.ts as under Electron), a notification while the window isn't in front, and dialogs only when Check
@@ -252,6 +253,13 @@ pub async fn check(app: AppHandle, manual: bool) {
     if crate::bundled(&app).is_none() && endpoint().is_none() {
         if manual {
             dialog(&app, false, "Development builds do not update.", "Build from the latest source instead, or set BREVDUVA_UPDATE_ENDPOINT to try the checking.");
+        }
+        return;
+    }
+    // the test app (stage.mjs --bundle) would otherwise replace itself with the published release
+    if app.config().identifier.ends_with(".test") && endpoint().is_none() {
+        if manual {
+            dialog(&app, false, "Test builds do not update.", "Build a new test app from the source instead.");
         }
         return;
     }

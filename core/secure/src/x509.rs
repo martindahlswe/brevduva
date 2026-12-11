@@ -1,0 +1,645 @@
+//! X.509 certificates, read with [`crate::der`], and shown the way Node's `X509Certificate` shows them (NCMail's
+//! messages quote its subject and validity texts), and the signature algorithms S/MIME needs: RSA (PKCS#1 v1.5 and
+//! PSS), ECDSA on P-256, P-384 and P-521, and Ed25519.
+
+use sha1::Sha1;
+use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
+
+use crate::der::{self, CONTEXT, Node, UNIVERSAL};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hash {
+    Sha1,
+    Sha224,
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl Hash {
+    pub fn from_oid(oid: &str) -> Option<Hash> {
+        Some(match oid {
+            "1.3.14.3.2.26" => Hash::Sha1,
+            "2.16.840.1.101.3.4.2.4" => Hash::Sha224,
+            "2.16.840.1.101.3.4.2.1" => Hash::Sha256,
+            "2.16.840.1.101.3.4.2.2" => Hash::Sha384,
+            "2.16.840.1.101.3.4.2.3" => Hash::Sha512,
+            _ => return None,
+        })
+    }
+    pub fn digest(self, data: &[u8]) -> Vec<u8> {
+        match self {
+            Hash::Sha1 => Sha1::digest(data).to_vec(),
+            Hash::Sha224 => Sha224::digest(data).to_vec(),
+            Hash::Sha256 => Sha256::digest(data).to_vec(),
+            Hash::Sha384 => Sha384::digest(data).to_vec(),
+            Hash::Sha512 => Sha512::digest(data).to_vec(),
+        }
+    }
+    fn pkcs1(self) -> rsa::Pkcs1v15Sign {
+        match self {
+            Hash::Sha1 => rsa::Pkcs1v15Sign::new::<Sha1>(),
+            Hash::Sha224 => rsa::Pkcs1v15Sign::new::<Sha224>(),
+            Hash::Sha256 => rsa::Pkcs1v15Sign::new::<Sha256>(),
+            Hash::Sha384 => rsa::Pkcs1v15Sign::new::<Sha384>(),
+            Hash::Sha512 => rsa::Pkcs1v15Sign::new::<Sha512>(),
+        }
+    }
+    fn pss(self, salt: usize) -> rsa::Pss {
+        match self {
+            Hash::Sha1 => rsa::Pss::new_with_salt::<Sha1>(salt),
+            Hash::Sha224 => rsa::Pss::new_with_salt::<Sha224>(salt),
+            Hash::Sha256 => rsa::Pss::new_with_salt::<Sha256>(salt),
+            Hash::Sha384 => rsa::Pss::new_with_salt::<Sha384>(salt),
+            Hash::Sha512 => rsa::Pss::new_with_salt::<Sha512>(salt),
+        }
+    }
+}
+
+/// A public key, as far as these checks need it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PublicKey {
+    Rsa { n: Vec<u8>, e: Vec<u8>, pss: bool },
+    /// Curve OID and the uncompressed or compressed point.
+    Ec { curve: String, point: Vec<u8> },
+    Ed25519(Vec<u8>),
+    Other(String),
+}
+
+pub const P256: &str = "1.2.840.10045.3.1.7";
+pub const P384: &str = "1.3.132.0.34";
+pub const P521: &str = "1.3.132.0.35";
+
+impl PublicKey {
+    /// From a SubjectPublicKeyInfo.
+    pub fn from_spki(spki: Node<'_>) -> der::Result<PublicKey> {
+        let alg = spki.child(0)?;
+        let oid = alg.child(0)?.oid()?;
+        let bits = spki.child(1)?;
+        let key = bits.body.get(1..).ok_or(der::DerError("empty key"))?;
+        Ok(match oid.as_str() {
+            "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => {
+                let k = der::parse(key)?;
+                PublicKey::Rsa { n: k.child(0)?.uint().to_vec(), e: k.child(1)?.uint().to_vec(), pss: oid.ends_with(".10") }
+            }
+            "1.2.840.10045.2.1" => PublicKey::Ec { curve: alg.child(1).and_then(|c| c.oid()).unwrap_or_default(), point: key.to_vec() },
+            "1.3.101.112" => PublicKey::Ed25519(key.to_vec()),
+            o => PublicKey::Other(o.to_string()),
+        })
+    }
+
+    /// Node's asymmetricKeyType.
+    pub fn kind(&self) -> String {
+        match self {
+            PublicKey::Rsa { pss: false, .. } => "rsa".into(),
+            PublicKey::Rsa { pss: true, .. } => "rsa-pss".into(),
+            PublicKey::Ec { .. } => "ec".into(),
+            PublicKey::Ed25519(_) => "ed25519".into(),
+            PublicKey::Other(o) => match o.as_str() {
+                "1.3.101.113" => "ed448".into(),
+                "1.2.840.10040.4.1" => "dsa".into(),
+                "1.2.840.10046.2.1" => "dh".into(),
+                "1.3.101.110" => "x25519".into(),
+                "1.3.101.111" => "x448".into(),
+                _ => String::new(),
+            },
+        }
+    }
+
+    pub fn is_rsa(&self) -> bool {
+        matches!(self, PublicKey::Rsa { .. })
+    }
+
+    /// "rsa 2048", "ec prime256v1", "ed25519", as NCMail shows the algorithm.
+    pub fn describe(&self) -> String {
+        match self {
+            PublicKey::Rsa { n, .. } => {
+                let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+                format!("{} {bits}", self.kind())
+            }
+            PublicKey::Ec { curve, .. } => {
+                let name = match curve.as_str() {
+                    P256 => "prime256v1",
+                    P384 => "secp384r1",
+                    P521 => "secp521r1",
+                    "1.3.132.0.10" => "secp256k1",
+                    "1.3.36.3.3.2.8.1.1.7" => "brainpoolP256r1",
+                    "1.3.36.3.3.2.8.1.1.11" => "brainpoolP384r1",
+                    "1.3.36.3.3.2.8.1.1.13" => "brainpoolP512r1",
+                    other => other,
+                };
+                format!("ec {name}")
+            }
+            _ => self.kind(),
+        }
+    }
+
+    pub fn rsa(&self) -> Option<rsa::RsaPublicKey> {
+        match self {
+            PublicKey::Rsa { n, e, .. } => rsa::RsaPublicKey::new(rsa::BigUint::from_bytes_be(n), rsa::BigUint::from_bytes_be(e)).ok(),
+            _ => None,
+        }
+    }
+
+    /// Checks `sig` over `data`. `pss` asks for RSA-PSS with this salt length (also used whenever the key is an
+    /// RSA-PSS key).
+    pub fn verify(&self, hash: Hash, data: &[u8], sig: &[u8], pss: Option<usize>) -> bool {
+        match self {
+            PublicKey::Rsa { pss: pss_key, .. } => {
+                let Some(k) = self.rsa() else { return false };
+                let h = hash.digest(data);
+                if pss.is_some() || *pss_key {
+                    let salt = pss.unwrap_or(h.len());
+                    k.verify(hash.pss(salt), &h, sig).is_ok() || (pss.is_none() && k.verify(hash.pss(0), &h, sig).is_ok())
+                } else {
+                    k.verify(hash.pkcs1(), &h, sig).is_ok()
+                }
+            }
+            PublicKey::Ec { curve, point } => {
+                use ecdsa::signature::hazmat::PrehashVerifier;
+                let h = hash.digest(data);
+                match curve.as_str() {
+                    P256 => {
+                        let (Ok(k), Ok(s)) = (p256::ecdsa::VerifyingKey::from_sec1_bytes(point), p256::ecdsa::Signature::from_der(sig)) else { return false };
+                        k.verify_prehash(&h, &s).is_ok()
+                    }
+                    P384 => {
+                        let (Ok(k), Ok(s)) = (p384::ecdsa::VerifyingKey::from_sec1_bytes(point), p384::ecdsa::Signature::from_der(sig)) else { return false };
+                        k.verify_prehash(&h, &s).is_ok()
+                    }
+                    P521 => {
+                        let (Ok(k), Ok(s)) = (p521::ecdsa::VerifyingKey::from_sec1_bytes(point), p521::ecdsa::Signature::from_der(sig)) else { return false };
+                        k.verify_prehash(&h, &s).is_ok()
+                    }
+                    _ => false,
+                }
+            }
+            PublicKey::Ed25519(_) | PublicKey::Other(_) => false,
+        }
+    }
+
+    /// Ed25519 over the message itself (no digest).
+    pub fn verify_ed25519(&self, data: &[u8], sig: &[u8]) -> bool {
+        let PublicKey::Ed25519(k) = self else { return false };
+        let (Ok(k), Ok(s)) = (<[u8; 32]>::try_from(k.as_slice()), <[u8; 64]>::try_from(sig)) else { return false };
+        let Ok(vk) = ed25519_dalek::VerifyingKey::from_bytes(&k) else { return false };
+        vk.verify_strict(data, &ed25519_dalek::Signature::from_bytes(&s)).is_ok()
+    }
+
+    /// Compares keys by their material (a certificate and its private key).
+    pub fn same_as(&self, other: &PublicKey) -> bool {
+        match (self, other) {
+            (PublicKey::Rsa { n: a, e: b, .. }, PublicKey::Rsa { n: c, e: d, .. }) => a == c && b == d,
+            (PublicKey::Ec { curve: a, point: p }, PublicKey::Ec { curve: b, point: q }) => a == b && uncompressed(a, p) == uncompressed(b, q),
+            (a, b) => a == b,
+        }
+    }
+}
+
+fn uncompressed(curve: &str, p: &[u8]) -> Option<Vec<u8>> {
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+    Some(match curve {
+        P256 => p256::PublicKey::from_sec1_bytes(p).ok()?.to_encoded_point(false).as_bytes().to_vec(),
+        P384 => p384::PublicKey::from_sec1_bytes(p).ok()?.to_encoded_point(false).as_bytes().to_vec(),
+        P521 => p521::PublicKey::from_sec1_bytes(p).ok()?.to_encoded_point(false).as_bytes().to_vec(),
+        _ => p.to_vec(),
+    })
+}
+
+/// One attribute of a name: its type, ASN.1 string tag and value bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Atv {
+    pub oid: String,
+    pub tag: u32,
+    pub value: Vec<u8>,
+}
+
+impl Atv {
+    pub fn text(&self) -> String {
+        Node { class: UNIVERSAL, constructed: false, tag: self.tag, raw: &[], body: &self.value }.text()
+    }
+}
+
+/// A distinguished name: its RDNs in order, each a set of attributes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Name {
+    pub rdns: Vec<Vec<Atv>>,
+    pub raw: Vec<u8>,
+}
+
+fn short_name(oid: &str) -> Option<&'static str> {
+    Some(match oid {
+        "2.5.4.3" => "CN",
+        "2.5.4.6" => "C",
+        "2.5.4.7" => "L",
+        "2.5.4.8" => "ST",
+        "2.5.4.9" => "street",
+        "2.5.4.10" => "O",
+        "2.5.4.11" => "OU",
+        "2.5.4.12" => "title",
+        "2.5.4.13" => "description",
+        "2.5.4.15" => "businessCategory",
+        "2.5.4.17" => "postalCode",
+        "2.5.4.4" => "SN",
+        "2.5.4.5" => "serialNumber",
+        "2.5.4.41" => "name",
+        "2.5.4.42" => "GN",
+        "2.5.4.43" => "initials",
+        "2.5.4.44" => "generationQualifier",
+        "2.5.4.46" => "dnQualifier",
+        "2.5.4.65" => "pseudonym",
+        "2.5.4.97" => "organizationIdentifier",
+        "2.5.4.20" => "telephoneNumber",
+        "2.5.4.16" => "postalAddress",
+        "1.2.840.113549.1.9.1" => "emailAddress",
+        "0.9.2342.19200300.100.1.25" => "DC",
+        "0.9.2342.19200300.100.1.1" => "UID",
+        "1.3.6.1.4.1.311.60.2.1.3" => "jurisdictionC",
+        "1.3.6.1.4.1.311.60.2.1.2" => "jurisdictionST",
+        "1.3.6.1.4.1.311.60.2.1.1" => "jurisdictionL",
+        _ => return None,
+    })
+}
+
+/// A value escaped as OpenSSL's RFC 2253 printing does (and control characters as \XX).
+fn escape(v: &str) -> String {
+    let chars: Vec<char> = v.chars().collect();
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        let edge_space = *c == ' ' && (i == 0 || i == chars.len() - 1);
+        if matches!(c, ',' | '+' | '"' | '\\' | '<' | '>' | ';') || (i == 0 && *c == '#') || edge_space {
+            out.push('\\');
+            out.push(*c);
+        } else if (*c as u32) < 0x20 || *c as u32 == 0x7f {
+            out.push_str(&format!("\\{:02X}", *c as u32));
+        } else {
+            out.push(*c);
+        }
+    }
+    out
+}
+
+impl Name {
+    pub fn read(n: Node<'_>) -> der::Result<Name> {
+        let mut rdns = Vec::new();
+        for set in n.children()? {
+            let mut atvs = Vec::new();
+            for atv in set.children()? {
+                let v = atv.child(1)?;
+                atvs.push(Atv { oid: atv.child(0)?.oid()?, tag: v.tag, value: v.body.to_vec() });
+            }
+            rdns.push(atvs);
+        }
+        Ok(Name { rdns, raw: n.raw.to_vec() })
+    }
+
+    /// As Node prints it: one RDN per line, "type=value", several values in one RDN joined by " + ".
+    pub fn text(&self) -> String {
+        self.rdns
+            .iter()
+            .map(|rdn| {
+                rdn.iter()
+                    .map(|a| format!("{}={}", short_name(&a.oid).map(str::to_string).unwrap_or_else(|| a.oid.clone()), escape(&a.text())))
+                    .collect::<Vec<_>>()
+                    .join(" + ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The same name, as OpenSSL compares names: strings case-folded with runs of spaces made one.
+    fn canonical(&self) -> Vec<Vec<(String, String)>> {
+        self.rdns
+            .iter()
+            .map(|rdn| {
+                let mut v: Vec<(String, String)> = rdn
+                    .iter()
+                    .map(|a| {
+                        let t = a.text();
+                        (a.oid.clone(), t.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())
+                    })
+                    .collect();
+                v.sort();
+                v
+            })
+            .collect()
+    }
+
+    pub fn matches(&self, other: &Name) -> bool {
+        self.raw == other.raw || self.canonical() == other.canonical()
+    }
+}
+
+/// "CN=..." from a printed name (NCMail's `cn`).
+pub fn cn(name: &str) -> String {
+    name.split('\n').find_map(|l| l.strip_prefix("CN=")).map(|v| v.trim().to_string()).unwrap_or_default()
+}
+
+#[derive(Debug, Clone)]
+pub struct Extension {
+    pub oid: String,
+    pub critical: bool,
+    pub value: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Cert {
+    pub raw: Vec<u8>,
+    pub tbs: Vec<u8>,
+    pub serial: Vec<u8>,
+    pub issuer: Name,
+    pub subject: Name,
+    /// Milliseconds since 1970.
+    pub not_before: i64,
+    pub not_after: i64,
+    pub key: PublicKey,
+    pub extensions: Vec<Extension>,
+    pub sig_alg: String,
+    pub sig_params: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+fn time_of(n: Node<'_>) -> der::Result<i64> {
+    let s = String::from_utf8_lossy(n.body).to_string();
+    let bad = der::DerError("bad time");
+    let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
+    let (year, rest) = match n.tag {
+        der::UTC_TIME => {
+            let y: i32 = digits.get(0..2).ok_or(bad.clone())?.parse().map_err(|_| bad.clone())?;
+            (if y < 50 { 2000 + y } else { 1900 + y }, &digits[2..])
+        }
+        _ => (digits.get(0..4).ok_or(bad.clone())?.parse().map_err(|_| bad.clone())?, &digits[4..]),
+    };
+    let num = |r: std::ops::Range<usize>| -> u32 { rest.get(r).and_then(|x| x.parse().ok()).unwrap_or(0) };
+    let date = chrono::NaiveDate::from_ymd_opt(year, num(0..2), num(2..4)).ok_or(bad.clone())?;
+    let t = date.and_hms_opt(num(4..6), num(6..8), num(8..10)).ok_or(bad)?;
+    Ok(t.and_utc().timestamp_millis())
+}
+
+/// "Sep  1 00:00:00 2009 GMT", as OpenSSL prints a time.
+pub fn time_text(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).map(|t| t.format("%b %e %H:%M:%S %Y GMT").to_string()).unwrap_or_default()
+}
+
+const EMAIL_OID: &str = "1.2.840.113549.1.9.1";
+pub const EMAIL_PROTECTION: &str = "1.3.6.1.5.5.7.3.4";
+pub const ANY_EKU: &str = "2.5.29.37.0";
+
+impl Cert {
+    pub fn from_der(data: &[u8]) -> der::Result<Cert> {
+        let top = der::parse(data)?;
+        let parts = top.children()?;
+        if parts.len() != 3 {
+            return Err(der::DerError("not a certificate"));
+        }
+        let tbs = parts[0];
+        let f = tbs.children()?;
+        let at = usize::from(f.first().is_some_and(|x| x.is_context(0)));
+        let get = |i: usize| f.get(at + i).copied().ok_or(der::DerError("short certificate"));
+        let validity = get(3)?;
+        let mut extensions = Vec::new();
+        if let Some(e) = f.iter().find(|x| x.is_context(3)) {
+            for ext in e.child(0)?.children()? {
+                let c = ext.children()?;
+                let critical = c.len() == 3 && c[1].body.first().is_some_and(|b| *b != 0);
+                extensions.push(Extension { oid: c[0].oid()?, critical, value: c.last().map(|v| v.body.to_vec()).unwrap_or_default() });
+            }
+        }
+        let sig_alg = parts[1];
+        Ok(Cert {
+            raw: top.raw.to_vec(),
+            tbs: tbs.raw.to_vec(),
+            serial: get(0)?.body.to_vec(),
+            issuer: Name::read(get(2)?)?,
+            subject: Name::read(get(4)?)?,
+            not_before: time_of(validity.child(0)?)?,
+            not_after: time_of(validity.child(1)?)?,
+            key: PublicKey::from_spki(get(5)?)?,
+            extensions,
+            sig_alg: sig_alg.child(0)?.oid()?,
+            sig_params: sig_alg.children()?.get(1).map(|p| p.raw.to_vec()).unwrap_or_default(),
+            signature: parts[2].body.get(1..).unwrap_or_default().to_vec(),
+        })
+    }
+
+    /// A PEM certificate (the first in the text).
+    pub fn from_pem(text: &str) -> der::Result<Cert> {
+        let b = pem_blocks(text).into_iter().find(|b| is_cert_label(&b.0)).ok_or(der::DerError("no certificate"))?;
+        Cert::from_der(&b.1)
+    }
+
+    pub fn pem(&self) -> String {
+        to_pem("CERTIFICATE", &self.raw)
+    }
+
+    pub fn fingerprint(&self) -> String {
+        hex_upper(&Sha256::digest(&self.raw))
+    }
+
+    pub fn ext(&self, oid: &str) -> Option<&Extension> {
+        self.extensions.iter().find(|e| e.oid == oid)
+    }
+
+    /// basicConstraints cA.
+    pub fn is_ca(&self) -> bool {
+        self.basic_constraints().is_some_and(|(ca, _)| ca)
+    }
+
+    fn basic_constraints(&self) -> Option<(bool, Option<u64>)> {
+        let e = self.ext("2.5.29.19")?;
+        let n = der::parse(&e.value).ok()?;
+        let c = n.children().ok()?;
+        let ca = c.iter().any(|x| x.is(UNIVERSAL, 1) && x.body.first().is_some_and(|b| *b != 0));
+        let len = c.iter().find(|x| x.is(UNIVERSAL, der::INTEGER)).and_then(|x| x.small());
+        Some((ca, len))
+    }
+
+    /// The key usage bits (bit 0 = digitalSignature), when the extension is there.
+    pub fn key_usage(&self) -> Option<u16> {
+        let e = self.ext("2.5.29.15")?;
+        let n = der::parse(&e.value).ok()?;
+        let b = n.body.get(1..)?;
+        Some(u16::from(*b.first().unwrap_or(&0)) | (u16::from(*b.get(1).unwrap_or(&0)) << 8))
+    }
+
+    /// Bit `n` of the key usage as numbered in RFC 5280 (0 digitalSignature … 5 keyCertSign).
+    pub fn key_usage_bit(&self, n: u8) -> Option<bool> {
+        self.key_usage().map(|bits| {
+            let byte = (bits >> (8 * u16::from(n / 8))) as u8;
+            byte & (0x80 >> (n % 8)) != 0
+        })
+    }
+
+    /// The extended key usage OIDs (Node's `keyUsage`), when the extension is there.
+    pub fn eku(&self) -> Option<Vec<String>> {
+        let e = self.ext("2.5.29.37")?;
+        let n = der::parse(&e.value).ok()?;
+        Some(n.children().ok()?.iter().filter_map(|o| o.oid().ok()).collect())
+    }
+
+    /// Node's serialNumber: upper-case hex.
+    pub fn serial_hex(&self) -> String {
+        let mut b = self.serial.as_slice();
+        while b.len() > 1 && b[0] == 0 {
+            b = &b[1..];
+        }
+        let h = hex_upper(b);
+        let t = h.trim_start_matches('0');
+        if t.is_empty() { "0".into() } else if t.len() % 2 == 1 { format!("0{t}") } else { t.to_string() }
+    }
+
+    /// The certificate's own addresses: emailAddress attributes of the subject and rfc822Name entries of the subject
+    /// alternative name (NCMail's certEmails).
+    pub fn emails(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut add = |s: String| {
+            let s = s.trim().to_lowercase();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        };
+        for rdn in &self.subject.rdns {
+            for a in rdn {
+                if a.oid == EMAIL_OID {
+                    add(a.text());
+                }
+            }
+        }
+        if let Some(e) = self.ext("2.5.29.17")
+            && let Ok(n) = der::parse(&e.value)
+            && let Ok(names) = n.children()
+        {
+            for g in names {
+                if g.class == CONTEXT && g.tag == 1 {
+                    add(String::from_utf8_lossy(g.body).into_owned());
+                }
+            }
+        }
+        let ok = |c: char| !(c.is_whitespace() || "@<>,;\"()".contains(c));
+        out.into_iter()
+            .filter(|e| {
+                let Some((local, domain)) = e.split_once('@') else { return false };
+                !local.is_empty() && local.chars().all(ok) && domain.chars().all(ok) && domain.rfind('.').is_some_and(|d| d > 0 && d + 1 < domain.len())
+            })
+            .collect()
+    }
+
+    /// Whether `issuer` could have issued this certificate (OpenSSL's X509_check_issued): the names match, the
+    /// authority key identifier fits, and the issuer may sign certificates.
+    pub fn issued_by(&self, issuer: &Cert) -> bool {
+        if !issuer.subject.matches(&self.issuer) {
+            return false;
+        }
+        if let Some(akid) = self.ext("2.5.29.35")
+            && let Ok(n) = der::parse(&akid.value)
+            && let Ok(c) = n.children()
+        {
+            if let Some(kid) = c.iter().find(|x| x.is_context(0))
+                && let Some(skid) = issuer.ext("2.5.29.14").and_then(|e| der::parse(&e.value).ok().map(|s| s.body.to_vec()))
+                && kid.body != skid.as_slice()
+            {
+                return false;
+            }
+            if let Some(serial) = c.iter().find(|x| x.is_context(2))
+                && serial.body != issuer.serial.as_slice()
+            {
+                return false;
+            }
+        }
+        issuer.key_usage_bit(5) != Some(false)
+    }
+
+    /// Whether `key` made this certificate's signature.
+    pub fn signed_by(&self, key: &PublicKey) -> bool {
+        let (hash, pss) = match self.sig_alg.as_str() {
+            "1.2.840.113549.1.1.5" | "1.2.840.10045.4.1" => (Hash::Sha1, None),
+            "1.2.840.113549.1.1.14" | "1.2.840.10045.4.3.1" => (Hash::Sha224, None),
+            "1.2.840.113549.1.1.11" | "1.2.840.10045.4.3.2" => (Hash::Sha256, None),
+            "1.2.840.113549.1.1.12" | "1.2.840.10045.4.3.3" => (Hash::Sha384, None),
+            "1.2.840.113549.1.1.13" | "1.2.840.10045.4.3.4" => (Hash::Sha512, None),
+            "1.2.840.113549.1.1.10" => match pss_params(&self.sig_params) {
+                Some((h, salt)) => (h, Some(salt)),
+                None => return false,
+            },
+            "1.3.101.112" => return key.verify_ed25519(&self.tbs, &self.signature),
+            _ => return false,
+        };
+        let is_ec_alg = self.sig_alg.starts_with("1.2.840.10045.");
+        if is_ec_alg != matches!(key, PublicKey::Ec { .. }) {
+            return false;
+        }
+        key.verify(hash, &self.tbs, &self.signature, pss)
+    }
+}
+
+/// RSASSA-PSS parameters: the hash and the salt length (defaults SHA-1 and 20).
+pub fn pss_params(raw: &[u8]) -> Option<(Hash, usize)> {
+    let mut hash = Hash::Sha1;
+    let mut salt = 20;
+    if raw.is_empty() {
+        return Some((hash, salt));
+    }
+    let n = der::parse(raw).ok()?;
+    if n.is(UNIVERSAL, der::NULL) {
+        return Some((hash, salt));
+    }
+    for p in n.children().ok()? {
+        if p.is_context(0) {
+            hash = Hash::from_oid(&p.child(0).ok()?.child(0).ok()?.oid().ok()?)?;
+        } else if p.is_context(2) {
+            salt = p.child(0).ok()?.small()? as usize;
+        }
+    }
+    Some((hash, salt))
+}
+
+pub fn hex_upper(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02X}")).collect()
+}
+
+/// NCMail's /BEGIN (X509 |TRUSTED )?CERTIFICATE/ on a block.
+pub fn is_cert_label(l: &str) -> bool {
+    l.starts_with("CERTIFICATE") || l.starts_with("X509 CERTIFICATE") || l.starts_with("TRUSTED CERTIFICATE")
+}
+
+/// PEM blocks: (label, decoded body, whole block text). Headers inside a block (Proc-Type…) are kept in the text only.
+pub fn pem_blocks(text: &str) -> Vec<(String, Vec<u8>, String)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(a) = rest.find("-----BEGIN ") {
+        let from = &rest[a..];
+        let label_end = from[11..].find("-----").map(|i| i + 11);
+        let Some(le) = label_end else { break };
+        let label = &from[11..le];
+        if !label.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ') || label.is_empty() {
+            rest = &from[11..];
+            continue;
+        }
+        let Some(e) = from[le..].find("-----END ") else { break };
+        let e = le + e;
+        let Some(ee) = from[e + 9..].find("-----") else { break };
+        let end_label = &from[e + 9..e + 9 + ee];
+        if !end_label.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == ' ') || end_label.is_empty() {
+            rest = &from[e + 9..];
+            continue;
+        }
+        let whole = &from[..e + 9 + ee + 5];
+        let inner = &from[le + 5..e];
+        let b64: String = inner.lines().filter(|l| !l.contains(':')).collect::<String>().chars().filter(|c| !c.is_whitespace()).collect();
+        out.push((label.to_string(), crate::mime::node_base64(b64.as_bytes()), whole.to_string()));
+        rest = &from[e + 9 + ee + 5..];
+    }
+    out
+}
+
+/// The certificates in a text, as PEM blocks (NCMail's certPems).
+pub fn cert_pems(text: &str) -> Vec<Cert> {
+    pem_blocks(text).into_iter().filter(|b| is_cert_label(&b.0)).filter_map(|b| Cert::from_der(&b.1).ok()).collect()
+}
+
+pub fn to_pem(label: &str, der: &[u8]) -> String {
+    use base64::Engine;
+    let s = base64::engine::general_purpose::STANDARD.encode(der);
+    let lines: Vec<&str> = s.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+    format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", lines.join("\n"))
+}

@@ -1,0 +1,1049 @@
+//! The connection to the user's Nextcloud (phase 2 step 11; NCMail's `nextcloud/*.ts`). It is made with Nextcloud's own
+//! login flow (the user approves in Nextcloud and Brevduva receives an app password, never their real one) or with a
+//! pasted app password, always to the Nextcloud address under Settings. Through it: Files (browse, attach, save
+//! attachments), Talk (meetings, sharing a message), Tasks and Calendar (a message as a task or an event), Contacts
+//! (saving a sender, Teams), and the Nextcloud account under Calendars and contacts.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use brevduva_dav::client::{self, Creds};
+use store::rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+
+use crate::compose::In;
+use crate::contacts::{DavAccount, MAX_ACCOUNTS, dav_refused, refuse};
+use crate::invites::{Put, discover_calendars, put_ics};
+use crate::nextcloud::link::{self, Link, NcError};
+use crate::nextcloud::ocs::{self, TALK, first, js_number, js_string, meeting_of, talk_options, truthy};
+use crate::nextcloud::{files, text};
+use crate::{Core, Error, Refusal, store};
+
+pub(crate) const NO_LINK: &str = "Connect your Nextcloud first under Settings > Nextcloud.";
+const CHECK_FOR: Duration = Duration::from_secs(60);
+const PENDING_FOR: Duration = Duration::from_secs(20 * 60);
+const TEAMS_FOR: Duration = Duration::from_secs(60);
+
+/// What is kept in memory about the connection.
+#[derive(Default)]
+pub(crate) struct Cloud {
+    /// What Nextcloud last said about the saved app password (asked at most once a minute).
+    checked: Mutex<Option<Checked>>,
+    /// Sign-ins started and not yet approved, by their id.
+    pending: Mutex<HashMap<String, Pending>>,
+    /// Nextcloud Teams, asked at most once a minute.
+    teams: Mutex<Option<(Instant, Value)>>,
+}
+
+struct Checked {
+    at: Instant,
+    password: String,
+    valid: Option<bool>,
+    email: String,
+}
+
+struct Pending {
+    token: String,
+    endpoint: String,
+    at: Instant,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A refusal from Nextcloud (or about it) as the core's error.
+pub(crate) fn nc_refused(e: NcError) -> Error {
+    let why = match e.status {
+        400 => Refusal::BadInput,
+        403 => Refusal::Forbidden,
+        404 => Refusal::NotFound,
+        409 => Refusal::Conflict,
+        413 => Refusal::TooLarge,
+        500 => return Error::Stopped(e.message),
+        _ => Refusal::Unavailable,
+    };
+    Error::Refused(why, e.message)
+}
+
+/// zod's `.min(1)` / `.max(n)` on a string (after `.trim()` where asked), counted as JavaScript counts.
+fn string_in(i: &mut In, k: &str, trim: bool, min: usize, max: usize, required: bool) -> Option<String> {
+    let s = i.string(k);
+    match s {
+        None => {
+            if required && i.get(k).is_none() {
+                i.issue(&[k], "Required");
+            }
+            None
+        }
+        Some(s) => {
+            let s = if trim { s.trim().to_string() } else { s };
+            let n = s.encode_utf16().count();
+            if n < min {
+                i.issue(&[k], &format!("String must contain at least {min} character(s)"));
+            } else if n > max {
+                i.issue(&[k], &format!("String must contain at most {max} character(s)"));
+            }
+            Some(s)
+        }
+    }
+}
+
+/// zod's `z.number().int().positive()`.
+fn positive_int(i: &mut In, k: &str) -> Option<i64> {
+    let n = i.int(k)?;
+    if n <= 0 {
+        i.issue(&[k], "Number must be greater than 0");
+    }
+    Some(n)
+}
+
+/// A Talk conversation's token as Talk makes them.
+fn room_token(t: &str) -> Result<String, Error> {
+    if (4..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        Ok(t.to_string())
+    } else {
+        Err(Error::Invalid(vec![crate::Issue { path: vec![], message: "Invalid".into() }]))
+    }
+}
+
+/// A date as zod's `.datetime({ offset: true })` takes it (seconds required, Z or ±hh:mm).
+fn is_datetime(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 20 || !is_date(&s[..10]) || b[10] != b'T' {
+        return false;
+    }
+    let digits = |r: std::ops::Range<usize>| b.get(r).is_some_and(|x| x.iter().all(u8::is_ascii_digit));
+    let two = |at: usize| (b[at] - b'0') * 10 + (b[at + 1] - b'0');
+    if !(digits(11..13) && b[13] == b':' && digits(14..16) && b[16] == b':' && digits(17..19)) || two(11) > 23 || two(14) > 59 || two(17) > 59 {
+        return false;
+    }
+    let mut at = 19;
+    if b.get(at) == Some(&b'.') {
+        let start = at + 1;
+        at = start;
+        while b.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        if at == start {
+            return false;
+        }
+    }
+    match &b[at..] {
+        [b'Z'] => true,
+        [b'+' | b'-', ..] if b.len() == at + 6 => digits(at + 1..at + 3) && b[at + 3] == b':' && digits(at + 4..at + 6) && two(at + 1) <= 23 && two(at + 4) <= 59,
+        _ => false,
+    }
+}
+
+/// `YYYY-MM-DD`, a real day.
+fn is_date(s: &str) -> bool {
+    s.len() == 10 && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok() && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-'
+}
+
+/// The shape zod's date regex checks (`\d{4}-\d{2}-\d{2}`), not whether the day exists.
+fn date_shaped(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+}
+
+/// An iCalendar time in UTC (`20260101T100000Z`).
+fn stamp(d: chrono::DateTime<chrono::Utc>) -> String {
+    d.format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// A date or date-time as JavaScript's `new Date(s)` reads the two forms checked above.
+fn js_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    if date_shaped(s) {
+        return chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)).map(|d| d.and_utc());
+    }
+    chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&chrono::Utc))
+}
+
+/// JavaScript's `\s`.
+fn js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// The first `n` UTF-16 units of a text, as `slice(0, n)` cuts it (never inside a character).
+fn js_slice(s: &str, n: usize) -> String {
+    let mut used = 0;
+    s.chars()
+        .take_while(|c| {
+            used += c.len_utf16();
+            used <= n
+        })
+        .collect()
+}
+
+/// Names in the order of JavaScript's `localeCompare(b, undefined, { numeric: true, sensitivity: "base" })`: case and
+/// accents don't count, and runs of digits compare as numbers.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (a, b) = (store::base_fold(a), store::base_fold(b));
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(c);
+                        it.next();
+                    }
+                    s
+                };
+                let (m, n) = (take(&mut x), take(&mut y));
+                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+                match m.len().cmp(&n.len()).then_with(|| m.cmp(n)) {
+                    Ordering::Equal => {}
+                    o => return o,
+                }
+            }
+            (Some(c), Some(d)) => {
+                match c.cmp(&d) {
+                    Ordering::Equal => {}
+                    o => return o,
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+impl Core {
+    /// The saved connection, if there is one.
+    pub(crate) async fn nc_link(&self) -> Result<Option<Link>, Error> {
+        let row: Option<(String, String, String)> =
+            self.read(|c| c.query_row("select base_url, username, password_enc from nextcloud_link", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()).await?;
+        match row {
+            None => Ok(None),
+            Some((base, username, enc)) => Ok(Some(Link { base, username, password: self.secrets.open(&enc)? })),
+        }
+    }
+
+    async fn need_link(&self) -> Result<Link, Error> {
+        self.nc_link().await?.ok_or_else(|| refuse(Refusal::BadInput, NO_LINK))
+    }
+
+    /// A refusal from Nextcloud; when it no longer takes the app password, Settings shows that at once.
+    fn nc(&self, l: &Link, e: NcError) -> Error {
+        if e.revoked {
+            let mut c = lock(&self.cloud.checked);
+            let email = c.as_ref().map(|c| c.email.clone()).unwrap_or_default();
+            *c = Some(Checked { at: Instant::now(), password: l.password.clone(), valid: Some(false), email });
+        }
+        nc_refused(e)
+    }
+
+    /// Whether Nextcloud still takes the saved app password (None: it couldn't be reached), and the user's email address
+    /// there. Asked at most once a minute.
+    async fn check_link(&self, l: &Link) -> (Option<bool>, String) {
+        let before = {
+            let c = lock(&self.cloud.checked);
+            match c.as_ref().filter(|c| c.password == l.password) {
+                Some(c) if c.at.elapsed() < CHECK_FOR => return (c.valid, c.email.clone()),
+                Some(c) => c.email.clone(),
+                None => String::new(),
+            }
+        };
+        let (valid, email) = link::check(l).await;
+        let email = email.unwrap_or(before);
+        *lock(&self.cloud.checked) = Some(Checked { at: Instant::now(), password: l.password.clone(), valid, email: email.clone() });
+        (valid, email)
+    }
+
+    /// The user's email address in Nextcloud ("" when unknown or not connected).
+    pub(crate) async fn nc_email(&self) -> String {
+        match self.nc_link().await {
+            Ok(Some(l)) => self.check_link(&l).await.1,
+            _ => String::new(),
+        }
+    }
+
+    /// The Nextcloud address under Settings ("" when none).
+    async fn nc_base(&self) -> Result<String, Error> {
+        Ok(self.nextcloud().await?.url)
+    }
+
+    /// `GET /api/nextcloud`
+    pub async fn nextcloud_status(&self) -> Result<Value, Error> {
+        let base = self.nc_base().await?;
+        let l = self.nc_link().await?;
+        let valid = match &l {
+            Some(l) => json!(self.check_link(l).await.0),
+            None => Value::Null,
+        };
+        Ok(json!({ "available": !base.is_empty(), "connected": l.is_some(), "valid": valid, "user": l.map(|l| l.username).unwrap_or_default(), "baseUrl": base }))
+    }
+
+    /// `POST /api/nextcloud/connect`: start Nextcloud's login flow; the user approves at `loginUrl`.
+    pub async fn nextcloud_connect(&self) -> Result<Value, Error> {
+        let base = self.nc_base().await?;
+        if base.is_empty() {
+            return Err(refuse(Refusal::BadInput, "No Nextcloud is configured (NEXTCLOUD_URL)."));
+        }
+        let f = link::start_flow(&base).await.map_err(nc_refused)?;
+        let id = store::new_id();
+        let mut p = lock(&self.cloud.pending);
+        p.retain(|_, v| v.at.elapsed() <= PENDING_FOR);
+        p.insert(id.clone(), Pending { token: f.token, endpoint: f.endpoint, at: Instant::now() });
+        Ok(json!({ "id": id, "loginUrl": f.login }))
+    }
+
+    /// `POST /api/nextcloud/connect/poll`: whether the user has approved yet.
+    pub async fn nextcloud_poll(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let id = i.string("id");
+        if id.is_none() && i.issues.is_empty() {
+            i.issue(&["id"], "Required");
+        }
+        i.done()?;
+        let id = id.unwrap_or_default();
+        let Some((token, endpoint)) = lock(&self.cloud.pending).get(&id).map(|p| (p.token.clone(), p.endpoint.clone())) else {
+            return Err(refuse(Refusal::NotFound, "That sign-in has expired. Start again."));
+        };
+        match link::poll_flow(&endpoint, &token).await.map_err(nc_refused)? {
+            None => Ok(json!({ "connected": false })),
+            Some((user, password)) => {
+                lock(&self.cloud.pending).remove(&id);
+                self.save_link(&user, &password).await?;
+                Ok(json!({ "connected": true, "user": user }))
+            }
+        }
+    }
+
+    /// `POST /api/nextcloud/connect-password`: a user name and app password (for a Nextcloud without the login flow).
+    pub async fn nextcloud_connect_password(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let username = string_in(&mut i, "username", false, 1, usize::MAX, true);
+        let password = string_in(&mut i, "password", false, 1, usize::MAX, true);
+        i.done()?;
+        let (username, password) = (username.unwrap_or_default(), password.unwrap_or_default());
+        let base = self.nc_base().await?;
+        if base.is_empty() {
+            return Err(refuse(Refusal::BadInput, "No Nextcloud is configured (NEXTCLOUD_URL)."));
+        }
+        if !link::accepts(&base, &username, &password).await.map_err(nc_refused)? {
+            return Err(refuse(Refusal::BadInput, "Nextcloud did not accept that user name and password."));
+        }
+        self.save_link(&username, &password).await?;
+        Ok(json!({ "connected": true, "user": username }))
+    }
+
+    /// Keeps the connection, then connects its calendars and contacts (in the background: that never fails the save).
+    async fn save_link(&self, username: &str, password: &str) -> Result<(), Error> {
+        let base = self.nc_base().await?;
+        let (u, enc) = (username.to_string(), self.secrets.seal(password)?);
+        self.read(move |c| {
+            c.execute(
+                "insert into nextcloud_link (id, base_url, username, password_enc) values (1, ?1, ?2, ?3)
+                 on conflict (id) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc",
+                params![base, u, enc],
+            )
+        })
+        .await?;
+        *lock(&self.cloud.checked) = None;
+        let core = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = core.connect_nextcloud_dav().await {
+                eprintln!("brevduva: connecting Nextcloud calendars and contacts failed: {e}");
+            }
+        });
+        Ok(())
+    }
+
+    /// `DELETE /api/nextcloud`, and when the Nextcloud address changes or is forgotten: forget the connection and the
+    /// calendars and address books that sign in with it, and take the app password back at Nextcloud (best effort).
+    pub async fn nextcloud_disconnect(&self) -> Result<(), Error> {
+        let l = self.nc_link().await.ok().flatten();
+        *lock(&self.cloud.checked) = None;
+        self.read(|c| {
+            c.execute("delete from nextcloud_link", [])?;
+            c.execute("delete from dav_accounts where use_nextcloud = 1", [])
+        })
+        .await?;
+        if let Some(l) = l {
+            link::revoke(&l.base, &l.username, &l.password).await;
+        }
+        Ok(())
+    }
+
+    /// Connects the calendars and address books of the user's Nextcloud through the saved connection (done by itself when
+    /// Nextcloud is connected). Does nothing when there is no connection or it is connected already; returns the new
+    /// account's id.
+    pub(crate) async fn connect_nextcloud_dav(&self) -> Result<Option<String>, Error> {
+        let Some(l) = self.nc_link().await? else { return Ok(None) };
+        let there: bool = self.read(|c| c.query_row("select exists (select 1 from dav_accounts where use_nextcloud = 1)", [], |r| r.get(0))).await?;
+        if there {
+            return Ok(None);
+        }
+        let c = Creds { username: l.username.clone(), password: l.password.clone() };
+        let base = format!("{}/remote.php/dav/", l.base.trim_end_matches('/'));
+        let found = client::discover(&c, &base).await.map_err(dav_refused)?;
+        let a = DavAccount {
+            id: store::new_id(),
+            name: "Nextcloud".into(),
+            base_url: base,
+            username: c.username.clone(),
+            password_enc: None,
+            use_nextcloud: true,
+            calendar_home: found.calendar_home,
+            addressbook_home: found.addressbook_home,
+        };
+        let (a2, now) = (a.clone(), store::now_ms());
+        let made = self
+            .read(move |c| {
+                c.execute(
+                    "insert into dav_accounts (id, name, base_url, username, password_enc, use_nextcloud, calendar_home, addressbook_home, created_at)
+                     select ?1, ?2, ?3, ?4, null, 1, ?5, ?6, ?7
+                     where not exists (select 1 from dav_accounts where use_nextcloud = 1) and (select count(*) from dav_accounts) < ?8",
+                    params![a2.id, a2.name, a2.base_url, a2.username, a2.calendar_home, a2.addressbook_home, now, MAX_ACCOUNTS],
+                )
+            })
+            .await?;
+        if made == 0 {
+            return Ok(None);
+        }
+        if let Err(e) = self.store_collections(&a, &c).await {
+            let id = a.id.clone();
+            self.read(move |c| c.execute("delete from dav_accounts where id = ?1", [id])).await?;
+            return Err(e);
+        }
+        if let Err(e) = self.sync_contacts(&a, false).await {
+            eprintln!("brevduva: copying contacts failed: {e}");
+        }
+        Ok(Some(a.id))
+    }
+
+    // ---- Files ----
+
+    /// `GET /api/nextcloud/files?path=`: a folder, folders first, then by name.
+    pub async fn nextcloud_files(&self, path: Option<&str>) -> Result<Value, Error> {
+        let l = self.need_link().await?;
+        let path = format!("/{}", files::clean_path(path.unwrap_or("/")).map_err(nc_refused)?.join("/"));
+        let mut items = files::list(&l, &path).await.map_err(|e| self.nc(&l, e))?;
+        items.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| natural_cmp(&a.name, &b.name)));
+        let items: Vec<Value> = items
+            .into_iter()
+            .map(|f| json!({ "name": f.name, "path": f.path, "dir": f.dir, "size": ocs::num(f.size), "modified": f.modified, "type": f.content_type }))
+            .collect();
+        Ok(json!({ "path": path, "items": items }))
+    }
+
+    /// `POST /api/nextcloud/files/attach`: files from Nextcloud into the message being written, as ordinary uploads.
+    pub async fn nextcloud_attach(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let paths = i.strings("paths");
+        match i.get("paths") {
+            None if i.issues.is_empty() => i.issue(&["paths"], "Required"),
+            Some(Value::Array(_)) if paths.is_empty() => i.issue(&["paths"], "Array must contain at least 1 element(s)"),
+            Some(Value::Array(a)) if a.len() > 20 => i.issue(&["paths"], "Array must contain at most 20 element(s)"),
+            _ => {}
+        }
+        i.done()?;
+        let l = self.need_link().await?;
+        let mut out = Vec::new();
+        for p in paths {
+            let f = files::get(&l, &p).await.map_err(|e| self.nc(&l, e))?;
+            out.push(serde_json::to_value(self.stage_upload(&f.name, &f.content_type, f.content).await?).unwrap_or_default());
+        }
+        Ok(Value::Array(out))
+    }
+
+    /// `POST /api/messages/:id/attachments/:idx/save-to-nextcloud`: an attachment (or "all" of them) into a folder,
+    /// never replacing a file that's there.
+    pub async fn save_to_nextcloud(&self, id: &str, idx: &str, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let folder = i.string("folder").unwrap_or_else(|| "/".into());
+        i.done()?;
+        let l = self.need_link().await?;
+        self.load_message(id).await?;
+        let which = if idx == "all" {
+            None
+        } else {
+            let n = js_number(&Value::String(idx.into()));
+            if n.is_nan() || n < 0.0 || n.fract() != 0.0 {
+                return Err(refuse(Refusal::NotFound, "No such attachment"));
+            }
+            Some(n as usize)
+        };
+        let found = self.message_attachments(id, which).await?;
+        if which.is_some() && found.is_empty() {
+            return Err(refuse(Refusal::NotFound, "No such attachment"));
+        }
+        let mut saved = Vec::new();
+        for a in found {
+            saved.push(files::put(&l, &folder, &a.filename, &a.content, &a.content_type).await.map_err(|e| self.nc(&l, e))?);
+        }
+        Ok(json!({ "saved": saved }))
+    }
+
+    // ---- what this Nextcloud offers, Talk ----
+
+    async fn ocs(&self, l: &Link, method: &str, path: &str, body: Option<Value>) -> Result<Value, Error> {
+        ocs::ocs(l, method, path, body.as_ref()).await.map_err(|e| self.nc(l, e))
+    }
+
+    fn creds(l: &Link) -> Creds {
+        Creds { username: l.username.clone(), password: l.password.clone() }
+    }
+
+    /// `GET /api/nextcloud/integrations`: which of Tasks, Calendar and Talk this Nextcloud has.
+    pub async fn nextcloud_integrations(&self) -> Result<Value, Error> {
+        let Some(l) = self.nc_link().await? else {
+            return Ok(json!({ "connected": false, "tasks": false, "calendar": false, "talk": false, "talkOptions": null }));
+        };
+        let c = Self::creds(&l);
+        let (caps, events, tasks) = tokio::join!(ocs::capabilities(&l), discover_calendars(&l.base, &c, "VEVENT"), discover_calendars(&l.base, &c, "VTODO"));
+        let talk = caps.as_ref().is_some_and(|c| truthy(&c["capabilities"]["spreed"]));
+        Ok(json!({
+            "connected": true,
+            "tasks": tasks.is_ok_and(|t| !t.is_empty()),
+            "calendar": events.is_ok_and(|e| !e.is_empty()),
+            "talk": talk,
+            "talkOptions": talk_options(caps.as_ref()),
+        }))
+    }
+
+    /// `GET /api/nextcloud/calendars?kind=`: the calendars (or with "tasks", the task lists).
+    pub async fn nextcloud_calendars(&self, kind: Option<&str>) -> Result<Value, Error> {
+        let l = self.need_link().await?;
+        let comp = if kind == Some("tasks") { "VTODO" } else { "VEVENT" };
+        let found = discover_calendars(&l.base, &Self::creds(&l), comp).await?;
+        Ok(Value::Array(found.into_iter().map(|(url, name)| json!({ "url": url, "name": name })).collect()))
+    }
+
+    async fn rooms(&self, l: &Link) -> Result<Vec<Value>, Error> {
+        Ok(match self.ocs(l, "GET", &format!("{TALK}/room"), None).await? {
+            Value::Array(a) => a,
+            Value::Null => Vec::new(),
+            _ => return Err(Error::Stopped("Talk's rooms are not a list".into())),
+        })
+    }
+
+    /// `GET /api/nextcloud/talk/rooms`: the conversations a message can be shared to, latest first.
+    pub async fn talk_rooms(&self) -> Result<Value, Error> {
+        let l = self.need_link().await?;
+        let mut rooms: Vec<Value> = self.rooms(&l).await?.into_iter().filter(|r| !truthy(&r["readOnly"]) && r["type"] != json!(4) && truthy(&r["token"])).collect();
+        let last = |r: &Value| if r["lastActivity"].is_null() { 0.0 } else { js_number(&r["lastActivity"]) };
+        rooms.sort_by(|a, b| last(b).partial_cmp(&last(a)).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(Value::Array(rooms.iter().map(|r| json!({ "token": js_string(&r["token"]), "name": js_string(first(&[&r["displayName"], &r["name"], &r["token"]])) })).collect()))
+    }
+
+    /// `POST /api/nextcloud/talk/meeting`: a new Talk conversation for a meeting. Public lets guests join from its link.
+    /// Password, lobby and description are set right after where Talk can't take them at once; if one of those fails the
+    /// conversation goes again, so a failed meeting leaves nothing behind.
+    pub async fn talk_meeting(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let name = string_in(&mut i, "name", true, 1, 255, true);
+        let public = i.bool("public").unwrap_or(true);
+        let password = string_in(&mut i, "password", false, 0, 200, false).unwrap_or_default();
+        let lobby = i.bool("lobby").unwrap_or(false);
+        let start = positive_int(&mut i, "start");
+        let end = positive_int(&mut i, "end");
+        let description = string_in(&mut i, "description", false, 0, 2000, false).unwrap_or_default();
+        i.done()?;
+        let name = name.unwrap_or_default();
+        let l = self.need_link().await?;
+        let o = talk_options(ocs::capabilities(&l).await.as_ref());
+        let password = if public { password } else { String::new() };
+        if o["forcePasswords"] == json!(true) && public && password.is_empty() {
+            return Err(refuse(Refusal::BadInput, "This Nextcloud needs a password on conversations anyone with the link can join."));
+        }
+        if lobby && start.is_none() {
+            return Err(refuse(Refusal::BadInput, "The lobby needs the meeting's start."));
+        }
+        let event = o["eventRooms"] == json!(true) && matches!((start, end), (Some(s), Some(e)) if e > s);
+        let mut body = json!({ "roomType": if public { 3 } else { 2 }, "roomName": name });
+        let with_password = o["createWithPassword"] == json!(true);
+        if !password.is_empty() && with_password {
+            body["password"] = json!(password);
+        }
+        if event {
+            body["objectType"] = json!("event");
+            body["objectId"] = json!(format!("{}#{}", start.unwrap_or_default(), end.unwrap_or_default()));
+        }
+        let room = self.ocs(&l, "POST", &format!("{TALK}/room"), Some(body)).await?;
+        let token = if room["token"].is_null() { String::new() } else { js_string(&room["token"]) };
+        if room_token(&token).is_err() {
+            return Err(refuse(Refusal::Unavailable, "Nextcloud Talk did not make the conversation."));
+        }
+        let at = format!("{TALK}/room/{token}");
+        let has_lobby = o["lobby"] == json!(true);
+        let set = async {
+            if !password.is_empty() && !with_password {
+                self.ocs(&l, "PUT", &format!("{at}/password"), Some(json!({ "password": password }))).await?;
+            }
+            if lobby && has_lobby {
+                self.ocs(&l, "PUT", &format!("{at}/webinar/lobby"), Some(json!({ "state": 1, "timer": start }))).await?;
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(e) = set.await {
+            let _ = self.ocs(&l, "DELETE", &at, None).await;
+            return Err(e);
+        }
+        let max = o["description"].as_f64().unwrap_or(0.0);
+        if !description.trim().is_empty() && max > 0.0 {
+            let d = js_slice(description.trim(), max as usize);
+            let _ = self.ocs(&l, "PUT", &format!("{at}/description"), Some(json!({ "description": d }))).await;
+        }
+        let shown = if room["displayName"].is_null() { name } else { js_string(&room["displayName"]) };
+        Ok(json!({ "token": token, "name": shown, "url": format!("{}/call/{token}", l.base), "public": public, "hasPassword": !password.is_empty(), "lobby": lobby && has_lobby }))
+    }
+
+    /// `GET /api/nextcloud/talk/meeting/:token`: a meeting's settings as Talk has them (never its password).
+    pub async fn talk_meeting_get(&self, token: &str) -> Result<Value, Error> {
+        let token = room_token(token)?;
+        let l = self.need_link().await?;
+        let r = self.ocs(&l, "GET", &format!("{TALK}/room/{token}"), None).await?;
+        Ok(meeting_of(&l, &r))
+    }
+
+    /// `PATCH /api/nextcloud/talk/meeting/:token`: name, who can join, password ("" takes it away), lobby and when it opens.
+    pub async fn talk_meeting_change(&self, token: &str, input: Value) -> Result<Value, Error> {
+        let token = room_token(token)?;
+        let mut i = In::new(&input);
+        let name = string_in(&mut i, "name", true, 1, 255, false);
+        let public = i.bool("public");
+        let password = string_in(&mut i, "password", false, 0, 200, false);
+        let lobby = i.bool("lobby");
+        let start = positive_int(&mut i, "start");
+        i.done()?;
+        let l = self.need_link().await?;
+        let at = format!("{TALK}/room/{token}");
+        let now = meeting_of(&l, &self.ocs(&l, "GET", &at, None).await?);
+        if now["canModerate"] != json!(true) {
+            return Err(refuse(Refusal::Forbidden, "Only a moderator of this conversation can change it."));
+        }
+        let now_public = now["public"] == json!(true);
+        if let Some(n) = name.filter(|n| now["name"].as_str() != Some(n.as_str())) {
+            self.ocs(&l, "PUT", &at, Some(json!({ "roomName": n }))).await?;
+        }
+        if public == Some(true) && !now_public {
+            let body = password.as_ref().filter(|p| !p.is_empty()).map(|p| json!({ "password": p }));
+            self.ocs(&l, "POST", &format!("{at}/public"), body).await?;
+        }
+        if public == Some(false) && now_public {
+            self.ocs(&l, "DELETE", &format!("{at}/public"), None).await?;
+        }
+        if let Some(p) = &password
+            && public.unwrap_or(now_public)
+        {
+            self.ocs(&l, "PUT", &format!("{at}/password"), Some(json!({ "password": p }))).await?;
+        }
+        let on = lobby.unwrap_or(now["lobby"] == json!(true));
+        if lobby.is_some() || (on && start.is_some()) {
+            let timer = start.or_else(|| now["lobbyTimer"].as_i64().filter(|t| *t != 0));
+            let mut body = json!({ "state": if on { 1 } else { 0 } });
+            if on && let Some(t) = timer.filter(|t| *t != 0) {
+                body["timer"] = json!(t);
+            }
+            self.ocs(&l, "PUT", &format!("{at}/webinar/lobby"), Some(body)).await?;
+        }
+        Ok(meeting_of(&l, &self.ocs(&l, "GET", &at, None).await?))
+    }
+
+    /// `DELETE /api/nextcloud/talk/meeting/:token`
+    pub async fn talk_meeting_delete(&self, token: &str) -> Result<Value, Error> {
+        let token = room_token(token)?;
+        let l = self.need_link().await?;
+        let at = format!("{TALK}/room/{token}");
+        if meeting_of(&l, &self.ocs(&l, "GET", &at, None).await?)["canDelete"] != json!(true) {
+            return Err(refuse(Refusal::Forbidden, "You cannot delete this conversation."));
+        }
+        self.ocs(&l, "DELETE", &at, None).await?;
+        Ok(json!({ "ok": true }))
+    }
+
+    // ---- a message as a task, an event, or in a Talk conversation ----
+
+    /// A calendar address must be one of the user's own calendars (never an address from the request reaching elsewhere).
+    async fn own_calendar(&self, l: &Link, url: &str, comp: &str) -> Result<(String, String), Error> {
+        discover_calendars(&l.base, &Self::creds(l), comp)
+            .await?
+            .into_iter()
+            .find(|(u, _)| u == url)
+            .ok_or_else(|| refuse(Refusal::BadInput, if comp == "VTODO" { "Choose one of your task lists." } else { "Choose one of your calendars." }))
+    }
+
+    fn message_link(l: &Link, id: i64) -> String {
+        format!("{}/index.php/apps/ncmail/?message={id}", l.base.strip_suffix('/').unwrap_or(&l.base))
+    }
+
+    fn describe(m: &crate::reading::Msg, link: &str, note: &str) -> String {
+        let from = if m.from_name.is_empty() { m.from_addr.clone() } else { format!("{} <{}>", m.from_name, m.from_addr) };
+        let date = chrono::DateTime::from_timestamp_millis(m.date).unwrap_or_default().format("%a, %d %b %Y %H:%M:%S GMT");
+        let subject = if m.subject.is_empty() { "(no subject)" } else { &m.subject };
+        [note.trim().to_string(), format!("From: {from}"), format!("Date: {date}"), format!("Subject: {subject}"), format!("Open in Mail: {link}")]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    async fn put_new(&self, l: &Link, cal: &str, uid: &str, ics: &str) -> Result<(), Error> {
+        let dir = if cal.ends_with('/') { cal.to_string() } else { format!("{cal}/") };
+        let url = format!("{dir}{}.ics", text::enc(uid));
+        match put_ics(&Self::creds(l), &url, ics, true, "").await.map_err(dav_refused)? {
+            Put::Ok | Put::Exists | Put::Changed => Ok(()),
+        }
+    }
+
+    /// `POST /api/messages/:id/task`: the message as a task in one of the user's task lists, linking back to it.
+    pub async fn message_task(&self, id: &str, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let list = url_in(&mut i, "list");
+        let title = string_in(&mut i, "title", true, 1, 500, true);
+        let due = i.string("due");
+        if due.as_deref().is_some_and(|d| !date_shaped(d)) {
+            i.issue(&["due"], "Invalid");
+        }
+        let note = string_in(&mut i, "note", false, 0, 5000, false).unwrap_or_default();
+        i.done()?;
+        let m = self.load_message(id).await?;
+        let l = self.need_link().await?;
+        let (cal, cal_name) = self.own_calendar(&l, &list.unwrap_or_default(), "VTODO").await?;
+        let uid = format!("{}@ncmail", store::new_id());
+        let link = Self::message_link(&l, m.id);
+        let now = stamp(chrono::Utc::now());
+        let mut props = vec![
+            ("UID".to_string(), uid.clone()),
+            ("DTSTAMP".into(), now.clone()),
+            ("CREATED".into(), now),
+            ("SUMMARY".into(), text::esc_text(&title.unwrap_or_default())),
+            ("DESCRIPTION".into(), text::esc_text(&Self::describe(&m, &link, &note))),
+            ("URL".into(), link),
+            ("STATUS".into(), "NEEDS-ACTION".into()),
+        ];
+        if let Some(d) = due {
+            props.push(("DUE;VALUE=DATE".into(), d.replace('-', "")));
+        }
+        self.put_new(&l, &cal, &uid, &text::ics("VTODO", &props)).await?;
+        Ok(json!({ "ok": true, "list": cal_name }))
+    }
+
+    /// `POST /api/messages/:id/event`: the message as an event in one of the user's calendars, linking back to it.
+    pub async fn message_event(&self, id: &str, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let cal_url = url_in(&mut i, "calendar");
+        let title = string_in(&mut i, "title", true, 1, 500, true);
+        let note = string_in(&mut i, "note", false, 0, 5000, false).unwrap_or_default();
+        let location = string_in(&mut i, "location", false, 0, 500, false).unwrap_or_default();
+        let all_day = i.bool("allDay").unwrap_or(false);
+        let when_in = |i: &mut In, k: &str| match i.get(k) {
+            Some(Value::String(s)) if is_datetime(s) || date_shaped(s) => Some(s.clone()),
+            _ => {
+                i.issue(&[k], "Invalid input");
+                None
+            }
+        };
+        let start = when_in(&mut i, "start");
+        let end = when_in(&mut i, "end");
+        i.done()?;
+        let (start, end) = (start.unwrap_or_default(), end.unwrap_or_default());
+        let m = self.load_message(id).await?;
+        let l = self.need_link().await?;
+        let (cal, cal_name) = self.own_calendar(&l, &cal_url.unwrap_or_default(), "VEVENT").await?;
+        let uid = format!("{}@ncmail", store::new_id());
+        let link = Self::message_link(&l, m.id);
+        let ends_first = || refuse(Refusal::BadInput, "The event ends before it starts.");
+        let when: Vec<(String, String)> = if all_day {
+            let (s, e) = (&start[..10], &end[..10]);
+            let after = chrono::NaiveDate::parse_from_str(e, "%Y-%m-%d").ok().and_then(|d| d.succ_opt());
+            if e < s {
+                return Err(ends_first());
+            }
+            let Some(after) = after else { return Err(ends_first()) };
+            vec![("DTSTART;VALUE=DATE".into(), s.replace('-', "")), ("DTEND;VALUE=DATE".into(), after.format("%Y%m%d").to_string())]
+        } else {
+            match (js_date(&start), js_date(&end)) {
+                (Some(s), Some(e)) if e > s => vec![("DTSTART".into(), stamp(s)), ("DTEND".into(), stamp(e))],
+                _ => return Err(ends_first()),
+            }
+        };
+        let mut props = vec![("UID".to_string(), uid.clone()), ("DTSTAMP".into(), stamp(chrono::Utc::now()))];
+        props.extend(when);
+        props.push(("SUMMARY".into(), text::esc_text(&title.unwrap_or_default())));
+        props.push(("DESCRIPTION".into(), text::esc_text(&Self::describe(&m, &link, &note))));
+        props.push(("URL".into(), link));
+        if !location.trim().is_empty() {
+            props.push(("LOCATION".into(), text::esc_text(location.trim())));
+        }
+        self.put_new(&l, &cal, &uid, &text::ics("VEVENT", &props)).await?;
+        Ok(json!({ "ok": true, "calendar": cal_name }))
+    }
+
+    /// `POST /api/messages/:id/talk`: the message (who, subject, the start of its text) into a Talk conversation.
+    pub async fn message_talk(&self, id: &str, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let token = i.string("token");
+        match &token {
+            None if i.get("token").is_none() => i.issue(&["token"], "Required"),
+            Some(t) if room_token(t).is_err() => i.issue(&["token"], "Invalid"),
+            _ => {}
+        }
+        let note = string_in(&mut i, "note", false, 0, 2000, false).unwrap_or_default();
+        let include_text = i.bool("includeText").unwrap_or(true);
+        i.done()?;
+        let token = token.unwrap_or_default();
+        let m = self.load_message(id).await?;
+        let l = self.need_link().await?;
+        let rooms = self.rooms(&l).await?;
+        let Some(room) = rooms.iter().find(|r| !r["token"].is_null() && js_string(&r["token"]) == token && !truthy(&r["readOnly"])) else {
+            return Err(refuse(Refusal::BadInput, "Choose one of your conversations."));
+        };
+        let from = if m.from_name.is_empty() { m.from_addr.clone() } else { format!("{} <{}>", m.from_name, m.from_addr) };
+        let body = if include_text { self.excerpt(m.id).await } else { String::new() };
+        let subject = if m.subject.is_empty() { "(no subject)" } else { &m.subject };
+        let quoted = if body.is_empty() { String::new() } else { format!("> {}{}", text::no_mentions(&body), if body.encode_utf16().count() >= 400 { "…" } else { "" }) };
+        let message = [note.trim().to_string(), text::no_mentions(&format!("Mail from {from}: {subject}")), quoted].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let message = js_slice(&message, 32000);
+        let posted = self.ocs(&l, "POST", &format!("/ocs/v2.php/apps/spreed/api/v1/chat/{}", text::enc(&token)), Some(json!({ "message": message }))).await?;
+        let anchor = match posted["id"].as_f64() {
+            Some(n) if n.fract() == 0.0 => format!("#message_{}", ocs::num(n)),
+            _ => String::new(),
+        };
+        let url = format!("{}/call/{}{anchor}", l.base.trim_end_matches('/'), text::enc(&token));
+        let conversation = if room["displayName"].is_null() { token.clone() } else { js_string(&room["displayName"]) };
+        Ok(json!({ "ok": true, "conversation": conversation, "url": url }))
+    }
+
+    /// The start of a message's text as kept for reading (nothing when its body isn't kept).
+    async fn excerpt(&self, id: i64) -> String {
+        let Ok(Some(b)) = self.cached_body(id).await else { return String::new() };
+        let words: Vec<&str> = b.body.text.split(js_space).filter(|w| !w.is_empty()).collect();
+        js_slice(&words.join(" "), 400)
+    }
+
+    // ---- Contacts ----
+
+    /// Whether the address is in one of the address books (as copied under Calendars and contacts).
+    async fn is_contact(&self, email: &str) -> Result<bool, Error> {
+        let e = email.to_string();
+        self.read(move |c| c.query_row("select exists (select 1 from dav_contacts k, json_each(k.emails) j where j.value = ?1)", [e], |r| r.get(0))).await
+    }
+
+    /// `GET /api/nextcloud/contacts/known?email=`
+    pub async fn nextcloud_contact_known(&self, email: Option<&str>) -> Result<Value, Error> {
+        let email = email.unwrap_or_default();
+        if self.nc_link().await?.is_none() || email.is_empty() {
+            return Ok(json!({ "connected": false, "known": false }));
+        }
+        Ok(json!({ "connected": true, "known": self.is_contact(&email.to_lowercase()).await? }))
+    }
+
+    /// `POST /api/nextcloud/contacts`: save a sender (or anyone) to the user's address book in Nextcloud.
+    pub async fn nextcloud_add_contact(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let name = i.string("name").unwrap_or_default();
+        let email = i.string("email");
+        match &email {
+            None if i.get("email").is_none() => i.issue(&["email"], "Required"),
+            Some(e) if !crate::accounts::valid_email(e) => i.issue(&["email"], "Invalid email"),
+            _ => {}
+        }
+        i.done()?;
+        let l = self.need_link().await?;
+        let email = email.unwrap_or_default().to_lowercase();
+        if self.is_contact(&email).await? {
+            return Ok(json!({ "added": false, "reason": "already a contact" }));
+        }
+        let books = ocs::address_books(&l).await.map_err(|e| self.nc(&l, e))?;
+        let book = books.iter().find(|b| b.trim_end_matches('/').ends_with("/contacts") && b.matches("/contacts").count() > 0).or(books.first()).cloned();
+        let Some(book) = book else { return Err(refuse(Refusal::Unavailable, "You have no address book in Nextcloud Contacts.")) };
+        let uid = store::new_id();
+        let name = match name.trim() {
+            "" => email.split('@').next().unwrap_or_default().to_string(),
+            n => n.to_string(),
+        };
+        let parts: Vec<&str> = name.split(js_space).collect();
+        let (family, given) = if parts.len() > 1 { (parts[parts.len() - 1].to_string(), parts[..parts.len() - 1].join(" ")) } else { (name.clone(), String::new()) };
+        let esc = text::esc_text;
+        let vcf = [
+            "BEGIN:VCARD".to_string(),
+            "VERSION:3.0".into(),
+            format!("UID:{uid}"),
+            format!("FN:{}", esc(&name)),
+            format!("N:{};{};;;", esc(&family), esc(&given)),
+            format!("EMAIL;TYPE=INTERNET:{email}"),
+            "PRODID:-//Mail//EN".into(),
+            "END:VCARD".into(),
+            String::new(),
+        ]
+        .join("\r\n");
+        let url = ocs::put_card(&l, &book, &uid, &vcf).await.map_err(|e| self.nc(&l, e))?;
+        // shown in suggestions at once (the next copy of the address book replaces it with what Nextcloud has)
+        let emails = json!([email]).to_string();
+        self.read(move |c| {
+            c.execute(
+                "insert or ignore into dav_contacts (collection_id, href, name, emails, org)
+                 select c.id, ?2, ?3, ?4, '' from dav_collections c join dav_accounts a on a.id = c.dav_account_id
+                 where a.use_nextcloud = 1 and c.kind = 'addressbook' and rtrim(c.url, '/') = rtrim(?1, '/')",
+                params![book, url, name, emails],
+            )
+        })
+        .await?;
+        Ok(json!({ "added": true }))
+    }
+
+    /// `GET /api/addressbook/teams`: the Nextcloud Teams the user is a member of, with their members.
+    pub async fn teams(&self) -> Result<Value, Error> {
+        let unavailable = json!({ "available": false, "teams": [] });
+        let Some(l) = self.nc_link().await? else { return Ok(unavailable) };
+        if let Some((at, v)) = lock(&self.cloud.teams).as_ref()
+            && at.elapsed() < TEAMS_FOR
+        {
+            return Ok(v.clone());
+        }
+        let Some(list) = self.teams_ocs(&l, "/circles?limit=200").await? else {
+            *lock(&self.cloud.teams) = Some((Instant::now(), unavailable.clone()));
+            return Ok(unavailable);
+        };
+        let bits = |v: &Value| {
+            let n = js_number(v);
+            if n.is_finite() { (n.trunc() as i64) as i32 } else { 0 }
+        };
+        // the teams one is a member of (not the hidden ones Nextcloud makes for each user and group)
+        let visible: Vec<Value> = list
+            .into_iter()
+            .filter(|t| {
+                let status = &t["initiator"]["status"];
+                t["id"].is_string() && bits(&t["config"]) & (1 | 2 | 4 | 1024 | 2048) == 0 && (status.is_null() || status == "Member")
+            })
+            .take(100)
+            .collect();
+        let mut raw: Vec<Vec<Value>> = Vec::new();
+        for t in &visible {
+            let id = t["id"].as_str().unwrap_or_default();
+            raw.push(self.teams_ocs(&l, &format!("/circles/{}/members", text::enc(id))).await?.unwrap_or_default());
+        }
+        let user_ids: Vec<String> = {
+            let mut v: Vec<String> = raw.iter().flatten().filter(|m| m["userType"] == json!(1)).map(|m| js_string(&m["userId"])).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let email_of: HashMap<String, String> = if user_ids.is_empty() {
+            HashMap::new()
+        } else {
+            let ids = json!(user_ids).to_string();
+            self.read(move |c| {
+                c.prepare(
+                    "select k.uid, json_extract(k.emails, '$[0]') from dav_contacts k join dav_collections c on c.id = k.collection_id
+                     join dav_accounts a on a.id = c.dav_account_id
+                     where a.use_nextcloud = 1 and k.uid in (select value from json_each(?1)) and json_array_length(k.emails) > 0
+                     order by c.read_only",
+                )?
+                .query_map([ids], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect()
+            })
+            .await?
+        };
+        let kind_of = |m: &Value| -> &'static str {
+            let t = js_number(&m["userType"]);
+            if t == 16.0 && js_number(&m["basedOn"]["source"]) == 2.0 {
+                return "group";
+            }
+            match t as i64 {
+                _ if t.fract() != 0.0 || t.is_nan() => "other",
+                1 => "user",
+                2 => "group",
+                4 => "email",
+                8 => "contact",
+                16 => "team",
+                _ => "other",
+            }
+        };
+        let or = |a: &Value, b: &Value, c: &str| if truthy(a) { js_string(a) } else if truthy(b) { js_string(b) } else { c.to_string() };
+        let mut teams: Vec<(String, Value)> = visible
+            .iter()
+            .zip(raw)
+            .map(|(t, members)| {
+                let mut ms: Vec<(String, Value)> = members
+                    .iter()
+                    .filter(|m| !m.is_null() && (m["status"].is_null() || m["status"] == "Member"))
+                    .map(|m| {
+                        let kind = kind_of(m);
+                        let id = if m["userId"].is_null() { String::new() } else { js_string(&m["userId"]) };
+                        let email = match kind {
+                            "user" => email_of.get(&id).cloned().unwrap_or_default(),
+                            "email" | "contact" if id.contains('@') => id.to_lowercase(),
+                            _ => String::new(),
+                        };
+                        let name = if truthy(&m["displayName"]) { js_string(&m["displayName"]) } else { id };
+                        (name.clone(), json!({ "name": name, "email": email, "kind": kind }))
+                    })
+                    .collect();
+                ms.sort_by(|a, b| store::text_order(&a.0, &b.0));
+                let name = or(&t["displayName"], &t["name"], "Team");
+                let description = t["description"].as_str().unwrap_or_default();
+                (name.clone(), json!({ "id": js_string(&t["id"]), "name": name, "description": description, "members": ms.into_iter().map(|m| m.1).collect::<Vec<_>>() }))
+            })
+            .collect();
+        teams.sort_by(|a, b| store::text_order(&a.0, &b.0));
+        let value = json!({ "available": true, "teams": teams.into_iter().map(|t| t.1).collect::<Vec<_>>() });
+        *lock(&self.cloud.teams) = Some((Instant::now(), value.clone()));
+        Ok(value)
+    }
+
+    /// A Teams (circles) OCS call: None when Teams isn't there (or answers oddly).
+    async fn teams_ocs(&self, l: &Link, path: &str) -> Result<Option<Vec<Value>>, Error> {
+        let sep = if path.contains('?') { '&' } else { '?' };
+        let url = format!("{}/ocs/v2.php/apps/circles{path}{sep}format=json", l.base.trim_end_matches('/'));
+        let ask = link::Ask::new("GET").header("OCS-APIRequest", "true").header("accept", "application/json");
+        let r = link::fetch(l, &url, ask).await.map_err(|e| self.nc(l, e))?;
+        if !r.ok() {
+            return Ok(None);
+        }
+        Ok(r.json().and_then(|j| j["ocs"]["data"].as_array().cloned()))
+    }
+}
+
+/// zod's `.url()`: an address JavaScript's URL parser takes.
+fn url_in(i: &mut In, k: &str) -> Option<String> {
+    let s = i.string(k);
+    match &s {
+        None if i.get(k).is_none() => i.issue(&[k], "Required"),
+        Some(u) if url::Url::parse(u.trim()).is_err() => i.issue(&[k], "Invalid url"),
+        _ => {}
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_sort_naturally() {
+        let mut v = vec!["file10.txt", "File2.txt", "file1.txt", "Äpple", "apple", "b"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["Äpple", "apple", "b", "file1.txt", "File2.txt", "file10.txt"]);
+    }
+
+    #[test]
+    fn dates_as_zod_takes_them() {
+        assert!(is_datetime("2026-01-01T10:00:00Z"));
+        assert!(is_datetime("2026-01-01T10:00:00.123+01:00"));
+        assert!(!is_datetime("2026-01-01T10:00Z"));
+        assert!(!is_datetime("2026-02-30T10:00:00Z"));
+        assert!(!is_datetime("2026-01-01T24:00:00Z"));
+        assert!(date_shaped("2026-02-30"));
+        assert_eq!(js_date("2026-01-01T10:00:00+01:00").map(stamp).as_deref(), Some("20260101T090000Z"));
+        assert_eq!(js_date("2026-01-01").map(stamp).as_deref(), Some("20260101T000000Z"));
+    }
+
+    #[test]
+    fn tokens() {
+        assert!(room_token("abc12345").is_ok());
+        assert!(room_token("ab-c").is_err());
+        assert!(room_token("abc").is_err());
+    }
+}

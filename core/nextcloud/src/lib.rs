@@ -1,9 +1,15 @@
 //! Nextcloud: connecting with Login Flow v2 (an app password), attaching from and saving to Files, Teams, and Talk
 //! links.
 //!
-//! So far (phase 2, step 2): the address the user enters, checked to be a Nextcloud.
+//! The address the user enters, checked to be a Nextcloud (here); the connection and its requests (`link`), Files over
+//! WebDAV (`files`), Nextcloud's OCS API and Talk (`ocs`), and the iCalendar and vCard text written to it (`text`).
 //!
 //! Part of brevduva-core: no HTTP, Tauri or UI types here (`scripts/check-core.sh`).
+
+pub mod files;
+pub mod link;
+pub mod ocs;
+pub mod text;
 
 use std::time::Duration;
 

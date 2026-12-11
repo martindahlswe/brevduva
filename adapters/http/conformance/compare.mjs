@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
+import { fakeNextcloud } from "./fake-nextcloud.mjs";
 
 const root = join(import.meta.dirname, "..", "..", "..");
 const TOKEN = "conformance-token-0123456789abcdefghijklmnopqrstuvwxyz";
@@ -49,19 +50,27 @@ async function start(name, cmd, args, opts, url, header) {
   throw new Error(`${name} did not start:\n${log}`);
 }
 
-const node = await start("NCMail", process.execPath, ["--import", "tsx", "src/server.ts"], {
+// NCMail as Brevduva ships it (brevduva-patches.mjs: the changes the bundle makes that change answers)
+const node = await start("NCMail", process.execPath, ["--no-deprecation", "--import", join(import.meta.dirname, "brevduva-patches.mjs"), "--import", "tsx", "src/server.ts"], {
   cwd: join(root, "ncmail", "apps", "api"),
-  env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3" },
+  env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3",
+    NCMAIL_OFFLINE_CHANGES: "1", NCMAIL_SNOOZE_TICK_MS: "1000" },
 }, "http://127.0.0.1:4191", "x-ncmail-desktop");
 const rust = await start("Rust", join(root, "target", "debug", "brevduva-service"), [], {
-  env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3" },
+  env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3",
+    BREVDUVA_SNOOZE_TICK_MS: "1000" },
 }, (log) => log.match(/listening on (http:\/\/\S+)/)?.[1], "x-brevduva-desktop");
 
 /** One request to a service, with the token (`ok`), another token, or none. */
-async function ask(svc, path, token, method = "GET", body) {
+async function ask(svc, path, token, method = "GET", body, upload) {
   const headers = token === "ok" ? { [svc.header]: TOKEN } : token === "wrong" ? { [svc.header]: TOKEN.slice(0, -1) + "!" } : {};
   if (body !== undefined) headers["content-type"] = "application/json";
-  const r = await fetch(`${svc.url}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+  let payload = body === undefined ? undefined : JSON.stringify(body);
+  if (upload) {
+    payload = new FormData();
+    payload.append("file", new Blob([upload.content], { type: upload.type }), upload.name);
+  }
+  const r = await fetch(`${svc.url}${path}`, { method, headers, body: payload, signal: AbortSignal.timeout(30000) });
   if (r.headers.get("content-type")?.startsWith("text/event-stream")) {
     const reader = r.body.getReader();
     const { value } = await reader.read();
@@ -89,6 +98,8 @@ function strip(a, ids) {
   // a message (it has a uid, or is a page's `next`) or a folder: each has numbers of its own
   let kind = "f";
   const walk = (v, key) => {
+    // each service has a Nextcloud of its own (step 11), the same but for its port
+    if (typeof v === "string") v = v.replace(/127\.0\.0\.1:1860[12]/g, "(nextcloud)");
     if (typeof v === "string" && UUID.test(v)) {
       if (!ids.has(v)) ids.set(v, `(id ${ids.size + 1})`);
       return ids.get(v);
@@ -97,24 +108,39 @@ function strip(a, ids) {
     if (key === "createdAt" && typeof v === "string") return "(time)";
     if (key === "lastSyncedAt" && typeof v === "string") return "(time)";
     if (key === "lastEvent" && typeof v === "string") return "(time)";
+    if (key === "sendAt" && typeof v === "string") return "(time)";
     // the background cycle may be syncing at any moment, in either service (the waits below look at the real values)
     if (key === "syncing" || key === "queued") return "(timing)";
     // folder and message ids are numbers each service counts on its own
-    if ((key === "id" || key === "folderId") && typeof v === "string" && /^\d+$/.test(v)) {
-      const k = `${key === "folderId" ? "f" : kind}${v}`;
+    if ((key === "id" || key === "folderId" || key === "threadId" || key === "outboxId") && typeof v === "string" && /^\d+$/.test(v)) {
+      const k = `${key === "folderId" ? "f" : key === "threadId" ? "t" : key === "outboxId" ? "o" : kind}${v}`;
       if (!ids.has(k)) ids.set(k, `(n ${ids.size + 1})`);
       return ids.get(k);
     }
     if (key === "issues" && Array.isArray(v)) return "(issues)";
+    // card and event ids: [collection, name in it, ...] as base64url JSON; names made here are random
+    if (typeof v === "string" && /^[A-Za-z0-9_-]{24,}$/.test(v)) {
+      try {
+        const d = JSON.parse(Buffer.from(v, "base64url").toString("utf8"));
+        if (Array.isArray(d) && UUID.test(d[0])) {
+          if (!ids.has(v)) ids.set(v, `(obj ${ids.size + 1})`);
+          return ids.get(v);
+        }
+      } catch { /* not one */ }
+    }
+    if ((key === "etag" || key === "syncedAt") && typeof v === "string") return `(${key})`;
+    // a new card or event's UID is random
+    if (key === "uid" && typeof v === "string" && UUID.test(v)) return "(uid)";
     // sanitize-html writes empty elements as <img ... />, ammonia as <img ...>: the same HTML
-    if (key === "html" && typeof v === "string") return v.replace(/\s*\/>/g, ">");
+    if ((key === "html" || key === "signatureHtml") && typeof v === "string") return v.replace(/\s*\/>/g, ">");
     // found by the first sync, which both start as soon as an account is added: it may not have run yet
     if (key === "supportsAcl") return "(after the first sync)";
     if (Array.isArray(v)) return v.map((x) => walk(x));
     if (v && typeof v === "object") {
       const outer = kind;
-      kind = "uid" in v || "v" in v ? "m" : key === undefined || "path" in v ? "f" : kind;
-      const out = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+      kind = "uid" in v || "v" in v || ("date" in v && "id" in v) ? "m" : key === undefined || "path" in v ? "f" : kind;
+      // in the order of the keys, so ids are numbered the same whatever order each service writes its keys in
+      const out = Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, walk(x, k)]));
       kind = outer;
       return out;
     }
@@ -249,16 +275,310 @@ const large = crlf([
   "--m", "Content-Type: text/plain; charset=utf-8", 'Content-Disposition: attachment; filename="lista.txt"',
   "Content-Transfer-Encoding: quoted-printable", "", "k=C3=B6p film", "--m--", "",
 ]);
+// step 5: conversations ("Samtal"), by reply headers, by subject only, bridged, and across folders (a reply in Sent)
+const msg = ({ date, from, to = "u02@example.test", cc, subject, id, irt, refs }) => crlf([
+  `Date: ${date} Nov 2026 10:00:00 +0000`, `From: ${from}`, `To: ${to}`, ...(cc ? [`Cc: ${cc}`] : []), `Subject: ${subject}`,
+  `Message-ID: <${id}@example.test>`, ...(irt ? [`In-Reply-To: <${irt}@example.test>`] : []),
+  ...(refs ? [`References: ${refs.map((r) => `<${r}@example.test>`).join(" ")}`] : []), "", `Om ${subject}.`, "",
+]);
+const BO = "Bo <bo@example.test>", ME = "Sync <u02@example.test>";
+const talk = [
+  [msg({ date: "01", from: BO, subject: "Offert till Bo", id: "a1" }), ["\\Seen"]],
+  [msg({ date: "03", from: BO, subject: "Re: Offert till Bo", id: "a3", refs: ["a1", "a2"] }), []],
+  [msg({ date: "01", from: ME, to: "Eva <eva@example.test>", subject: "Projektplan våren", id: "s0" }), ["\\Seen"]],
+  [msg({ date: "04", from: "Eva <eva@example.test>", cc: BO, subject: "SV: Projektplan våren", id: "s1" }), []],
+  [msg({ date: "05", from: "Cia <cia@example.test>", subject: "Lunch på fredag", id: "b1" }), ["\\Seen"]],
+  [msg({ date: "06", from: "Dan <dan@example.test>", subject: "Kvartalsrapport", id: "c1" }), ["\\Seen", "\\Flagged"]],
+  [msg({ date: "07", from: "Dan <dan@example.test>", subject: "Re: Kvartalsrapport", id: "m1", refs: ["c1", "b1"] }), []],
+  [msg({ date: "08", from: "Nyheter <news@example.test>", subject: "Nyhetsbrev vecka 45", id: "n1" }), ["\\Seen"]],
+  [msg({ date: "09", from: "Nyheter <news@example.test>", subject: "Nyhetsbrev vecka 45", id: "n2" }), []],
+];
+await onServer(async (c) => {
+  await c.mailboxDelete("Samtal").catch(() => {});
+  await c.mailboxCreate("Samtal");
+  for (const [m, flags] of talk) await c.append("Samtal", m, flags);
+  await c.append("Sent", msg({ date: "02", from: ME, to: BO, subject: "Re: Offert till Bo", id: "a2", irt: "a1", refs: ["a1"] }), ["\\Seen"]);
+});
 await onServer(async (c) => {
   await c.mailboxDelete("Läsa").catch(() => {});
   await c.mailboxCreate("Läsa");
   for (const m of [rich, lookalike, forged, plain, large]) await c.append("Läsa", m, []);
 });
+// step 6: read-receipt requests (one for each service, since answering one marks it on the server) and a list to leave by mail
+const asking = (who) => crlf([
+  "Return-Path: <boss@example.test>", "Date: Mon, 07 Dec 2026 10:00:00 +0000", "From: Boss <boss@example.test>",
+  "To: u02@example.test", `Subject: Kvitto ${who}`, `Message-ID: <kvitto-${who}@example.test>`,
+  "Disposition-Notification-To: Boss <boss@example.test>", "", "Läs detta.", "",
+]);
+const listMail = crlf([
+  "Date: Mon, 07 Dec 2026 11:00:00 +0000", "From: Lista <list@example.test>", "To: u02@example.test", "Subject: Veckobrev",
+  "Message-ID: <lista@example.test>", "List-Unsubscribe: <mailto:leave@example.test?subject=bye>", "", "Nytt i veckan.", "",
+]);
+await onServer(async (c) => {
+  await c.mailboxDelete("Kvitto").catch(() => {});
+  await c.mailboxCreate("Kvitto");
+  for (const m of [asking("node"), asking("rust"), listMail]) await c.append("Kvitto", m, []);
+});
+/**
+ * Brings the same folders of two mailboxes (one per service) to the same next UID, so what is added next gets the same UIDs
+ * in both: a run that stopped halfway leaves one ahead of the other. The filler messages go with the seeding's clear-out.
+ */
+async function alignUids(users, folders) {
+  const conns = await Promise.all(users.map(async (user) => { const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } }); await c.connect(); return c; }));
+  try {
+    for (const f of folders) {
+      const next = await Promise.all(conns.map((c) => c.status(f, { uidNext: true }).then((s) => s.uidNext, () => null)));
+      if (next.includes(null)) continue;
+      const top = Math.max(...next);
+      for (const [i, c] of conns.entries()) {
+        for (let n = next[i]; n < top; n++) await c.append(f, crlf(["Subject: filler", "", "x", ""]), ["\\Deleted"]);
+        if (next[i] < top) { const lock = await c.getMailboxLock(f); try { await c.messageDelete("1:*").catch(() => {}); } finally { lock.release(); } }
+      }
+    }
+  } finally { for (const c of conns) await c.logout(); }
+}
+await alignUids(["u05@example.test", "u06@example.test"], ["INBOX", "Trash", "Junk", "Sent", "Drafts", "Archive"]);
+// step 7: a mailbox for each service (u05 for NCMail, u06 for Rust), the same in both, reached through a proxy of its own
+// that can be cut, so changes made while the mail server can't be reached are queued and sent later
+const ch = (date, subject, id) => crlf([`Date: ${date} Jan 2027 10:00:00 +0000`, "From: Bo <bo@example.test>", "To: me@example.test",
+  `Subject: ${subject}`, `Message-ID: <${id}@example.test>`, "", `Om ${subject}.`, ""]);
+for (const user of ["u05@example.test", "u06@example.test"]) {
+  const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
+  await c.connect();
+  try {
+    for (const f of ["Projekt", "Snoozed"]) await c.mailboxDelete(f).catch(() => {});
+    for (const f of ["INBOX", "Trash", "Junk"]) {
+      const lock = await c.getMailboxLock(f);
+      try { await c.messageDelete("1:*").catch(() => {}); } finally { lock.release(); }
+    }
+    await c.mailboxCreate("Projekt");
+    for (const [m, flags] of [[ch("01", "Ett", "e1"), []], [ch("02", "Två", "e2"), ["\\Seen"]], [ch("03", "Tre", "e3"), []], [ch("04", "Fyra", "e4"), ["\\Seen", "\\Flagged"]]]) {
+      await c.append("INBOX", m, flags);
+    }
+  } finally { await c.logout(); }
+}
+const net = await import("node:net");
+// step 9: a mailbox for each service again (u07 for NCMail, u08 for Rust) with no folders of its own, no filters and a
+// fresh "Delad" (so it is shared with nobody)
+async function sieveReset(user) {
+  const sock = net.connect(14190, "127.0.0.1");
+  let buf = "";
+  sock.on("data", (d) => { buf += d.toString("utf8"); });
+  const waitOk = async () => { for (let i = 0; i < 100 && !/^(OK|NO|BYE)\b.*\r\n$/m.test(buf); i++) await new Promise((r) => setTimeout(r, 20)); buf = ""; };
+  await waitOk();
+  for (const line of [`AUTHENTICATE "PLAIN" "${Buffer.from(`\0${user}\0test`).toString("base64")}"`, 'SETACTIVE ""', 'DELETESCRIPT "ncmail"', "LOGOUT"]) {
+    sock.write(`${line}\r\n`);
+    await waitOk();
+  }
+  sock.destroy();
+}
+for (const user of ["u07@example.test", "u08@example.test"]) {
+  const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
+  await c.connect();
+  try {
+    const mine = (await c.list()).filter((f) => !f.specialUse && f.path !== "INBOX" && !/^(Shared|Public)\//.test(f.path));
+    for (const f of mine.sort((a, b) => b.path.length - a.path.length)) await c.mailboxDelete(f.path).catch(() => {});
+    // what an earlier run left in Trash
+    for (const f of (await c.list()).filter((f) => /^Trash\//.test(f.path)).sort((a, b) => b.path.length - a.path.length)) await c.mailboxDelete(f.path).catch(() => {});
+    await c.mailboxCreate("Delad");
+  } finally { await c.logout(); }
+  await sieveReset(user);
+}
+// step 10: signed and encrypted mail, made fresh with NCMail's own libraries (secure-fixtures.mjs), in a mailbox for each
+// service (u41 for NCMail, u42 for Rust; NCMail's own tests use u01–u20) whose account sends as uno@example.test, the address the keys are issued for
+const { secureFixtures } = await import("./secure-fixtures.mjs");
+const sec10 = await secureFixtures(root);
+await alignUids(["u41@example.test", "u42@example.test"], ["INBOX", "Drafts", "Sent", "Trash"]);
+for (const user of ["u41@example.test", "u42@example.test"]) {
+  const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
+  await c.connect();
+  try {
+    for (const f of ["INBOX", "Drafts", "Sent"]) {
+      const lock = await c.getMailboxLock(f).catch(() => null);
+      if (!lock) continue;
+      try { if (c.mailbox.exists) await c.messageDelete("1:*"); } finally { lock.release(); }
+    }
+    for (const m of sec10.messages) await c.append("INBOX", m, []);
+  } finally { await c.logout(); }
+}
+const acc10 = { name: "Hemlig", senderName: "Uno Uno", email: "uno@example.test",
+  imap: { host: "127.0.0.1", port: 11143, security: "none", username: "{mbox10}", password: "test" },
+  smtp: { host: "127.0.0.1", port: 11025, security: "none", username: "{mbox10}", password: "test" } };
+const keyFile = (name, v) => ({ files: [{ name, contentBase64: sec10.vars[v] }] });
+const bySerial = (b) => Object.fromEntries(b.items.map((i) => [i.subject.split(" ")[0].toLowerCase(), i.id]));
+/** What Mailpit caught (`n` messages), each opened by the judge: kinds, who can read it, signatures, the words inside. */
+async function judged(n) {
+  let list = [];
+  for (let i = 0; i < 100; i++) {
+    list = (await (await fetch(`${MAILPIT}/api/v1/messages`)).json()).messages ?? [];
+    if (list.length >= n) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const out = [];
+  for (const m of list.reverse()) out.push(await sec10.judge(Buffer.from(await (await fetch(`${MAILPIT}/api/v1/message/${m.ID}/raw`)).arrayBuffer())));
+  return out;
+}
+const sentOnly = (a) => ({ status: a.status, body: a.body, judged: a.judged });
+/** The reader's answer, but for the text of HTML-only mail: the known difference of step 4 (html-to-text in NCMail). */
+const htmlOnly = (a) => ({ ...a, body: a.body?.html ? { ...a.body, text: "(made from the HTML)" } : a.body });
+
+/** A TCP proxy to the IMAP server that can be cut (connections refused, open ones dropped) and joined again. */
+function proxy(port) {
+  const open = new Set();
+  let srv;
+  const up = () => new Promise((r) => {
+    srv = net.createServer((a) => {
+      const b = net.connect(11143, "127.0.0.1");
+      open.add(a); open.add(b);
+      a.pipe(b); b.pipe(a);
+      for (const x of [a, b]) { x.on("error", () => {}); x.on("close", () => { open.delete(x); a.destroy(); b.destroy(); }); }
+    });
+    srv.listen(port, "127.0.0.1", r);
+  });
+  const down = () => new Promise((r) => { for (const x of open) x.destroy(); open.clear(); srv.close(() => r()); });
+  return { up, down };
+}
+const proxies = [proxy(11205), proxy(11206)];
+for (const p of proxies) await p.up();
+const acc9 = { name: "Filter", senderName: "Filter", email: "{mbox9}",
+  imap: { host: "127.0.0.1", port: 11143, security: "none", username: "{mbox9}", password: "test" },
+  smtp: { host: "127.0.0.1", port: 11025, security: "none", username: "{mbox9}", password: "test" } };
+/** The mailbox's own address differs (u07, u08): the same answer otherwise. */
+const me9 = (a) => JSON.parse(JSON.stringify(a).replace(/u0[78]@example\.test/g, "(me)"));
+const rules9 = {
+  vacation: { enabled: true, subject: "Borta \"en\" vecka", body: "Hej!\nJag är borta.\n.\nMvh", days: 3, from: "2027-01-01", to: "2027-01-08" },
+  rules: [
+    { id: "r1", name: "Nyhetsbrev", match: "any", conditions: [{ field: "list-id", op: "contains", value: "news" }, { field: "from", op: "starts-with", value: "nyhet*?" }],
+      actions: [{ type: "move", value: "Arkivet/2026" }, { type: "read" }, { type: "label", value: "arbete" }] },
+    { id: "r2", name: "Stort\nnamn", conditions: [{ field: "size", op: "over", value: "12" }], actions: [{ type: "star" }, { type: "forward", value: "bo@example.test" }, { type: "stop" }] },
+    { id: "r3", enabled: false, conditions: [{ field: "subject", op: "is", value: "x" }], actions: [{ type: "discard" }] },
+    { id: "r4", conditions: [{ field: "to", op: "not-contains", value: "me" }, { field: "cc", op: "ends-with", value: "@x.test" }], actions: [{ type: "discard" }, { type: "label", value: "BAD label" }] },
+    { id: "r5", conditions: [{ field: "subject", op: "is", value: "y" }], actions: [{ type: "forward", value: "not an address" }, { type: "label", value: "ok-1" }] },
+  ],
+};
+const ch1 = { name: "Ändra", senderName: "Ändra", email: "{mbox}",
+  imap: { host: "127.0.0.1", port: "{pport}", security: "none", username: "{mbox}", password: "test" },
+  smtp: { host: "127.0.0.1", port: 11025, security: "none", username: "{mbox}", password: "test" } };
+/** A list's messages by subject (`<prefix><subject>`: id). */
+const bySubject = (prefix) => (b) => Object.fromEntries(b.items.map((i) => [`${prefix}${i.subject.toLowerCase().replace("å", "a")}`, i.id]));
+/** A message waiting for an offline move has a placeholder UID of its own row (minus its id). */
+const waiting = (a) => ({ ...a, body: a.body && { ...a.body, items: a.body.items?.map((i) => ({ ...i, uid: Number(i.uid) < 0 ? "(waiting)" : i.uid })) } });
+
+// step 8: a calendar and an address book for each service on the test stack's Radicale (dav1 for NCMail, dav2 for Rust),
+// the same in both
+const RADICALE = "http://127.0.0.1:15232";
+async function radicale(user, path, method, body, headers = {}) {
+  const r = await fetch(`${RADICALE}/${user}/${path}`, { method, body, headers: { authorization: `Basic ${Buffer.from(`${user}:test`).toString("base64")}`, ...headers } });
+  return r.status;
+}
+const vcf = (lines) => ["BEGIN:VCARD", ...lines, "END:VCARD", ""].join("\r\n");
+const CARDS = {
+  "asa.vcf": vcf(["VERSION:3.0", "UID:asa", "FN:Åsa Berg", "N:Berg;Åsa;;;", "ORG:Acme;Sälj", "EMAIL;TYPE=INTERNET,WORK,pref:asa@example.test", "item1.EMAIL;TYPE=INTERNET:asa@hem.test",
+    "item1.X-ABLabel:Stugan", "TEL;TYPE=CELL:070-111", "CATEGORIES:Styrelse,Vänner", "BDAY:1980-02-03", "NOTE:Rad ett\\nrad två", "X-CUSTOM:behåll"]),
+  "bo.vcf": vcf(["VERSION:4.0", "UID:bo", "FN:Bo Ek", "EMAIL:bo@example.test", "ADR;TYPE=home:;;Gatan 1;Ort;;123 45;Sverige", "CATEGORIES:Vänner"]),
+  "inga.vcf": vcf(["VERSION:3.0", "UID:inga", "FN:Inga Adress", "TEL:08-1"]),
+  "team.vcf": vcf(["VERSION:3.0", "UID:team", "FN:Teamet", "N:Teamet;;;;", "X-ADDRESSBOOKSERVER-KIND:group", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:asa", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:nobody"]),
+};
+const STHLM = ["BEGIN:VTIMEZONE", "TZID:Europe/Stockholm", "BEGIN:DAYLIGHT", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "DTSTART:19700329T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+  "END:DAYLIGHT", "BEGIN:STANDARD", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "DTSTART:19701025T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD", "END:VTIMEZONE"];
+const ics = (lines) => ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Test//Test//EN", ...lines, "END:VCALENDAR", ""].join("\r\n");
+const EVENTS = {
+  "lunch.ics": ics([...STHLM, "BEGIN:VEVENT", "UID:lunch", "SUMMARY:Lunch med Åsa", "LOCATION:Kafét", "DESCRIPTION:Rad ett\\nrad två", "DTSTART;TZID=Europe/Stockholm:20300110T120000",
+    "DTEND;TZID=Europe/Stockholm:20300110T130000", "STATUS:confirmed", "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:-PT15M", "END:VALARM", "END:VEVENT"]),
+  "standup.ics": ics([...STHLM, "BEGIN:VEVENT", "UID:standup", "SUMMARY:Standup", "DTSTART;TZID=Europe/Stockholm:20300107T090000", "DURATION:PT15M",
+    "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20300301T000000Z", "EXDATE;TZID=Europe/Stockholm:20300109T090000", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:standup", "RECURRENCE-ID;TZID=Europe/Stockholm:20300114T090000", "SUMMARY:Standup (flyttad)", "DTSTART;TZID=Europe/Stockholm:20300114T100000",
+    "DTEND;TZID=Europe/Stockholm:20300114T101500", "END:VEVENT"]),
+  "invite.ics": ics(["BEGIN:VEVENT", "UID:invite", "SUMMARY:Styrelsemöte", "DTSTART:20300120T150000Z", "DTEND:20300120T160000Z", "ORGANIZER;CN=Bo Ek:mailto:bo@example.test",
+    "ATTENDEE;CN=Bo Ek;PARTSTAT=ACCEPTED:mailto:bo@example.test", "ATTENDEE;CN=Två;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:U02@example.test", "END:VEVENT"]),
+  "daily.ics": ics(["BEGIN:VEVENT", "UID:daily", "SUMMARY:Promenad", "DTSTART:20291220T070000Z", "DTEND:20291220T073000Z", "RRULE:FREQ=DAILY", "END:VEVENT"]),
+  "broken.ics": ics(["BEGIN:VEVENT", "UID:broken", "SUMMARY:Trasig", "DTSTART:2030XXXX", "END:VEVENT"]),
+};
+for (const user of ["dav1", "dav2"]) {
+  for (const c of ["work/", "contacts/", "home/"]) await radicale(user, c, "DELETE");
+  await radicale(user, "work/", "MKCALENDAR", `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/"><d:set><d:prop><d:displayname>Jobb</d:displayname><ic:calendar-color>#2E9E6AFF</ic:calendar-color></d:prop></d:set></c:mkcalendar>`);
+  await radicale(user, "home/", "MKCALENDAR", `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>Hemma</d:displayname></d:prop></d:set></c:mkcalendar>`);
+  await radicale(user, "contacts/", "MKCOL", `<?xml version="1.0"?><d:mkcol xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:set><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>Folk</d:displayname></d:prop></d:set></d:mkcol>`);
+  for (const [name, card] of Object.entries(CARDS)) await radicale(user, `contacts/${name}`, "PUT", card, { "content-type": "text/vcard" });
+  for (const [name, ev] of Object.entries(EVENTS)) await radicale(user, `work/${name}`, "PUT", ev, { "content-type": "text/calendar" });
+  await radicale(user, "home/semester.ics", "PUT", ics(["BEGIN:VEVENT", "UID:semester", "SUMMARY:Semester", "DTSTART;VALUE=DATE:20300114", "DTEND;VALUE=DATE:20300119", "END:VEVENT"]), { "content-type": "text/calendar" });
+}
+// step 11: a Nextcloud for each service (fake-nextcloud.mjs), its calendars and contacts those of that service's Radicale user
+const ncs = [await fakeNextcloud(18601, "dav1", RADICALE), await fakeNextcloud(18602, "dav2", RADICALE)];
+const ncOf = (v) => ncs[v.who === "node" ? 0 : 1];
+// step 8: invitations by mail ("Inbjudan"), older than the two weeks that are added by themselves, so the checks add them
+const AUTH_BO = "Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bo@example.test; dkim=pass header.d=example.test; dmarc=pass header.from=example.test";
+const invite = ({ subject, id, method, seq, extra = [], uid = "planering-2030", date = "Tue, 10 Nov 2026 09:00:00 +0000" }) => crlf([
+  AUTH_BO, `Date: ${date}`, "From: Bo Ek <bo@example.test>", "To: u02@example.test", `Subject: ${subject}`,
+  `Message-ID: <${id}@example.test>`, "MIME-Version: 1.0", 'Content-Type: multipart/alternative; boundary="a"', "",
+  "--a", "Content-Type: text/plain; charset=utf-8", "", `${subject}.`, "",
+  "--a", `Content-Type: text/calendar; charset=utf-8; method=${method}`, "", ...ics([`METHOD:${method}`, "BEGIN:VEVENT", `UID:${uid}`,
+    `SEQUENCE:${seq}`, "SUMMARY:Planeringsdag", "DTSTART:20300125T090000Z", "DTEND:20300125T150000Z", "LOCATION:Rum 3", "DESCRIPTION:Länk: https://meet.example.test/x",
+    "ORGANIZER;CN=Bo Ek:mailto:bo@example.test", "ATTENDEE;CN=Bo Ek;PARTSTAT=ACCEPTED:mailto:bo@example.test",
+    "ATTENDEE;CN=Två;RSVP=TRUE;PARTSTAT=NEEDS-ACTION:mailto:u02@example.test", ...extra, "END:VEVENT"]).split("\r\n"), "--a--", "",
+]);
+const vcsMail = crlf([
+  "Date: Wed, 11 Nov 2026 09:00:00 +0000", "From: Cia <cia@example.test>", "To: u02@example.test", "Subject: Gammal kalender", "Message-ID: <vcs@example.test>",
+  "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="m"', "", "--m", "Content-Type: text/plain", "", "Se bilagan.", "",
+  "--m", 'Content-Type: text/x-vcalendar; name="mote.vcs"', 'Content-Disposition: attachment; filename="mote.vcs"', "",
+  "BEGIN:VCALENDAR", "VERSION:1.0", "BEGIN:VEVENT", "UID:vcs-1", "SUMMARY;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:M=C3=B6te i stugan", "DTSTART:20300127T100000Z",
+  "DTEND:20300127T110000Z", "ORGANIZER:MAILTO:cia@example.test", "ATTENDEE;ROLE=ATTENDEE;STATUS=NEEDS ACTION;RSVP=YES:u02@example.test", "END:VEVENT", "END:VCALENDAR", "",
+  "--m--", "",
+]);
+const TNEF = "eJ8+IgEAAQiABwAeAAAASVBNLk1pY3Jvc29mdCBTY2hlZHVsZS5NdGdSZXEAlQoBBIABAAUAAADEbW5lAAQCAQOQBgAcAQAABwAAAB4AGgABAAAAHQAAAElQTS5TY2hlZHVsZS5NZWV0aW5nLlJlcXVlc3QAAAAAQABrgwIgBgAAAAAAwAAAAAAAAEYAAAAADYIAAACorc5KG90BQABZggIgBgAAAAAAwAAAAAAAAEYAAAAADoIAAAAQcjBTG90BAgHlg5Da2G4LRRsQmNoAqgA/EwUAAAAAIwAAAAEAAAAwAAAABAAAAIIA4AB0xbcQGoLgCAfqDAEAAAAAAAAAAAAAAAAAAAAAAAAAEAAAAAEjRWeJAwAlgAIgBgAAAAAAwAAAAAAAAEYAAAAAAYIAAAEAAAAfADcAAQAAABAAAABTAHUAYgBqAGUAYwB0AAAAHwAAEAEAAAAGAAAAIAAgAAAAAACJKg==";
+const tnefMail = crlf([
+  "Date: Thu, 12 Nov 2026 09:00:00 +0000", "From: Org Anizer <org@example.org>", "To: u02@example.test", "Subject: Outlook", "Message-ID: <tnef@example.test>",
+  "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="m"', "", "--m", "Content-Type: text/plain", "", "Möte.", "",
+  "--m", 'Content-Type: application/ms-tnef; name="winmail.dat"', 'Content-Disposition: attachment; filename="winmail.dat"', "Content-Transfer-Encoding: base64", "",
+  ...b64lines(Buffer.from(TNEF, "base64")), "--m--", "",
+]);
+await onServer(async (c) => {
+  await c.mailboxDelete("Inbjudan").catch(() => {});
+  await c.mailboxCreate("Inbjudan");
+  for (const m of [invite({ subject: "Inbjudan", id: "inv-req", method: "REQUEST", seq: 0 }), invite({ subject: "Ändrad", id: "inv-upd", method: "REQUEST", seq: 1, extra: ["COMMENT:nu kl 10"] }),
+    invite({ subject: "Inställd", id: "inv-cancel", method: "CANCEL", seq: 2 }), vcsMail, tnefMail, plain,
+    // new mail: added by itself
+    invite({ subject: "Ny inbjudan", id: "inv-new", method: "REQUEST", seq: 0, uid: "ny-2030", date: new Date(Date.now() - 86_400_000).toUTCString() })]) await c.append("Inbjudan", m, []);
+});
+/** Events that start at the same time come in the order the database keeps them, which neither service defines (their ids,
+ * numbered in the order they came, are left out). */
+const tiesByUid = (a) => ({ ...a, body: a.body?.events ? { ...a.body, events: [...a.body.events].map((e) => ({ ...e, id: "(event)" })).sort((x, y) => x.start.localeCompare(y.start) || x.uid.localeCompare(y.uid)) } : a.body });
+const davAccount = { url: RADICALE, username: "{davuser}", password: "test", name: "Radicale" };
+/** The Radicale user (dav1, dav2) is each service's own. */
+const davUser = (a) => JSON.parse(JSON.stringify(a).replace(/dav[12]/g, "(user)"));
+
 const u2 = { ...account, name: "Sync", email: "u02@example.test", imap: { ...imap(), username: "u02@example.test" }, smtp: { ...smtp(), username: "u02@example.test" } };
 /** Until the account's Inbox has been synced (and nothing is syncing). */
 const synced = (b) => Array.isArray(b) && b.some((f) => f.specialUse === "\\Inbox" && f.lastSyncedAt) && !b.some((f) => f.syncing);
 /** Until the Inbox lists `n` messages. */
 const listing = (n) => (b) => Array.isArray(b?.items) && b.items.length === n;
+
+const MAILPIT = "http://127.0.0.1:18025";
+/** The `n` messages Mailpit caught (waiting up to 20 seconds for them), as it parsed them: no ids, times or boundaries. */
+async function caught(n) {
+  let list = [];
+  for (let i = 0; i < 100; i++) {
+    list = (await (await fetch(`${MAILPIT}/api/v1/messages`)).json()).messages ?? [];
+    if (list.length >= n) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  const out = [];
+  for (const s of list.reverse()) {
+    const m = await (await fetch(`${MAILPIT}/api/v1/message/${s.ID}`)).json();
+    const h = await (await fetch(`${MAILPIT}/api/v1/message/${s.ID}/headers`)).json();
+    const head = (k) => h[k]?.map((v) => v.replace(/\s+/g, " ").trim());
+    const files = (l) => (l ?? []).map((a) => ({ name: a.FileName, type: a.ContentType, size: a.Size, cid: a.ContentID || undefined }));
+    out.push({
+      from: m.From, to: m.To, cc: m.Cc, bcc: m.Bcc, replyTo: m.ReplyTo, subject: m.Subject,
+      // the plain-text version, words only (html-to-text and mail-parser break lines differently)
+      text: (m.Text ?? "").replace(/\s+/g, " ").trim(),
+      html: m.HTML || undefined, attachments: files(m.Attachments), inline: files(m.Inline),
+      inReplyTo: head("In-Reply-To"), references: head("References"), receiptTo: head("Disposition-Notification-To"),
+      contentType: (head("Content-Type")?.[0] ?? "").split(";")[0],
+    });
+  }
+  return out;
+}
 
 // [path, token] or { method, path, body, save, compare }; `{acct}`, `{first}`, `{alias}` are that service's own ids
 const checks = [
@@ -318,7 +638,7 @@ const checks = [
   { path: "/api/folders/{inbox}" },
   { path: "/api/folders/999999999" },
   { path: "/api/folders/{inbox}/messages" },
-  { path: "/api/folders/{inbox}/messages?threads=1", known: "conversations come with threading in step 5; until then each message is its own" },
+  { path: "/api/folders/{inbox}/messages?threads=1" },
   ...["date_asc", "from", "subject", "size"].map((s) => ({ path: `/api/folders/{inbox}/messages?sort=${s}` })),
   ...["unread", "starred", "attachments"].map((f) => ({ path: `/api/folders/{inbox}/messages?filter=${f}` })),
   { path: "/api/folders/{inbox}/messages?unread=1" },
@@ -366,6 +686,10 @@ const checks = [
   { path: "/api/folders/{gammal}", until: (b) => !!b?.lastSyncedAt && !b.syncing },
   { path: "/api/folders/{gammal}/messages?limit=300", compare: (a) => ({ status: a.status, count: a.body?.items?.length }) },
   { path: "/api/accounts/{u2}/sync-window" },
+  // step 5: a search also finds older mail still on the server, in the background (the newest 40 of a folder)
+  { path: "/api/accounts/{u2}/search?q=from:asa1%20before:2018-01-05", compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{u2}/search?q=from:asa1%20before:2018-01-05", until: (b) => b && b.pulling === false },
+  { path: "/api/folders/{gammal}" },
   { method: "POST", path: "/api/folders/{gammal}/sync-older", body: { count: 7 } },
   { path: "/api/folders/{gammal}" },
   { method: "POST", path: "/api/folders/{gammal}/sync-older", body: { count: "all" } },
@@ -422,28 +746,699 @@ const checks = [
   { method: "DELETE", path: "/api/messages/{konto}" },
   { path: "/api/folders/{lasa}/messages" },
   { path: "/api/folders/{skrap}/messages", until: listing(2) },
+  // step 5: conversations
+  { path: "/api/accounts/{u2}/folders", save: (b) => ({ samtal: b.find((f) => f.path === "Samtal").id, sent2: b.find((f) => f.path === "Sent").id }), compare: (a) => ({ status: a.status }) },
+  { method: "POST", path: "/api/folders/{sent2}/sync" },
+  { path: "/api/folders/{sent2}", until: (b) => b?.total === 1 && !!b?.lastSyncedAt && !b.syncing, compare: (a) => ({ status: a.status, total: a.body?.total }) },
+  { method: "POST", path: "/api/folders/{samtal}/sync" },
+  { path: "/api/folders/{samtal}", until: (b) => b?.total === 9 && !!b?.lastSyncedAt && !b.syncing },
+  { path: "/api/folders/{samtal}/messages?threads=1", until: listing(5),
+    save: (b) => Object.fromEntries(b.items.map((i) => [`t_${i.subject.toLowerCase().replace(/[^a-z]+/g, "_")}`, i.threadId])) },
+  { path: "/api/folders/{samtal}/messages" },
+  { path: "/api/folders/{samtal}/messages?threads=1&filter=unread" },
+  { path: "/api/folders/{samtal}/messages?threads=1&filter=starred" },
+  { path: "/api/folders/{samtal}/messages?threads=1&sort=date_asc&limit=2" },
+  { path: "/api/folders/{samtal}/messages?threads=1&sort=subject" },
+  { path: "/api/folders/{sent2}/messages?threads=1" },
+  { path: "/api/threads/{t_re_offert_till_bo}?folderId={samtal}" },
+  { path: "/api/threads/{t_re_kvartalsrapport}?folderId={samtal}" },
+  { path: "/api/threads/{t_sv_projektplan_v_ren}?folderId={samtal}" },
+  { path: "/api/threads/{t_re_offert_till_bo}?folderId={sent2}" },
+  { path: "/api/threads/{t_re_offert_till_bo}" },
+  { path: "/api/threads/999999999?folderId={samtal}" },
+  { path: "/api/threads/abc?folderId={samtal}", known: "NCMail fails (500) on a conversation id that isn't a number; Brevduva says it's invalid (400)" },
+  // step 5: search
+  { path: "/api/accounts/{u2}/search?q=" },
+  { path: "/api/accounts/{u2}/search?q=räkning" },
+  { path: "/api/accounts/{u2}/search?q=R%C3%84KNING" },
+  { path: "/api/accounts/{u2}/search?q=%C3%85sa" },
+  { path: "/api/accounts/{u2}/search?q=from:bo" },
+  { path: "/api/accounts/{u2}/search?q=to:eva" },
+  { path: "/api/accounts/{u2}/search?q=cc:bo" },
+  { path: "/api/accounts/{u2}/search?q=subject:offert" },
+  { path: "/api/accounts/{u2}/search?q=has:attachment" },
+  { path: "/api/accounts/{u2}/search?q=has:foo" },
+  { path: "/api/accounts/{u2}/search?q=is:unread%20in:samtal" },
+  { path: "/api/accounts/{u2}/search?q=is:starred" },
+  { path: "/api/accounts/{u2}/search?q=is:answered" },
+  { path: "/api/accounts/{u2}/search?q=is:read%20in:inbox" },
+  { path: "/api/accounts/{u2}/search?q=is:bogus" },
+  { path: "/api/accounts/{u2}/search?q=label:work" },
+  { path: "/api/accounts/{u2}/search?q=label:%22%22" },
+  { path: "/api/accounts/{u2}/search?q=after:2026-11-05%20before:2026-11-08" },
+  { path: "/api/accounts/{u2}/search?q=after:yesterday" },
+  { path: "/api/accounts/{u2}/search?q=in:sent" },
+  { path: "/api/accounts/{u2}/search?q=in:samtal%20-lunch" },
+  { path: "/api/accounts/{u2}/search?q=%22offert%20till%22" },
+  { path: "/api/accounts/{u2}/search?q=kvartal" },
+  { path: "/api/accounts/{u2}/search?q=foo:bar" },
+  { path: "/api/accounts/{u2}/search?q=in:trash" },
+  { path: "/api/accounts/{u2}/search?q=folder:arkiv" },
+  { path: "/api/accounts/{u2}/search?q=-from:asa1%20in:inbox" },
+  { path: "/api/accounts/{u2}/search?q=offert&scope=folder&folderId={samtal}" },
+  { path: "/api/accounts/{u2}/search?q=r%C3%A4kning&limit=2" },
+  { path: "/api/accounts/{u2}/search?q=nothing-matches-this" },
+  { path: "/api/accounts/{u2}/search?q=50%25_off" },
+  { path: "/api/accounts/{u2}/search?q=r%C3%A4kning&limit=2", save: (b) => ({ nd: b.next?.date, ni: b.next?.id }) },
+  { path: "/api/accounts/{u2}/search?q=r%C3%A4kning&limit=2&beforeDate={nd}&beforeId={ni}" },
+  { path: `/api/accounts/{u2}/search?q=${"a%20".repeat(31)}` },
+  { path: `/api/accounts/{u2}/search?q=${"a".repeat(1001)}` },
+  { path: "/api/accounts/nope/search?q=x", known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (an empty result)" },
+  // the local index of message text
+  { path: "/api/accounts/{u2}/index" },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: "yes" } },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: {} },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: true }, compare: (a) => ({ status: a.status, enabled: a.body?.enabled, total: a.body?.total }) },
+  { path: "/api/accounts/{u2}/index", until: (b) => b && b.indexed === b.total && !b.running },
+  { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen" },
+  { path: "/api/accounts/{u2}/search?q=kvitto" },
+  { path: "/api/accounts/{u2}/search?q=%22hej%20d%C3%A5%22" },
+  { path: "/api/accounts/{u2}/search?q=betala%20-nu" },
+  { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen&text=1" },
+  { path: "/api/accounts/{u2}/search?q=from:shop%20v%C3%A4lk&text=1" },
+  { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: false } },
+  { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen" },
+  { path: "/api/accounts/nope/index", known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
+  { method: "PATCH", path: "/api/accounts/nope/index", body: { enabled: true }, known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
+  // step 6: writing mail; what each service sent is read back from Mailpit
+  { method: "PATCH", path: "/api/prefs", body: { readReceipts: "ask" } },
+  { method: "POST", path: "/api/accounts/{u2}/identities", save: (b) => ({ two: b.id }),
+    body: { name: "Sync Två", email: "two@example.test", signatureHtml: "<p>Hälsningar<br>Sync</p>", signatureText: "Hälsningar\nSync", replyTo: "svar@example.test" } },
+  // plain text, Cc and Bcc, a reply
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["Bo <bo@example.test>"], cc: ["\"Berg, Eva\" <eva@example.test>"],
+    bcc: ["dold@example.test"], subject: "Räkning 12", text: "Hej Bo,\n\nhär är den.\n", inReplyTo: "<m1@example.test>", references: ["<m1@example.test>", "<m2@example.test>"] } },
+  // rich text with the same picture twice, the signature, Reply-To, a read receipt and a file given as its content
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { identityId: "{two}", to: ["bo@example.test"], subject: "Bild", readReceipt: true,
+    html: '<p>Se <img src="data:image/png;base64,iVBORw0KGgo="> och <img src="data:image/png;base64,iVBORw0KGgo="></p><div data-signature="true"><p>Hälsningar<br>Sync</p></div>',
+    attachments: [{ filename: "a.txt", contentType: "text/plain", contentBase64: "aGVq" }] } },
+  // a message forwarded as an attachment
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Fwd: Rik", text: "Se bifogat.", attachments: [{ messageId: "{rik}" }] } },
+  // uploads
+  { method: "POST", path: "/api/uploads", upload: { name: "lista.txt", type: "text/plain", content: "köp mjölk" }, save: (b) => ({ up: b.id }) },
+  { path: "/api/uploads/{up}" },
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Med fil", text: "Fil.", attachments: [{ uploadId: "{up}", filename: "inköp.txt" }] } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Två", text: "x", attachments: [{ uploadId: "{up}" }, { uploadId: "{up}" }] } },
+  { method: "DELETE", path: "/api/uploads/{up}" },
+  { path: "/api/uploads/{up}" },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Borta", text: "x", attachments: [{ uploadId: "{up}" }] } },
+  // refused
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: [] } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { subject: "x" } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["x <evil@x.test> <friend@y.test>"] } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], delaySeconds: 61 } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], identityId: "00000000-0000-4000-8000-000000000000" } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], sendAt: "2031-01-01T00:00:00Z" } },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], sendAt: "tomorrow" } },
+  { method: "POST", path: "/api/accounts/00000000-0000-4000-8000-000000000000/send", body: { to: ["bo@example.test"] } },
+  // the outbox: undo send, send later, send now
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Ångra", text: "x", delaySeconds: 60 }, save: (b) => ({ ob: b.outboxId }) },
+  { path: "/api/outbox" },
+  { method: "POST", path: "/api/outbox/{ob}/cancel" },
+  { method: "POST", path: "/api/outbox/{ob}/cancel" },
+  { path: "/api/outbox" },
+  { method: "POST", path: "/api/accounts/{u2}/send", body: { to: ["bo@example.test"], subject: "Senare", text: "Sedan.", sendAt: new Date(Date.now() + 86_400_000).toISOString() },
+    save: (b) => ({ ob2: b.outboxId }) },
+  { path: "/api/outbox" },
+  { method: "POST", path: "/api/outbox/{ob2}/send-now", mail: true },
+  { path: "/api/outbox", until: (b) => Array.isArray(b) && b.length === 0 },
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Snart", text: "Om en sekund.", delaySeconds: 1 } },
+  { path: "/api/outbox", until: (b) => Array.isArray(b) && b.length === 0 },
+  { method: "DELETE", path: "/api/outbox/{ob}" },
+  // drafts: saved, replaced, opened again, sent (which removes it)
+  { method: "POST", path: "/api/accounts/{u2}/sync" },
+  { path: "/api/accounts/{u2}/folders", until: (b) => synced(b) && b.some((f) => f.path === "Kvitto"), compare: (a) => ({ status: a.status }),
+    save: (b) => ({ drafts: b.find((f) => f.specialUse === "\\Drafts").id, kvitto: b.find((f) => f.path === "Kvitto").id }) },
+  { method: "POST", path: "/api/accounts/{u2}/drafts", save: (b) => ({ d1: b.uid }), compare: (a) => ({ ...a, body: a.body && { ...a.body, uid: typeof a.body.uid } }),
+    body: { to: ["Bo <bo@example.test>"], bcc: ["dold@example.test"], subject: "Utkast", text: "Första", attachments: [{ filename: "u.txt", contentType: "text/plain", contentBase64: "dXRrYXN0" }] } },
+  { method: "POST", path: "/api/accounts/{u2}/drafts", save: (b) => ({ d2: b.uid }), compare: (a) => ({ ...a, body: a.body && { ...a.body, uid: typeof a.body.uid } }),
+    body: { to: ["Bo <bo@example.test>", "eva@example.test"], bcc: ["dold@example.test"], subject: "Utkast", html: "<p>Andra <b>versionen</b></p>", readReceipt: true,
+      inReplyTo: "<m1@example.test>", references: ["<m1@example.test>"], replacesUid: "{d1}", attachments: [{ filename: "u.txt", contentType: "text/plain", contentBase64: "dXRrYXN0" }] } },
+  { method: "POST", path: "/api/folders/{drafts}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{drafts}/messages", until: (b, v) => b?.items?.some((i) => i.uid === String(v.d2)), compare: (a) => ({ status: a.status }),
+    save: (b, v) => ({ dm: b.items.find((i) => i.uid === String(v.d2)).id }) },
+  { path: "/api/messages/{dm}/draft", compare: (a) => ({ ...a, body: a.body && { ...a.body, uid: typeof a.body.uid, text: a.body.text?.replace(/\s+/g, " ").trim() } }) },
+  { path: "/api/messages/{rik}/draft" },
+  { method: "POST", path: "/api/accounts/{u2}/send", mail: true, body: { to: ["bo@example.test"], subject: "Utkast", text: "Klart.", draftUid: "{d2}" } },
+  // both services' drafts were sent, so Drafts empties
+  { method: "POST", path: "/api/folders/{drafts}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{drafts}/messages", until: (b) => Array.isArray(b?.items) && b.items.length === 0 },
+  { method: "DELETE", path: "/api/accounts/{u2}/drafts/999999" },
+  // templates
+  { path: "/api/templates" },
+  { method: "POST", path: "/api/templates", body: { name: "Tack", subject: "Tack!", html: "<p>Tack</p>" }, save: (b) => ({ tpl: b.id }) },
+  { method: "POST", path: "/api/templates", body: { name: "  " } },
+  { method: "POST", path: "/api/templates", body: { name: "Ärende" } },
+  { method: "PATCH", path: "/api/templates/{tpl}", body: { name: "Tack så mycket" } },
+  { path: "/api/templates" },
+  { method: "DELETE", path: "/api/templates/{tpl}" },
+  { method: "DELETE", path: "/api/templates/{tpl}" },
+  { method: "PATCH", path: "/api/templates/{tpl}", body: { name: "x" } },
+  // read receipts (each service answers its own request) and leaving a list by mail
+  { method: "POST", path: "/api/folders/{kvitto}/sync" },
+  { path: "/api/folders/{kvitto}/messages", until: listing(3), compare: (a) => ({ status: a.status }),
+    save: (b, v) => ({ kv: b.items.find((i) => i.subject === `Kvitto ${v.who}`).id, lista: b.items.find((i) => i.subject === "Veckobrev").id }) },
+  { path: "/api/messages/{kv}", compare: (a) => ({ status: a.status, receiptTo: a.body?.receiptTo }) },
+  { method: "PATCH", path: "/api/prefs", body: { readReceipts: "never" } },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true } },
+  { method: "PATCH", path: "/api/prefs", body: { readReceipts: "ask" } },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: {} },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true }, mail: true,
+    // the report names the program that sent it (NCMail, Brevduva), so its size differs by that much
+    compare: (a) => JSON.parse(JSON.stringify({ ...a, mail: a.mail?.map((m) => ({ ...m, attachments: m.attachments.map(({ size, ...f }) => f) })) }).replace(/node|rust/g, "(who)")) },
+  { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true } },
+  { method: "POST", path: "/api/messages/{lista}/unsubscribe", mail: true },
+  // step 7: labels, saved searches, bulk changes, Undo, snoozing, the combined inbox, working offline
+  { method: "POST", path: "/api/accounts", body: ch1, save: (b) => ({ ch: b.id }), compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{ch}/folders", until: synced, compare: (a) => ({ status: a.status }),
+    save: (b) => ({ in3: b.find((f) => f.specialUse === "\\Inbox").id, proj: b.find((f) => f.path === "Projekt").id,
+      trash3: b.find((f) => f.specialUse === "\\Trash").id, junk3: b.find((f) => f.specialUse === "\\Junk").id }) },
+  { path: "/api/folders/{in3}/messages", until: listing(4), save: bySubject("e_") },
+  { path: "/api/accounts/{ch}/labels" },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "Arbete Ö" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "!!!" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "  " } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "arbete ö", color: "#000000" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "Privat" } },
+  { method: "POST", path: "/api/accounts/{ch}/labels", body: { name: "Färg", color: "red" } },
+  { method: "PATCH", path: "/api/accounts/{ch}/labels/arbete-o", body: { color: "#ABCDEF" } },
+  { method: "PATCH", path: "/api/accounts/{ch}/labels/nope", body: { name: "x" } },
+  { path: "/api/accounts/{ch}/labels" },
+  { method: "DELETE", path: "/api/accounts/{ch}/labels/privat" },
+  { path: "/api/accounts/{ch}/labels" },
+  { path: "/api/accounts/{ch}/saved-searches" },
+  { method: "POST", path: "/api/accounts/{ch}/saved-searches", body: { name: "Olästa", query: "is:unread" }, save: (b) => ({ sid: b.id }) },
+  { method: "POST", path: "/api/accounts/{ch}/saved-searches", body: { name: "", query: "x" } },
+  { method: "POST", path: "/api/accounts/{ch}/saved-searches", body: { name: "Åsa", query: " from:asa " } },
+  { path: "/api/accounts/{ch}/saved-searches" },
+  { method: "DELETE", path: "/api/accounts/{ch}/saved-searches/{sid}" },
+  { method: "DELETE", path: "/api/accounts/{ch}/saved-searches/abc" },
+  { path: "/api/accounts/{ch}/saved-searches" },
+  { path: "/api/pending" },
+  // bulk: refused
+  { method: "POST", path: "/api/messages/bulk", body: { action: "bogus" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read", scope: "folder" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read", threadIds: ["1"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "move", messageIds: ["{e_ett}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "label", messageIds: ["{e_ett}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "snooze", messageIds: ["{e_ett}"], until: "2020-01-01T00:00:00Z" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "snooze", messageIds: ["{e_ett}"], until: "soon" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read" } },
+  // flags, labels
+  { method: "POST", path: "/api/messages/bulk", body: { action: "read", scope: "folder", folderId: "{in3}" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "label", label: "arbete-o", messageIds: ["{e_ett}", "{e_tva}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "unlabel", label: "arbete-o", messageIds: ["{e_tva}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "star", messageIds: ["{e_tre}"] } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "unread", scope: "folder", folderId: "{in3}", unreadOnly: true } },
+  { path: "/api/folders/{in3}/messages" },
+  { path: "/api/folders/{in3}" },
+  { path: "/api/accounts/{ch}/search?q=label:arbete-o" },
+  // a move, undone; Undo works once
+  { method: "POST", path: "/api/messages/bulk", body: { action: "move", messageIds: ["{e_fyra}"], targetFolderId: "{proj}" }, save: (b) => ({ u1: b.undo }) },
+  { path: "/api/folders/{in3}/messages" },
+  { path: "/api/folders/{proj}/messages", until: listing(1) },
+  { method: "POST", path: "/api/undo/{u1}" },
+  { method: "POST", path: "/api/undo/{u1}" },
+  { method: "POST", path: "/api/undo/00000000-0000-4000-8000-000000000000" },
+  { path: "/api/folders/{in3}/messages", until: listing(4), save: bySubject("e_") },
+  { path: "/api/folders/{proj}/messages", until: listing(0) },
+  // delete: to the Trash, then from there for good
+  { method: "POST", path: "/api/messages/bulk", body: { action: "delete", messageIds: ["{e_fyra}"] }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{trash3}/messages", until: listing(1), save: bySubject("t_") },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "delete", messageIds: ["{t_fyra}"] } },
+  { path: "/api/folders/{trash3}/messages" },
+  // copy; spam and back
+  { method: "POST", path: "/api/messages/bulk", body: { action: "copy", messageIds: ["{e_tre}"], targetFolderId: "{proj}" } },
+  { path: "/api/folders/{proj}/messages", until: listing(1) },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "spam", messageIds: ["{e_tva}"] }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{junk3}/messages", until: listing(1), save: bySubject("j_") },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "notspam", messageIds: ["{j_tva}"] }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{in3}/messages", until: listing(3), save: bySubject("e_") },
+  // snoozed for a few seconds: to "Snoozed" (made the first time), then back, unread
+  { method: "POST", path: "/api/messages/bulk", body: { action: "snooze", messageIds: ["{e_ett}"], until: "{soon}" },
+    before: (v) => { v.soon = new Date(Date.now() + 4000).toISOString(); }, compare: (a) => ({ ...a, body: a.body && { ...a.body, undo: typeof a.body.undo } }) },
+  { path: "/api/folders/{in3}/messages", until: listing(2) },
+  { path: "/api/accounts/{ch}/folders", compare: (a) => ({ status: a.status, snoozed: a.body?.some((f) => f.path === "Snoozed") }) },
+  { method: "POST", path: "/api/folders/{in3}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{in3}/messages", until: listing(3), save: bySubject("e_") },
+  // the combined inbox (this account's and u02's)
+  { path: "/api/unified/messages?limit=2", save: (b) => ({ ucur: encodeURIComponent(JSON.stringify(b.next)) }) },
+  { path: "/api/unified/messages?limit=2&cursor={ucur}" },
+  { path: "/api/unified/messages?filter=unread&limit=3" },
+  { path: "/api/unified/messages?sort=date_asc&limit=1" },
+  // offline: the mail server can't be reached, so changes are made here and queued
+  { run: () => Promise.all(proxies.map((p) => p.down())) },
+  { method: "PATCH", path: "/api/messages/{e_tre}", body: { seen: true } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "move", messageIds: ["{e_tva}"], targetFolderId: "{proj}" } },
+  { method: "POST", path: "/api/messages/bulk", body: { action: "copy", messageIds: ["{e_ett}"], targetFolderId: "{proj}" } },
+  { method: "DELETE", path: "/api/messages/{e_ett}" },
+  { path: "/api/pending" },
+  { path: "/api/folders/{in3}/messages" },
+  { path: "/api/folders/{proj}/messages", compare: waiting },
+  { path: "/api/folders/{trash3}/messages", compare: waiting },
+  { run: () => Promise.all(proxies.map((p) => p.up())) },
+  { method: "POST", path: "/api/folders/{in3}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/pending", until: (b) => b?.mail === 0 },
+  { method: "POST", path: "/api/folders/{proj}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{proj}/messages", until: (b) => b?.items?.length === 2 && b.items.every((i) => Number(i.uid) > 0) },
+  { method: "POST", path: "/api/folders/{trash3}/sync", compare: (a) => ({ status: a.status }) },
+  { path: "/api/folders/{trash3}/messages", until: (b) => b?.items?.length === 1 && b.items.every((i) => Number(i.uid) > 0) },
+  { path: "/api/folders/{in3}/messages" },
+  { method: "DELETE", path: "/api/accounts/{ch}" },
+  // step 8: calendars and contacts (Radicale)
+  { path: "/api/dav/accounts" },
+  { method: "POST", path: "/api/dav/accounts", body: { ...davAccount, password: "wrong" } },
+  { method: "POST", path: "/api/dav/accounts", body: {} },
+  { method: "POST", path: "/api/dav/accounts", body: { useNextcloud: true } },
+  { method: "POST", path: "/api/dav/accounts", body: { url: "ftp://x", username: "a", password: "b" } },
+  { method: "POST", path: "/api/dav/accounts", body: davAccount, compare: davUser,
+    save: (b) => ({ dav: b.id, book: b.addressBooks[0]?.id, work: b.calendars.find((c) => c.name === "Jobb")?.id, home: b.calendars.find((c) => c.name === "Hemma")?.id }) },
+  { method: "POST", path: "/api/dav/accounts", body: davAccount },
+  { path: "/api/dav/accounts", compare: davUser },
+  { path: "/api/addressbook/books" },
+  { path: "/api/addressbook/cards?refresh=1", save: (b) => Object.fromEntries([...b.cards, ...b.groups].map((c) => [`c_${c.name.split(" ")[0].toLowerCase().replace("å", "a")}`, c.id])) },
+  { path: "/api/addressbook/card?id={c_asa}" },
+  { path: "/api/addressbook/card?id={c_bo}" },
+  { path: "/api/addressbook/card?id={c_teamet}" },
+  { path: "/api/addressbook/card?id=nonsense" },
+  { path: "/api/contacts?q=%C3%85sa" },
+  { path: "/api/contacts?q=example&limit=2" },
+  { path: "/api/contacts?q=" },
+  { path: "/api/addressbook/groups?q=v%C3%A4n" },
+  { path: "/api/addressbook/groups?q=team" },
+  { path: "/api/addressbook/teams" },
+  { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}" } },
+  { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}", name: "Ny Person", emails: [{ type: "work", value: "ny@example.test" }],
+    phones: [{ type: "Stugan", value: "070-222" }], birthday: "--05-06", categories: ["Vänner"] }, save: (b) => ({ c_ny: b.id }) },
+  { path: "/api/addressbook/card?id={c_ny}" },
+  { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { etag: "\"old\"", name: "Åsa B" } },
+  { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "" } },
+  { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "Åsa Berg-Ek", given: "Åsa", family: "Berg-Ek", org: "Acme, Sälj", emails: [{ type: "work", value: "asa@example.test" }] } },
+  { path: "/api/addressbook/card?id={c_asa}" },
+  { method: "PATCH", path: "/api/addressbook/card/groups?id={c_bo}", body: { add: ["Styrelse"], remove: ["Vänner"] } },
+  { method: "PATCH", path: "/api/addressbook/card/groups?id={c_bo}", body: {} },
+  { method: "PATCH", path: "/api/addressbook/card/groups?id={c_teamet}", body: { add: ["x"] } },
+  { method: "POST", path: "/api/addressbook/groups", body: { bookId: "{book}", name: "Lunch", members: ["{c_asa}", "{c_bo}"] }, save: (b) => ({ c_lunch: b.id }) },
+  { method: "POST", path: "/api/addressbook/groups", body: { bookId: "{book}", name: "  " } },
+  { method: "PATCH", path: "/api/addressbook/group?id={c_lunch}", body: { remove: ["{c_asa}"], add: ["{c_inga}"], name: "Lunchgänget" } },
+  { method: "PATCH", path: "/api/addressbook/group?id={c_bo}", body: { name: "x" } },
+  { path: "/api/addressbook/cards" },
+  { path: "/api/addressbook/groups?q=lunch" },
+  { method: "DELETE", path: "/api/addressbook/card?id={c_ny}" },
+  { method: "PATCH", path: "/api/dav/collections/{book}", body: { enabled: false } },
+  { path: "/api/addressbook/books" },
+  { path: "/api/addressbook/card?id={c_asa}" },
+  { method: "PATCH", path: "/api/dav/collections/{book}", body: { enabled: true } },
+  { path: "/api/addressbook/cards" },
+  { method: "PATCH", path: "/api/dav/collections/{work}", body: { color: "#ABCDEF" } },
+  { method: "PATCH", path: "/api/dav/collections/{work}", body: { color: "blue" } },
+  { method: "PATCH", path: "/api/dav/accounts/{dav}", body: { name: "Min server" }, compare: davUser },
+  { method: "PATCH", path: "/api/dav/accounts/{dav}", body: { password: "wrong" } },
+  { method: "POST", path: "/api/dav/accounts/{dav}/refresh", compare: davUser },
+  { method: "PATCH", path: "/api/dav/accounts/00000000-0000-4000-8000-000000000000", body: { name: "x" } },
+  // step 8: the calendar view
+  { path: "/api/calendar/calendars", compare: davUser },
+  { path: "/api/calendar/events" },
+  { path: "/api/calendar/events?from=2030-02-01&to=2030-01-01" },
+  { path: "/api/calendar/events?from=2030-01-01&to=2031-03-01" },
+  { path: "/api/calendar/events?from=2030-01-01T00:00:00.000Z&to=2030-02-01T00:00:00.000Z&refresh=1", compare: (a) => ({ ...a, body: a.body && { ...a.body, errors: a.body.errors?.map((e) => ({ ...e, syncedAt: e.syncedAt && "(time)" })) } }),
+    save: (b) => Object.fromEntries(b.events.map((e) => [`e_${e.title.split(" ")[0].toLowerCase().replace("ö", "o")}_${e.start.slice(5, 10).replace("-", "")}`, e.id])) },
+  { path: "/api/calendar/events?from=2030-01-13&to=2030-01-15" },
+  { path: "/api/calendar/events?from=2033-06-01T00:00:00Z&to=2033-06-03T00:00:00Z" },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", title: "Inget slut", start: "2030-01-22T10:00:00.000Z" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", start: "x", end: "y" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", start: "2030-01-22T10:00:00.000Z", end: "2030-01-22T11:00:00.000Z", repeat: "hourly" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "nonsense", start: "2030-01-22T10:00:00.000Z", end: "2030-01-22T11:00:00.000Z" } },
+  { method: "POST", path: "/api/calendar/events", body: { title: "x" } },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{work}", title: "Planering", start: "2030-01-22T10:00:00.000Z", end: "2030-01-22T09:00:00.000Z", location: "Rum 2", repeat: "weekly" },
+    save: (b) => ({ e_plan: b.id }) },
+  { method: "POST", path: "/api/calendar/events", body: { calendarId: "{home}", title: "Ledig", start: "2030-01-24", end: "2030-01-25", allDay: true }, save: (b) => ({ e_ledig: b.id }) },
+  { path: "/api/calendar/events?from=2030-01-20&to=2030-02-06" },
+  { method: "PATCH", path: "/api/calendar/event?id={e_standup_0121}", body: { scope: "occurrence", title: "Standup (lång)", start: "2030-01-21T08:00:00.000Z", end: "2030-01-21T09:00:00.000Z" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_standup_0128}", body: { scope: "series", title: "Morgonmöte", start: "2030-01-28T08:30:00.000Z", end: "2030-01-28T08:45:00.000Z", occurrenceStart: "2030-01-28T08:00:00.000Z" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_lunch_0110}", body: { title: "Lunch", location: "", description: "Ny text", repeat: "monthly" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_lunch_0110}", body: { scope: "all" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_lunch_0110}", body: { start: "nonsense", end: "2030-01-10T13:00:00.000Z" } },
+  { method: "PATCH", path: "/api/calendar/event?id={e_plan}", body: { title: "Planering 2", allDay: true, start: "2030-01-23", end: "2030-01-23", repeat: "none" } },
+  { method: "PATCH", path: "/api/calendar/event?id=nonsense", body: { title: "x" } },
+  { method: "PATCH", path: "/api/calendar/event", body: { title: "x" } },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "MAYBE" } },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_lunch_0110}", body: { answer: "ACCEPTED" } },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "TENTATIVE" } },
+  { path: "/api/calendar/events?from=2030-01-01&to=2030-02-06",
+    save: (b) => Object.fromEntries(b.events.map((e) => [`f_${e.title.split(" ")[0].toLowerCase().replace("ö", "o")}_${e.start.slice(5, 10).replace("-", "")}`, e.id])) },
+  { method: "DELETE", path: "/api/calendar/event?id={f_morgonmote_0130}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={f_standup_0114}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={f_standup_0121}" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_standup_0130}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_standup_0114}&scope=occurrence" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_ledig}" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_ledig}" },
+  { method: "DELETE", path: "/api/calendar/event?id={e_promenad_0105}" },
+  { path: "/api/calendar/events?from=2030-01-01&to=2030-02-06&refresh=1" },
+  { method: "PATCH", path: "/api/dav/collections/{home}", body: { enabled: false } },
+  { path: "/api/calendar/events?from=2030-01-10&to=2030-01-20" },
+  { path: "/api/calendar/calendars", compare: davUser },
+  // step 8: invitations by mail
+  { path: "/api/accounts/{u2}/folders", save: (b) => ({ inbj: b.find((f) => f.path === "Inbjudan").id }), compare: (a) => ({ status: a.status }) },
+  { method: "POST", path: "/api/folders/{inbj}/sync" },
+  { path: "/api/folders/{inbj}/messages", until: listing(7), save: (b) => Object.fromEntries(b.items.map((i) => [`i_${i.subject.toLowerCase().replace(/[^a-z]/g, "")}`, i.id])) },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { path: "/api/messages/{i_nyinbjudan}/invite", until: (b) => b?.imported === "tentative" },
+  { path: "/api/messages/{i_lunch}/invite" },
+  { method: "POST", path: "/api/messages/{i_lunch}/invite/add" },
+  { method: "POST", path: "/api/messages/{i_lunch}/invite/answer", body: { answer: "accepted" } },
+  { path: "/api/messages/{i_inbjudan}/invite" },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/add" },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/add" },
+  { path: "/api/messages/{i_inbjudan}/invite" },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "maybe" } },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: {} },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "accepted" } },
+  { path: "/api/messages/{i_inbjudan}/invite" },
+  { method: "POST", path: "/api/messages/{i_ndrad}/invite/add" },
+  { path: "/api/messages/{i_ndrad}/invite" },
+  { path: "/api/messages/{i_gammalkalender}/invite" },
+  { method: "POST", path: "/api/messages/{i_gammalkalender}/invite/answer", body: { answer: "declined" } },
+  { path: "/api/messages/{i_outlook}/invite" },
+  { method: "POST", path: "/api/messages/{i_outlook}/invite/answer", body: { answer: "tentative" } },
+  { path: "/api/calendar/events?from=2030-01-24&to=2030-01-28", compare: tiesByUid },
+  { path: "/api/calendar/events?from=2026-07-24&to=2026-07-25" },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/sync" },
+  { path: "/api/folders/{inbj}/messages", known: "an answered invitation is marked read; in the desktop app NCMail's own internal request for that is refused (no desktop token)" },
+  { method: "POST", path: "/api/messages/{i_instlld}/invite/answer", body: { answer: "accepted" } },
+  { method: "POST", path: "/api/messages/{i_instlld}/invite/add" },
+  { path: "/api/messages/{i_instlld}/invite" },
+  { path: "/api/calendar/events?from=2030-01-24&to=2030-01-26", compare: tiesByUid },
+  { path: "/api/messages/999999/invite" },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "x" } },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: {} },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "00000000-0000-4000-8000-000000000000" } },
+  { method: "PUT", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar/collection", body: { collectionId: "{home}" }, known: "an unknown account: 404 here, a server error (500) in NCMail" },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "{home}", autoImport: true } },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { method: "DELETE", path: "/api/accounts/{u2}/calendar" },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { method: "DELETE", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar", known: "an unknown account: 404 here, a server error (500) in NCMail" },
+  { path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar" },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar", body: {} },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar", body: { calendarUrl: "", autoImport: "yes" } },
+  { method: "PUT", path: "/api/accounts/{u2}/calendar", body: { calendarUrl: "https://x.test/c/", useConnection: true } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: {} },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "nonsense", username: "a", password: "b" } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "ftp://x.test", username: "a", password: "b" } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: "https://x.test", username: "a" } },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { baseUrl: 5 } },
+  // step 9: folders, filters and out-of-office (Sieve), sharing
+  { method: "POST", path: "/api/accounts", body: acc9, save: (b) => ({ f9: b.id }), compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{f9}/folders", until: synced, compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }),
+    save: (b) => ({ in9: b.find((f) => f.specialUse === "\\Inbox").id, trash9: b.find((f) => f.specialUse === "\\Trash").id, del9: b.find((f) => f.path === "Delad").id }) },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: " Arkiv " }, save: (b) => ({ ark: b.id }) },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "arkiv" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "2026", parentId: "{ark}" }, save: (b) => ({ ark26: b.id }) },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "a/b" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x*" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "  " } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "inbox" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: ".." } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "y".repeat(201) } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: {} },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x", parentId: "abc" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x", parentId: "999999" } },
+  { method: "POST", path: "/api/accounts/{f9}/folders", body: { name: "x", parentId: "{in3}" } },
+  { path: "/api/accounts/{f9}/folders", compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }) },
+  { method: "PATCH", path: "/api/folders/{in9}", body: { name: "Post" } },
+  { method: "PATCH", path: "/api/folders/{trash9}", body: { name: "Sopor" } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Arkiv" } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { parentId: "{ark26}" } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: null } },
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Delad" } },
+  // the Sieve service is on another port here: first unreachable (no filters to follow), then set
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Arkivet" } },
+  { path: "/api/accounts/{f9}/sieve", compare: (a) => ({ status: a.status, available: a.body?.available, connection: a.body?.connection }) },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { port: 0, security: "x" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "elsewhere.test", port: 14190, security: "none" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}", password: "wrong" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}", password: "test" } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none", useImapLogin: false, username: "{mbox9}" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: " 127.0.0.1 ", port: 14190, security: "none" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve/connection", body: { host: "127.0.0.1", port: 14190, security: "none" } },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { path: "/api/accounts/{f9}/sieve/script" },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve", body: { rules: [{ id: "x", conditions: [], actions: [{ type: "nope" }] }], vacation: { days: 40 } } },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve", body: 5 },
+  { method: "PUT", path: "/api/accounts/{f9}/sieve", body: rules9, compare: me9 },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { path: "/api/accounts/{f9}/sieve/script", compare: me9 },
+  // renamed: the filter that files into it follows
+  { method: "PATCH", path: "/api/folders/{ark}", body: { name: "Arkiv 2" } },
+  { path: "/api/accounts/{f9}/sieve", compare: (a) => a.body?.config?.rules?.map((r) => r.actions) },
+  { method: "PATCH", path: "/api/folders/{ark26}", body: { name: "2027" } },
+  { method: "PATCH", path: "/api/folders/{ark26}", body: { parentId: null } },
+  { path: "/api/accounts/{f9}/sieve", compare: (a) => a.body?.config?.rules?.map((r) => r.actions) },
+  { method: "PATCH", path: "/api/folders/{ark26}", body: { parentId: "{ark}" } },
+  { path: "/api/accounts/{f9}/folders", compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }) },
+  // deleted: first to Trash (the filter still files into the old place), then for good
+  { method: "DELETE", path: "/api/folders/{ark}" },
+  { method: "DELETE", path: "/api/folders/{ark}" },
+  { method: "DELETE", path: "/api/folders/{ark}?permanent=1" },
+  { method: "DELETE", path: "/api/folders/{in9}?permanent=1" },
+  { method: "DELETE", path: "/api/folders/999999" },
+  { path: "/api/accounts/{f9}/folders", compare: (a) => ({ status: a.status, paths: a.body?.map((f) => f.path) }) },
+  { method: "POST", path: "/api/accounts/{f9}/sieve/disable" },
+  { path: "/api/accounts/{f9}/sieve", compare: me9 },
+  { path: "/api/accounts/{nope}/sieve" },
+  // sharing "Delad" with u10
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "u10@example.test", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: " u11@example.test ", access: "write" } },
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "u11@example.test", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "{mbox9}", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "anyone", access: "read" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: { user: "a b", access: "both" } },
+  { method: "PUT", path: "/api/folders/{del9}/acl", body: {} },
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { method: "DELETE", path: "/api/folders/{del9}/acl/u10@example.test" },
+  { method: "DELETE", path: "/api/folders/{del9}/acl/owner" },
+  { path: "/api/folders/{del9}/acl", compare: me9 },
+  { path: "/api/folders/{in3}/acl" },
+  { path: "/api/folders/999999/acl" },
+  { method: "DELETE", path: "/api/accounts/{f9}" },
+  // step 10: OpenPGP, S/MIME and trusted certificates
+  // ids numbered afresh: the "known" differences above may number a different count of ids in each service
+  { run: async () => { for (const st of state.values()) st.ids.clear(); } },
+  { method: "POST", path: "/api/accounts", body: acc10, save: (b) => ({ k10: b.id }), compare: (a) => ({ status: a.status }) },
+  { path: "/api/accounts/{k10}/folders", until: synced, compare: (a) => ({ status: a.status }), save: (b) => ({ in10: b.find((f) => f.specialUse === "\\Inbox").id }) },
+  { path: "/api/folders/{in10}/messages", until: listing(10), save: bySerial },
+  { path: "/api/accounts/{k10}/keys", save: (b) => ({ id10: b.identities[0].identityId }) },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { files: [] } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { files: [{ name: "x" }] } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("trasig.asc", "garbage") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("uno.asc", "pgpOwn") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.asc", "pgpOwn"), password: "fel" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.asc", "pgpOwn"), password: "pw" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("bo.asc", "pgpBo") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("bo.gpg", "pgpBoBin") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("carol-privat.asc", "pgpCarolPriv") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("uno.p12", "p12") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.p12", "p12"), password: "fel" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: { ...keyFile("uno.p12", "p12"), password: "pw" } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("dave.pem", "davePem") },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("web.pem", "webPem") },
+  { path: "/api/accounts/{k10}/keys" },
+  { path: "/api/accounts/{nope}/keys" },
+  { path: "/api/accounts/{k10}/security?identityId={id10}&to=bo@example.test" },
+  { path: "/api/accounts/{k10}/security?identityId={id10}&to=bo@example.test,carol@example.test" },
+  { path: "/api/accounts/{k10}/security?identityId={id10}&to=dave@example.test" },
+  { path: "/api/accounts/{k10}/security?to=" },
+  // received: signed, encrypted, both, for someone else, a stranger's, a forged sender, a broken one
+  ...["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10"].map((k) => ({ path: `/api/messages/{${k}}`, compare: htmlOnly })),
+  { path: "/api/messages/{s2}/attachments/0" },
+  { path: "/api/messages/{s6}/attachments/0" },
+  { path: "/api/messages/{s3}/attachments/0" },
+  { method: "POST", path: "/api/messages/{s5}/security/save-key" },
+  { path: "/api/messages/{s5}", compare: htmlOnly },
+  { method: "POST", path: "/api/messages/{s1}/security/save-key" },
+  { method: "POST", path: "/api/messages/{s2}/security/save-key" },
+  { path: "/api/accounts/{k10}/keys" },
+  // sent: signed, encrypted with Bcc copies, missing keys, through the outbox
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], subject: "x", text: "x", security: { sign: "ja", encrypt: false, protocol: "gpg" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: true, compare: sentOnly, inspect: 1,
+    body: { to: ["Bo <bo@example.test>"], subject: "Signerat", text: "Signerat brev.", security: { sign: true, encrypt: false, protocol: "pgp" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], bcc: ["erin@example.test", "carol@example.test"], subject: "x", text: "x",
+    security: { sign: true, encrypt: true, protocol: "pgp" } } },
+  { method: "POST", path: "/api/accounts/{k10}/keys/import", body: keyFile("carol.asc", "pgpCarol") },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: 2, compare: sentOnly, inspect: 2,
+    body: { to: ["bo@example.test"], bcc: ["carol@example.test", "Carol <CAROL@example.test>"], subject: "Hemligt", text: "Bara för er.", security: { sign: true, encrypt: true, protocol: "pgp" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: true, compare: sentOnly, inspect: 1,
+    body: { to: ["dave@example.test"], subject: "SMIME", html: "<p>Både och.</p>", security: { sign: true, encrypt: true, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", mail: true, compare: sentOnly, inspect: 1,
+    body: { to: ["dave@example.test"], cc: ["bo@example.test"], subject: "Bara signerat", text: "x", security: { sign: true, encrypt: false, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], subject: "x", text: "x", security: { sign: false, encrypt: true, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/send", body: { to: ["bo@example.test"], bcc: ["carol@example.test"], subject: "Senare", text: "Sedan.", sendAt: new Date(Date.now() + 86_400_000).toISOString(),
+    security: { sign: false, encrypt: true, protocol: "pgp" } }, save: (b) => ({ ob10: b.outboxId }) },
+  { method: "POST", path: "/api/outbox/{ob10}/send-now", mail: 2, compare: sentOnly, inspect: 2 },
+  { path: "/api/outbox", until: (b) => Array.isArray(b) && b.length === 0 },
+  // drafts: kept encrypted to your own key, and reopened with encryption on
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["bo@example.test"], subject: "Utkast", text: "Hemligt utkast.", security: { encrypt: true, protocol: "pgp" } }, save: (b) => ({ d10: b.uid }) },
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["bo@example.test"], subject: "Utkast", text: "x", security: { encrypt: "ja" } } },
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["dave@example.test"], subject: "Öppet", text: "Inte hemligt.", security: { encrypt: false, protocol: "smime" } } },
+  { method: "POST", path: "/api/accounts/{k10}/drafts", body: { to: ["dave@example.test"], subject: "Smime-utkast", text: "Hemligt.", security: { encrypt: true, protocol: "smime" } } },
+  { path: "/api/accounts/{k10}/folders", compare: (a) => ({ status: a.status }), save: (b) => ({ dr10: b.find((f) => f.specialUse === "\\Drafts").id }) },
+  { path: "/api/folders/{dr10}/messages", until: listing(3), save: (b) => Object.fromEntries(b.items.map((i) => [`d_${i.subject.toLowerCase().replace(/ö/g, "o").replace(/[ -]/g, "_")}`, i.id])),
+    compare: (a) => ({ status: a.status, subjects: a.body?.items?.map((i) => i.subject).sort() }) },
+  { path: "/api/messages/{d_utkast}/draft" },
+  { path: "/api/messages/{d_oppet}/draft" },
+  { path: "/api/messages/{d_smime_utkast}/draft" },
+  // a draft's Message-ID is made fresh by each service, and the encrypted draft's size varies by a byte or two
+  { path: "/api/messages/{d_utkast}", compare: (a) => ({ ...a, body: a.body && { ...a.body, messageId: "(new)", size: "(encrypted)" } }) },
+  // keys removed: the reader can no longer open the message
+  { method: "DELETE", path: "/api/keys/{nope}" },
+  { path: "/api/accounts/{k10}/keys", save: (b) => ({ ownPgp: b.identities[0].keys.find((k) => k.kind === "pgp").id }) },
+  { method: "DELETE", path: "/api/keys/{ownPgp}" },
+  { path: "/api/messages/{s2}", compare: htmlOnly },
+  // step 11: Nextcloud (connecting, Files, Talk, Tasks and Calendar, Contacts and Teams), against a fake one for each service
+  { run: async () => { for (const st of state.values()) st.ids.clear(); } },
+  { path: "/api/folders/{lasa}/messages", save: (b) => Object.fromEntries(b.items.map((i) => [i.subject.toLowerCase(), i.id])), compare: (a) => ({ status: a.status }) },
+  { path: "/api/nextcloud" },
+  { method: "POST", path: "/api/nextcloud/connect" },
+  { path: "/api/nextcloud/files" },
+  { path: "/api/nextcloud/integrations" },
+  { path: "/api/nextcloud/contacts/known?email=asa@example.test" },
+  { path: "/api/addressbook/teams" },
+  { method: "POST", path: "/api/dav/accounts", body: { useNextcloud: true } },
+  { method: "PUT", path: "/api/desktop/nextcloud", body: { url: "{nc}/index.php/apps/files" } },
+  { path: "/api/nextcloud" },
+  { path: "/api/accounts/{u2}/calendar", compare: davUser },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "nope" } },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: {} },
+  { method: "POST", path: "/api/nextcloud/connect", before: (v) => { ncOf(v).state.evil = true; } },
+  { method: "POST", path: "/api/nextcloud/connect", before: (v) => { ncOf(v).state.evil = false; }, save: (b) => ({ flow: b.id }) },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "{flow}" } },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "{flow}" }, before: (v) => ncOf(v).approve() },
+  { method: "POST", path: "/api/nextcloud/connect/poll", body: { id: "{flow}" } },
+  { path: "/api/nextcloud" },
+  // its calendars and contacts are connected by themselves
+  { path: "/api/dav/accounts", until: (b) => Array.isArray(b) && b.some((a) => a.useNextcloud && a.addressBooks.some((x) => x.contacts > 0)), compare: davUser },
+  { method: "POST", path: "/api/dav/accounts", body: { useNextcloud: true } },
+  { path: "/api/nextcloud/integrations" },
+  { path: "/api/nextcloud/calendars", compare: davUser, save: (b) => ({ ncCal: b[0]?.url }) },
+  { path: "/api/nextcloud/calendars?kind=tasks", compare: davUser, save: (b) => ({ ncTasks: b[b.length - 1]?.url }) },
+  { method: "POST", path: "/api/accounts/{u2}/calendar/discover", body: { useConnection: true }, compare: davUser },
+  // Files
+  { path: "/api/nextcloud/files" },
+  { path: "/api/nextcloud/files?path=/Documents" },
+  { path: "/api/nextcloud/files?path=Documents/../x" },
+  { path: "/api/nextcloud/files?path=/Saknas" },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: [] } },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: ["/"] } },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: ["/Saknas.txt"] } },
+  { method: "POST", path: "/api/nextcloud/files/attach", body: { paths: ["/Documents/Möte 2026.txt", "Äpple.pdf"] } },
+  { method: "POST", path: "/api/messages/{rik}/attachments/all/save-to-nextcloud", body: { folder: "/Documents" } },
+  { method: "POST", path: "/api/messages/{rik}/attachments/all/save-to-nextcloud", body: { folder: "Documents/" } },
+  { method: "POST", path: "/api/messages/{rik}/attachments/2/save-to-nextcloud", body: {} },
+  { method: "POST", path: "/api/messages/{rik}/attachments/9/save-to-nextcloud", body: {} },
+  { method: "POST", path: "/api/messages/{rik}/attachments/1/save-to-nextcloud", body: { folder: "/Saknas" } },
+  { method: "POST", path: "/api/messages/999999999/attachments/1/save-to-nextcloud", body: {} },
+  { path: "/api/nextcloud/files?path=/Documents" },
+  // Talk
+  { path: "/api/nextcloud/talk/rooms" },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "  " } },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "Möte", lobby: true } },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "Möte", password: "kort" } },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: " Planering ", password: "hemligt123", lobby: true, start: 1900000000, end: 1900003600, description: "En lång beskrivning som kortas av" }, save: (b) => ({ room: b.token }) },
+  { method: "POST", path: "/api/nextcloud/talk/meeting", body: { name: "Intern", public: false, password: "ignoreras" } },
+  { path: "/api/nextcloud/talk/meeting/{room}" },
+  { path: "/api/nextcloud/talk/meeting/x!x!" },
+  { path: "/api/nextcloud/talk/meeting/missing1" },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { name: "Planering 2", public: false, lobby: false } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { public: true, password: "kort" } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { lobby: true, start: 1900007200 } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { start: 1.5 } },
+  { method: "PATCH", path: "/api/nextcloud/talk/meeting/team5678", body: { name: "x" } },
+  { method: "DELETE", path: "/api/nextcloud/talk/meeting/team5678" },
+  { method: "DELETE", path: "/api/nextcloud/talk/meeting/{room}" },
+  { path: "/api/nextcloud/talk/meeting/{room}" },
+  // a message as a task, an event, or into a Talk conversation
+  { method: "POST", path: "/api/messages/{lunch}/task", body: { list: "{ncTasks}", title: " Svara Anna ", due: "2026-12-24", note: "Kom ihåg; nu" } },
+  { method: "POST", path: "/api/messages/{lunch}/task", body: { list: "http://elsewhere.test/cal/", title: "x" } },
+  { method: "POST", path: "/api/messages/{lunch}/task", body: { list: "inte en adress", title: "", due: "24/12" } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "Lunch", start: "2026-12-11T12:00:00+01:00", end: "2026-12-11T13:00:00.5+01:00", location: " Kafét " } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "Ledig", allDay: true, start: "2026-12-24", end: "2026-12-26T00:00:00Z" } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "Bakåt", start: "2026-12-11T13:00:00Z", end: "2026-12-11T12:00:00Z" } },
+  { method: "POST", path: "/api/messages/{lunch}/event", body: { calendar: "{ncCal}", title: "x", start: "2026-12-11T13:00Z", end: "2026-12-11" } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "gen12345", note: "Titta @bo" } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "read0000" } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "team5678", includeText: false } },
+  { method: "POST", path: "/api/messages/{lunch}/talk", body: { token: "x" } },
+  // Contacts and Teams
+  { path: "/api/nextcloud/contacts/known?email=ASA@example.test" },
+  { path: "/api/nextcloud/contacts/known?email=ny@example.test" },
+  { path: "/api/nextcloud/contacts/known" },
+  { method: "POST", path: "/api/nextcloud/contacts", body: { email: "inte" } },
+  { method: "POST", path: "/api/nextcloud/contacts", body: { name: "Åsa", email: "asa@example.test" } },
+  { method: "POST", path: "/api/nextcloud/contacts", body: { name: " Nils  Nilsson Ny ", email: "Ny@Example.test" } },
+  { path: "/api/nextcloud/contacts/known?email=ny@example.test" },
+  { path: "/api/addressbook/teams" },
+  // another way in, out again, and an app password taken back in Nextcloud
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "fel" } },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "", password: "x" } },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "pasted-pw-1" } },
+  { path: "/api/nextcloud" },
+  { method: "DELETE", path: "/api/nextcloud" },
+  { path: "/api/nextcloud" },
+  { path: "/api/dav/accounts", compare: davUser },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "pasted-pw-1" } },
+  { method: "POST", path: "/api/nextcloud/connect-password", body: { username: "anna", password: "app-pw-1" } },
+  { path: "/api/dav/accounts", until: (b) => Array.isArray(b) && b.some((a) => a.useNextcloud && a.addressBooks.some((x) => x.contacts > 0)), compare: davUser },
+  { path: "/api/nextcloud", before: (v) => { ncOf(v).state.passwords.delete("app-pw-1"); } },
+  { path: "/api/nextcloud/files" },
+  { method: "DELETE", path: "/api/desktop/nextcloud" },
+  { path: "/api/nextcloud" },
+  { path: "/api/dav/accounts", compare: davUser },
+  { run: async () => {
+    // keys sorted: each service writes a request body's keys in its own order
+    const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+    const [a, b] = ncs.map((n) => JSON.stringify(sorted(n.state.written)).replace(/dav[12]/g, "(user)"));
+    if (a !== b) failed++;
+    console.log(`${a === b ? "same" : "DIFFERENT"}  what each service wrote to its Nextcloud${a === b ? "" : `\n  NCMail: ${a}\n  Rust:   ${b}`}`);
+    if (a === b && process.env.SHOW === "written") console.log(`  both:   ${a}`);
+  } },
+  { method: "DELETE", path: "/api/accounts/{k10}" },
   { method: "DELETE", path: "/api/accounts/{u2}" },
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: {} }], [rust, { ids: new Map(), vars: {} }]]);
+const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test", nc: "http://127.0.0.1:18601" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test", nc: "http://127.0.0.1:18602" } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }
-    const { method = "GET", path, body, save, compare = (x) => x, token = "ok", until, known } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
+    const { method = "GET", path, body, save, compare = (x) => x, token = "ok", until, known, mail, upload, before } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
     const answers = [];
     for (const svc of [node, rust]) {
       const st = state.get(svc);
+      if (before) await before(st.vars);
       const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => st.vars[k] ?? `{${k}}`);
-      const filled = body === undefined ? undefined : JSON.parse(fill(JSON.stringify(body)));
-      let a = await ask(svc, fill(path), token, method, filled);
+      const filled = body === undefined ? undefined
+        : JSON.parse(fill(JSON.stringify(body).replace(/"\{(\w+)\}"/g, (m, k) => (typeof st.vars[k] === "number" ? String(st.vars[k]) : m))));
+      if (mail) await fetch(`${MAILPIT}/api/v1/messages`, { method: "DELETE" });
+      let a = await ask(svc, fill(path), token, method, filled, upload);
       // a sync runs in the background: ask again until it is done (at most 30 seconds)
-      for (let i = 0; until && !until(a.body) && i < 150; i++) {
+      for (let i = 0; until && !until(a.body, st.vars) && i < 150; i++) {
         await new Promise((r) => setTimeout(r, 200));
-        a = await ask(svc, fill(path), token, method, filled);
+        a = await ask(svc, fill(path), token, method, filled, upload);
       }
-      if (save && a.status < 300) Object.assign(st.vars, save(a.body));
+      if (save && a.status < 300) Object.assign(st.vars, save(a.body, st.vars));
+      // what reached the mail server (Mailpit, the test stack's catch-all), as Mailpit reads it
+      if (mail) a = { ...a, mail: await caught(mail === true ? 1 : mail) };
+      // and opened by the judge (NCMail's own code, with every party's keys)
+      if (c.inspect) a = { ...a, judged: await judged(c.inspect) };
       answers.push(compare(strip(a, st.ids)));
     }
     const [a, b] = answers;
@@ -456,9 +1451,11 @@ try {
     const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  NCMail: ${JSON.stringify(a)}\n  Rust:   ${JSON.stringify(b)}`}`);
     // SHOW=<text>: print the (matching) answer of checks whose label contains it
-    if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${JSON.stringify(a).slice(0, 600)}`);
+    if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${String(JSON.stringify(a)).slice(0, Number(process.env.SHOW_CHARS) || 600)}`);
   }
 } finally {
+  for (const p of proxies) await p.down().catch(() => {});
+  for (const n of ncs) await n.close().catch(() => {});
   node.child.kill();
   rust.child.kill();
   rmSync(data, { recursive: true, force: true });

@@ -224,6 +224,10 @@ on loopback with the token, as today. Everything in `src/*.ts` gets ported to Ru
    in the container (GNOME Keyring and without one). ✅ The key then moves to the app's own entry (`keystore.rs`: the login
    keychain, the Credential Manager, the Secret Service through `secret-tool`), with `secret-key.check` so a stale
    entry is never used; `secret-key.enc` stays for Electron. Checked in the Linux container (`run.sh keystore`).
+   1.0 reads it in Rust (`migrate/src/safestorage.rs`, step 12), so a 0.11 folder, and a Linux one whose key could
+   never move to the app's own entry, still opens. Tested with the blobs the real Electron 45 wrote in the Linux
+   container (GNOME Keyring and without one) and, on macOS, the keychain lookup with a throwaway item; Windows only by
+   unit tests (DPAPI through PowerShell, as the launcher did).
 4. **What the page remembered.** Layout, last folder and reader settings are in the page's `localStorage` (46 uses),
    inside Chromium's profile, and a new webview starts empty. Read `Local Storage/leveldb` from the old profile once and
    hand the entries to the new page on first load. The cache in IndexedDB is dropped; it refills by itself.
@@ -289,8 +293,8 @@ What a single-user desktop app no longer needs, and doesn't get ported: multi-us
 | HTML → text | html-to-text | `html2text` |
 | iCalendar / vCard | ical.js, own code | `calcard` (Stalwart) or `icalendar` + own vCard code |
 | CalDAV / CardDAV | own client + fast-xml-parser | own client on `reqwest` + `quick-xml` (today's is ~230 lines) |
-| OpenPGP | openpgp.js | `pgp` (rPGP, pure Rust) or `sequoia-openpgp` |
-| S/MIME | node-forge | `cms` + `x509-cert` (RustCrypto), or `openssl` if CMS coverage falls short (**risk**) |
+| OpenPGP | openpgp.js | ✅ `pgp` (rPGP 0.21, pure Rust, without `bzip2`) |
+| S/MIME | node-forge | ✅ own DER/X.509/CMS on RustCrypto (`rsa`, `p256`/`p384`/`p521`, `ed25519-dalek`, `aes`, `aes-gcm`, `cbc`, `des`, `rc2`, `pbkdf2`), roots from `webpki-root-certs` |
 | ManageSieve | own (~160 lines) | own, on tokio |
 | TNEF (winmail.dat) | own (~240 lines) | own port |
 | Stored secrets | node:crypto AES-GCM | `aes-gcm`, `hkdf`: the same `v1:` format |
@@ -376,7 +380,7 @@ Each step ends with the matching conformance tests passing against the Rust serv
    another address; sync now records the people you write with for them (and for suggestions later). Unsubscribe
    offers (one click only with a covering DKIM signature, else mail or the list's page), List-Post, read-receipt
    offers, image senders, "View source" and `.eml`, attachments (download and safe preview), and marking read,
-   starring, moving and deleting (online; the offline queue is step 7). The link check is the page's own. Store
+   starring, moving and deleting (offline too, since step 7). The link check is the page's own. Store
    migration 5 also makes folders and messages again with ids that are never reused (as NCMail's sequences): a
    removed account's folder id was handed to the next account's Archive, and a late sync of the old id synced it.
    Large messages (over 2 MB) open part by part, as in NCMail: from the server's
@@ -385,15 +389,133 @@ Each step ends with the matching conformance tests passing against the Rust serv
    alone. Side by side with NCMail: 153 answers, all the same (a 4 MB message with both services limited to 3 MB opens,
    and its files download, only that way), with two more known differences (the text made from HTML-only mail; a 500
    for an id that isn't a number). Step 4 is done ✅. Waiting for later steps: unsubscribing by mail and sending read receipts
-   (step 6, with sending), signed and encrypted mail (step 10; shown as it arrives until then), saving attachments
+   (step 6, with sending), signed and encrypted mail (step 10 ✅), saving attachments
    to Nextcloud (step 11).
-5. Search (FTS5) and threads
-6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates
-7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions
-8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups
-9. Sieve filters and vacation, ACL sharing
-10. OpenPGP, S/MIME, trusted certificates
-11. Nextcloud: login flow, files, attach and save, Talk
+5. Search (FTS5) and threads ✅ (10 December 2026): conversations are NCMail's: every Message-ID, In-Reply-To and
+   References value is a key, messages sharing one are a conversation, a message that links two merges them into the
+   older, and the keys are kept (`thread_keys`) so a reply whose parent comes later still joins it; mail without reply
+   headers joins by subject only when it's a reply, within 60 days, with someone in common who isn't you. Sync threads
+   new rows as it stores them (leftovers at start). The list shows one row per conversation with its count, unread
+   count and senders across the account (Trash, Junk and Drafts left out unless you're in them), and
+   `/api/threads/:id` the whole conversation, Sent included. Search has NCMail's operators (`from:`, `to:`, `cc:`,
+   `subject:`, `has:attachment`, `is:`, `label:`, `before:`, `after:`, `in:`, quotes, `-`) over subject, people and,
+   when the account has it on, the local index of message text (FTS5, `unicode61`, every word a prefix; filled in the
+   background, newest first, without marking anything read; off deletes it). Older mail still on the server is
+   searched there in the background, the newest matches come into the mirror (40 a folder, 100 a search) and a
+   `search` event tells the page; a newer search drops an older one. `text=1` asks the server's SEARCH TEXT. Store
+   migration 6: `thread_keys`, a thread id counter that never reuses one, the FTS5 table (emptied with its messages).
+   Side by side with NCMail: 226 answers, all the same; known differences: an account id that isn't a UUID (NCMail
+   fails with a 500, PostgreSQL refusing the type) and a conversation id that isn't a number (the same). Small
+   differences by design: SQLite tokenises text a little differently from PostgreSQL's `simple` configuration (an
+   address is several words, not one), and a quoted phrase in the text index needs its words together but not in
+   order.
+6. Compose and send: drafts, uploads, outbox, scheduled send, MDN, templates ✅ (10 December 2026): messages are built
+   as NCMail builds them (one canonical address per recipient; rich text as multipart/alternative with its plain text
+   made from it, the signature's own plain text while unchanged; pictures in the text as inline parts, the same one
+   once; attachments as multipart/mixed; Bcc only in drafts), sent over SMTP with lettre (Bcc in the envelope only),
+   then a copy in Sent unless the provider files one. Undo send and send later wait in the outbox, sealed for their
+   account in NCMail's own form (`seal_for("outbox")`, HKDF subkeys), so the migration copies waiting mail as it is;
+   one delivery per account at a time, two minutes each, an interrupted one marked failed with a word to check Sent.
+   Drafts live in the server's Drafts folder (saved, replaced, opened again with their attachments, removed when
+   sent). Uploads wait encrypted with a key kept only in memory, for a day. Templates, read receipts (sent by hand)
+   and unsubscribing by mail are here too. Store migration 7: `outbox`, `templates`. Side by side with NCMail: 289
+   answers, all the same, the mail itself compared as Mailpit reads it (headers, text, HTML, pictures, attachments,
+   Bcc, read-receipt requests, receipts). Signing and encrypting came with step 10 ✅.
+7. Offline queue (pending changes and failures), snoozes, labels, saved searches, bulk actions ✅ (10 December 2026):
+   a flag change, move or delete that can't reach the mail server (refused or dropped connections, or no answer in 8
+   seconds) is made in the mirror at once and kept in `pending_changes`, then sent before the account's next sync,
+   oldest first (every 15 seconds while any wait). A moved message keeps its row, with a placeholder UID until the
+   server has moved it, and then the UID the server gave it (COPYUID), so its cached body stays with it. A change the
+   server refuses is tried five times, then given up and reported once (`/api/pending`). Bulk actions (read, star,
+   label, move, copy, delete, spam, snooze; chosen messages, conversations or a whole folder) use one connection and
+   one command per few hundred messages; moves remember where the messages landed, so Undo (five minutes) moves
+   exactly those back. Snoozing moves messages to a "Snoozed" folder on the server and brings them back unread.
+   Labels are IMAP keywords (`$ncl_<slug>`) with names and colours kept here; saved searches; the combined inbox. A
+   sync's flag writes and the app's flag changes take turns per folder, so a sync never puts old flags back. Store
+   migration 8: `pending_changes`, `pending_failures`, `labels`, `saved_searches`, `snoozes`. Side by side with
+   NCMail: 372 answers, all the same, including an offline story through a proxy the test cuts and joins again
+   (queued, shown here at once, then made on the server).
+8. CalDAV/CardDAV, calendar views, invitations (iMIP, TNEF), contacts and groups ✅ (10 December 2026): any CalDAV or
+   CardDAV server is found the standard way (RFC 6764), and the password never goes to another origin than the one it
+   was entered for. Address books are copied here (cards sealed), with groups in both forms (vCard 4 KIND:group and
+   Apple's X-ADDRESSBOOKSERVER). Calendars are copied too (objects sealed, with the time range they cover), brought up
+   to date at most every 5 minutes or when the calendar view asks (all calendars together wait at most 4 seconds; a
+   calendar never copied is waited for). Events are expanded by a hand port of ical.js 2.2.1, the library NCMail uses,
+   quirks included: 7,800 random calendar objects and 4,400 random changes, expanded in three time zones, give the
+   same answers as ical.js (a rule ical.js hangs on stops here after 200,000 steps). A change that can't reach the
+   server is kept in `pending_dav_changes` and sent at the next sync. Invitations by mail: iCalendar, vCalendar 1.0
+   (.vcs) and Outlook's winmail.dat (TNEF) are read by ports of NCMail's readers; 4,800 random invitations of each kind
+   are turned into the same iCalendar as NCMail's. New mail that may hold one (seen in BODYSTRUCTURE during the sync)
+   is queued (`invite_queue`) and put in the account's calendar as a tentative entry, tried again with growing waits
+   when the calendar or mail server is out of reach; an update only by its organizer, proven by the receiving server.
+   Your answer in the calendar comes back to the mail (read; filed in Archive on a decline). Store migration 9: DAV
+   accounts, collections, objects, contacts, pending changes, calendar links, imports and the invitation queue. Side
+   by side with NCMail: 508 answers, all the same. Differences on purpose: answering an invitation marks the mail read
+   (in NCMail's desktop app its own internal request for that is refused for want of the desktop token); an unknown
+   account is "not found" (404) rather than a server error. Not tested against a server: the offline queue for
+   calendar changes (Radicale stayed reachable), and the older kind of invitation link that names a Nextcloud server,
+   user and password of its own (Nextcloud only; "use my Nextcloud connection" came with step 11).
+9. Sieve filters and vacation, ACL sharing ✅ (11 December 2026): filters and the out-of-office reply are a Sieve
+   script on the mail server, written from the settings as NCMail writes it and with them inside it (so either app
+   reads what the other saved; the script keeps NCMail's name), reached over ManageSieve (`core/sieve`: STARTTLS,
+   AUTHENTICATE PLAIN, literals; at most 2 MB a reply, within 60 seconds) with the mail login, or a login of its own
+   for another server (the mail password never goes to a server it wasn't entered for). The server checks a script
+   before it is saved. Folders are created, renamed, moved and deleted (to Trash first) here too, with NCMail's
+   rules for names and special folders; the mirror follows at once and keeps its ids. A renamed folder takes its
+   filters along (they would otherwise make the old one again), within 3 seconds or in the background; a deleted one
+   says how many filters still file into it. Sharing a folder with another user of the same server (GETACL, SETACL,
+   DELETEACL): to read or to change. Store migration 10: `sieve_settings`. Side by side with NCMail (Dovecot with
+   Pigeonhole): 583 answers, all the same, among them the scripts themselves.
+10. OpenPGP, S/MIME, trusted certificates ✅ (11 December 2026): `core/secure` reads, imports, signs, encrypts,
+   decrypts and checks mail as NCMail's `secure/` does, word for word in what it tells you. OpenPGP is rPGP 0.21
+   (pure Rust), with a key's validity judged as openpgp.js judges it; S/MIME is written here on RustCrypto pieces (DER,
+   X.509, CMS signed and enveloped data, AES-GCM AuthEnvelopedData, PKCS#8 and PKCS#12 with node-forge's limits: RSA
+   only, single DES refused). A signer is trusted when you pinned the certificate, when the system's keychain holds it
+   (the file the launcher writes, `NCMAIL_TRUSTED_CERTS`), or when it chains to a root in `webpki-root-certs`. Keys and
+   certificates are imported from any mix of files (told apart by content, as NCMail does), kept with the private part
+   sealed, and saved from a signed message's own certificate. Sending: signed, encrypted or both, to everyone's key and
+   your own; with Bcc each Bcc recipient gets a copy encrypted only for them, sent on its own, also from the outbox
+   (stored sealed). Drafts of an encrypted message are kept encrypted to your own key and reopen with encryption on.
+   Reading: the decrypted message is shown and its attachments served, never cached; encrypted mail that no valid
+   signature vouches for shows no remote content. Store migration 11: `crypto_keys`. Side by side with NCMail: 651
+   answers, all the same. The keys, certificates and mail are made fresh for every run with NCMail's own libraries, and
+   what each service sends is opened by NCMail's own code to see who can read it and whether its signature checks out.
+   Checked against OpenSSL too (`cms -verify`, `cms -decrypt` of what the Rust side makes). Not covered: OpenPGP mail
+   compressed with BZip2 (rare; GnuPG uses ZIP or ZLIB) can't be read, since rPGP's `bzip2` feature needs a crate
+   that wasn't downloaded.
+11. Nextcloud: login flow, files, attach and save, Talk ✅ (11 December 2026): `core/nextcloud` connects to the
+   Nextcloud under Settings with its login flow (the user approves in Nextcloud and an app password comes back; the
+   addresses Nextcloud answers with must be its own) or a pasted app password, kept sealed (store migration 12:
+   `nextcloud_link`, one row). Settings show whether Nextcloud still takes it (asked at most once a minute); a
+   refusal at any time shows at once. Disconnecting, or changing or forgetting the address, takes the app password back
+   at Nextcloud. Connecting adds Nextcloud's calendars and address books under Calendars and contacts by itself, signed in
+   with the connection, and an account's invitations can go to a calendar through it ("use my Nextcloud connection").
+   Files: browse (folders first, names in natural order), attach (up to 20 files of 100 MB, as ordinary uploads) and
+   save a message's attachments without replacing anything ("name (1).pdf"). Talk: the conversations, a message shared
+   into one (nothing taken from the mail can mention anyone), and meetings made, read, changed and deleted with
+   password, lobby and description as that Talk allows. A message as a task or an event in one of the user's own
+   calendars, linking back to it. Contacts: whether a sender is known, saving one, and Nextcloud Teams with their
+   members. Your email address in Nextcloud counts as yours for invitations. Side by side with NCMail: 742 answers,
+   all the same, against a fake Nextcloud for each service (`conformance/fake-nextcloud.mjs`: login flow, OCS, Files,
+   Talk, Teams; calendars and contacts passed on to the test stack's Radicale), and what each service wrote there
+   (files, Talk calls, tasks and events, chat messages, app passwords taken back) compared too. Not tested against a
+   real Nextcloud; NCMail's start-up step that connects the calendars of users linked before 0.7 isn't needed here
+   (the data move copies `dav_accounts`).
+12. The app runs the Rust core 🔧 (11 December 2026): `src-tauri/src/service.rs` replaces 0.12's launcher
+   (`legacy/backend.mjs`, still there with `BREVDUVA_BACKEND=node`). The core runs inside the app, with adapter-http on
+   loopback and the same token, so the page, the proxy, the tray and the notifications don't change; the routes now
+   also serve the page (`adapters/http/src/web.rs`: NCMail's caching, pre-compressed copies, single-page fallback, and
+   its security headers on every answer). On the first start after 0.12 the data move runs before the core opens
+   (`brevduva_migrate::run`, "Moving your settings to the new storage…" in the window); a failed move leaves
+   `postgres/` as it was and the window says so. The data key comes from the app's keychain entry, 0.12's plain
+   file, or Electron's `secret-key.enc` (`migrate/src/safestorage.rs`, a port of `legacy/safestorage.mjs`, then kept in
+   the app's own entry where there is one); a new folder gets a new one; people's certificates from the certificate store are read by the app
+   (`src-tauri/src/certstore.rs`, from `src/certstore.ts`) and handed to the core (`set_trusted_certs`). Checked: the
+   app's smoke check (`BREVDUVA_EXE=target/debug/brevduva node src-tauri/checks/smoke.mjs`) and
+   `move.mjs --app`: a 0.12 folder opened by the app, moved, and the page's answers the same as NCMail's.
+   The test app (`stage.mjs --bundle`, bundle ID ending in `.test`) has a data folder of its own ("Brevduva Test")
+   and doesn't update itself. Still to do: the core's own log file (`service.log`); compression and ETags;
+   the bundle (`stage.mjs` still ships Node and NCMail's service); Windows and Linux not run yet.
 
 ### Testing the Rust service
 
@@ -409,24 +531,41 @@ Each step ends with the matching conformance tests passing against the Rust serv
 ## Moving data from PostgreSQL to SQLite (release B)
 
 The first start of 1.0 finds `postgres/` in the data folder and moves its data into SQLite, before the window shows the
-mail. Approach: **release B still carries the PostgreSQL binaries**, starts the old database one last time, read-only,
-on its socket, and copies with `tokio-postgres`. No exporter has to be shipped in advance, and nothing depends on the
-user having run a particular version before.
+mail. Approach: **release B still carries the PostgreSQL binaries**, starts the old database one last time, read-only
+(`default_transaction_read_only`), on a socket in a private folder of its own (TCP on 127.0.0.1 with the password file on
+Windows, as 0.12 runs it), and copies. No exporter has to be shipped in advance, and nothing depends on the user having
+run a particular version before. ✅ Built in `migrate/` (`brevduva-migrate`): `brevduva-service` runs it when
+`BREVDUVA_PG_BIN` is set; the app calls the same `brevduva_migrate::run` at the cutover (step 12). Checked by
+`adapters/http/conformance/move.mjs`: a 0.12 data folder filled through NCMail's API, moved, and every answer about it the
+same from the Rust service, ids included; the scheduled mail is sent, your own key signs and the Nextcloud link answers.
+
+The copy needs no `tokio-postgres`: `migrate/src/pg.rs` is a small client of its own (the simple query protocol, text
+results; no password on the socket, SCRAM-SHA-256 over TCP, MD5 and a plain password too), from crates already in the
+build. Each table is read as JSON (`row_to_json`), with times as milliseconds, arrays and `jsonb` as JSON text and
+`bytea` as base64, so the conversion to SQLite's types is one function. Everything is read first, then written in one
+transaction into a new store in `moving/`, which is put in place only when complete.
 
 Only the user's data is copied (decided on 10 December 2026: required data only). Caches are not: the mail, contacts
 and calendars resync from their servers, and the user sees the mailboxes fill again.
 
 1. **Required: the user's data.** If any of it fails, the migration stops, PostgreSQL's data stays untouched, and the
    app says so and offers to send the log.
-   `accounts` (with `password_enc`, copied as is), `identities` and signatures, `desktop_settings`, `user_prefs`,
-   `nextcloud_links`, `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`,
-   `labels`, `saved_searches`, `templates`, `snoozes`, `image_senders`, `mail_server_config`, and everything waiting to be
-   sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `invite_queue`, `calendar_imports`**.
-2. ~~**Best effort: caches.**~~ Not copied: `folders`, `messages`, `thread_keys`, `message_bodies`, `message_text`,
-   `contacts`, `nc_contacts`, `dav_contacts`, `dav_objects` start empty and resync from the servers. The required tier
-   still points into them by ID (the outbox, pending changes and snoozes name messages and folders), so those rows are
-   matched again after the first sync by what identifies them on the server (folder path, UIDVALIDITY and UID,
-   Message-ID); a pending change whose message is gone is dropped and logged.
+   `accounts` (with `password_enc`, copied as is), `identities` and signatures, `desktop_settings` (into `settings`),
+   `user_prefs` (the desktop user's row, into `prefs`), `nextcloud_links` (the desktop user's row, into `nextcloud_link`),
+   `dav_accounts`, `dav_collections` (settings, not contents), `calendar_links`, `sieve_settings`, `labels`,
+   `saved_searches`, `templates`, `snoozes`, `image_senders`, **`crypto_keys`** (step 10's keys and certificates), and
+   everything waiting to be sent: **`outbox`, `pending_changes`, `pending_dav_changes`, `calendar_imports`**, with
+   `pending_failures` and `pending_dav_failures` (shown once). Only the desktop user's rows (owner `''`).
+   Not copied, and said in the log: `mail_server_config` (presets of a Nextcloud install; the desktop app has none),
+   `invite_queue` (the first sync queues the last two weeks' invitations again), offline changes to a message that was
+   itself moved while offline (its new place was only in the old mirror).
+2. ~~**Best effort: caches.**~~ Not copied: `messages`, `thread_keys`, `message_bodies`, `message_text`, `contacts`,
+   `nc_contacts`, `dav_contacts`, `dav_objects` start empty and resync from the servers. **`folders` is copied without
+   its sync state** (ids, paths, names, special use, namespace and rights), so what names a folder (pending changes,
+   snoozes, the outbox's account) still does, and the first sync fills them as new. What names a message is matched
+   again: a pending change works by folder and UID, so its message id is left empty; an imported invitation keeps where
+   its mail was (`moved_imports`: folder path, UIDVALIDITY, UID and Message-ID) and finds the message again after the
+   sync (`rematch_moved_imports`).
 
 Rules:
 
@@ -435,7 +574,9 @@ Rules:
 - IDs of the copied rows are kept (bigint → integer); rows that point into the caches are matched again as above.
 - Progress shows in the splash ("Moving your settings to the new storage…"). With only the required data it takes
   seconds; the resync afterwards is the long part, shown as the first sync is.
-- When it's done, `postgres/` is renamed `postgres-before-1.0/`, and SQLite records the migration.
+- When it's done, `postgres/` is renamed `postgres-before-1.0/`, and SQLite records the migration (the setting
+  `moved_from_postgres`). A start that finds both the record and `postgres/` (stopped in between) only renames; one that
+  finds `postgres/` beside a store that didn't come from it leaves both alone.
 - **Downgrading:** 0.12 still starts from `postgres-before-1.0/` if renamed back, but without what changed since. The
   release notes say so, and the folder is deleted automatically in 1.2 (or after 90 days).
 - **Users skipping versions:** a 0.11.x user updating straight to 1.0 goes through both migrations in one start

@@ -1,0 +1,603 @@
+//! iCalendar (RFC 5545) as NCMail reads it with ical.js 2.2.1: the parser, the values the calendar needs (texts,
+//! times, durations, repeat rules) and writing an object back. Times, time zones and repeat rules are ported from
+//! ical.js line by line, its quirks included, so a calendar shows the same events here as in NCMail.
+//!  - time zones come only from the object's own VTIMEZONEs (UTC, Z and GMT are known by name); a TZID without one is
+//!    floating time
+//!  - a property not changed is written back as it was read
+
+pub mod recur;
+pub mod time;
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub use recur::{Recur, RecurExpansion};
+pub use time::{Duration, Time, Tz, Zone};
+
+/// Why an object could not be read or changed; `status` is what NCMail answers (500 for what ical.js throws).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IcalError {
+    pub status: u16,
+    pub message: String,
+}
+
+impl std::fmt::Display for IcalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for IcalError {}
+
+pub type R<T> = Result<T, IcalError>;
+
+pub fn err<T>(m: impl Into<String>) -> R<T> {
+    Err(IcalError { status: 500, message: m.into() })
+}
+
+pub fn refuse<T>(status: u16, m: impl Into<String>) -> R<T> {
+    Err(IcalError { status, message: m.into() })
+}
+
+/// One property: its name (lower case), its parameters (lower-case names, values as written) and its value as written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prop {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comp {
+    pub name: String,
+    pub props: Vec<Prop>,
+    pub comps: Vec<Comp>,
+}
+
+/// JS parseInt(s, 10): leading blanks, a sign, then digits (at least one).
+pub fn parse_int(s: &str) -> Option<i64> {
+    let t = s.trim_start();
+    let (neg, rest) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let n: i64 = digits.chars().take(17).collect::<String>().parse().ok()?;
+    Some(if neg { -n } else { n })
+}
+
+/// ical.js's strictParseInt.
+pub fn strict_int(s: &str) -> R<i64> {
+    parse_int(s).map_or_else(|| err(format!("Could not extract integer from \"{s}\"")), Ok)
+}
+
+/// A slice by character positions, as JS slice (clamped).
+pub fn js_slice(s: &str, from: usize, to: usize) -> String {
+    s.chars().skip(from).take(to.saturating_sub(from)).collect()
+}
+
+// ---- reading ----
+
+/// The lines of an object with folded lines joined (ical.js's _eachLine).
+fn lines(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(start) = input.find(|c| c != ' ' && c != '\t') else { return out };
+    let mut line: Option<String> = None;
+    for raw in input[start..].split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        match raw.chars().next() {
+            Some(' ') | Some('\t') => {
+                if let Some(l) = &mut line {
+                    l.push_str(&raw[1..]);
+                } else {
+                    line = Some(raw[1..].to_string());
+                }
+            }
+            _ => {
+                if let Some(l) = line.take()
+                    && !l.is_empty()
+                {
+                    out.push(l);
+                }
+                line = Some(raw.to_string());
+            }
+        }
+    }
+    if let Some(l) = line {
+        let l = l.trim().to_string();
+        if !l.is_empty() {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// The parameters from `s` (starting at a ';'), and where the value starts after the ':'.
+fn params(line: &str, s: usize) -> R<(Vec<(String, String)>, usize)> {
+    let b = line.as_bytes();
+    let mut out = Vec::new();
+    let mut i = s;
+    loop {
+        // b[i] == ';'
+        let name_start = i + 1;
+        let Some(eq) = line[name_start..].find('=').map(|p| p + name_start) else { return err(format!("Invalid parameters in '{line}'")) };
+        if let Some(colon) = line[name_start..eq].find(':') {
+            let _ = colon;
+            return err(format!("Invalid parameters in '{line}'"));
+        }
+        let name = line[name_start..eq].to_lowercase();
+        if name.is_empty() {
+            return err(format!("Empty parameter name in '{line}'"));
+        }
+        let mut j = eq + 1;
+        let vstart = j;
+        if b.get(j) == Some(&b'"') {
+            // quoted, perhaps several quoted values joined by commas
+            loop {
+                let Some(close) = line[j + 1..].find('"').map(|p| p + j + 1) else { return err(format!("invalid line (no matching double quote) \"{line}\"")) };
+                j = close + 1;
+                if b.get(j) == Some(&b',') && b.get(j + 1) == Some(&b'"') {
+                    j += 1;
+                    continue;
+                }
+                break;
+            }
+            // anything up to the next ; or : belongs to it too
+            while j < b.len() && b[j] != b';' && b[j] != b':' {
+                j += 1;
+            }
+        } else {
+            while j < b.len() && b[j] != b';' && b[j] != b':' {
+                j += 1;
+            }
+        }
+        out.push((name, line[vstart..j].to_string()));
+        match b.get(j) {
+            Some(b';') => i = j,
+            Some(b':') => return Ok((out, j + 1)),
+            _ => return err(format!("Missing parameter value in '{line}'")),
+        }
+    }
+}
+
+/// Reads an object. ical.js answers what a file with more (or fewer) than one outer component holds unpredictably; that
+/// is an error here.
+pub fn parse(input: &str) -> R<Comp> {
+    let mut stack: Vec<Comp> = Vec::new();
+    let mut roots: Vec<Comp> = Vec::new();
+    for line in lines(input) {
+        let value_pos = line.find(':');
+        let mut param_pos = line.find(';');
+        if let (Some(p), Some(v)) = (param_pos, value_pos)
+            && p > v
+        {
+            param_pos = None;
+        }
+        let prop = if let Some(p) = param_pos {
+            let (ps, at) = params(&line, p)?;
+            Prop { name: line[..p].to_lowercase(), params: ps, value: line[at..].to_string() }
+        } else if let Some(v) = value_pos {
+            let name = line[..v].to_lowercase();
+            let value = &line[v + 1..];
+            if name == "begin" {
+                stack.push(Comp { name: value.to_lowercase(), props: Vec::new(), comps: Vec::new() });
+                continue;
+            }
+            if name == "end" {
+                let Some(done) = stack.pop() else { return err("invalid ical body. component ended but did not begin") };
+                match stack.last_mut() {
+                    Some(parent) => parent.comps.push(done),
+                    None => roots.push(done),
+                }
+                continue;
+            }
+            Prop { name, params: Vec::new(), value: value.to_string() }
+        } else {
+            return err(format!("invalid line (no token \";\" or \":\") \"{line}\""));
+        };
+        match stack.last_mut() {
+            Some(c) => c.props.push(prop),
+            None => return err("a property outside any component"),
+        }
+    }
+    if !stack.is_empty() {
+        return err("invalid ical body. component began but did not end");
+    }
+    if roots.len() != 1 {
+        return err("not one calendar object");
+    }
+    Ok(roots.remove(0))
+}
+
+/// The value types of the iCalendar properties (ical.js's design), for the ones that matter here.
+fn default_type(name: &str) -> &'static str {
+    match name {
+        "dtstart" | "dtend" | "due" | "recurrence-id" | "exdate" | "rdate" | "completed" | "created" | "dtstamp" | "last-modified" => "date-time",
+        "duration" => "duration",
+        "rrule" | "exrule" => "recur",
+        "tzoffsetfrom" | "tzoffsetto" => "utc-offset",
+        "sequence" | "priority" | "percent-complete" | "repeat" => "integer",
+        "attendee" | "organizer" => "cal-address",
+        "attach" | "tzurl" | "url" | "source" => "uri",
+        "action" | "calscale" | "class" | "comment" | "contact" | "description" | "location" | "method" | "prodid" | "related-to" | "status" | "summary" | "transp" | "tzid"
+        | "tzname" | "uid" | "version" | "categories" | "resources" | "name" | "refresh-interval" => "text",
+        _ => "unknown",
+    }
+}
+
+/// `\\`, `\;`, `\,` and `\n` (or `\N`) as the characters they stand for.
+pub fn unescape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    let mut it = v.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.peek() {
+                Some('\\') | Some(';') | Some(',') => out.push(it.next().unwrap_or_default()),
+                Some('n') | Some('N') => {
+                    it.next();
+                    out.push('\n');
+                }
+                _ => out.push(c),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub fn escape(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Splits at commas that aren't escaped.
+fn split_unescaped(v: &str, delim: char) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut last, mut prev_backslash) = (0, false);
+    for (i, c) in v.char_indices() {
+        if c == delim && !prev_backslash {
+            out.push(&v[last..i]);
+            last = i + c.len_utf8();
+        }
+        prev_backslash = c == '\\' && !prev_backslash;
+    }
+    out.push(&v[last..]);
+    out
+}
+
+impl Prop {
+    pub fn new(name: &str, value: impl Into<String>) -> Prop {
+        Prop { name: name.into(), params: Vec::new(), value: value.into() }
+    }
+
+    /// A parameter's value (quotes taken off, RFC 6868 escapes undone).
+    pub fn param(&self, name: &str) -> Option<String> {
+        let raw = &self.params.iter().find(|(n, _)| n == name)?.1;
+        let v = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(raw);
+        Some(v.replace("^'", "\"").replace("^n", "\n").replace("^^", "^"))
+    }
+
+    pub fn set_param(&mut self, name: &str, value: &str) {
+        let v = value.replace('^', "^^").replace('\n', "^n").replace('"', "^'");
+        let v = if v.contains([',', ':', ';']) { format!("\"{v}\"") } else { v };
+        match self.params.iter_mut().find(|(n, _)| n == name) {
+            Some(p) => p.1 = v,
+            None => self.params.push((name.into(), v)),
+        }
+    }
+
+    pub fn remove_param(&mut self, name: &str) {
+        self.params.retain(|(n, _)| n != name);
+    }
+
+    /// The value type, as ical.js decides it.
+    pub fn vtype(&self) -> String {
+        if self.name == "rdate" && !self.value.is_empty() {
+            return if self.value.contains('/') {
+                "period"
+            } else if self.value.contains('T') {
+                "date-time"
+            } else {
+                "date"
+            }
+            .into();
+        }
+        match self.param("value") {
+            Some(v) => v.to_lowercase(),
+            None => default_type(&self.name).into(),
+        }
+    }
+
+    /// The (first) value as text: TEXT values unescaped, others as written.
+    pub fn text(&self) -> String {
+        if self.vtype() == "text" {
+            let first = if matches!(self.name.as_str(), "categories" | "resources") { split_unescaped(&self.value, ',')[0] } else { &self.value };
+            unescape(first)
+        } else {
+            self.value.clone()
+        }
+    }
+
+    /// The times of a DATE or DATE-TIME property (several for EXDATE and RDATE). `parent` is the component it's in.
+    pub fn times(&self, zones: &Zones, parent: &str) -> R<Vec<Time>> {
+        let ty = self.vtype();
+        let pieces = if matches!(self.name.as_str(), "exdate" | "rdate") { split_unescaped(&self.value, ',') } else { vec![self.value.as_str()] };
+        pieces.into_iter().map(|p| self.time_of(p, &ty, zones, parent)).collect()
+    }
+
+    pub fn time(&self, zones: &Zones, parent: &str) -> R<Time> {
+        let ty = self.vtype();
+        let first = if matches!(self.name.as_str(), "exdate" | "rdate") { split_unescaped(&self.value, ',')[0] } else { self.value.as_str() };
+        self.time_of(first, &ty, zones, parent)
+    }
+
+    fn time_of(&self, v: &str, ty: &str, zones: &Zones, parent: &str) -> R<Time> {
+        let s = match ty {
+            "date" => from_ical_date(v),
+            "date-time" => from_ical_date_time(v),
+            // the start of a period (the calendar only needs when it begins)
+            "period" => from_ical_date_time(v.split('/').next().unwrap_or_default()),
+            _ => return err(format!("{} is not a time", self.name)),
+        };
+        if s.chars().count() > 10 { self.date_time(&s, zones, parent) } else { Time::from_date_string(&s) }
+    }
+
+    /// ical.js's Time.fromDateTimeString with this property: its zone from TZID (and the object's VTIMEZONEs).
+    fn date_time(&self, s: &str, zones: &Zones, parent: &str) -> R<Time> {
+        if s.chars().count() < 19 {
+            return err(format!("invalid date-time value: \"{s}\""));
+        }
+        let zone = if s.ends_with('Z') {
+            Zone::Utc
+        } else if parent == "standard" || parent == "daylight" {
+            Zone::Floating
+        } else {
+            match self.param("tzid") {
+                None => Zone::Floating,
+                Some(id) => match zones.by_id(&id)? {
+                    Some(z) => Zone::Tz(z),
+                    None => match id.as_str() {
+                        "Z" | "UTC" | "GMT" => Zone::Utc,
+                        _ => Zone::Floating,
+                    },
+                },
+            }
+        };
+        let n = |a, b| strict_int(&js_slice(s, a, b));
+        Ok(Time::new(n(0, 4)?, n(5, 7)?, n(8, 10)?, n(11, 13)?, n(14, 16)?, n(17, 19)?, false, zone))
+    }
+
+    pub fn recur(&self) -> R<Recur> {
+        Recur::from_ical(&self.value)
+    }
+
+    pub fn duration(&self) -> R<Duration> {
+        Duration::from_string(&self.value)
+    }
+
+    /// A UTC offset in seconds (+HHMM), as ical.js reads it (seconds left out).
+    pub fn utc_offset(&self) -> R<i64> {
+        let v = &self.value;
+        let factor = if v.starts_with('+') { 1 } else { -1 };
+        Ok(factor * (strict_int(&js_slice(v, 1, 3))? * 3600 + strict_int(&js_slice(v, 3, 5))? * 60))
+    }
+
+    /// Sets a time value, with VALUE=DATE for a date where the property's values are DATE-TIME by default.
+    pub fn set_time(&mut self, t: &Time) {
+        self.set_times(std::slice::from_ref(t));
+    }
+
+    pub fn set_times(&mut self, ts: &[Time]) {
+        self.remove_param("value");
+        let date = ts.first().is_some_and(|t| t.clone().is_date());
+        if date && default_type(&self.name) != "date" {
+            self.params.push(("value".into(), "DATE".into()));
+        }
+        self.value = ts.iter().map(|t| t.clone().to_ical()).collect::<Vec<_>>().join(",");
+    }
+
+    fn line(&self) -> String {
+        let mut l = self.name.to_uppercase();
+        for (n, v) in &self.params {
+            l.push(';');
+            l.push_str(&n.to_uppercase());
+            l.push('=');
+            l.push_str(v);
+        }
+        l.push(':');
+        l.push_str(&self.value);
+        fold(&l)
+    }
+}
+
+/// `20240102` → `2024-01-02` (a longer value is a date-time, as ical.js reads it when not strict).
+fn from_ical_date(v: &str) -> String {
+    if v.chars().count() >= 15 { from_ical_date_time(v) } else { format!("{}-{}-{}", js_slice(v, 0, 4), js_slice(v, 4, 6), js_slice(v, 6, 8)) }
+}
+
+/// `20240102T030405Z` → `2024-01-02T03:04:05Z`.
+fn from_ical_date_time(v: &str) -> String {
+    if v.chars().count() == 8 {
+        return from_ical_date(v);
+    }
+    let mut r = format!("{}-{}-{}T{}:{}:{}", js_slice(v, 0, 4), js_slice(v, 4, 6), js_slice(v, 6, 8), js_slice(v, 9, 11), js_slice(v, 11, 13), js_slice(v, 13, 15));
+    if v.chars().nth(15) == Some('Z') {
+        r.push('Z');
+    }
+    r
+}
+
+/// Lines longer than 75 bytes go on in lines starting with a space (never inside a character).
+fn fold(line: &str) -> String {
+    if line.len() <= 75 {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len() + line.len() / 70 * 3);
+    let mut n = 0;
+    for c in line.chars() {
+        if n + c.len_utf8() > 75 {
+            out.push_str("\r\n ");
+            n = 1;
+        }
+        out.push(c);
+        n += c.len_utf8();
+    }
+    out
+}
+
+impl Comp {
+    pub fn new(name: &str) -> Comp {
+        Comp { name: name.into(), props: Vec::new(), comps: Vec::new() }
+    }
+
+    pub fn first(&self, name: &str) -> Option<&Prop> {
+        self.props.iter().find(|p| p.name == name)
+    }
+
+    pub fn first_mut(&mut self, name: &str) -> Option<&mut Prop> {
+        self.props.iter_mut().find(|p| p.name == name)
+    }
+
+    pub fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Prop> + 'a {
+        self.props.iter().filter(move |p| p.name == name)
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.first(name).is_some()
+    }
+
+    /// The first property's value as text ("" when there is none).
+    pub fn text(&self, name: &str) -> String {
+        self.first(name).map(Prop::text).unwrap_or_default()
+    }
+
+    pub fn remove_all(&mut self, name: &str) {
+        self.props.retain(|p| p.name != name);
+    }
+
+    /// ical.js's updatePropertyWithValue for a text: the first such property gets it (its parameters kept), or a new one.
+    pub fn update_text(&mut self, name: &str, value: &str) {
+        self.update_raw(name, &escape(value));
+    }
+
+    pub fn update_raw(&mut self, name: &str, value: &str) {
+        match self.first_mut(name) {
+            Some(p) => p.value = value.into(),
+            None => self.props.push(Prop::new(name, value)),
+        }
+    }
+
+    pub fn update_time(&mut self, name: &str, t: &Time) {
+        match self.first_mut(name) {
+            Some(p) => p.set_time(t),
+            None => self.add_time(name, t),
+        }
+    }
+
+    pub fn add_time(&mut self, name: &str, t: &Time) {
+        let mut p = Prop::new(name, "");
+        p.set_time(t);
+        self.props.push(p);
+    }
+
+    pub fn subs<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Comp> + 'a {
+        self.comps.iter().filter(move |c| c.name == name)
+    }
+
+    /// The object as text (as ical.js writes it: CRLF line ends, none after the last line).
+    pub fn to_ics(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+
+    fn write(&self, out: &mut String) {
+        let name = self.name.to_uppercase();
+        out.push_str("BEGIN:");
+        out.push_str(&name);
+        out.push_str("\r\n");
+        for p in &self.props {
+            out.push_str(&p.line());
+            out.push_str("\r\n");
+        }
+        for c in &self.comps {
+            c.write(out);
+            out.push_str("\r\n");
+        }
+        out.push_str("END:");
+        out.push_str(&name);
+    }
+}
+
+/// The time zones of one object: its VTIMEZONEs, each read once (when a time names it).
+pub struct Zones {
+    root_is_calendar: bool,
+    vtimezones: Vec<Comp>,
+    cache: RefCell<HashMap<String, Option<Rc<Tz>>>>,
+}
+
+impl Zones {
+    pub fn of(root: &Comp) -> Zones {
+        Zones { root_is_calendar: root.name == "vcalendar", vtimezones: root.subs("vtimezone").cloned().collect(), cache: RefCell::default() }
+    }
+
+    fn by_id(&self, tzid: &str) -> R<Option<Rc<Tz>>> {
+        if !self.root_is_calendar {
+            return Ok(None);
+        }
+        if let Some(z) = self.cache.borrow().get(tzid) {
+            return Ok(z.clone());
+        }
+        let mut found = None;
+        for z in &self.vtimezones {
+            let Some(id) = z.first("tzid") else { return err("Cannot read properties of null (reading 'getFirstValue')") };
+            if id.text() == tzid {
+                found = Some(Rc::new(Tz::new(tzid, z.clone())));
+                break;
+            }
+        }
+        self.cache.borrow_mut().insert(tzid.to_string(), found.clone());
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_and_writing() {
+        let src = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nSUMMARY:Lunch\\, then a walk\\nok\r\nATTENDEE;CN=\"Bo, Ek\";PARTSTAT=NEEDS-ACTION:mailto:bo@x\r\n \
+            .test\r\nDTSTART;TZID=Europe/Stockholm:20240102T100000\r\nEXDATE:20240103T090000Z,20240104T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let c = parse(src).unwrap();
+        let ev = c.subs("vevent").next().unwrap();
+        assert_eq!(ev.text("summary"), "Lunch, then a walk\nok");
+        let a = ev.first("attendee").unwrap();
+        assert_eq!(a.param("cn").as_deref(), Some("Bo, Ek"));
+        assert_eq!(a.value, "mailto:bo@x.test");
+        let z = Zones::of(&c);
+        let mut t = ev.first("dtstart").unwrap().time(&z, "vevent").unwrap();
+        assert_eq!(t.to_string(), "2024-01-02T10:00:00");
+        assert!(matches!(t.zone, Zone::Floating));
+        let ex = ev.first("exdate").unwrap().times(&z, "vevent").unwrap();
+        assert_eq!(ex.len(), 2);
+        assert_eq!(ex[1].clone().to_string(), "2024-01-04T09:00:00Z");
+        assert!(c.to_ics().contains("SUMMARY:Lunch\\, then a walk\\nok\r\n"));
+        assert!(parse("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VEVENT\r\n").is_err());
+    }
+}

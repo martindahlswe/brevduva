@@ -5,6 +5,7 @@
 //!   BREVDUVA_TOKEN  the app's token (at least 32 characters); without it, no request needs one
 //!   BREVDUVA_PORT   the port on 127.0.0.1 (0 picks a free one)
 //!   BREVDUVA_NO_BACKGROUND=1  no IDLE connections or background syncs
+//!   BREVDUVA_PG_BIN the PostgreSQL programs: a data folder of the old app (with postgres/) is moved over first
 //! It prints `listening on http://127.0.0.1:<port>` once it answers.
 
 use base64::Engine;
@@ -37,6 +38,20 @@ async fn run() -> Result<(), String> {
         return Err("BREVDUVA_TOKEN must be at least 32 characters".into());
     }
     let port: u16 = std::env::var("BREVDUVA_PORT").ok().map(|p| p.parse().map_err(|_| "BREVDUVA_PORT is not a port")).transpose()?.unwrap_or(0);
+    if let Ok(bin) = std::env::var("BREVDUVA_PG_BIN") {
+        let d = std::path::PathBuf::from(&data);
+        let moved = tokio::task::spawn_blocking(move || brevduva_migrate::run(&d, std::path::Path::new(&bin), &|step| eprintln!("brevduva: moving data: {step}")))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("moving the data over failed, and the old data is as it was: {e}"))?;
+        if let Some(r) = moved {
+            let rows: Vec<String> = r.copied.iter().filter(|(_, n)| *n > 0).map(|(t, n)| format!("{t} {n}")).collect();
+            eprintln!("brevduva: moved the data over: {}", rows.join(", "));
+            for n in &r.notes {
+                eprintln!("brevduva: {n}");
+            }
+        }
+    }
     let core = brevduva_core::Core::open(std::path::Path::new(&data), key).await.map_err(|e| e.to_string())?;
     // IDLE and the background cycle, as in the app (BREVDUVA_NO_BACKGROUND=1 leaves them off)
     if std::env::var("BREVDUVA_NO_BACKGROUND").ok().as_deref() != Some("1") {

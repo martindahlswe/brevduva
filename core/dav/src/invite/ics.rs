@@ -1,0 +1,400 @@
+//! Just enough iCalendar (RFC 5545 / iTIP RFC 5546) to read invitations and turn them into calendar entries (NCMail's
+//! calendar/ics.ts). Line by line on purpose: an invitation is stored as the sender wrote it, less what mustn't be kept.
+
+use std::collections::HashSet;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Person {
+    pub email: String,
+    pub name: String,
+    pub partstat: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IcsEvent {
+    pub uid: String,
+    pub sequence: i64,
+    pub recurrence_id: String,
+    pub summary: String,
+    pub start: String,
+    pub end: String,
+    pub all_day: bool,
+    pub location: String,
+    pub description: String,
+    pub status: String,
+    pub organizer: Option<Person>,
+    pub attendees: Vec<Person>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ParsedIcs {
+    pub method: String,
+    pub events: Vec<IcsEvent>,
+}
+
+/// The lines, unfolded, without empty ones.
+pub(crate) fn lines(t: &str) -> Vec<String> {
+    let mut unfolded = String::with_capacity(t.len());
+    let b: Vec<char> = t.chars().collect();
+    let mut i = 0;
+    while i < b.len() {
+        // \r?\n followed by a space or tab: a folded line goes on
+        if b[i] == '\r' && b.get(i + 1) == Some(&'\n') && matches!(b.get(i + 2), Some(' ') | Some('\t')) {
+            i += 3;
+            continue;
+        }
+        if b[i] == '\n' && matches!(b.get(i + 1), Some(' ') | Some('\t')) {
+            i += 2;
+            continue;
+        }
+        unfolded.push(b[i]);
+        i += 1;
+    }
+    unfolded.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+/// \n (either case) is a line break, then \, \; and \\ the character itself; in this order, as NCMail does it.
+fn unescape_text(s: &str) -> String {
+    let mut a = String::with_capacity(s.len());
+    let c: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '\\' && matches!(c.get(i + 1), Some('n') | Some('N')) {
+            a.push('\n');
+            i += 2;
+        } else {
+            a.push(c[i]);
+            i += 1;
+        }
+    }
+    let c: Vec<char> = a.chars().collect();
+    let mut out = String::with_capacity(a.len());
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '\\' && matches!(c.get(i + 1), Some(',') | Some(';') | Some('\\')) {
+            out.push(c[i + 1]);
+            i += 2;
+        } else {
+            out.push(c[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// JS's String.slice on characters, negative ends counting from the end.
+pub(crate) fn slice(s: &str, from: i64, to: Option<i64>) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let n = c.len() as i64;
+    let at = |x: i64| if x < 0 { (n + x).max(0) } else { x.min(n) } as usize;
+    let (a, b) = (at(from), to.map(at).unwrap_or(n as usize));
+    if a >= b { String::new() } else { c[a..b].iter().collect() }
+}
+
+/// JS's indexOf on characters.
+pub(crate) fn index_of(s: &str, needle: &str) -> i64 {
+    match s.find(needle) {
+        Some(b) => s[..b].chars().count() as i64,
+        None => -1,
+    }
+}
+
+pub(crate) struct Line {
+    pub name: String,
+    pub params: Vec<(String, String)>,
+    pub value: String,
+}
+
+impl Line {
+    pub(crate) fn param(&self, k: &str) -> Option<&str> {
+        // later ones win, as in an object
+        self.params.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+    }
+}
+
+/// A property line: its name (upper case), parameters (names upper case, one pair of quotes taken off) and raw value.
+pub(crate) fn prop(line: &str) -> Line {
+    let mut q = false;
+    let mut colon = -1i64;
+    for (i, ch) in line.chars().enumerate() {
+        if ch == '"' {
+            q = !q;
+        } else if ch == ':' && !q {
+            colon = i as i64;
+            break;
+        }
+    }
+    let head = slice(line, 0, Some(colon));
+    let value = slice(line, colon + 1, None);
+    let mut parts = head.split(';');
+    let name = parts.next().unwrap_or_default().to_uppercase();
+    let mut params = Vec::new();
+    for p in parts {
+        let i = index_of(p, "=");
+        if i > 0 {
+            let mut v = slice(p, i + 1, None);
+            if v.starts_with('"') {
+                v.remove(0);
+            }
+            if v.ends_with('"') {
+                v.pop();
+            }
+            params.push((slice(p, 0, Some(i)).to_uppercase(), v));
+        }
+    }
+    Line { name, params, value }
+}
+
+fn strip_mailto(v: &str) -> &str {
+    if v.len() >= 7 && v.is_char_boundary(7) && v[..7].eq_ignore_ascii_case("mailto:") { &v[7..] } else { v }
+}
+
+fn person(p: &Line) -> Person {
+    Person {
+        email: strip_mailto(&p.value).trim().to_lowercase(),
+        name: p.param("CN").unwrap_or_default().to_string(),
+        partstat: p.param("PARTSTAT").unwrap_or("NEEDS-ACTION").to_uppercase(),
+    }
+}
+
+/// DTSTART:20261201T100000Z, or with TZID, or a date: an ISO-like text (floating and zoned times kept as written).
+fn when(p: &Line) -> (String, bool) {
+    let v = &p.value;
+    let d = v.as_bytes();
+    let digits = |r: std::ops::Range<usize>| d.get(r.clone()).is_some_and(|x| x.iter().all(u8::is_ascii_digit));
+    let ok_date = digits(0..8);
+    let date_only = ok_date && d.len() == 8;
+    let date_time = ok_date && (d.len() == 15 || (d.len() == 16 && d[15] == b'Z')) && d[8] == b'T' && digits(9..15);
+    if date_only {
+        return (format!("{}-{}-{}", &v[0..4], &v[4..6], &v[6..8]), true);
+    }
+    if !date_time {
+        return (v.clone(), false);
+    }
+    let z = if d.len() == 16 { "Z" } else { "" };
+    let tz = p.param("TZID").filter(|t| !t.is_empty()).map(|t| format!(" {t}")).unwrap_or_default();
+    (format!("{}-{}-{}T{}:{}:{}{z}{tz}", &v[0..4], &v[4..6], &v[6..8], &v[9..11], &v[11..13], &v[13..15]), false)
+}
+
+/// JS parseInt(s) || 0.
+fn int_or_zero(s: &str) -> i64 {
+    crate::ical::parse_int(s).unwrap_or(0)
+}
+
+pub fn parse_ics(text: &str) -> ParsedIcs {
+    let mut out = ParsedIcs::default();
+    let mut cur: Option<IcsEvent> = None;
+    // nested components (VALARM) inside the event are skipped
+    let mut depth = 0i64;
+    for l in lines(text) {
+        let u = l.to_uppercase();
+        if u == "BEGIN:VEVENT" {
+            cur = Some(IcsEvent::default());
+            depth = 0;
+            continue;
+        }
+        if u == "END:VEVENT" {
+            if let Some(c) = cur.take().filter(|c| !c.uid.is_empty()) {
+                out.events.push(c);
+            }
+            continue;
+        }
+        if let Some(c) = cur.as_mut() {
+            if u.starts_with("BEGIN:") {
+                depth += 1;
+                continue;
+            }
+            if u.starts_with("END:") {
+                depth -= 1;
+                continue;
+            }
+            if depth > 0 {
+                continue;
+            }
+            let p = prop(&l);
+            match p.name.as_str() {
+                "UID" => c.uid = p.value.trim().to_string(),
+                "SEQUENCE" => c.sequence = int_or_zero(&p.value),
+                "RECURRENCE-ID" => c.recurrence_id = p.value.trim().to_string(),
+                "SUMMARY" => c.summary = unescape_text(&p.value),
+                "LOCATION" => c.location = unescape_text(&p.value),
+                "DESCRIPTION" => c.description = unescape_text(&p.value),
+                "STATUS" => c.status = p.value.trim().to_uppercase(),
+                "DTSTART" => (c.start, c.all_day) = when(&p),
+                "DTEND" => c.end = when(&p).0,
+                "ORGANIZER" => c.organizer = Some(person(&p)),
+                "ATTENDEE" => c.attendees.push(person(&p)),
+                _ => {}
+            }
+        } else if u.starts_with("METHOD:") {
+            out.method = slice(&l, 7, None).trim().to_uppercase();
+        }
+    }
+    out
+}
+
+/// Lines longer than 74 characters folded (74, then 73 after the space).
+pub(crate) fn fold(l: &str) -> String {
+    let c: Vec<char> = l.chars().collect();
+    if c.len() <= 74 {
+        return l.to_string();
+    }
+    let mut parts = vec![c[..74].iter().collect::<String>()];
+    let mut i = 74;
+    while i < c.len() {
+        parts.push(format!(" {}", c[i..(i + 73).min(c.len())].iter().collect::<String>()));
+        i += 73;
+    }
+    parts.join("\r\n")
+}
+
+/// Your answer to keep when an invitation updates an event already in the calendar.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Keep {
+    pub partstat: Option<String>,
+    pub status: Option<String>,
+}
+
+/// Now as iCalendar UTC (20261210T120000Z).
+pub(crate) fn stamp_now() -> String {
+    chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string()
+}
+
+/// An invitation as a calendar object: no METHOD (not allowed in a stored object), STATUS tentative (or cancelled), and
+/// your own answer left open so the calendar offers Accept / Decline. `keep` carries over an answer you already gave when
+/// the event is being updated. The sender's alarms and attachments are left out: reminders are yours to choose, and
+/// attachments can point anywhere.
+pub fn to_calendar_object(text: &str, mine: &[String], cancel: bool, keep: Option<&Keep>) -> String {
+    to_calendar_object_at(text, mine, cancel, keep, &stamp_now())
+}
+
+pub(crate) fn to_calendar_object_at(text: &str, mine: &[String], cancel: bool, keep: Option<&Keep>, stamp: &str) -> String {
+    let mine: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
+    let mut out: Vec<String> = Vec::new();
+    let (mut in_event, mut depth, mut alarm, mut has_modified) = (false, 0i64, 0i64, false);
+    for l in lines(text) {
+        let u = l.to_uppercase();
+        if !in_event && u.starts_with("METHOD:") {
+            continue;
+        }
+        if u == "BEGIN:VEVENT" {
+            in_event = true;
+            depth = 0;
+            has_modified = false;
+            out.push(l);
+            continue;
+        }
+        if u == "END:VEVENT" {
+            let status = match keep.and_then(|k| k.status.as_deref()).filter(|s| !s.is_empty()) {
+                Some(s) if !cancel => s.to_string(),
+                _ if cancel => "CANCELLED".into(),
+                _ => "TENTATIVE".into(),
+            };
+            // Nextcloud decides whether to send your reply by comparing LAST-MODIFIED, so every stored event needs one
+            if !has_modified {
+                out.push(format!("LAST-MODIFIED:{stamp}"));
+            }
+            out.push(format!("STATUS:{status}"));
+            out.push(l);
+            in_event = false;
+            continue;
+        }
+        if in_event && (alarm != 0 || u == "BEGIN:VALARM") {
+            alarm += if u == "BEGIN:VALARM" {
+                1
+            } else if u == "END:VALARM" {
+                -1
+            } else {
+                0
+            };
+            continue;
+        }
+        if in_event {
+            if u.starts_with("BEGIN:") {
+                depth += 1;
+            } else if u.starts_with("END:") {
+                depth -= 1;
+            } else if depth == 0 {
+                if u.starts_with("STATUS:") || u.starts_with("ATTACH;") || u.starts_with("ATTACH:") {
+                    continue;
+                }
+                if u.starts_with("LAST-MODIFIED") {
+                    has_modified = true;
+                }
+                if u.starts_with("ATTENDEE") {
+                    let p = prop(&l);
+                    if mine.contains(&strip_mailto(&p.value).trim().to_lowercase()) {
+                        let ps = keep.and_then(|k| k.partstat.clone()).unwrap_or_else(|| "NEEDS-ACTION".into());
+                        let head = slice(&l, 0, Some(index_of(&l, &p.value) - 1));
+                        out.push(format!("{}:{}", with_partstat(&head, &ps), p.value));
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push(l);
+    }
+    out.iter().map(|l| fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n"
+}
+
+/// The first ;PARTSTAT=... (any case) replaced, or one added.
+fn with_partstat(head: &str, ps: &str) -> String {
+    let up = head.to_ascii_uppercase();
+    if let Some(at) = up.find(";PARTSTAT=") {
+        let rest = &head[at + 10..];
+        let end = rest.find([';', ':']).unwrap_or(rest.len());
+        format!("{};PARTSTAT={ps}{}", &head[..at], &rest[end..])
+    } else {
+        format!("{head};PARTSTAT={ps}")
+    }
+}
+
+/// The answer you already gave in a stored calendar object, if any, and its SEQUENCE (-1 without an event).
+pub fn my_answer(text: &str, mine: &[String]) -> (Keep, i64) {
+    let set: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
+    let parsed = parse_ics(text);
+    let Some(e) = parsed.events.first() else { return (Keep::default(), -1) };
+    let partstat = e.attendees.iter().find(|a| set.contains(&a.email)).map(|a| a.partstat.clone()).filter(|p| p != "NEEDS-ACTION");
+    let status = partstat.as_deref().filter(|p| !p.is_empty()).map(|p| {
+        if e.status == "CANCELLED" {
+            "CANCELLED".to_string()
+        } else if p == "ACCEPTED" {
+            "CONFIRMED".into()
+        } else if p == "TENTATIVE" || e.status.is_empty() {
+            "TENTATIVE".into()
+        } else {
+            e.status.clone()
+        }
+    });
+    (Keep { partstat, status }, e.sequence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const INVITE: &str = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nSEQUENCE:2\r\nSUMMARY:M\u{f6}te\\, viktigt\r\nDTSTART;TZID=Europe/Stockholm:20261201T100000\r\n\
+        DTEND:20261201T110000Z\r\nSTATUS:CONFIRMED\r\nORGANIZER;CN=Bo:mailto:Bo@Example.org\r\nATTENDEE;CN=\"Me, Myself\";PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:me@x.org\r\n\
+        ATTACH:https://x\r\nBEGIN:VALARM\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn reading_and_storing() {
+        let p = parse_ics(INVITE);
+        assert_eq!(p.method, "REQUEST");
+        let e = &p.events[0];
+        assert_eq!((e.uid.as_str(), e.sequence, e.summary.as_str(), e.start.as_str(), e.end.as_str()), ("abc", 2, "Möte, viktigt", "2026-12-01T10:00:00 Europe/Stockholm", "2026-12-01T11:00:00Z"));
+        assert_eq!(e.organizer.as_ref().unwrap().email, "bo@example.org");
+        assert_eq!(e.attendees[0].name, "Me, Myself");
+        let o = to_calendar_object_at(INVITE, &["ME@x.org".into()], false, None, "20260101T000000Z");
+        assert_eq!(
+            o,
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:abc\r\nSEQUENCE:2\r\nSUMMARY:M\u{f6}te\\, viktigt\r\nDTSTART;TZID=Europe/Stockholm:20261201T100000\r\nDTEND:20261201T110000Z\r\n\
+             ORGANIZER;CN=Bo:mailto:Bo@Example.org\r\nATTENDEE;CN=\"Me, Myself\";PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@x.org\r\nLAST-MODIFIED:20260101T000000Z\r\n\
+             STATUS:TENTATIVE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        );
+        assert_eq!(my_answer(INVITE, &["me@x.org".into()]), (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 2));
+    }
+}

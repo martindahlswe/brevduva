@@ -22,11 +22,78 @@ pub enum SecretError {
 #[derive(Clone)]
 pub struct Secrets {
     cipher: Aes256Gcm,
+    key: [u8; 32],
+}
+
+/// The start of a value sealed by [`Secrets::seal_for`] (NCMail's `seal()` in crypto.ts writes the same).
+const MAGIC: [u8; 4] = [0x00, 0x6e, 0x63, 0x02];
+
+/// HMAC-SHA-256 of the parts, one after the other.
+fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    for p in parts {
+        inner.update(p);
+    }
+    let mut outer = Sha256::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&outer.finalize());
+    out
+}
+
+/// A key of its own for each purpose (HKDF-SHA-256, salt "ncmail", info "ncmail:<purpose>"), as NCMail's `subkey`.
+fn subkey(master: &[u8; 32], purpose: &str) -> [u8; 32] {
+    let prk = hmac(b"ncmail", &[master]);
+    hmac(&prk, &[format!("ncmail:{purpose}").as_bytes(), &[1]])
 }
 
 impl Secrets {
     pub fn new(key: &[u8; 32]) -> Secrets {
-        Secrets { cipher: Aes256Gcm::new_from_slice(key).expect("a 32-byte key") }
+        Secrets { cipher: Aes256Gcm::new_from_slice(key).expect("a 32-byte key"), key: *key }
+    }
+
+    /// Seals bytes for one purpose ("outbox", say), bound to `context` (the account, say), in NCMail's binary form, so
+    /// what NCMail stored that way moves over as it is.
+    pub fn seal_for(&self, purpose: &str, plain: &[u8], context: &str) -> Result<Vec<u8>, SecretError> {
+        let cipher = Aes256Gcm::new_from_slice(&subkey(&self.key, purpose)).expect("a 32-byte key");
+        let mut iv = [0u8; 12];
+        getrandom::fill(&mut iv).map_err(|_| SecretError::Random)?;
+        let mut data = plain.to_vec();
+        let aad = format!("{purpose}\0{context}");
+        let tag = cipher
+            .encrypt_inout_detached(&Nonce::from(iv), aad.as_bytes(), data.as_mut_slice().into())
+            .map_err(|_| SecretError::Unreadable)?;
+        let mut out = Vec::with_capacity(32 + data.len());
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(&tag);
+        out.extend_from_slice(&data);
+        Ok(out)
+    }
+
+    /// Opens a value from [`Secrets::seal_for`] with the same purpose and context.
+    pub fn open_for(&self, purpose: &str, sealed: &[u8], context: &str) -> Result<Vec<u8>, SecretError> {
+        if sealed.len() < 32 || sealed[..4] != MAGIC {
+            return Err(SecretError::Unreadable);
+        }
+        let cipher = Aes256Gcm::new_from_slice(&subkey(&self.key, purpose)).expect("a 32-byte key");
+        let iv: [u8; 12] = sealed[4..16].try_into().unwrap();
+        let tag: [u8; 16] = sealed[16..32].try_into().unwrap();
+        let mut data = sealed[32..].to_vec();
+        let aad = format!("{purpose}\0{context}");
+        cipher
+            .decrypt_inout_detached(&Nonce::from(iv), aad.as_bytes(), data.as_mut_slice().into(), &Tag::from(tag))
+            .map_err(|_| SecretError::Unreadable)?;
+        Ok(data)
     }
 
     /// Seals `plain` for storing.
@@ -96,6 +163,18 @@ mod tests {
         let bound = s.seal_bound("body", b"body:1").unwrap();
         assert_eq!(s.open_bound(&bound, b"body:1").unwrap(), "body");
         assert_eq!(s.open_bound(&bound, b"body:2"), Err(SecretError::Unreadable));
+    }
+
+    #[test]
+    fn sealed_for_a_purpose() {
+        let s = Secrets::new(&KEY);
+        // made by NCMail's crypto.ts seal("outbox", "From: a\r\n\r\nhej", "acc-1") with the same key (and a fixed iv)
+        let from_node = STANDARD.decode("AG5jAgEBAQEBAQEBAQEBATIddf2pxM0+jgDMqEgmNvjLohGLgdXb4JoYzrut2w==").unwrap();
+        assert_eq!(s.open_for("outbox", &from_node, "acc-1").unwrap(), b"From: a\r\n\r\nhej");
+        assert_eq!(s.open_for("outbox", &from_node, "acc-2"), Err(SecretError::Unreadable));
+        assert_eq!(s.open_for("other", &from_node, "acc-1"), Err(SecretError::Unreadable));
+        let mine = s.seal_for("outbox", b"raw", "acc-1").unwrap();
+        assert_eq!(s.open_for("outbox", &mine, "acc-1").unwrap(), b"raw");
     }
 
     #[test]
