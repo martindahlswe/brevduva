@@ -4,7 +4,7 @@ import { useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, useDialog, useToast } from "./ui.tsx";
 import type { AccountSummary } from "@brevduva/shared";
-import { InvitationSettings } from "./CalendarSettings.tsx";
+import { InvitationSettings, ReminderSettings } from "./CalendarSettings.tsx";
 import { Field, useRun } from "./settingsKit.tsx";
 
 /**
@@ -52,6 +52,7 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
         <EmptyState small icon="calendar" title="Nothing connected yet" text="Connect a calendar server to see your calendars next to your mail, and an address book to get its people suggested when you write." />
       )}
       {list && <InvitationSettings accounts={accounts} version={version} />}
+      {list && list.length > 0 && <ReminderSettings />}
       <h3 className="settings-subhead">Other servers</h3>
       {others.map((a) => <AccountCard key={a.id} account={a} onChanged={reload} />)}
       {adding ? <AddServer onDone={() => { setAdding(false); reload(); }} onCancel={() => setAdding(false)} />

@@ -8,15 +8,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use base64::Engine;
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::changes::{offline_changes, offline_wait};
 use crate::compose::In;
 use crate::contacts::{Col, b64, dav_refused, inside, name_in, refuse, text, unb64};
 use crate::dav::client::{self, Creds, DavError};
-use crate::dav::events::{self, Budget, EventFields};
+use crate::dav::events::{self, Budget, EventFields, Person};
 use crate::dav::ical::IcalError;
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::{Core, Error, Refusal, store};
@@ -30,10 +32,90 @@ const FRESH_MS: i64 = 60_000;
 const VIEW_WAIT: Duration = Duration::from_secs(4);
 const DAY_MS: i64 = 86_400_000;
 
-/// One sync of a calendar at a time: a second ask waits for the one running.
+/// How long what a server said about invitations is believed.
+const SCHEDULING_FOR: Duration = Duration::from_secs(6 * 3600);
+/// People invited to one event, at most.
+const MAX_ATTENDEES: usize = 100;
+/// A reminder at most four weeks before.
+const MAX_REMINDER: i64 = 40_320;
+const DEFAULT_REMINDER: &str = "calendar_default_reminder";
+
+/// One sync of a calendar at a time: a second ask waits for the one running. And what each connected server does
+/// about invitations (by DAV account), asked once in a while.
 #[derive(Default)]
 pub(crate) struct CalSyncs {
     running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    scheduling: Mutex<HashMap<String, (Instant, client::Scheduling)>>,
+}
+
+/// A reminder that falls due ([`Core::calendar_alarms`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DueAlarm {
+    /// The event's id, as the calendar view has it (to open it there).
+    pub event_id: String,
+    pub calendar_id: String,
+    pub uid: String,
+    pub recurrence_id: String,
+    pub title: String,
+    pub location: String,
+    /// As in the calendar view: ISO times, or dates for all-day events.
+    pub start: String,
+    pub end: String,
+    pub all_day: bool,
+    /// When it is due, ms since 1970 (an all-day event's day starts at midnight in this computer's zone).
+    pub at: i64,
+    /// How long before the start (negative: after it).
+    pub minutes: i64,
+}
+
+/// Looks like an address mail can go to: one @, something on each side, no spaces or brackets.
+fn email_ok(a: &str) -> bool {
+    let Some((l, d)) = a.split_once('@') else { return false };
+    a.len() <= 254 && !l.is_empty() && d.contains('.') && !d.starts_with('.') && !d.ends_with('.') && !d.contains('@') && !a.chars().any(|c| c.is_whitespace() || c.is_control() || "<>\",;:()[]".contains(c))
+}
+
+fn people_in(i: &mut In) -> Option<Vec<Person>> {
+    match i.get("attendees") {
+        None => return None,
+        Some(Value::Null) => return Some(Vec::new()),
+        _ => {}
+    }
+    let list = i.array("attendees");
+    if list.len() > MAX_ATTENDEES {
+        i.issue(&["attendees"], &format!("Array must contain at most {MAX_ATTENDEES} element(s)"));
+    }
+    let mut out: Vec<Person> = Vec::new();
+    for (n, v) in list.into_iter().enumerate() {
+        let k = n.to_string();
+        let email = v.get("email").and_then(Value::as_str).map(str::trim).unwrap_or_default();
+        let name = v.get("name").and_then(Value::as_str).map(|s| s.trim().replace(['\r', '\n'], " ")).unwrap_or_default();
+        if !email_ok(email) {
+            i.issue(&["attendees", &k, "email"], &format!("Not an email address: {email}"));
+            continue;
+        }
+        if name.chars().count() > 200 {
+            i.issue(&["attendees", &k, "name"], "String must contain at most 200 character(s)");
+        }
+        if !out.iter().any(|p| p.email.eq_ignore_ascii_case(email)) {
+            out.push(Person { email: email.to_string(), name });
+        }
+    }
+    Some(out)
+}
+
+fn reminder_in(i: &mut In) -> Option<Option<i64>> {
+    match i.get("reminder") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(_) => {
+            let m = i.int("reminder")?;
+            if !(0..=MAX_REMINDER).contains(&m) {
+                i.issue(&["reminder"], &format!("Number must be between 0 and {MAX_REMINDER}"));
+            }
+            Some(Some(m))
+        }
+    }
 }
 
 /// A refusal from the iCalendar engine: 400 and 404 with their words, anything else is the engine failing (500).
@@ -95,6 +177,10 @@ fn fields_in(i: &mut In) -> EventFields {
         location: text(i, "location", 1000),
         description: text(i, "description", 20_000),
         repeat: i.string("repeat"),
+        attendees: people_in(i),
+        organizer: None,
+        time_zone: text(i, "timeZone", 100),
+        reminder: reminder_in(i),
     };
     if f.repeat.as_deref().is_some_and(|r| !REPEATS.contains(&r)) {
         i.issue(&["repeat"], "Invalid enum value. Expected 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly'");
@@ -506,13 +592,19 @@ impl Core {
         if cal.read_only {
             return Err(read_only(&cal));
         }
+        let mut f = f;
+        if f.attendees.as_ref().is_some_and(|l| !l.is_empty()) {
+            f.organizer = Some(self.organizer_for(&cal).await?.ok_or_else(|| refuse(Refusal::BadInput, NO_SENDER))?);
+        }
         let uid = store::new_id();
         let base = url::Url::parse(&if cal.url.ends_with('/') { cal.url.clone() } else { format!("{}/", cal.url) }).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?;
         let url = base.join(&format!("{uid}.ics")).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?.to_string();
         let data = events::new_object(&uid, &f).map_err(ical_refused)?;
         let c = self.dav_creds(&cal.account).await?;
         let queued = self.write_object(&cal.id, &c, &url, Some(&data), true, "").await?;
-        Ok(json!({ "id": event_id(&cal.id, &cal.url, &url, ""), "queued": queued }))
+        let mut out = json!({ "id": event_id(&cal.id, &cal.url, &url, ""), "queued": queued });
+        self.tell_people(&cal, None, Some(&data), &mut out).await;
+        Ok(out)
     }
 
     /// The object an event id names, as the server has it (offline: as the copy has it).
@@ -561,9 +653,24 @@ impl Core {
         let occurrence_start = text(&mut i, "occurrenceStart", 40);
         i.done()?;
         let t = self.target(id).await?;
+        let mut f = f;
+        if f.attendees.is_some() {
+            f.organizer = self.organizer_for(&t.cal).await?; // (also learns what the server knows you by)
+            // only the organizer changes who is invited
+            let (org, _) = events::people(&t.data).map_err(ical_refused)?;
+            let mine = self.mine_for(&t.cal).await?;
+            if !org.is_empty() && !mine.contains(&org.to_lowercase()) {
+                return Err(refuse(Refusal::BadInput, &format!("Only the organizer ({org}) can change who is invited.")));
+            }
+            if f.organizer.is_none() && f.attendees.as_ref().is_some_and(|l| !l.is_empty()) {
+                return Err(refuse(Refusal::BadInput, NO_SENDER));
+            }
+        }
         let data = events::update(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref()).map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
-        Ok(json!({ "ok": true, "queued": queued }))
+        let mut out = json!({ "ok": true, "queued": queued });
+        self.tell_people(&t.cal, Some(&t.data), Some(&data), &mut out).await;
+        Ok(out)
     }
 
     /// `POST /api/calendar/event/answer?id`: your answer to an invitation in your calendar (all of its occurrences).
@@ -585,13 +692,323 @@ impl Core {
 
     /// `DELETE /api/calendar/event?id&scope`: one occurrence of a series, or (an object with only occurrences, someone
     /// invited to just those) that one; otherwise the whole event.
-    pub async fn remove_event(&self, id: &str, scope: Option<&str>) -> Result<(), Error> {
+    pub async fn remove_event(&self, id: &str, scope: Option<&str>) -> Result<Value, Error> {
         let t = self.target(id).await?;
         let one = !t.rid.is_empty() && (scope == Some("occurrence") || !events::has_master(&t.data).map_err(ical_refused)?);
         let data = if one { events::remove_occurrence(&t.data, &t.rid).map_err(ical_refused)? } else { None };
         self.write_object(&t.cal.id, &t.creds, &t.url, data.as_deref(), false, &t.etag).await?;
-        Ok(())
+        let mut out = json!({ "ok": true });
+        self.tell_people(&t.cal, Some(&t.data), data.as_deref(), &mut out).await;
+        Ok(out)
     }
+
+    // ---- the people invited ----
+
+    /// What the calendar's server does about invitations: asked (OPTIONS) once in a while per connected server.
+    async fn scheduling_of(&self, cal: &Col) -> Result<client::Scheduling, Error> {
+        let key = cal.account.id.clone();
+        if let Some((at, s)) = self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(&key)
+            && at.elapsed() < SCHEDULING_FOR
+        {
+            return Ok(s.clone());
+        }
+        let c = self.dav_creds(&cal.account).await?;
+        let home = if cal.account.calendar_home.is_empty() { cal.url.clone() } else { cal.account.calendar_home.clone() };
+        let s = within_wait(client::scheduling(&c, &home)).await.map_err(dav_refused)?;
+        self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).insert(key, (Instant::now(), s.clone()));
+        Ok(s)
+    }
+
+    /// Your addresses (lower case) for events in this calendar: your sender addresses, your Nextcloud address, the
+    /// connection's user name, and what its server knows you by when it has said so.
+    async fn mine_for(&self, cal: &Col) -> Result<Vec<String>, Error> {
+        let mut extra = vec![cal.account.username.clone()];
+        if let Some((_, s)) = self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(&cal.account.id) {
+            extra.extend(s.addresses.iter().cloned());
+        }
+        self.my_addresses(extra).await
+    }
+
+    /// Your sender identities, the one of the mail account whose invitations go to this calendar first, then each
+    /// account's default: (account id, name, email).
+    async fn identities_for(&self, cal_id: &str) -> Result<Vec<(String, String, String)>, Error> {
+        let c = cal_id.to_string();
+        self.read(move |db| {
+            db.prepare(
+                "select i.account_id, i.name, i.email from identities i join accounts a on a.id = i.account_id where i.email <> ''
+                 order by exists (select 1 from calendar_links l where l.account_id = i.account_id and l.collection_id = ?1) desc, i.is_default desc, a.created_at, a.rowid",
+            )?
+            .query_map([c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect()
+        })
+        .await
+    }
+
+    /// Who invites people to an event in this calendar. A server that sends the invitations itself only does so for
+    /// one of the addresses it knows for you; otherwise the address you send mail from (the account whose invitations
+    /// go to this calendar, else your first). None when there is none.
+    async fn organizer_for(&self, cal: &Col) -> Result<Option<Person>, Error> {
+        let ids = self.identities_for(&cal.id).await?;
+        let person = |(_, name, email): &(String, String, String)| Person { email: email.clone(), name: name.clone() };
+        if let Ok(s) = self.scheduling_of(cal).await
+            && s.auto
+            && !s.addresses.is_empty()
+        {
+            return Ok(Some(match ids.iter().find(|i| s.addresses.iter().any(|a| a.eq_ignore_ascii_case(&i.2))) {
+                Some(i) => person(i),
+                None => Person { email: s.addresses[0].clone(), name: ids.first().map(|i| i.1.clone()).unwrap_or_default() },
+            }));
+        }
+        if let Some(i) = ids.first() {
+            return Ok(Some(person(i)));
+        }
+        let u = &cal.account.username;
+        Ok(email_ok(u).then(|| Person { email: u.clone(), name: String::new() }))
+    }
+
+    /// After a change to an event you organize: a server that schedules (RFC 6638: Nextcloud, Fastmail, iCloud) has
+    /// emailed the people invited itself; for one that doesn't (Radicale, Baïkal), they are sent the invitation, the
+    /// change or the cancellation here (RFC 6047 iMIP), from your mail account with the organizer's address. What was
+    /// done goes into `out` ("invitations": "server" or "mail", or "invitationError"); the change itself stands.
+    async fn tell_people(&self, cal: &Col, before: Option<&str>, after: Option<&str>, out: &mut Value) {
+        let r = self.tell_people_now(cal, before, after).await;
+        if let Value::Object(o) = out {
+            match r {
+                Ok(Some(how)) => {
+                    o.insert("invitations".into(), json!(how));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    crate::note!("invitations not sent: {e}");
+                    o.insert("invitationError".into(), json!(format!("The people invited were not emailed: {e}")));
+                }
+            }
+        }
+    }
+
+    async fn tell_people_now(&self, cal: &Col, before: Option<&str>, after: Option<&str>) -> Result<Option<&'static str>, String> {
+        let read = |d: Option<&str>| d.map(events::people).transpose().map(Option::unwrap_or_default).map_err(|e| e.message);
+        let ((org_b, was), (org_a, now)) = (read(before)?, read(after)?);
+        if was.is_empty() && now.is_empty() {
+            return Ok(None);
+        }
+        let org = if org_a.is_empty() { org_b } else { org_a };
+        let mine = self.mine_for(cal).await.map_err(|e| e.to_string())?;
+        if !mine.contains(&org.to_lowercase()) {
+            return Ok(None); // someone else's event: telling people is up to them
+        }
+        let s = self.scheduling_of(cal).await.map_err(|e| format!("the calendar server could not be asked whether it sends them itself ({e})."))?;
+        if s.auto {
+            return Ok(Some("server"));
+        }
+        let has = |list: &[Person], p: &Person| list.iter().any(|x| x.email.eq_ignore_ascii_case(&p.email));
+        let removed: Vec<String> = was.iter().filter(|p| !has(&now, p)).map(|p| p.email.clone()).collect();
+        let mut mails: Vec<(&str, String, Vec<String>)> = Vec::new();
+        match (before, after) {
+            (_, Some(a)) => {
+                let changed = match before {
+                    Some(b) => events::invitation_text(b).ok() != events::invitation_text(a).ok(),
+                    None => true,
+                };
+                let to: Vec<String> = now.iter().filter(|p| changed || !has(&was, p)).map(|p| p.email.clone()).collect();
+                if !to.is_empty() {
+                    mails.push(("REQUEST", events::request(a).map_err(|e| e.message)?, to));
+                }
+                if !removed.is_empty()
+                    && let Some(b) = before
+                {
+                    mails.push(("CANCEL", events::cancel(b, Some(&removed)).map_err(|e| e.message)?, removed));
+                }
+            }
+            (Some(b), None) => mails.push(("CANCEL", events::cancel(b, None).map_err(|e| e.message)?, was.iter().map(|p| p.email.clone()).collect())),
+            (None, None) => {}
+        }
+        if mails.is_empty() {
+            return Ok(None);
+        }
+        let ids = self.identities_for(&cal.id).await.map_err(|e| e.to_string())?;
+        let Some((account, name, email)) = ids.into_iter().find(|i| i.2.eq_ignore_ascii_case(&org)) else {
+            return Err(format!("no mail account here sends as {org}."));
+        };
+        for (method, ics, to) in mails {
+            let raw = itip_mail(&name, &email, &to, method, &ics);
+            let p = crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new() };
+            self.deliver(&account, &p, async || Ok(())).await.map_err(|e| e.to_string())?;
+        }
+        Ok(Some("mail"))
+    }
+
+    // ---- reminders ----
+
+    /// The reminders of the shown calendars that fall due in [from, to) (ms), from their copies (nothing is fetched):
+    /// each event's first DISPLAY or AUDIO alarm, repeating events expanded. Cancelled events and those you declined
+    /// have none. For the notifier: ask every minute or so for the minute just gone.
+    pub async fn calendar_alarms(&self, from: i64, to: i64) -> Result<Vec<DueAlarm>, Error> {
+        if to <= from || to - from > 40 * DAY_MS {
+            return Err(refuse(Refusal::BadInput, "Give a time range (from, to) of at most 40 days."));
+        }
+        // reminders up to four weeks before the start, and up to a day after it
+        let (lo, hi) = (from - DAY_MS, to + MAX_REMINDER * 60_000 + DAY_MS);
+        let cals = self.shown_calendars().await?;
+        let me: HashSet<String> = self.my_addresses(cals.iter().map(|c| c.account.username.clone()).collect()).await?.into_iter().collect();
+        let mut budget = Budget::default();
+        let mut out = Vec::new();
+        for cal in &cals {
+            for (url, data) in self.cached_objects(&cal.id, lo, hi).await? {
+                let Ok(found) = events::expand(&data, lo, hi, &mut budget) else { continue };
+                for e in found {
+                    let Some(minutes) = e.reminder else { continue };
+                    let declined = e.attendees.iter().any(|a| me.contains(&a.email.to_lowercase()) && a.status == "DECLINED") && !me.contains(&e.organizer.to_lowercase());
+                    if e.status == "CANCELLED" || declined {
+                        continue;
+                    }
+                    let start = if e.all_day {
+                        let n = |a: usize, b: usize| e.start.get(a..b).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+                        crate::dav::ical::time::local_ms(n(0, 4), n(5, 7), n(8, 10), 0, 0, 0)
+                    } else {
+                        events::js_date_parse(&e.start).unwrap_or(0)
+                    };
+                    let at = start - minutes * 60_000;
+                    if at < from || at >= to {
+                        continue;
+                    }
+                    out.push(DueAlarm {
+                        event_id: event_id(&cal.id, &cal.url, &url, &e.recurrence_id),
+                        calendar_id: cal.id.clone(),
+                        uid: e.uid,
+                        recurrence_id: e.recurrence_id,
+                        title: e.title,
+                        location: e.location,
+                        start: e.start,
+                        end: e.end,
+                        all_day: e.all_day,
+                        at,
+                        minutes,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.title.cmp(&b.title)));
+        Ok(out)
+    }
+
+    /// `GET /api/calendar/settings`: the reminder new events start with (minutes before; null for none).
+    pub async fn calendar_settings(&self) -> Result<Value, Error> {
+        let v = self.setting(DEFAULT_REMINDER).await?;
+        let r = match v.as_deref() {
+            None => Some(15),
+            Some("none") => None,
+            Some(n) => n.parse::<i64>().ok().filter(|n| (0..=MAX_REMINDER).contains(n)).or(Some(15)),
+        };
+        Ok(json!({ "defaultReminder": r }))
+    }
+
+    /// `PATCH /api/calendar/settings`
+    pub async fn set_calendar_settings(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let r = match i.get("defaultReminder") {
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(_) => {
+                let m = i.int("defaultReminder");
+                if m.is_some_and(|m| !(0..=MAX_REMINDER).contains(&m)) {
+                    i.issue(&["defaultReminder"], &format!("Number must be between 0 and {MAX_REMINDER}"));
+                }
+                m.map(Some)
+            }
+        };
+        i.done()?;
+        if let Some(r) = r {
+            let v = r.map(|m| m.to_string()).unwrap_or_else(|| "none".into());
+            self.set_setting(DEFAULT_REMINDER, Some(&v)).await?;
+        }
+        self.calendar_settings().await
+    }
+}
+
+const NO_SENDER: &str = "Add a mail account first: invitations are sent from your email address.";
+
+/// An invitation, change or cancellation as an email (RFC 6047): a few plain words, and the iCalendar part calendar
+/// apps act on (text/calendar with its METHOD).
+fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics: &str) -> Vec<u8> {
+    use crate::mail::compose::{encode_header_text, new_message_id};
+    let root = crate::dav::ical::parse(ics).ok();
+    let ev = root.as_ref().and_then(|r| r.subs("vevent").next());
+    let field = |k: &str| ev.map(|e| e.text(k)).unwrap_or_default();
+    let title = Some(field("summary")).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "(no title)".into());
+    let when = ev.and_then(|e| e.first("dtstart")).map(when_text).unwrap_or_default();
+    let who = if from_name.trim().is_empty() { from_email.to_string() } else { from_name.trim().to_string() };
+    let updated = ev.and_then(|e| e.first("sequence")).and_then(|p| p.value.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
+    let (subject, lead) = match method {
+        "CANCEL" => (format!("Cancelled: {title}"), format!("{who} has cancelled this event.")),
+        _ if updated => (format!("Updated invitation: {title}"), format!("{who} has changed this event.")),
+        _ => (format!("Invitation: {title}"), format!("{who} invites you to this event.")),
+    };
+    let mut text = format!("{lead}\n\n{title}\nWhen: {when}\n");
+    let place = field("location");
+    if !place.trim().is_empty() {
+        text.push_str(&format!("Where: {place}\n"));
+    }
+    let notes = field("description");
+    if !notes.trim().is_empty() && method != "CANCEL" {
+        text.push_str(&format!("\n{notes}\n"));
+    }
+    if method != "CANCEL" {
+        text.push_str("\nAnswer in your calendar app: it reads the invitation in this message.\n");
+    }
+    let b64 = |s: &str| {
+        let e = base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
+        e.as_bytes().chunks(76).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("\r\n")
+    };
+    let mut rnd = [0u8; 12];
+    let _ = getrandom::fill(&mut rnd);
+    let boundary = format!("--_brevduva_itip_{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let name = from_name.trim().replace(['"', '\\', '\r', '\n'], "");
+    let from = match name.as_str() {
+        "" => from_email.to_string(),
+        n if n.is_ascii() => format!("\"{n}\" <{from_email}>"),
+        n => format!("{} <{from_email}>", encode_header_text(n)),
+    };
+    let date = chrono::DateTime::from_timestamp_millis(store::now_ms()).unwrap_or_default();
+    let ics = ics.replace("\r\n", "\n").replace('\n', "\r\n");
+    let head = [
+        format!("From: {from}"),
+        format!("To: {}", to.join(",\r\n ")),
+        format!("Subject: {}", encode_header_text(&subject.replace(['\r', '\n'], " "))),
+        format!("Message-ID: {}", new_message_id(from_email)),
+        format!("Date: {}", date.format("%a, %d %b %Y %H:%M:%S +0000")),
+        "MIME-Version: 1.0".into(),
+        format!("Content-Type: multipart/alternative; boundary=\"{boundary}\""),
+    ];
+    let parts = [
+        head.join("\r\n"),
+        String::new(),
+        format!("--{boundary}"),
+        "Content-Type: text/plain; charset=utf-8".into(),
+        "Content-Transfer-Encoding: base64".into(),
+        String::new(),
+        b64(&text.replace('\n', "\r\n")),
+        format!("--{boundary}"),
+        format!("Content-Type: text/calendar; charset=utf-8; method={method}"),
+        "Content-Transfer-Encoding: base64".into(),
+        String::new(),
+        b64(&ics),
+        format!("--{boundary}--"),
+        String::new(),
+    ];
+    parts.join("\r\n").into_bytes()
+}
+
+/// A DTSTART as people read it: 2026-03-19 09:00 (Europe/Stockholm), or the day.
+fn when_text(p: &crate::dav::ical::Prop) -> String {
+    let v = p.value.trim();
+    let d = |a: usize, b: usize| v.get(a..b).unwrap_or_default();
+    if v.len() < 15 {
+        return format!("{}-{}-{}", d(0, 4), d(4, 6), d(6, 8));
+    }
+    let zone = if v.ends_with('Z') { "UTC".to_string() } else { p.param("tzid").unwrap_or_default() };
+    let zone = if zone.is_empty() { String::new() } else { format!(" ({zone})") };
+    format!("{}-{}-{} {}:{}{zone}", d(0, 4), d(4, 6), d(6, 8), d(9, 11), d(11, 13))
 }
 
 /// The server's copy is the one made here: it carries the same LAST-MODIFIED stamp (written with each change here).
@@ -600,5 +1017,76 @@ async fn already_there(c: &Creds, url: &str, ours: &str) -> bool {
     match client::get_object(c, url).await {
         Ok(Some(o)) => o.data.contains(&format!("LAST-MODIFIED:{stamp}")),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fields_from_the_page() {
+        let v = json!({ "title": "Meet", "start": "2026-05-01T09:00:00.000Z", "end": "2026-05-01T10:00:00.000Z", "timeZone": "Europe/Stockholm", "reminder": 30,
+            "attendees": [{ "email": "ann@example.org", "name": "Ann" }, { "email": "ANN@example.org" }, { "email": "bo@example.org" }] });
+        let mut i = In::new(&v);
+        let f = fields_in(&mut i);
+        assert!(i.issues.is_empty());
+        assert_eq!(f.attendees.unwrap().iter().map(|p| p.email.as_str()).collect::<Vec<_>>(), ["ann@example.org", "bo@example.org"]);
+        assert_eq!((f.time_zone.as_deref(), f.reminder), (Some("Europe/Stockholm"), Some(Some(30))));
+        // not sent: left alone; null: none
+        let v = json!({ "reminder": null });
+        let f = fields_in(&mut In::new(&v));
+        assert_eq!((f.attendees, f.reminder), (None, Some(None)));
+        for bad in [json!({ "attendees": [{ "email": "not an address" }] }), json!({ "reminder": -5 }), json!({ "reminder": "15" })] {
+            let mut i = In::new(&bad);
+            fields_in(&mut i);
+            assert!(!i.issues.is_empty(), "{bad}");
+        }
+        assert!(email_ok("a.b+c@sub.example.org") && !email_ok("a@b") && !email_ok("<a@b.c>") && !email_ok("a b@c.d"));
+    }
+
+    #[test]
+    fn invitation_mail() {
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Planning\r\nDTSTART;TZID=Europe/Stockholm:20260319T090000\r\nLOCATION:Room 1\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        let raw = String::from_utf8(itip_mail("Åsa Ek", "asa@example.org", &["ann@example.org".into(), "bo@example.org".into()], "REQUEST", ics)).unwrap();
+        assert!(raw.contains("Subject: Invitation: Planning\r\n") && raw.contains("To: ann@example.org,\r\n bo@example.org\r\n"), "{raw}");
+        assert!(raw.contains("Content-Type: text/calendar; charset=utf-8; method=REQUEST\r\n") && raw.contains("<asa@example.org>"), "{raw}");
+        let p = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+        assert!(p.body_text(0).unwrap().contains("When: 2026-03-19 09:00 (Europe/Stockholm)\r\nWhere: Room 1"));
+        assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Åsa Ek"));
+        let cancel = String::from_utf8(itip_mail("", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
+        assert!(cancel.contains("Subject: Cancelled: Planning") && cancel.contains("method=CANCEL"));
+    }
+
+    #[tokio::test]
+    async fn reminders_due_and_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert_eq!(core.calendar_settings().await.unwrap(), json!({ "defaultReminder": 15 }));
+        assert_eq!(core.set_calendar_settings(json!({ "defaultReminder": null })).await.unwrap(), json!({ "defaultReminder": null }));
+        assert_eq!(core.set_calendar_settings(json!({ "defaultReminder": 60 })).await.unwrap(), json!({ "defaultReminder": 60 }));
+        assert!(core.set_calendar_settings(json!({ "defaultReminder": -1 })).await.is_err());
+
+        let (acc, cal) = (store::new_id(), store::new_id());
+        let (a, c) = (acc.clone(), cal.clone());
+        core.read(move |db| {
+            db.execute("insert into dav_accounts (id, name, base_url, created_at) values (?1, 'Test', 'https://dav.test/', 0)", [&a])?;
+            db.execute("insert into dav_collections (id, dav_account_id, kind, url, name) values (?1, ?2, 'calendar', 'https://dav.test/cal/', 'Cal')", params![c, a])
+        })
+        .await
+        .unwrap();
+        // a weekly meeting with a reminder 15 minutes before, one without, and a cancelled one
+        let weekly = events::new_object("w", &EventFields { title: Some("Weekly".into()), start: Some("2026-05-04T09:00:00.000Z".into()), end: Some("2026-05-04T10:00:00.000Z".into()), repeat: Some("weekly".into()), reminder: Some(Some(15)), ..Default::default() }).unwrap();
+        let plain = events::new_object("p", &EventFields { start: Some("2026-05-11T08:50:00.000Z".into()), end: Some("2026-05-11T09:50:00.000Z".into()), ..Default::default() }).unwrap();
+        let off = events::new_object("c", &EventFields { start: Some("2026-05-11T09:00:00.000Z".into()), end: Some("2026-05-11T10:00:00.000Z".into()), reminder: Some(Some(15)), ..Default::default() }).unwrap().replace("END:VEVENT", "STATUS:CANCELLED\r\nEND:VEVENT");
+        for (u, d) in [("w", &weekly), ("p", &plain), ("c", &off)] {
+            core.store_object(&cal, &format!("https://dav.test/cal/{u}.ics"), "e", d).await.unwrap();
+        }
+        let at = events::js_date_parse("2026-05-11T08:45:00Z").unwrap();
+        let due = core.calendar_alarms(at - 60_000, at + 60_000).await.unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!((due[0].title.as_str(), due[0].start.as_str(), due[0].at, due[0].minutes), ("Weekly", "2026-05-11T09:00:00.000Z", at, 15));
+        assert_eq!(due[0].recurrence_id, "2026-05-11T09:00:00Z");
+        assert!(core.calendar_alarms(at, at - 1).await.is_err());
     }
 }

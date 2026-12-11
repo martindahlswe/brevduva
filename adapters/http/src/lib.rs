@@ -102,6 +102,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/calendar/events", get(routes::calendar_events).post(routes::add_event))
         .route("/api/calendar/event", patch(routes::update_event).delete(routes::remove_event))
         .route("/api/calendar/event/answer", post(routes::answer_event))
+        .route("/api/calendar/settings", get(routes::calendar_settings).patch(routes::set_calendar_settings))
         .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
         .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
         .route("/api/accounts/{id}/calendar/discover", post(routes::discover_invite_calendars))
