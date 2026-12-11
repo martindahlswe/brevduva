@@ -589,11 +589,14 @@ Each step ends with the matching conformance tests passing against the Rust serv
    network. Results:
    - 0.11's updater installed 1.0.0; 1.0 read the key from `secret-key.enc` (Chromium's fixed key, no keyring) and moved
      the data: accounts 1, folders 6, dav_accounts 1, dav_collections 3;
-   - 0.12.2 (and 0.12.1, `OLD=0.12.1`) found 1.0.0 through the updater plugin, installed it over its AppImage and
-     restarted; 1.0 drew the "updated" notice, read `secret-key.enc` and moved the data (accounts 1, identities 1,
-     folders 6, dav_accounts 1, dav_collections 3); `postgres-before-1.0` kept beside `brevduva.sqlite`. The 0.12.2 here
-     is built from the `v0.12.2` tag (ncmail at its pinned commit) as it was released, with `--bench --config
-     insecure.json`, and only its AppImage (its `stage.mjs` always adds the .deb, which needs a download).
+   - 0.12.4 (`OLD=0.12.4`, what users run now), 0.12.2 (the default) and 0.12.1 each found 1.0.0 through the updater
+     plugin, installed it over its AppImage and restarted; 1.0 drew the "updated" notice, read `secret-key.enc` and
+     moved the data (accounts 1, identities 1, folders 6, dav_accounts 1, dav_collections 3); `postgres-before-1.0`
+     kept beside `brevduva.sqlite`. 0.12.2 and 0.12.4 are built from their tags (ncmail at the pinned commit) as they
+     were released, with `--bench --config insecure.json` (the check's update server is `http`), throwaway keys, and
+     only the AppImage (their `stage.mjs` always adds the .deb, which needs a download): the parts on the Mac
+     (`pnpm install --offline`, the UI, `scripts/build.mjs --stage`, `legacy/build.mjs`), then `inside.sh release`
+     from that tree.
    Still to do:
    - adapter-tauri on the Ubuntu VM.
 

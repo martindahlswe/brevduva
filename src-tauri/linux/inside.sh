@@ -156,7 +156,8 @@ case "${1:-}" in
     BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/started.js $t/Brevduva.AppImage > $t/app.log 2>&1 &
     for i in $(seq 1 240); do grep -q "\] done\|could not start\|panicked" $t/app.log && break; sleep 1; done
     grep -E "^\[test" $t/app.log | sed 's/^/  /'; stop $t; moved $t
-    # OLD: the 0.12 release to start from; it needs a build with --config insecure.json (the server here is http)
+    # OLD: the 0.12 release to start from (0.12.2 unless given; 0.12.4 is what users run); it needs a build from its tag
+    # with --config insecure.json, as the server here is http (docs/rust-tauri-plan.md, step 12)
     echo "--- ${OLD:=0.12.2} to 1.0"
     t=$u/to-1.0-from-0.12 && rm -rf $t && mkdir -p $t
     cp $u/files-$OLD/Brevduva-$OLD-*.AppImage $t/Brevduva.AppImage
