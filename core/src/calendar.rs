@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::changes::{offline_changes, offline_wait};
@@ -46,27 +45,6 @@ const DEFAULT_REMINDER: &str = "calendar_default_reminder";
 pub(crate) struct CalSyncs {
     running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     scheduling: Mutex<HashMap<String, (Instant, client::Scheduling)>>,
-}
-
-/// A reminder that falls due ([`Core::calendar_alarms`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DueAlarm {
-    /// The event's id, as the calendar view has it (to open it there).
-    pub event_id: String,
-    pub calendar_id: String,
-    pub uid: String,
-    pub recurrence_id: String,
-    pub title: String,
-    pub location: String,
-    /// As in the calendar view: ISO times, or dates for all-day events.
-    pub start: String,
-    pub end: String,
-    pub all_day: bool,
-    /// When it is due, ms since 1970 (an all-day event's day starts at midnight in this computer's zone).
-    pub at: i64,
-    /// How long before the start (negative: after it).
-    pub minutes: i64,
 }
 
 /// Looks like an address mail can go to: one @, something on each side, no spaces or brackets.
@@ -840,58 +818,6 @@ impl Core {
 
     // ---- reminders ----
 
-    /// The reminders of the shown calendars that fall due in [from, to) (ms), from their copies (nothing is fetched):
-    /// each event's first DISPLAY or AUDIO alarm, repeating events expanded. Cancelled events and those you declined
-    /// have none. For the notifier: ask every minute or so for the minute just gone.
-    pub async fn calendar_alarms(&self, from: i64, to: i64) -> Result<Vec<DueAlarm>, Error> {
-        if to <= from || to - from > 40 * DAY_MS {
-            return Err(refuse(Refusal::BadInput, "Give a time range (from, to) of at most 40 days."));
-        }
-        // reminders up to four weeks before the start, and up to a day after it
-        let (lo, hi) = (from - DAY_MS, to + MAX_REMINDER * 60_000 + DAY_MS);
-        let cals = self.shown_calendars().await?;
-        let me: HashSet<String> = self.my_addresses(cals.iter().map(|c| c.account.username.clone()).collect()).await?.into_iter().collect();
-        let mut budget = Budget::default();
-        let mut out = Vec::new();
-        for cal in &cals {
-            for (url, data) in self.cached_objects(&cal.id, lo, hi).await? {
-                let Ok(found) = events::expand(&data, lo, hi, &mut budget) else { continue };
-                for e in found {
-                    let Some(minutes) = e.reminder else { continue };
-                    let declined = e.attendees.iter().any(|a| me.contains(&a.email.to_lowercase()) && a.status == "DECLINED") && !me.contains(&e.organizer.to_lowercase());
-                    if e.status == "CANCELLED" || declined {
-                        continue;
-                    }
-                    let start = if e.all_day {
-                        let n = |a: usize, b: usize| e.start.get(a..b).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
-                        crate::dav::ical::time::local_ms(n(0, 4), n(5, 7), n(8, 10), 0, 0, 0)
-                    } else {
-                        events::js_date_parse(&e.start).unwrap_or(0)
-                    };
-                    let at = start - minutes * 60_000;
-                    if at < from || at >= to {
-                        continue;
-                    }
-                    out.push(DueAlarm {
-                        event_id: event_id(&cal.id, &cal.url, &url, &e.recurrence_id),
-                        calendar_id: cal.id.clone(),
-                        uid: e.uid,
-                        recurrence_id: e.recurrence_id,
-                        title: e.title,
-                        location: e.location,
-                        start: e.start,
-                        end: e.end,
-                        all_day: e.all_day,
-                        at,
-                        minutes,
-                    });
-                }
-            }
-        }
-        out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.title.cmp(&b.title)));
-        Ok(out)
-    }
-
     /// `GET /api/calendar/settings`: the reminder new events start with (minutes before; null for none).
     pub async fn calendar_settings(&self) -> Result<Value, Error> {
         let v = self.setting(DEFAULT_REMINDER).await?;
@@ -1083,10 +1009,11 @@ mod tests {
             core.store_object(&cal, &format!("https://dav.test/cal/{u}.ics"), "e", d).await.unwrap();
         }
         let at = events::js_date_parse("2026-05-11T08:45:00Z").unwrap();
-        let due = core.calendar_alarms(at - 60_000, at + 60_000).await.unwrap();
+        // the notifier's reader (alarms.rs) finds what the editor wrote
+        let due = core.alarms_between(at - 60_000, at + 60_000).await.unwrap();
         assert_eq!(due.len(), 1);
-        assert_eq!((due[0].title.as_str(), due[0].start.as_str(), due[0].at, due[0].minutes), ("Weekly", "2026-05-11T09:00:00.000Z", at, 15));
-        assert_eq!(due[0].recurrence_id, "2026-05-11T09:00:00Z");
-        assert!(core.calendar_alarms(at, at - 1).await.is_err());
+        let a = &due[0].0;
+        assert_eq!((a.title.as_str(), a.start, a.trigger), ("Weekly", events::js_date_parse("2026-05-11T09:00:00Z").unwrap(), at));
+        assert_eq!(a.recurrence_id, "2026-05-11T09:00:00Z");
     }
 }

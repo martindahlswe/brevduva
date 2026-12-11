@@ -116,7 +116,8 @@ pub fn occurrence_ms(s: &str, all_day: bool) -> Option<i64> {
 }
 
 /// The alarms of one calendar object's events that go off in [from, to).
-pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget) -> R<Vec<Alarm>> {
+/// `me`: your own addresses (lower case); an event you declined has no alarms, unless you organise it.
+pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashSet<String>) -> R<Vec<Alarm>> {
     if !data.contains("VALARM") && !data.to_ascii_uppercase().contains("BEGIN:VALARM") {
         return Ok(Vec::new());
     }
@@ -146,7 +147,9 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget) -> R<Vec<A
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for o in events::expand(data, from - MAX_AFTER, to + MAX_LEAD, budget)? {
-        if o.status == "CANCELLED" {
+        let declined = o.attendees.iter().any(|a| a.status == "DECLINED" && me.contains(&a.email.to_lowercase()))
+            && !me.contains(&o.organizer.to_lowercase());
+        if o.status == "CANCELLED" || declined {
             continue;
         }
         let (Some(start), Some(end)) = (occurrence_ms(&o.start, o.all_day), occurrence_ms(&o.end, o.all_day)) else { continue };
@@ -430,7 +433,7 @@ impl Core {
 
     /// The alarms in the copies of the shown calendars going off in [from, to), each with where it came from (calendar
     /// id, calendar address, object address), for the event's id.
-    async fn alarms_between(&self, from: i64, to: i64) -> Result<Vec<(Alarm, (String, String, String))>, Error> {
+    pub(crate) async fn alarms_between(&self, from: i64, to: i64) -> Result<Vec<(Alarm, (String, String, String))>, Error> {
         let store = self.store.clone();
         let rows: Vec<(String, String, String, Vec<u8>)> = blocking(move || {
             store.with(|c| -> rusqlite::Result<_> {
@@ -445,13 +448,14 @@ impl Core {
         })
         .await?
         .map_err(sql)?;
+        let me: HashSet<String> = self.my_addresses(Vec::new()).await?.into_iter().collect();
         let mut budget = Budget::new(50_000, 1500);
         let mut out = Vec::new();
         for (cal, cal_url, url, sealed) in rows {
             let Ok(bytes) = self.secrets.open_for("dav", &sealed, &url) else { continue };
             let data = String::from_utf8_lossy(&bytes);
             // one object the engine can't read doesn't hide the rest
-            let Ok(found) = alarms_in(&data, from, to, &mut budget) else { continue };
+            let Ok(found) = alarms_in(&data, from, to, &mut budget, &me) else { continue };
             out.extend(found.into_iter().map(|a| (a, (cal.clone(), cal_url.clone(), url.clone()))));
         }
         out.sort_by_key(|(a, _)| a.trigger);
@@ -507,7 +511,18 @@ mod tests {
     }
 
     fn all(data: &str, from: &str, to: &str) -> Vec<Alarm> {
-        alarms_in(data, utc(from), utc(to), &mut Budget::default()).unwrap()
+        alarms_in(data, utc(from), utc(to), &mut Budget::default(), &HashSet::new()).unwrap()
+    }
+
+    #[test]
+    fn an_event_you_declined_has_no_reminder_unless_you_organise_it() {
+        let when = "DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\n";
+        let people = |organizer: &str| format!("{when}ORGANIZER:mailto:{organizer}\r\nATTENDEE;PARTSTAT=DECLINED:mailto:Me@Example.com\r\n");
+        let me: HashSet<String> = ["me@example.com".to_string()].into();
+        let got = |extra: String| alarms_in(&ics(&event("d", &extra, &alarm("TRIGGER:-PT15M"))), utc("2026-12-15T08:00:00Z"), utc("2026-12-15T09:00:00Z"), &mut Budget::default(), &me).unwrap();
+        assert!(got(people("boss@example.com")).is_empty());
+        assert_eq!(got(people("me@example.com")).len(), 1);
+        assert_eq!(got(when.to_string()).len(), 1);
     }
 
     #[test]
@@ -579,7 +594,7 @@ mod tests {
     fn all_day_events_begin_at_midnight_here() {
         let d = ics(&event("d", "DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\n", &(alarm("TRIGGER:-PT15H") + &alarm("TRIGGER:PT9H"))));
         let midnight = ical::time::local_ms(2026, 12, 14, 0, 0, 0);
-        let got: Vec<Alarm> = alarms_in(&d, midnight - DAY, midnight + DAY, &mut Budget::default()).unwrap();
+        let got: Vec<Alarm> = alarms_in(&d, midnight - DAY, midnight + DAY, &mut Budget::default(), &HashSet::new()).unwrap();
         // the evening before at 9 (local), and at 9 in the morning (local)
         assert_eq!(got.iter().map(|a| a.trigger).collect::<Vec<_>>(), vec![midnight - 15 * H, midnight + 9 * H]);
         assert!(got[0].all_day);

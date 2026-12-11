@@ -121,10 +121,12 @@ fn notices(c: &mut rusqlite::Connection, now: i64) -> rusqlite::Result<Notices> 
             continue;
         }
         let rows: Vec<(i64, String, String, String)> = tx
-            .prepare(
-                "select id, subject, from_name, from_addr from messages
-                  where folder_id = ?1 and id > ?2 and not seen and date > ?3 order by id limit ?4",
-            )?
+            // a muted conversation's new mail is archived by the sync and never announced
+            .prepare(&format!(
+                "select m.id, m.subject, m.from_name, m.from_addr from messages m
+                  where m.folder_id = ?1 and m.id > ?2 and not m.seen and m.date > ?3 and not {} order by m.id limit ?4",
+                crate::mute::muted_sql("m")
+            ))?
             .query_map(params![f.id, mark, now - RECENT_MS, (BATCH - new.len()) as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<Result<_, _>>()?;
         for (id, subject, name, addr) in rows {
@@ -307,6 +309,31 @@ mod tests {
         core.store.with(|c| c.execute("update messages set seen = 1 where id = 2", []).unwrap());
         assert_eq!(core.desktop_notifications().await.unwrap().done, vec!["2"]);
         assert!(core.desktop_notifications().await.unwrap().done.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_muted_conversation_is_not_announced() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let now = now_ms();
+        core.store.with(|c| {
+            setup(c);
+            c.execute("update folders set last_synced_at = 1 where id = 10", []).unwrap();
+        });
+        assert!(core.desktop_notifications().await.unwrap().new.is_empty());
+        core.store.with(|c| {
+            mail(c, 1, 10, now, false);
+            mail(c, 2, 10, now, false);
+            c.execute_batch(
+                "update messages set thread_id = 7 where id = 1;
+                 update messages set thread_id = 8 where id = 2;
+                 insert into thread_keys (account_id, msgid, thread_id) values ('a1', '<start@x>', 7), ('a1', '<other@x>', 8);
+                 insert into muted_keys (account_id, msgid, muted_at) values ('a1', '<start@x>', 0);",
+            )
+            .unwrap();
+        });
+        let n = core.desktop_notifications().await.unwrap();
+        assert_eq!(n.new.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["2"]);
     }
 
     #[tokio::test]
