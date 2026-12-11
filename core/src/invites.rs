@@ -2,7 +2,7 @@
 //! queued (invite_queue) and the invitation put into a calendar as a tentative entry, with the answer left open, so the
 //! calendar offers Accept / Tentative / Decline. The calendar is the one chosen for the mail account; with none chosen,
 //! the first of your own calendars that can be written to (default_calendar). Your answer in the calendar is carried
-//! back to the mail: the first marks it read, a decline also files it in Archive.
+//! back to the mail: the first marks it read and moves it from the inbox to Trash (Archive without a Trash).
 //!
 //! An older kind of link (from NCMail) names a Nextcloud server, user and password of its own instead of a calendar
 //! connected under Calendars and contacts; those keep working until another calendar is chosen.
@@ -464,7 +464,7 @@ impl Core {
     }
 
     /// Looks at the calendar's copy of an event to see how you answered. The first answer marks the invitation read;
-    /// declining also files it in Archive (a decline is undone by answering again in the calendar).
+    /// any answer also moves it from the inbox to Trash, as Outlook does (Archive where there is no Trash).
     async fn sync_answer(&self, link: &Link, row: &ImportRow, mine: &[String]) -> Result<String, Error> {
         if !same_origin(&row.href, &link.calendar_url) {
             return Ok(row.answer.clone());
@@ -483,21 +483,24 @@ impl Core {
             && !answer.is_empty()
             && answer != "removed"
         {
-            let m: Option<(i64, Option<String>, Option<i64>)> = self
+            let m: Option<AnsweredMail> = self
                 .read(move |c| {
                     c.query_row(
-                        "select m.id, f.special_use, (select id from folders where account_id = f.account_id and special_use = '\\Archive') from messages m
+                        "select m.id, f.special_use, (select id from folders where account_id = f.account_id and special_use = '\\Trash' limit 1),
+                           (select id from folders where account_id = f.account_id and special_use = '\\Archive' limit 1) from messages m
                          join folders f on f.id = m.folder_id where m.id = ?1",
                         [mid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()
                 })
                 .await?;
-            if let Some((id, special, archive)) = m {
+            if let Some((id, special, trash, archive)) = m {
                 let _ = self.bulk(json!({ "action": "read", "messageIds": [id.to_string()] })).await;
-                if let (true, Some(archive), Some("\\Inbox")) = (answer == "declined", archive, special.as_deref()) {
-                    let _ = self.bulk(json!({ "action": "move", "messageIds": [id.to_string()], "targetFolderId": archive.to_string() })).await;
+                // answered, so out of the inbox, as Outlook does: into Trash (Archive where there is no Trash; never
+                // deleted for good), whether accepted, tentative or declined, here or in the calendar
+                if let (Some(to), Some("\\Inbox")) = (answered_to(trash, archive), special.as_deref()) {
+                    let _ = self.bulk(json!({ "action": "move", "messageIds": [id.to_string()], "targetFolderId": to.to_string() })).await;
                 }
             }
             self.publish(Event::Sync { account_id: link.account_id.clone(), folder_id: None });
@@ -1074,16 +1077,31 @@ impl Core {
         if let Some(cid) = link.collection_id.clone() {
             self.read(move |c| c.execute("update dav_collections set calendar_synced_at = null where id = ?1", [cid])).await?;
         }
-        // recorded like an answer given in the calendar: the message is marked read, and filed in Archive on a decline
+        // recorded like an answer given in the calendar: the message is marked read and moved from the inbox to Trash
         let row = ImportRow { message_id: Some(m.id), ..imp };
         let answer = self.sync_answer(&link, &row, &mine).await?;
         Ok(json!({ "answer": answer }))
     }
 }
 
+/// An answered invitation's mail: its id, its folder's special use, the account's Trash and Archive.
+type AnsweredMail = (i64, Option<String>, Option<i64>, Option<i64>);
+
+/// Where an answered invitation's mail goes from the inbox: Trash, else Archive, else nowhere.
+fn answered_to(trash: Option<i64>, archive: Option<i64>) -> Option<i64> {
+    trash.or(archive)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answered_invitations_leave_the_inbox() {
+        assert_eq!(answered_to(Some(3), Some(4)), Some(3));
+        assert_eq!(answered_to(None, Some(4)), Some(4));
+        assert_eq!(answered_to(None, None), None);
+    }
 
     #[test]
     fn addresses() {
