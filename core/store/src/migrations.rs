@@ -479,6 +479,9 @@ const MIGRATIONS: &[&str] = &[
      ) strict;
      alter table outbox add column message_id text;
      alter table outbox add column follow_up_at integer;",
+    // 16 (1.1.2): each Inbox's newest message for the new-mail notices (notices.rs, every check), found at once rather
+    // than by going through every message of the folder: no other index has the id right after the folder
+    "create index messages_folder_id on messages (folder_id, id);",
 ];
 
 pub(crate) const fn latest() -> i64 {

@@ -388,4 +388,17 @@ mod tests {
         core.store.with(|c| c.execute("update messages set folder_id = 11 where id = 3", []).unwrap());
         assert_eq!(core.desktop_notifications().await.unwrap().done, vec!["3"]);
     }
+
+    #[test]
+    fn an_inboxs_newest_message_is_found_by_an_index() {
+        let c = crate::followups::tests::db();
+        let plan: Vec<String> = c
+            .prepare("explain query plan select max(id) from messages where folder_id = 1")
+            .unwrap()
+            .query_map([], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(plan, ["SEARCH messages USING COVERING INDEX messages_folder_id (folder_id=?)"]);
+    }
 }
