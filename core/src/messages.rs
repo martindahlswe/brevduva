@@ -25,6 +25,9 @@ pub struct Item {
     pub answered: bool,
     pub has_attachments: bool,
     pub size: i64,
+    /// The start of the message's text, from the local text index (asked for with `preview=1`; none without the index).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadInfo>,
     #[serde(skip)]
@@ -67,6 +70,8 @@ pub struct ListQuery {
     pub filter: Option<String>,
     pub sort: Option<String>,
     pub threads: Option<String>,
+    /// `1`: each row carries [`Item::preview`].
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -104,6 +109,7 @@ pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         answered: flags.iter().any(|f| f == "\\Answered"),
         has_attachments: r.get("has_attachments")?,
         size: r.get("size")?,
+        preview: None,
         thread: None,
         thread_id: r.get("thread_id")?,
     })
@@ -217,6 +223,9 @@ impl Core {
         if threaded && !items.is_empty() {
             self.add_thread_stats(folder_id, &mut items).await?;
         }
+        if q.preview.as_deref() == Some("1") && !items.is_empty() {
+            self.add_previews(&mut items).await?;
+        }
         let next = match (more, last) {
             (true, Some((it, sk, date))) => Some(Next {
                 v: match (kind, sk) {
@@ -231,6 +240,74 @@ impl Core {
             _ => None,
         };
         Ok(Page { items, next })
+    }
+}
+
+/// How much of a message's text a list row shows at most.
+const PREVIEW_CHARS: usize = 200;
+
+/// A list row's preview of `text` (as the text index keeps it): the words before any quoted reply, forwarded message or
+/// signature, on one line, at most [`PREVIEW_CHARS`] characters.
+pub(crate) fn preview_of(text: &str) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    let mut len = 0;
+    for line in text.lines() {
+        let t = line.trim();
+        let lower = t.to_lowercase();
+        if t == "--" || lower.starts_with("-----original message")
+            || lower.starts_with("---------- forwarded message") || (lower.starts_with("on ") && lower.ends_with("wrote:"))
+        {
+            break;
+        }
+        if t.starts_with('>') {
+            continue;
+        }
+        for w in t.split_whitespace() {
+            len += w.chars().count() + 1;
+            words.push(w);
+            if len > PREVIEW_CHARS {
+                break;
+            }
+        }
+        if len > PREVIEW_CHARS {
+            break;
+        }
+    }
+    let joined = words.join(" ");
+    if joined.chars().count() <= PREVIEW_CHARS {
+        return joined;
+    }
+    let cut: String = joined.chars().take(PREVIEW_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+impl Core {
+    /// Each row's [`Item::preview`], from the text index where it has the message (left empty otherwise).
+    async fn add_previews(&self, items: &mut [Item]) -> Result<(), Error> {
+        let ids: Vec<i64> = items.iter().filter_map(|i| i.id.parse().ok()).collect();
+        let store = self.store.clone();
+        let texts = blocking(move || {
+            store.with(|c| -> rusqlite::Result<std::collections::HashMap<i64, String>> {
+                // the first part is enough: quotes and signatures come after what the preview shows
+                let mut q = c.prepare("select substr(text, 1, 2000) from message_text where rowid = ?1")?;
+                let mut out = std::collections::HashMap::new();
+                for id in ids {
+                    if let Some(t) = q.query_row([id], |r| r.get::<_, String>(0)).map(Some).or_else(|e| match e {
+                        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                        e => Err(e),
+                    })? {
+                        out.insert(id, preview_of(&t));
+                    }
+                }
+                Ok(out)
+            })
+        })
+        .await?
+        .map_err(|e| Error::Store(store::StoreError::from(e)))?;
+        for it in items.iter_mut() {
+            it.preview = Some(it.id.parse::<i64>().ok().and_then(|id| texts.get(&id).cloned()).unwrap_or_default());
+        }
+        Ok(())
     }
 }
 
@@ -325,5 +402,21 @@ impl Core {
         })
         .await?
         .map_err(|e| Error::Store(store::StoreError::from(e)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews() {
+        assert_eq!(preview_of("Hi Lina,\n\nThe slides  are attached.\n\nOn Tue, 8 Dec 2026, Bo wrote:\n> old text"), "Hi Lina, The slides are attached.");
+        assert_eq!(preview_of("> quoted first\nMy answer\n-- \nBo Ek\n070-123"), "My answer");
+        assert_eq!(preview_of("Kort.\n---------- Forwarded message ---------\nFrom: x"), "Kort.");
+        let long = "ord ".repeat(100);
+        let p = preview_of(&long);
+        assert!(p.ends_with('…') && p.chars().count() <= PREVIEW_CHARS, "{p}");
+        assert_eq!(preview_of(""), "");
     }
 }

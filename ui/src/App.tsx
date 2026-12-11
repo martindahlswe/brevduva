@@ -89,7 +89,6 @@ function MailApp() {
   const toast = useToast();
   const dialog = useDialog();
   const ctxMenu = useContextMenu();
-  const [density] = usePref("density");
   const [undoSend] = usePref("undoSend");
   usePref("dateStyle"); // re-render the views when the date format changes
   const [accounts, setAccounts] = useState<AccountSummary[]>(boot.accs);
@@ -311,6 +310,8 @@ function MailApp() {
   useEffect(() => { const h = (e: Event) => { runSearch(String((e as CustomEvent).detail ?? "")); setView("mail"); setMode("mail"); }; window.addEventListener("brevduva:search", h); return () => window.removeEventListener("brevduva:search", h); }, [runSearch, setMode]);
   const openFolder = useCallback((id: string) => { setFolderId(id); setView("mail"); runSearch(""); setNavOpen(false); }, [runSearch]);
   const openCompose = useCallback((i: ComposeInit) => setCompose(i), []);
+  // the list's View menu: "More in Settings…"
+  useEffect(() => { const h = (e: Event) => { setSettingsPage((e as CustomEvent<SettingsPage>).detail); setView("settings"); }; window.addEventListener("brevduva:open-settings", h); return () => window.removeEventListener("brevduva:open-settings", h); }, []);
   const openAccountSettings = useCallback(() => { const id = live.current.accountId; if (id) setSettingsPage({ kind: "account", id, tab: "account" }); setView("settings"); }, []);
   // a message read or marked unread here: the folder's count changes at once (the server's next event confirms it)
   const adjustUnseen = useCallback((id: string, delta: number) => {
@@ -432,7 +433,7 @@ function MailApp() {
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
 
   return (
-    <div className={`app${density === "compact" ? " compact-rows" : ""}`}>
+    <div className="app">
       {/* first in the tab order, shown when focused: past the search tips and the folders, straight to the list */}
       <button type="button" className="skip-link" onClick={() => {
         const list = document.querySelector<HTMLElement>('[aria-label="Messages"]');

@@ -15,6 +15,7 @@ import { FilterSettings } from "./FilterSettings.tsx";
 import { useNc } from "./nc.ts";
 import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
+import { LIST_LAYOUTS, LayoutIcon } from "./listLayout.tsx";
 import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
@@ -28,7 +29,7 @@ const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
   { id: "privacy", label: "Notifications and privacy", blurb: "New-mail notifications, what is kept on this computer, and whose images load by themselves." },
-  { id: "look", label: "Appearance and keyboard", blurb: "Theme, list density, dates and times, and keyboard shortcuts." },
+  { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
 ];
 
 const TABS: { id: AccountTab; label: string; blurb: string }[] = [
@@ -235,8 +236,51 @@ function DateStyleField() {
   );
 }
 
+function MessageListSettings() {
+  const [layout, setLayout] = useSavedPref("listLayout");
+  const [pictures, setPictures] = useSavedPref("listPictures");
+  const [groups, setGroups] = useSavedPref("listGroupDates");
+  const [lines, setLines] = useSavedPref("listPreviewLines");
+  const [pane, setPane] = useSavedPref("readingPane");
+  return (
+    <section className="card">
+      <h3>Message list</h3>
+      <Field group label="Layout">
+        <div className="layout-pick">
+          {LIST_LAYOUTS.map((l) => (
+            <button key={l.id} className={layout === l.id ? "on" : ""} aria-pressed={layout === l.id}
+              onClick={() => { setLayout(l.id); if (l.id === "table" && pane === "right") setPane("below"); }}>
+              <LayoutIcon layout={l.id} /><b>{l.label}</b><span className="field-hint">{l.hint}</span>
+            </button>
+          ))}
+        </div>
+      </Field>
+      {layout === "preview" && (
+        <Field group label="Preview text" hint={<>Taken from the account's text index (<b>Sync and search</b> in the account's settings). Without it the rows show no preview.</>}>
+          <div className="seg w-auto">
+            <button className={lines === 1 ? "on" : ""} aria-pressed={lines === 1} onClick={() => setLines(1)}>1 line</button>
+            <button className={lines === 2 ? "on" : ""} aria-pressed={lines === 2} onClick={() => setLines(2)}>2 lines</button>
+          </div>
+        </Field>
+      )}
+      <Field group label="Reading pane" hint="Off opens a message over the list; Back or Esc returns to it.">
+        <div className="seg w-auto">
+          {(["right", "below", "off"] as const).map((p) => <button key={p} className={pane === p ? "on" : ""} aria-pressed={pane === p} onClick={() => setPane(p)}>{p === "right" ? "Right" : p === "below" ? "Below" : "Off"}</button>)}
+        </div>
+      </Field>
+      <label className="check-row">
+        <input type="checkbox" checked={pictures} disabled={layout === "compact" || layout === "table"} onChange={(e) => setPictures(e.target.checked)} />
+        <span><b>Sender pictures</b><span className="field-hint">Contact photo, or initials on a colour. The Compact and Table layouts have none.</span></span>
+      </label>
+      <label className="check-row">
+        <input type="checkbox" checked={groups} onChange={(e) => setGroups(e.target.checked)} />
+        <span><b>Group by date</b><span className="field-hint">Headings for Today, Yesterday, earlier this week and so on, when the list is sorted by date.</span></span>
+      </label>
+    </section>
+  );
+}
+
 function Look() {
-  const [density, setDensity] = useSavedPref("density");
   const [themeId] = usePref("theme");
   return (
     <div className="stack">
@@ -250,14 +294,9 @@ function Look() {
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
         </p>
-        <Field group label="List density" hint="Compact shows more messages at once and hides the sender pictures.">
-          <div className="seg w-auto">
-            <button className={density === "comfortable" ? "on" : ""} aria-pressed={density === "comfortable"} onClick={() => setDensity("comfortable")}>Comfortable</button>
-            <button className={density === "compact" ? "on" : ""} aria-pressed={density === "compact"} onClick={() => setDensity("compact")}>Compact</button>
-          </div>
-        </Field>
         <DateStyleField />
       </section>
+      <MessageListSettings />
       <section className="card">
         <h3>Keyboard</h3>
         <p className="hint">Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>

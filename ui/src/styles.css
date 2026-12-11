@@ -281,7 +281,7 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .msg-from { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
 .msg-date { color: var(--c-muted); font-size: 12px; flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .msg-subject { display: flex; align-items: center; gap: 6px; color: var(--c-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.msg-subject > span:first-child { overflow: hidden; text-overflow: ellipsis; }
+.msg-subject > span:not([class]) { overflow: hidden; text-overflow: ellipsis; min-width: 0; } /* the subject, after a star if any */
 .msg.unseen .msg-from, .msg.unseen .msg-subject { color: var(--c-text); }
 .msg.unseen .msg-from { font-weight: 600; }
 .msg.unseen::after { content: ""; position: absolute; left: 6px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--c-primary); }
@@ -297,13 +297,57 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .msg-check input { margin: 0; }
 .msg-row:hover .msg-check, .msg-row.any .msg-check, .msg-row.checked .msg-check, .msg-check:focus-within { opacity: 1; }
 .list.compact .msg-av { display: none; }
-.compact-rows .msg-row .msg { padding-left: 46px; }
-.compact-rows .msg-av { display: none; }
-.compact-rows .msg-check, .list.compact .msg-check { left: 10px; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; }
-.compact-rows .msg-check input, .list.compact .msg-check input { position: static; width: 16px; height: 16px; opacity: 1; }
-.compact-rows .msg-check::after, .list.compact .msg-check::after { display: none; }
-.compact-rows .msg-check:has(input:checked), .list.compact .msg-check:has(input:checked) { background: var(--c-bg); }
+.list-pane.no-pics .msg-row .msg { padding-left: 46px; }
+.list-pane.no-pics .msg-check, .list.compact .msg-check { left: 10px; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; }
+.list-pane.no-pics .msg-check input, .list.compact .msg-check input { position: static; width: 16px; height: 16px; opacity: 1; }
+.list-pane.no-pics .msg-check::after, .list.compact .msg-check::after { display: none; }
+.list-pane.no-pics .msg-check:has(input:checked), .list.compact .msg-check:has(input:checked) { background: var(--c-bg); }
 .msg.unseen.thread::after { display: block; }
+/* ---- list layouts (Settings > Appearance > Message list; the list's View menu) ---- */
+.msg-preview { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; line-height: 1.4; color: var(--c-muted); white-space: normal; }
+.layout-preview .msg-row .msg { gap: 2px; }
+.list-group { position: absolute; top: 0; left: 0; width: 100%; box-sizing: border-box; display: flex; align-items: center; padding: 0 14px; background: var(--c-surface);
+  border-bottom: 1px solid var(--c-border); font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-muted); }
+/* Compact: one line, the same parts laid out in a row */
+.layout-compact .msg-row .msg { display: grid; grid-template-columns: minmax(80px, 30%) minmax(0, 1fr) auto; grid-template-areas: "from subject date"; align-items: center; column-gap: 10px; padding: 0 12px 0 46px; }
+.layout-compact .msg-top { display: contents; }
+.layout-compact .msg-from { grid-area: from; font-size: 13px; }
+.layout-compact .msg-subject { grid-area: subject; min-width: 0; }
+.layout-compact .msg-date { grid-area: date; }
+/* Table: columns, sortable from their headings */
+.layout-table { --tcols: 16px 16px minmax(90px, 22%) minmax(0, 1fr) minmax(0, 13%) minmax(72px, auto) 58px; }
+.table-head, .layout-table .msg-row .msg { display: grid; grid-template-columns: var(--tcols); align-items: center; column-gap: 10px; padding: 0 12px 0 46px; }
+.layout-table .msg-row .msg { flex-direction: row; }
+.layout-table .msg-row { border-bottom-color: color-mix(in srgb, var(--c-text) 6%, var(--c-bg)); }
+.table-head { height: 30px; border-top: 1px solid var(--c-border); background: var(--c-surface); font-size: 12px; font-weight: 600; color: var(--c-muted); }
+.table-head .th { display: inline-flex; align-items: center; gap: 4px; min-width: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; white-space: nowrap; }
+.table-head button.th:hover:not(:disabled), .table-head .th.on { color: var(--c-text); }
+.table-head button.th:disabled { cursor: default; }
+.layout-table .tc-icon { display: grid; place-items: center; color: var(--c-muted); }
+.layout-table .msg-from, .layout-table .msg-subject { font-size: 13px; }
+.layout-table .tc-labels { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+.layout-table .tc-size, .table-head .tc-size { justify-self: end; font-size: 12px; color: var(--c-muted); font-variant-numeric: tabular-nums; }
+.layout-table .msg.unseen .msg-date { color: var(--c-text); font-weight: 600; }
+.layout-table .list-scroll { border-top: 0; }
+/* Settings: the layout picker */
+.layout-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.layout-pick button { display: grid; justify-items: start; gap: 4px; padding: 10px 12px; border: 1px solid var(--c-border-strong); border-radius: var(--r); background: var(--c-bg); color: var(--c-text); text-align: left; cursor: pointer; font: inherit; font-size: 13px; }
+.layout-pick button svg { color: var(--c-muted); margin-bottom: 2px; }
+.layout-pick button:hover { background: var(--c-hover); }
+.layout-pick button.on { border-color: var(--c-primary); box-shadow: inset 0 0 0 1px var(--c-primary); background: var(--c-accent-soft); }
+.layout-pick button.on svg { color: var(--c-primary); }
+/* where an opened message goes; phones always open it over the list */
+@media (min-width: 821px) {
+  .mail.pane-below { flex-direction: column; }
+  .mail.pane-below > .list-pane { width: auto; height: var(--list-h, 45%); min-height: 120px; flex-shrink: 0; border-right: 0; border-bottom: 1px solid var(--c-border); }
+  .mail.pane-below > .resizer { width: auto; height: 0; cursor: row-resize; }
+  .mail.pane-below > .resizer::before { top: -3px; bottom: auto; left: 0; right: 0; width: auto; height: 7px; }
+  .mail.pane-off > .list-pane { flex: 1; width: auto; border-right: 0; }
+  .mail.pane-off > .resizer { display: none; }
+  .mail.pane-off > .reader-pane { position: absolute; inset: 0; z-index: 5; display: none; }
+  .mail.pane-off.reading > .reader-pane { display: flex; }
+  .mail.pane-off .reader-toolbar .back { display: inline-flex; }
+}
 .count { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; font-weight: 600; padding: 0 7px; border-radius: 999px; background: var(--c-hover); color: var(--c-muted); flex-shrink: 0; }
 .folder-chip { padding: 0 7px; font-size: 11.5px; border-radius: 999px; background: var(--c-hover); color: var(--c-muted); }
 .empty { display: grid; place-items: center; gap: 10px; text-align: center; padding: 56px 24px; color: var(--c-muted); }

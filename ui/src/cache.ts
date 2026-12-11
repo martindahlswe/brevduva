@@ -9,6 +9,7 @@
  * (so the app starts with your last view); message bodies live in memory only. Persisting stores message headers
  * (sender, subject) in this browser; General settings can turn it off, which also clears it.
  */
+import { getPref } from "./prefs.ts";
 
 const PREFIX = "ncmail.cache.";
 const INDEX_KEY = PREFIX + "__keys";
@@ -20,15 +21,15 @@ const inflight = new Map<string, Promise<unknown>>();
 
 export const persistEnabled = () => localStorage.getItem("ncmail.persist") !== "0";
 const persistable = (path: string) =>
-  /^\/accounts$|^\/accounts\/[^/]+\/folders$|^\/(folders\/[^/?]+|unified)\/messages\?limit=50(&(unread|threads|sort|filter)=[\w]+)*$/.test(path);
+  /^\/accounts$|^\/accounts\/[^/]+\/folders$|^\/(folders\/[^/?]+|unified)\/messages\?limit=50(&(unread|threads|sort|filter|preview)=[\w]+)*$/.test(path);
 
 /** First page of a folder's list; the key shared by every screen that shows or prefetches it. */
-export const listPath = (folderId: string, o: { filter?: string; sort?: string; threads?: boolean } = {}) =>
-  `${folderId === "unified" ? "/unified" : `/folders/${folderId}`}/messages?limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}`;
+export const listPath = (folderId: string, o: { filter?: string; sort?: string; threads?: boolean; preview?: boolean } = {}) =>
+  `${folderId === "unified" ? "/unified" : `/folders/${folderId}`}/messages?limit=50${o.filter && o.filter !== "all" ? `&filter=${o.filter}` : ""}${o.sort && o.sort !== "date_desc" ? `&sort=${o.sort}` : ""}${o.threads && (!o.sort || o.sort.startsWith("date")) ? "&threads=1" : ""}${o.preview && folderId !== "unified" ? "&preview=1" : ""}`;
 
 /** The first page a folder opens on, with the saved order and conversation setting (MailView starts with no filter), so a prefetch matches it. */
 export const openingListPath = (folderId: string) =>
-  listPath(folderId, { sort: localStorage.getItem("ncmail.sort") || undefined, threads: folderId !== "unified" && localStorage.getItem("ncmail.threads") !== "0" });
+  listPath(folderId, { sort: localStorage.getItem("ncmail.sort") || undefined, threads: folderId !== "unified" && localStorage.getItem("ncmail.threads") !== "0", preview: getPref("listLayout") === "preview" });
 
 export function peek<T>(path: string): T | undefined {
   if (mem.has(path)) return mem.get(path) as T;
