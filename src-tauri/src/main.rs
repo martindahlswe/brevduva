@@ -825,6 +825,9 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
         .title(APP_NAME)
         .inner_size(width.max(480.0), height.max(360.0))
         .min_inner_size(480.0, 360.0)
+        // the page's own drag and drop (messages onto folders, files onto a message): Tauri's handler would take every
+        // drag in the window and the page would never see the drop
+        .disable_drag_drop_handler()
         .initialization_script(bridge_script())
         .on_navigation(move |u| allow_navigation(&handle, u))
         .on_new_window({
@@ -1153,6 +1156,9 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .title(APP_NAME)
         .inner_size(bounds.width, bounds.height)
         .min_inner_size(720.0, 480.0)
+        // the page's own drag and drop (messages onto folders, files onto a message): Tauri's handler would take every
+        // drag in the window and the page would never see the drop
+        .disable_drag_drop_handler()
         .initialization_script(bridge_script())
         .initialization_script(page_memory(app))
         // the update notice, drawn by Brevduva over the page (updater.rs, src/noticeview.ts)
