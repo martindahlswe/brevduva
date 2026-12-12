@@ -850,7 +850,8 @@ pub(crate) fn smtp_refused(e: smtp::SmtpError) -> Error {
     let why = match e.1 {
         smtp::Failure::Offline => Refusal::Offline,
         smtp::Failure::Temporary => Refusal::Lost,
-        smtp::Failure::Permanent => Refusal::Unavailable,
+        // it may have been delivered: never sent again by itself
+        smtp::Failure::Permanent | smtp::Failure::MaybeSent => Refusal::Unavailable,
     };
     Error::Refused(why, e.0)
 }

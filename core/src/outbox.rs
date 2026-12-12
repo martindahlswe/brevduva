@@ -5,9 +5,10 @@
 //!  - one attempt has two minutes; a message still "sending" after five minutes was being sent by a run that stopped,
 //!    and is never sent again by itself: it is marked failed, with a word to check Sent first
 //!  - what failed stays listed until it's removed, so a failure is never silent
-//!  - a failure that may pass (the connection, a busy server) is tried again by itself after 1, 2, 5, 10 and 30
+//!  - a failure that may pass (the connection, a busy server) before the message itself went is tried again by itself after 1, 2, 5, 10 and 30
 //!    minutes, then every 30 minutes for a day; with no network at all it waits for the connection without counting.
-//!    A refusal (no such address, the sign-in, too large) stops at once, with what to do. "Send now" tries at once.
+//!    A refusal (no such address, the sign-in, too large) stops at once, with what to do, and so does a failure once
+//!    the message itself went (the server may have taken it). "Send now" tries at once.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -36,7 +37,7 @@ const RETRY_LAST_MS: i64 = 30 * 60_000;
 const RETRY_FOR_MS: i64 = 24 * 3_600_000;
 /// How often a message waiting for the connection looks again.
 const OFFLINE_LOOK_MS: i64 = 30_000;
-const MAYBE_SENT: &str = "It may have been delivered: check Sent before sending it again.";
+use crate::mail::smtp::MAYBE_SENT;
 
 /// Accounts with a delivery running.
 #[derive(Default)]
@@ -471,5 +472,8 @@ mod tests {
         assert_eq!(after_failure(&e), AfterFailure::Stop);
         assert_eq!(e.to_string(), "The server refused bo@x.test: no such address. Check the address, then send it again.");
         assert_eq!(after_failure(&crate::compose::smtp_refused(crate::mail::smtp::refused(421, "try later"))), AfterFailure::TryLater);
+        // lost once the message itself went: it may have been delivered, so it is never sent again by itself
+        let maybe = crate::mail::smtp::SmtpError(format!("The connection was lost. {MAYBE_SENT}"), crate::mail::smtp::Failure::MaybeSent);
+        assert_eq!(after_failure(&crate::compose::smtp_refused(maybe)), AfterFailure::Stop);
     }
 }
