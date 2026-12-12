@@ -91,7 +91,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   const toast = useToast();
   const dialog = useDialog();
   const ctx = useContextMenu();
-  const msgs = (n: number) => tn("{count} message", "{count} messages", n);
+  const msgs = (n: number) => tn("{count} message", "{count} messages", n, { count: fmtNumber(n) });
   /** Said as the message list says it: "Archived 3 messages", "Moved 1 message to Clients/Acme", with Undo. */
   const moved = (n: number, to: Folder, token: string | null, what = to.specialUse === "\\Archive" ? tn("Archived {count} message", "Archived {count} messages", n) : tn("Moved {count} message to {folder}", "Moved {count} messages to {folder}", n, { folder: folderPath(to) })) => {
     toast({ message: what, action: token ? { label: t("Undo"), run: () => undoMove(token).then(() => { window.dispatchEvent(new Event("brevduva:bulkmoved")); onMoved(); }).catch((e) => toast({ message: e.message, kind: "error" })) } : undefined });

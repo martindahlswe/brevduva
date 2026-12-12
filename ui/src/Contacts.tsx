@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { hintFor } from "./commands.ts";
+import { useHints } from "./commands.ts";
 import { withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api, avatarColor, initials } from "./api.ts";
@@ -37,7 +37,7 @@ interface Team { id: string; name: string; description: string; members: { name:
 type GroupRef = { kind: "category"; bookId: string; name: string } | { kind: "apple"; id: string } | { kind: "team"; id: string };
 interface Group { key: string; ref: GroupRef; bookId: string; name: string; members: Row[]; apple: boolean; missing: number }
 const groupKey = (g: GroupRef) => (g.kind === "category" ? `c\n${g.bookId}\n${g.name}` : `${g.kind}\n${g.id}`);
-const people = (n: number) => tn("{count} contact", "{count} contacts", n);
+const people = (n: number) => tn("{count} contact", "{count} contacts", n, { count: fmtNumber(n) });
 const cleanName = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
 interface Typed { type: string; value: string }
 interface Address { type: string; street: string; city: string; region: string; postcode: string; country: string }
@@ -82,6 +82,7 @@ const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : /^[\w.-]+\.[a-z]{2
 
 /** `tools`: the place in the app's header for this view's search and Refresh (the same place in every view). */
 export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; onCompose: (to: string, note?: string) => void; tools?: HTMLElement | null }) {
+  const hint = useHints(); // re-rendered when Settings changes a shortcut
   const toast = useToast();
   const dialog = useDialog();
   const vips = useVips();
@@ -444,7 +445,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     const email = r.emails[0];
     return [
       ...(email ? [
-        { label: t("Write to {name}", { name: who }), icon: "mail" as const, hint: hintFor("conWrite"), onClick: () => writeTo(r.name, email) },
+        { label: t("Write to {name}", { name: who }), icon: "mail" as const, hint: hint("conWrite"), onClick: () => writeTo(r.name, email) },
         { label: t("Find messages from {name}", { name: who }), icon: "search" as const, onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${email}` })) },
         { label: t("Copy email address"), icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(email); toast({ message: t("Copied {address}", { address: email }) }); } },
       ] : []),
@@ -456,7 +457,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
         : [{ label: t("Export as .vcf"), icon: "download" as const, onClick: () => exportVcf({ ids: [r.id] }) }]),
       ...(!readOnly(r) ? [
         { divider: true, label: "" },
-        { label: t("Edit"), icon: "edit" as const, hint: hintFor("conEdit"), onClick: () => edit(r.id) },
+        { label: t("Edit"), icon: "edit" as const, hint: hint("conEdit"), onClick: () => edit(r.id) },
         { label: t("Delete…"), icon: "trash" as const, danger: true, onClick: () => remove(r) },
       ] : []),
     ];
@@ -488,7 +489,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   return (
     <>
       <nav className="nav con-nav" aria-label={t("Address books")}>
-        <button className="btn primary new" title={books && !writable.length ? (books.length ? t("None of your address books can be written to") : t("Connect an address book first")) : withHint(t("New contact"), hintFor("conNew"))} disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> {t("New contact")}</button>
+        <button className="btn primary new" title={books && !writable.length ? (books.length ? t("None of your address books can be written to") : t("Connect an address book first")) : withHint(t("New contact"), hint("conNew"))} disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> {t("New contact")}</button>
         <div className="nav-scroll">
           <button className={`nav-item${bookFilter === null && !group && !dupView ? " active" : ""}`} onClick={() => showBook(null)}>
             <Icon name="users" size={16} /><span className="nav-name">{t("All contacts")}</span><span className="nav-count">{fmtNumber(rows.length)}</span>
@@ -677,6 +678,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
 }
 
 function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, groups, onGroup }: { card: Card; book?: Book; onBack: () => void; onCompose: (to: string) => void; onEdit: () => void; onDelete: () => void; onExport: () => void; groups: Group[]; onGroup: (g: Group) => void }) {
+  const hint = useHints(); // re-rendered when Settings changes a shortcut
   const sub = [card.title, card.org].filter(Boolean).join(", ");
   return (
     <div className="con-card">
@@ -691,9 +693,9 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
         </div>
       </header>
       <div className="con-actions">
-        {card.emails[0] && <button className="btn primary con-write" title={withHint(t("Write to them"), hintFor("conWrite"))} onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>{t("Write to {name}", { name: card.name || card.emails[0].value })}</span></button>}
+        {card.emails[0] && <button className="btn primary con-write" title={withHint(t("Write to them"), hint("conWrite"))} onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>{t("Write to {name}", { name: card.name || card.emails[0].value })}</span></button>}
         <VipStar card={card} />
-        {!card.readOnly && <button className="btn" title={withHint(t("Edit"), hintFor("conEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>}
+        {!card.readOnly && <button className="btn" title={withHint(t("Edit"), hint("conEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>}
         <button className="btn" title={t("Download this contact as a .vcf file")} onClick={onExport}><Icon name="download" size={15} /> {t("Export")}</button>
         {!card.readOnly && <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> {t("Delete…")}</button>}
       </div>
