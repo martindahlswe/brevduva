@@ -145,6 +145,14 @@ test("the service's words: whole texts, patterns and sentence by sentence; Engli
   try {
     for (const [en, s] of Object.entries(EXACT)) assert.equal(serverText(en), s);
     assert.equal(serverText("Something nobody translated."), "Something nobody translated.");
+    // a server name in it, and a composite (sentence by sentence)
+    assert.equal(serverText("The mail server imap.example.com refused the connection on port 993. Check the port."),
+      "E-postservern imap.example.com vägrade anslutningen på port 993. Kontrollera porten.");
+    assert.equal(serverText("The outgoing mail server smtp.example.com did not confirm the message in time. It may have been delivered: check Sent before sending it again."),
+      "Den utgående e-postservern smtp.example.com bekräftade inte meddelandet i tid. Det kan ha levererats: titta i Skickat innan du skickar det igen.");
+    // the server's own words stay as they came
+    assert.equal(serverText("You do not have permission for this on the mail server. (The mail server said: Permission denied)"),
+      "Du har inte behörighet till det här på e-postservern. (E-postservern svarade: Permission denied)");
     assert.equal(serverText(""), "");
     assert.equal(serverText(null), "");
     for (const [re] of PATTERNS) assert.ok(re.source.startsWith("^") && re.source.endsWith("$"), `${re} is anchored`);
