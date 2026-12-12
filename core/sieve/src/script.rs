@@ -663,6 +663,7 @@ mod tests {
                         Condition::new("subject", "matches", "*[ad]*"),
                         Condition::new("cc", "not-contains", "me"),
                         Condition::new("body", "is", "x"),
+                        Condition::new("body", "exists", ""),
                         Condition::new("size", "over", "2"),
                         Condition::new("size", "under", "20K"),
                     ],

@@ -20,7 +20,8 @@ export interface FilterPick { key: string; label: string; field: string; op: str
 /** What a filter made from a message could test: the sender, the mailing list (or else the first recipient), the subject. */
 export function picksOf(h: FilterHints): FilterPick[] {
   const out: FilterPick[] = [];
-  if (h.from) out.push({ key: "from", label: "From", field: "from", op: "contains", value: h.from });
+  // the sender's address exactly (as the Screener does): "contains" would also catch jumbo@x.test for bo@x.test
+  if (h.from) out.push({ key: "from", label: "From", field: "from", op: "address-is", value: h.from });
   if (h.listId) out.push({ key: "list", label: "Mailing list", field: "list-id", op: "contains", value: h.listId });
   else if (h.to?.[0]?.address) out.push({ key: "to", label: "To", field: "to", op: "contains", value: h.to[0].address });
   const subject = h.subject.replace(/^\s*((re|fwd?|aw|sv|vs|wg)\s*:\s*)+/i, "").trim().slice(0, 200);

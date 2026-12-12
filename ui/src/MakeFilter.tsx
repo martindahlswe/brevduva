@@ -52,7 +52,7 @@ export function MakeFilter({ messageId, onClose }: { messageId: string; onClose:
           {picks.map((p) => (
             <label className="check-row" key={p.key}>
               <input type="checkbox" checked={on.has(p.key)} onChange={(e) => setOn((s) => { const n = new Set(s); if (e.target.checked) n.add(p.key); else n.delete(p.key); return n; })} />
-              <span><b>{p.label}</b> contains <span className="field-hint" style={{ display: "inline" }}>{p.value}</span></span>
+              <span><b>{p.label}</b> {p.op === "address-is" ? "is" : "contains"} <span className="field-hint" style={{ display: "inline" }}>{p.value}</span></span>
             </label>
           ))}
           {chosen.length > 1 && (

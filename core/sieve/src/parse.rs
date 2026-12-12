@@ -327,6 +327,10 @@ fn condition(t: &Test) -> Option<Condition> {
         let l = h.to_ascii_lowercase();
         if KNOWN.contains(&l.as_str()) { Condition::new(&l, "", "") } else { Condition { field: "header".into(), header: h.to_string(), ..Default::default() } }
     };
+    // the message text is present: written as `true` (script.rs), the one test that is
+    if t.name == "true" && t.args.is_empty() && t.tests.is_empty() {
+        return Some(Condition::new("body", "exists", ""));
+    }
     if t.name == "exists" {
         let h = one(t.args.first()?)?;
         return Some(Condition { op: "exists".into(), ..field(&h) });

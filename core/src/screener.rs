@@ -192,11 +192,19 @@ fn rule_id(address: &str) -> String {
     format!("screener-{h:016x}")
 }
 
+/// Whether a filter rule is the sender's Screener rule: by its id, or (read back from the script alone, where rules
+/// get ids by their place) by what it is: named "Screener: …" and testing that the sender is exactly this address.
+fn is_refusal(r: &Rule, address: &str) -> bool {
+    r.id == rule_id(address)
+        || (r.name.starts_with("Screener:")
+            && matches!(r.conditions.as_slice(), [c] if c.field == "from" && c.op == "address-is" && c.value.eq_ignore_ascii_case(address)))
+}
+
 /// Adds the rule that files the sender's mail into `junk` (first, so no other rule files it elsewhere). False when it
 /// is there already, or the filters are full.
 pub(crate) fn add_refusal(cfg: &mut Config, address: &str, junk: &str) -> bool {
     let id = rule_id(address);
-    if cfg.rules.iter().any(|r| r.id == id) || cfg.rules.len() >= 50 || address.chars().count() > 200 || junk.encode_utf16().count() > 200 {
+    if cfg.rules.iter().any(|r| is_refusal(r, address)) || cfg.rules.len() >= 50 || address.chars().count() > 200 || junk.encode_utf16().count() > 200 {
         return false;
     }
     let name: String = format!("Screener: {address}").chars().take(80).collect();
@@ -217,9 +225,8 @@ pub(crate) fn add_refusal(cfg: &mut Config, address: &str, junk: &str) -> bool {
 
 /// Takes the sender's rule out again. False when there was none.
 pub(crate) fn remove_refusal(cfg: &mut Config, address: &str) -> bool {
-    let id = rule_id(address);
     let before = cfg.rules.len();
-    cfg.rules.retain(|r| r.id != id);
+    cfg.rules.retain(|r| !is_refusal(r, address));
     cfg.rules.len() != before
 }
 
@@ -780,6 +787,16 @@ mod tests {
         assert!(text.contains("if address :is :all \"from\" \"spam@y.test\" {"), "{text}");
         assert!(!text.contains("header :contains \"from\""), "{text}");
         assert_eq!(crate::sieve::script::read_config(Some(&text)).unwrap(), cfg);
+        // read back from the script alone (the settings comment gone), the rule has an id by its place: still found
+        let bare: String = text.split("\r\n").filter(|l| !l.starts_with("# ncmail:config:")).collect::<Vec<_>>().join("\r\n");
+        let mut read = crate::sieve::script::read_config(Some(&bare)).unwrap();
+        assert_eq!(read.rules[0].id, "rule-1");
+        assert!(!add_refusal(&mut read, "Spam@y.test", "Junk"));
+        assert!(remove_refusal(&mut read, "spam@y.test"));
+        assert_eq!(read.rules.len(), 1);
+        // a filter of your own that tests the same address is not the Screener's
+        read.rules.push(Rule { id: "r2".into(), name: "Bo".into(), enabled: true, matching: "all".into(), conditions: vec![Condition::new("from", "address-is", "spam@y.test")], actions: vec![] });
+        assert!(!remove_refusal(&mut read, "spam@y.test"));
         assert!(remove_refusal(&mut cfg, "spam@y.test"));
         assert!(!remove_refusal(&mut cfg, "spam@y.test"));
         assert_eq!(cfg.rules.len(), 1);

@@ -17,6 +17,7 @@ test("a filter from a message offers the sender, the list (or the recipient) and
   assert.deepEqual(picksOf(base).map((p) => [p.field, p.value]), [["from", "news@shop.test"], ["to", "me@x.test"], ["subject", "Big sale"]]);
   const list = picksOf({ ...base, listId: "rust-users.lists.example.org" });
   assert.deepEqual(list.map((p) => p.key), ["from", "list", "subject"]);
+  assert.deepEqual(list.map((p) => p.op), ["address-is", "contains", "contains"]);
   assert.equal(list[1]!.field, "list-id");
   assert.deepEqual(picksOf({ ...base, from: "", to: null, subject: "  " }), []);
 });
