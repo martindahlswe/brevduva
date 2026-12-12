@@ -247,11 +247,15 @@ impl Core {
     }
 }
 
-/// Which messages a smart folder holds (on `m` and `f`).
+/// Which messages a smart folder holds (on `m` and `f`). Gmail's All Mail and Starred (\\All, \\Flagged) hold copies of
+/// mail already in another folder, so they are left out, as for VIPs.
 fn smart_sql(scope: &str) -> Option<&'static str> {
     Some(match scope {
-        "starred" => "m.flagged and coalesce(f.namespace, 'personal') = 'personal' and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')",
-        "unread" => "not m.seen and coalesce(f.namespace, 'personal') = 'personal' and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\Sent', '\\Drafts')",
+        "starred" => "m.flagged and coalesce(f.namespace, 'personal') = 'personal' and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\All', '\\Flagged')",
+        "unread" => {
+            "not m.seen and coalesce(f.namespace, 'personal') = 'personal'
+               and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\Sent', '\\Drafts', '\\All', '\\Flagged')"
+        }
         _ => return None,
     })
 }
@@ -294,7 +298,8 @@ mod tests {
                  values ('a', 'Me', 'me@x.test', 'h', 993, 'tls', 'u', 'p', 'h', 465, 'tls', 'u', 'p', 0),
                         ('b', 'Work', 'me@w.test', 'h', 993, 'tls', 'u', 'p', 'h', 465, 'tls', 'u', 'p', 0);
                  insert into folders (id, account_id, path, name, special_use) values (1, 'a', 'INBOX', 'Inbox', '\\Inbox'), (2, 'a', 'Trash', 'Trash', '\\Trash'),
-                   (3, 'b', 'Projects', 'Projects', null), (4, 'b', 'Sent', 'Sent', '\\Sent');",
+                   (3, 'b', 'Projects', 'Projects', null), (4, 'b', 'Sent', 'Sent', '\\Sent'),
+                   (5, 'b', '[Gmail]/All Mail', 'All Mail', '\\All'), (6, 'b', '[Gmail]/Starred', 'Starred', '\\Flagged');",
             )
             .unwrap();
             let read_starred = add(c, 1, 1, "<1@x>", "", &[], "a@y.test", 1_000);
@@ -302,9 +307,13 @@ mod tests {
             let trashed = add(c, 2, 1, "<3@x>", "", &[], "c@y.test", 3_000);
             let sent = add(c, 4, 1, "<4@x>", "", &[], "me@w.test", 4_000);
             let unread_starred = add(c, 3, 2, "<5@x>", "", &[], "d@y.test", 5_000);
+            // Gmail's copies of it in All Mail and Starred: not counted twice
+            add(c, 5, 1, "<5@x>", "", &[], "d@y.test", 5_000);
+            add(c, 6, 1, "<5@x>", "", &[], "d@y.test", 5_000);
             c.execute("update messages set seen = 1", []).unwrap();
             c.execute("update messages set seen = 0 where id in (?1, ?2, ?3, ?4)", params![unread, trashed, sent, unread_starred]).unwrap();
-            c.execute("update messages set flagged = 1 where id in (?1, ?2, ?3)", params![read_starred, trashed, unread_starred]).unwrap();
+            c.execute("update messages set flagged = 1 where id in (?1, ?2, ?3) or folder_id in (5, 6)", params![read_starred, trashed, unread_starred]).unwrap();
+            c.execute("update messages set seen = 0 where folder_id in (5, 6)", []).unwrap();
             [read_starred, unread, unread_starred]
         });
         let ids_of = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().parse::<i64>().unwrap()).collect::<Vec<_>>();
