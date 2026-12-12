@@ -773,7 +773,12 @@ impl Core {
             s.logout().await;
             r.map(|_| (touched, undo))
         };
-        let Some((touched, undo)) = self.online_or_queued(&account, online, queue).await? else {
+        let queued = self.online_or_queued(&account, online, queue).await?;
+        // starred senders are known ones: a No about them in the Screener goes
+        if action == "star" {
+            self.forgive_known_later();
+        }
+        let Some((touched, undo)) = queued else {
             return Ok(Bulk { affected, undo: Some(None), queued: Some(true) });
         };
         self.read(move |c| recount(c, &touched)).await?;

@@ -375,7 +375,10 @@ impl Core {
             }
             tx.commit()
         })
-        .await
+        .await?;
+        // a sender you said No to in the Screener may be in an address book now
+        self.forgive_known_later();
+        Ok(())
     }
 
     /// Copies the cards of the account's switched-on address books. How many cards there are. A book that can't be read
@@ -764,7 +767,9 @@ impl Core {
         let s = vcard::summary_of(data);
         let sealed = self.secrets.seal_for("card", data.as_bytes(), url)?;
         let (b, u, e) = (book_id.to_string(), url.to_string(), etag.to_string());
-        self.read(move |c| upsert_card(c, &b, &u, &e, &sealed, &s)).await
+        self.read(move |c| upsert_card(c, &b, &u, &e, &sealed, &s)).await?;
+        self.forgive_known_later();
+        Ok(())
     }
 
     pub(crate) async fn written(&self, c: &Creds, book_id: &str, url: &str, sent: &str, etag: &str) -> Result<(), Error> {

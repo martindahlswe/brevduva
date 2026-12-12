@@ -36,6 +36,9 @@ pub struct Row {
     pub cc: Vec<Addr>,
     /// Milliseconds since 1970.
     pub date: i64,
+    /// When the server received it (INTERNALDATE, milliseconds), when it said. Not kept: it tells the Screener mail
+    /// that newly came from mail moved in (a move keeps it).
+    pub received: Option<i64>,
     pub flags: Vec<String>,
     pub size: u32,
     pub has_attachments: bool,
@@ -173,6 +176,7 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         date: date.or(f.internal_date).unwrap_or_else(|| {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
         }),
+        received: f.internal_date,
         flags: f.flags.iter().map(|x| clean(x)).collect(),
         size: f.size,
         has_attachments: f.has_attachments,
