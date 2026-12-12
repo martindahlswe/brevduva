@@ -47,10 +47,11 @@ const KEEP_FIRED: i64 = 3 * DAY;
 
 const FIRED: &str = "reminders_fired";
 const CHECKED: &str = "reminders_checked_at";
-/// How much expanding one calendar object may do for its reminders: steps through its series, and time. A daily
+/// How much expanding one calendar object may do for its reminders: steps through its series, and time (generous: a
+/// slow or busy computer must not lose reminders; the steps are what keeps one object bounded). A daily
 /// series 50 years old is about 18 000 steps.
 const PER_OBJECT_STEPS: i64 = 40_000;
-const PER_OBJECT_MS: u64 = 500;
+const PER_OBJECT_MS: u64 = 3000;
 
 /// Notes that the reminders of the event at `url` can't be worked out, once per event while the app runs (they are
 /// looked at every minute).
