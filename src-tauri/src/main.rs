@@ -1529,6 +1529,9 @@ fn stop_backend(app: &AppHandle) {
 }
 
 fn main() {
+    // HTTPS (the tray's reads, the updater, the proxy) uses rustls with ring, as the core does: no OpenSSL to link to
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = tauri::Builder::default();
     // One copy at a time, as under Electron: a second start shows the first copy's window, and a mailto: link it was
     // started with (Windows, Linux) goes to that copy. Checks with a data folder of their own may run beside it (unless

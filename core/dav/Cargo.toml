@@ -15,6 +15,7 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 jiff = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
 url = { workspace = true }
 roxmltree = { workspace = true }
 thiserror = { workspace = true }

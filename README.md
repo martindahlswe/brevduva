@@ -28,9 +28,17 @@ there, use its contacts and calendars, and open Nextcloud Talk meetings in the T
 
 ## Download
 
-Packages for macOS, Windows and Linux (AppImage and deb) are attached to each
+Packages for macOS, Windows and Linux are attached to each
 [release](https://github.com/martindahlswe/brevduva/releases). The macOS app is not notarized yet: open it with
 right-click > Open the first time.
+
+On Linux:
+
+- **Debian and Ubuntu:** `sudo apt install ./Brevduva-<version>-amd64.deb`
+- **Fedora:** `sudo dnf install ./Brevduva-<version>-x86_64.rpm`
+- **NixOS and Nix:** `nix run github:martindahlswe/brevduva`, or add the flake's package (`packages.x86_64-linux.brevduva`,
+  or `overlays.default`) to your configuration. Nix updates it, not the app.
+- **Anything else:** the AppImage.
 
 Brevduva updates itself from the latest release here: it checks a minute after it starts and every six hours, downloads
 the package for your system, checks that it is signed with Brevduva's release key for that version, and installs it

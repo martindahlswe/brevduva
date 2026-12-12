@@ -96,7 +96,7 @@ if (process.argv.includes("--bundle") || release) {
   // the AppImage tool follows every library's links, and PostgreSQL's modules (lib/postgresql) find libpq and the other
   // libraries beside them only when PostgreSQL loads them: it's shown where they are
   if (os === "linux") env.LD_LIBRARY_PATH = [join(res, "postgres", "lib"), process.env.LD_LIBRARY_PATH].filter(Boolean).join(":");
-  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "appimage,deb");
+  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "appimage,deb,rpm");
   // Tauri adds to what an earlier build left (the bundles' folders, such as the AppImage's AppDir, and its copy of the
   // resources next to the binary, which it packs from): each build starts from nothing
   for (const b of [...bundles.split(","), "appimage_deb"]) rmSync(join(root, "target", "release", "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
@@ -190,10 +190,17 @@ function releaseFiles(bundleDir, productName) {
     copyFileSync(one(join(bundleDir, "appimage"), ".AppImage"), image);
     chmodSync(image, 0o755);
     offer(image, `linux-${arch}-appimage`, `linux-${arch}`);
-    if ((arg("--bundles") ?? "deb").includes("deb")) {
+    const asked = arg("--bundles") ?? "deb,rpm";
+    if (asked.includes("deb")) {
       const deb = join(out, `Brevduva-${version}-${arch === "x86_64" ? "amd64" : "arm64"}.deb`);
       copyFileSync(one(join(bundleDir, "deb"), ".deb"), deb);
       offer(deb, `linux-${arch}-deb`);
+    }
+    // Fedora and the other RPM systems; the updater installs the next one with rpm -U, as it does a .deb with dpkg
+    if (asked.includes("rpm")) {
+      const rpm = join(out, `Brevduva-${version}-${arch}.rpm`);
+      copyFileSync(one(join(bundleDir, "rpm"), ".rpm"), rpm);
+      offer(rpm, `linux-${arch}-rpm`);
     }
   }
   const target = `${os === "win32" ? "windows" : os}-${arch}`;
