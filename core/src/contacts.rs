@@ -611,6 +611,7 @@ impl Core {
         i.done()?;
         let (cid, color) = (col.id.clone(), color.map(|c| c.to_lowercase()));
         let book = col.kind == "addressbook";
+        let new_color = color.clone().filter(|_| col.kind == "calendar");
         self.read(move |c| {
             c.execute("update dav_collections set enabled = coalesce(?2, enabled), color = coalesce(?3, color) where id = ?1", params![cid, enabled, color])?;
             if book && enabled == Some(false) {
@@ -620,6 +621,11 @@ impl Core {
             Ok(())
         })
         .await?;
+        if let Some(c) = new_color {
+            // other apps show it too, where the server keeps it (calendar.rs)
+            let (core, col) = (self.clone(), col.clone());
+            tokio::spawn(async move { core.color_to_server(&col, &c).await });
+        }
         if book && let Some(on) = enabled {
             // a copy that's running may still be reading this book (or not): the next one reads the books as they are now
             let (core, a) = (self.clone(), col.account.clone());

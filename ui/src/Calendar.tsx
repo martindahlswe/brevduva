@@ -13,11 +13,14 @@ import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
 import { REMINDERS } from "./CalendarSettings.tsx";
-import { fmtDayRange, fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange, fmtWeekday } from "./format.ts";
+import { fmtDayRange, fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange, fmtWeekday, fmtWith } from "./format.ts";
+import { FreeBusy } from "./FreeBusy.tsx";
+import { RepeatDialog } from "./CalendarRepeat.tsx";
+import { defaultForm, describeRule, parseRule, simpleOf, toRule, type RepeatForm } from "./repeat.ts";
 
 /**
  * The calendar: the events of the calendars connected under Settings > Calendars and contacts (Nextcloud or any CalDAV server),
- * by day, week, month or as an agenda. Events are read from the servers for the range on screen (dav/routes.ts) and written
+ * by day, week, month, year or as an agenda. Events are read from the servers for the range on screen (dav/routes.ts) and written
  * back there, so they stay in step with every other calendar app.
  */
 
@@ -32,11 +35,15 @@ export interface CalEvent {
   reminder: number | null;
   /** your answer when you are invited (not the organizer); null otherwise */
   myStatus: string | null;
+  /** the series' repeat rule (RRULE) as written; "" without one */
+  rrule?: string;
 }
-type View = "day" | "week" | "month" | "agenda";
+type View = "day" | "week" | "month" | "year" | "agenda";
 /** A calendar whose server could not be reached: it is shown from its copy, made at syncedAt. */
 interface CalError { calendarId: string; error: string; syncedAt: string | null }
 type Repeat = "none" | "daily" | "weekly" | "monthly" | "yearly";
+/** Which occurrences of a series a change or delete is for. */
+type Scope = "occurrence" | "following" | "series";
 
 // ---- dates (local time; all-day events are plain dates) ----
 const sod = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -86,11 +93,13 @@ function rangeOf(view: View, anchor: Date): [Date, Date] {
   if (view === "day") return [sod(anchor), addDays(anchor, 1)];
   if (view === "week") return [sow(anchor), addDays(sow(anchor), 7)];
   if (view === "month") { const first = sow(new Date(anchor.getFullYear(), anchor.getMonth(), 1)); return [first, addDays(first, 42)]; }
+  if (view === "year") return [new Date(anchor.getFullYear(), 0, 1), new Date(anchor.getFullYear() + 1, 0, 1)];
   return [sod(anchor), addDays(anchor, 30)];
 }
 function titleOf(view: View, anchor: Date): string {
   if (view === "day") return fmtLongDay(anchor);
   if (view === "month") return fmtMonth(anchor);
+  if (view === "year") return String(anchor.getFullYear());
   const [a, b] = rangeOf(view, anchor), last = addDays(b, -1);
   return fmtDayRange(a, last);
 }
@@ -110,10 +119,12 @@ function fmtSince(iso: string): string {
   return `${fmtShortDate(d)} ${fmtTime(d)}`;
 }
 const REPEAT_TEXT: Record<string, string> = { daily: "Every day", weekly: "Every week", monthly: "Every month", yearly: "Every year", custom: "Repeats" };
+/** How an event repeats, in words: "Every week", "Every 2 weeks on Monday and Wednesday", "Custom repeat". */
+const repeatText = (e: CalEvent) => (e.repeat === "custom" ? describeRule(e.rrule ?? "", startOf(e)) : REPEAT_TEXT[e.repeat] ?? "Repeats");
 const STATUS_TEXT: Record<string, string> = { ACCEPTED: "Going", DECLINED: "Not going", TENTATIVE: "Maybe", "NEEDS-ACTION": "No answer", DELEGATED: "Delegated" };
 
 const VIEW_KEY = "ncmail.cal.view";
-const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return v === "day" || v === "month" || v === "agenda" ? v : "week"; };
+const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return v === "day" || v === "month" || v === "year" || v === "agenda" ? v : "week"; };
 
 /** `tools`: the place in the app's header for this view's search and Refresh (the same place in every view). */
 /** `ask`: open an event's panel, or New event (from a desktop app's menu bar); `onAsked` once done. */
@@ -171,7 +182,8 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     setCalendars((l) => l?.map((x) => (x.id === c.id ? { ...x, enabled: !x.enabled } : x)) ?? l);
     await api(`/dav/collections/${c.id}`, { method: "PATCH", body: JSON.stringify({ enabled: !c.enabled }) }).catch((e) => toast({ kind: "error", message: e.message }));
   };
-  const step = (dir: number) => setAnchor((a) => (view === "day" ? addDays(a, dir) : view === "week" ? addDays(a, 7 * dir) : view === "month" ? new Date(a.getFullYear(), a.getMonth() + dir, 1) : addDays(a, 30 * dir)));
+  const step = (dir: number) => setAnchor((a) => (view === "day" ? addDays(a, dir) : view === "week" ? addDays(a, 7 * dir) : view === "month" ? new Date(a.getFullYear(), a.getMonth() + dir, 1)
+    : view === "year" ? new Date(a.getFullYear() + dir, 0, 1) : addDays(a, 30 * dir)));
   const writable = (calendars ?? []).filter((c) => c.enabled && !c.readOnly);
   const newAt = (start: Date, allDay = false) => {
     if (!writable.length) { toast({ kind: "error", message: calendars?.length ? "None of the shown calendars can be written to." : "Connect a calendar first." }); return; }
@@ -183,11 +195,12 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     const meeting = e.myStatus == null ? talkLinkIn(nc.baseUrl, e.location, e.description) : null;
     const token = meeting && talkToken(meeting);
     const room = token ? api<{ canDelete: boolean }>(`/nextcloud/talk/meeting/${token}`).catch(() => null) : Promise.resolve(null);
-    let scope: "series" | "occurrence" = "series";
+    let scope: Scope = "series";
     if (e.recurring) {
-      const c = await dialog.choose({ title: `Delete “${e.title}”?`, message: "It repeats.", choices: [{ value: "occurrence", label: "Only this one" }, { value: "series", label: "Every occurrence", danger: true }] });
+      const c = await dialog.choose<Scope>({ title: `Delete “${e.title}”?`, message: "It repeats.", choices: [{ value: "occurrence", label: "Only this one" },
+        { value: "following", label: "This and following" }, { value: "series", label: "Every occurrence", danger: true }] });
       if (!c) return;
-      scope = c as "series" | "occurrence";
+      scope = c;
     }
     let dropRoom = false;
     if (token && scope === "series" && (await room)?.canDelete) {
@@ -213,6 +226,48 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     } catch (err: any) { setSelected(e); toast({ kind: "error", message: err.message }); }
   };
   const calName = (id: string) => calendars?.find((c) => c.id === id);
+  /** Saves an .ics file: the event (with all its occurrences), or a whole calendar. */
+  const exportEvent = (e: CalEvent) => { window.location.href = `/api/calendar/event/export?id=${encodeURIComponent(e.id)}`; };
+  const exportCalendar = (c: CalInfo) => { window.location.href = `/api/calendar/calendars/${encodeURIComponent(c.id)}/export`; };
+  /** A calendar's colour: here, and on its server where that keeps one (other apps then show it too). */
+  const colorTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const setColor = (c: CalInfo, color: string) => {
+    setCalendars((l) => l?.map((x) => (x.id === c.id ? { ...x, color } : x)) ?? l);
+    setEvents((l) => l.map((x) => (x.calendarId === c.id ? { ...x, color } : x)));
+    // a colour picker sends every colour it passes through: the last one is saved
+    clearTimeout(colorTimer.current);
+    colorTimer.current = setTimeout(() => {
+      api<{ onServer: boolean }>(`/calendar/calendars/${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ color }) })
+        .catch((err: any) => toast({ kind: "error", message: err.message }));
+    }, 400);
+  };
+  // importing an .ics file: chosen, then which calendar it goes into
+  const importInput = useRef<HTMLInputElement>(null);
+  const [importInto, setImportInto] = useState<string | null>(null);
+  const importFile = async (file: File | undefined, calId: string | null) => {
+    if (!file) return;
+    const target = calId ?? (writable.length === 1 ? writable[0]!.id : await dialog.choose({ title: `Import “${file.name}”`, message: "Into which calendar?", choices: writable.map((c) => ({ value: c.id, label: `${c.name} (${c.account})` })) }));
+    if (!target) return;
+    if (file.size > 25 * 1024 * 1024) { toast({ kind: "error", message: "That file is too large to import (25 MB at most)." }); return; }
+    try {
+      const r = await api<{ added: number; updated: number; failed: number; errors: string[]; queued: boolean }>("/calendar/import", { method: "POST", body: JSON.stringify({ calendarId: target, ics: await file.text() }) });
+      const n = (k: number, one: string, many: string) => (k === 1 ? `1 ${one}` : `${k} ${many}`);
+      const done = [r.added && `${n(r.added, "event", "events")} added`, r.updated && `${n(r.updated, "event", "events")} updated`].filter(Boolean).join(", ");
+      if (done) toast({ kind: "success", message: `${done} in ${calName(target)?.name ?? "the calendar"}${r.queued ? " (saved to the server when it can be reached)" : ""}` });
+      if (r.failed) toast({ kind: "error", ttl: 15000, message: `${n(r.failed, "event was", "events were")} not imported: ${r.errors.slice(0, 3).join("; ")}` });
+      loadEvents();
+    } catch (err: any) { toast({ kind: "error", message: err.message }); }
+  };
+  const askImport = (calId: string | null) => {
+    if (!writable.length) { toast({ kind: "error", message: calendars?.length ? "None of the shown calendars can be written to." : "Connect a calendar first." }); return; }
+    setImportInto(calId);
+    importInput.current?.click();
+  };
+  const calMenu = (x: { clientX: number; clientY: number; preventDefault: () => void; stopPropagation?: () => void }, c: CalInfo) => ctx(x, [
+    { label: "Colour…", icon: "edit", onClick: () => document.getElementById(`cal-color-${c.id}`)?.click() },
+    { label: "Export as .ics", icon: "download", onClick: () => exportCalendar(c) },
+    ...(!c.readOnly ? [{ label: "Import an .ics file…", icon: "upload" as const, disabled: !c.enabled, onClick: () => askImport(c.id) }] : []),
+  ]);
   /** New event (the button and "c"): the next whole hour today, or 9:00 on the day shown. */
   const newEvent = () => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); };
   // from a desktop app's menu bar: an event's panel (its day is shown through showDay), or New event once the calendars are known
@@ -233,6 +288,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       ...(online && live ? [{ label: "Join meeting", icon: "video" as const, onClick: () => openMeeting(online.url) }] : []),
       ...(!e.readOnly ? [{ label: "Edit", icon: "edit" as const, hint: "e", onClick: () => setEditor({ event: e }) }] : []),
       ...(onCompose && others.length ? [{ label: "Email the attendees", icon: "mail" as const, onClick: () => onCompose(others.join(", "), e.title) }] : []),
+      { label: "Export as .ics", icon: "download" as const, onClick: () => exportEvent(e) },
       ...(!e.readOnly ? [{ divider: true, label: "" }, { label: "Delete…", icon: "trash" as const, hint: "Delete", danger: true, onClick: () => remove(e) }] : []),
     ];
   };
@@ -283,7 +339,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     if (isTyping(el)) return;
     if (editor || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
-    const views: Record<string, View> = { d: "day", w: "week", m: "month", a: "agenda" };
+    const views: Record<string, View> = { d: "day", w: "week", m: "month", y: "year", a: "agenda" };
     if (e.key === "t") setAnchor(sod(new Date()));
     else if (e.key === "j" || e.key === "ArrowRight") step(1);
     else if (e.key === "k" || e.key === "ArrowLeft") step(-1);
@@ -311,18 +367,26 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
             <div key={acc} className="cal-group">
               <div className="nav-heading">{acc}</div>
               {(calendars ?? []).filter((c) => c.account === acc).map((c) => (
-                <label key={c.id} className="cal-toggle" title={c.readOnly ? `${c.name} (read-only)` : c.name}>
-                  <input type="checkbox" checked={c.enabled} onChange={() => toggle(c)} style={{ accentColor: c.color || undefined }} />
-                  <span className="cal-swatch" style={{ background: c.color || "var(--c-primary)" }} />
-                  <span className="nav-name">{c.name}</span>
+                <div key={c.id} className="cal-toggle" title={c.readOnly ? `${c.name} (read-only)` : c.name} onContextMenu={(x) => { x.preventDefault(); x.stopPropagation(); calMenu(x, c); }}>
+                  <input type="checkbox" id={`cal-on-${c.id}`} checked={c.enabled} onChange={() => toggle(c)} style={{ accentColor: c.color || undefined }} />
+                  <label className="cal-swatch cal-color" style={{ background: c.color || "var(--c-primary)" }} title={`Colour of ${c.name}`}>
+                    <input type="color" id={`cal-color-${c.id}`} aria-label={`Colour of ${c.name}`} value={c.color || "#1c58d9"} onChange={(e) => setColor(c, e.target.value)} />
+                  </label>
+                  <label className="nav-name" htmlFor={`cal-on-${c.id}`}>{c.name}</label>
                   {c.readOnly && <Icon name="lock" size={12} />}
-                </label>
+                  <button type="button" className="btn sm ghost icon cal-more" aria-label={`More for ${c.name}`} title="More" onClick={(x) => {
+                    const r = x.currentTarget.getBoundingClientRect();
+                    calMenu({ clientX: r.left, clientY: r.bottom, preventDefault: () => x.preventDefault(), stopPropagation: () => x.stopPropagation() }, c);
+                  }}><Icon name="more" size={13} /></button>
+                </div>
               ))}
             </div>
           ))}
         </div>
         <div className="nav-footer">
+          {writable.length > 0 && <button className="nav-item" onClick={() => askImport(null)}><Icon name="upload" size={16} /><span className="nav-name">Import an .ics file…</span></button>}
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">Calendars and contacts</span></button>
+          <input ref={importInput} type="file" accept=".ics,.ical,.ifb,.icalendar,text/calendar" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void importFile(f, importInto); }} />
         </div>
       </nav>
       <main className="cal-main" aria-label="Calendar" onContextMenu={onMenu}>
@@ -333,7 +397,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
           <h1 className="cal-title">{titleOf(view, anchor)}</h1>
           <span className="cal-spacer" />
           <div className="seg" role="group" aria-label="View">
-            {(["day", "week", "month", "agenda"] as View[]).map((v) => <button key={v} className={view === v ? "on" : ""} aria-pressed={view === v} onClick={() => setView(v)}>{v[0]!.toUpperCase() + v.slice(1)}</button>)}
+            {(["day", "week", "month", "year", "agenda"] as View[]).map((v) => <button key={v} className={view === v ? "on" : ""} aria-pressed={view === v} onClick={() => setView(v)}>{v[0]!.toUpperCase() + v.slice(1)}</button>)}
           </div>
         </div>
         {errors.length > 0 && (
@@ -352,6 +416,8 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
           <Agenda from={from} to={to} events={found} meet={meetIds} onOpen={setSelected} empty={`No events match “${q.trim()}” in ${titleOf(view, anchor)}`} />
         ) : view === "month" ? (
           <MonthGrid anchor={anchor} from={from} events={events} meet={meetIds} onOpen={setSelected} onNew={(d) => newAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9))} onDay={(d) => { setAnchor(d); setView("day"); }} />
+        ) : view === "year" ? (
+          <YearView year={anchor.getFullYear()} events={events} onDay={(d) => { setAnchor(d); setView("day"); }} />
         ) : view === "agenda" ? (
           <Agenda from={from} to={to} events={events} meet={meetIds} onOpen={setSelected} />
         ) : (
@@ -370,7 +436,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
         </>, tools)}
       {selected && (
         <EventPanel event={selected} calendar={calName(selected.calendarId)} onClose={() => setSelected(null)}
-          onEdit={() => setEditor({ event: selected })} onDelete={() => remove(selected)} onAnswer={answer} />
+          onEdit={() => setEditor({ event: selected })} onDelete={() => remove(selected)} onExport={() => exportEvent(selected)} onAnswer={answer} />
       )}
       {navOpen && <div className="scrim cal-scrim" onClick={onCloseNav} />}
       {editor && (
@@ -524,6 +590,55 @@ function MonthGrid({ anchor, from, events, meet, onOpen, onNew, onDay }: { ancho
   );
 }
 
+// ---- year: twelve small months, each day with how busy it is ----
+function YearView({ year, events, onDay }: { year: number; events: CalEvent[]; onDay: (d: Date) => void }) {
+  const today = sod(new Date());
+  // the events of each day (by YYYY-MM-DD), and the colours of the first few
+  const byDay = useMemo(() => {
+    const m = new Map<string, CalEvent[]>();
+    for (const e of events) {
+      const s = sod(startOf(e)), en = endOf(e);
+      const last = +en === +startOf(e) ? s : e.allDay ? addDays(en, -1) : sod(new Date(en.getTime() - 1));
+      for (let d = s, n = 0; d <= last && n < 366; d = addDays(d, 1), n++) {
+        if (d.getFullYear() !== year) continue;
+        const k = ymd(d);
+        m.set(k, [...(m.get(k) ?? []), e]);
+      }
+    }
+    return m;
+  }, [events, year]);
+  return (
+    <div className="yv">
+      {Array.from({ length: 12 }, (_, mo) => {
+        const month = new Date(year, mo, 1), first = sow(month);
+        const days = Array.from({ length: 42 }, (_, i) => addDays(first, i));
+        return (
+          <section key={mo} className="yv-month" aria-label={fmtMonth(month)}>
+            <h2>{fmtWith(month, { month: "long" })}</h2>
+            <div className="yv-grid">
+              {days.slice(0, 7).map((d) => <span key={`h${d.getDay()}`} className="mini-dow" aria-hidden="true">{fmtWeekday(d).slice(0, 2)}</span>)}
+              {days.map((d) => {
+                if (d.getMonth() !== mo) return <span key={ymd(d)} className="yv-day out" aria-hidden="true" />;
+                const list = byDay.get(ymd(d)) ?? [];
+                const colors = [...new Set(list.map((e) => e.color || "var(--c-primary)"))].slice(0, 3);
+                const label = `${fmtLongDay(d)}: ${list.length ? `${list.length} ${list.length === 1 ? "event" : "events"}` : "nothing"}`;
+                return (
+                  <button key={ymd(d)} className={`yv-day${sameDay(d, today) ? " today" : ""}${list.length ? " busy" : ""}`} aria-label={label}
+                    title={list.length ? `${label}\n${list.slice(0, 6).map((e) => `${e.allDay ? "" : `${fmtTime(startOf(e))} `}${e.title}`).join("\n")}${list.length > 6 ? "\n…" : ""}` : undefined}
+                    style={list.length ? { ["--n" as any]: Math.min(list.length, 4) } : undefined} onClick={() => onDay(d)}>
+                    {d.getDate()}
+                    {colors.length > 0 && <span className="yv-dots">{colors.map((c) => <i key={c} style={{ background: c }} />)}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
 // ---- agenda ----
 function Agenda({ from, to, events, meet, onOpen, empty = "Nothing in the next 30 days." }: { from: Date; to: Date; events: CalEvent[]; meet: Meetings; onOpen: (e: CalEvent) => void; empty?: string }) {
   const days: Date[] = [];
@@ -552,7 +667,7 @@ function Agenda({ from, to, events, meet, onOpen, empty = "Nothing in the next 3
 
 // ---- one event ----
 const ANSWERS: { value: "ACCEPTED" | "TENTATIVE" | "DECLINED"; label: string }[] = [{ value: "ACCEPTED", label: "Going" }, { value: "TENTATIVE", label: "Maybe" }, { value: "DECLINED", label: "Not going" }];
-function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
+function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onExport: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
   const toast = useToast();
   const meeting = talkLinkIn(useNc().baseUrl, e.location, e.description); // a Talk meeting on the user's own Nextcloud
   const live = meeting && e.status !== "CANCELLED" ? meeting : null;
@@ -588,7 +703,7 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }:
         <div className="cal-fact"><Icon name="clock" size={15} /><span>
           {!e.allDay && sameDay(s, en) ? <>{fmtLongDay(s)}<br />{fmtTimeRange(s, en)}</> : whenText(e)}
           {!e.allDay && e.timeZone && e.timeZone !== "UTC" && e.timeZone !== myZone() && isZone(e.timeZone) && <><br /><span className="hint">{wallIn(s, e.timeZone).time} in {e.timeZone.replace(/_/g, " ")}</span></>}
-          {e.recurring && <><br /><span className="hint">{REPEAT_TEXT[e.repeat] ?? "Repeats"}</span></>}</span></div>
+          {e.recurring && <><br /><span className="hint">{repeatText(e)}</span></>}</span></div>
         {e.reminder != null && <div className="cal-fact"><Icon name="bell" size={15} /><span>Reminder {e.reminder === 0 ? "at the start" : reminderText(e.reminder)}</span></div>}
         <div className="cal-fact"><Icon name="calendar" size={15} /><span>{calendar?.name ?? "Calendar"}{calendar && <span className="hint"> · {calendar.account}</span>}</span></div>
         {place && <div className="cal-fact"><Icon name="pin" size={15} /><span>{place}</span></div>}
@@ -626,6 +741,8 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }:
             <button className="btn danger" title="Delete (Delete)" onClick={onDelete}><Icon name="trash" size={15} /> Delete…</button>
           </>
         )}
+        <span style={{ flex: 1 }} />
+        <IconButton icon="download" label="Export as .ics" onClick={onExport} />
       </div>
     </aside>
   );
@@ -653,7 +770,10 @@ function OnlineMeetingSection({ m }: { m: OnlineMeeting }) {
 }
 
 // ---- the editor ----
-interface Draft { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string; repeat: Repeat | "custom"; location: string; description: string; calendarId: string;
+interface Draft { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string;
+  /** one of the simple choices; "rule" for a repeat made in the custom repeat dialog (or one it can show), in `rrule`; "custom" for
+   * one set in another app that the dialog can't show, kept as it is */
+  repeat: Repeat | "custom" | "rule"; rrule: string; location: string; description: string; calendarId: string;
   /** the zone the times are in: the event's own, or yours (also for an event in UTC or without a zone) */
   timeZone: string;
   /** minutes before; null for none; "custom" for one set in another app that isn't in the list */
@@ -669,7 +789,9 @@ function draftOf(e: CalEvent, meeting: string | null): Draft {
   const timeZone = e.timeZone && e.timeZone !== "UTC" && isZone(e.timeZone) ? e.timeZone : myZone();
   const ws = e.allDay ? { date: ymd(s), time: hm(s) } : wallIn(s, timeZone), we = e.allDay ? { date: ymd(lastDay), time: hm(en) } : wallIn(en, timeZone);
   const reminder = e.reminder == null ? null : REMINDERS.some((r) => r.value === e.reminder) ? e.reminder : "custom";
-  return { title: e.title, allDay: e.allDay, startDate: ws.date, startTime: ws.time, endDate: we.date, endTime: we.time, repeat: (e.repeat as Draft["repeat"]) || "none",
+  const rule = e.repeat === "custom" && e.rrule ? parseRule(e.rrule, parseDay(ws.date)) : null;
+  return { title: e.title, allDay: e.allDay, startDate: ws.date, startTime: ws.time, endDate: we.date, endTime: we.time,
+    repeat: rule ? "rule" : (e.repeat as Draft["repeat"]) || "none", rrule: rule ? e.rrule! : "",
     location: placeOnly(e.location, meeting), description: notesOnly(e.description, meeting), calendarId: e.calendarId, timeZone, reminder };
 }
 function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: CalEvent; init?: Partial<Draft>; calendars: CalInfo[]; onClose: () => void; onSaved: () => void }) {
@@ -680,7 +802,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   // the event's Talk meeting: shown as the meeting (Location), its link and password kept out of the fields and written back on Save
   const origMeeting = event ? talkLinkIn(nc.baseUrl, event.location, event.description) : null;
   const knownPassword = origMeeting && event ? passwordIn(event.description) : null;
-  const [d, setD] = useState<Draft>(() => event ? draftOf(event, origMeeting) : { title: "", allDay: false, startDate: ymd(new Date()), startTime: "09:00", endDate: ymd(new Date()), endTime: "10:00", repeat: "none", location: "", description: "", calendarId: calendars[0]?.id ?? "", timeZone: myZone(), reminder: null, ...init });
+  const [d, setD] = useState<Draft>(() => event ? draftOf(event, origMeeting) : { title: "", allDay: false, startDate: ymd(new Date()), startTime: "09:00", endDate: ymd(new Date()), endTime: "10:00", repeat: "none", rrule: "", location: "", description: "", calendarId: calendars[0]?.id ?? "", timeZone: myZone(), reminder: null, ...init });
   const [first] = useState(d); // the zone and reminder as they were: sent only when changed here
   // a new event starts with the default reminder (Settings > Calendars and contacts), none when it lasts all day, until one is chosen
   const [defaultReminder, setDefaultReminder] = useState<number | null>(15);
@@ -695,7 +817,20 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     stripped.current = true;
     setD((x) => ({ ...x, location: placeOnly(x.location, origMeeting), description: notesOnly(x.description, origMeeting) }));
   }, [origMeeting]);
-  const [scope, setScope] = useState<"occurrence" | "series">("occurrence");
+  const [scope, setScope] = useState<Scope>("occurrence");
+  // the custom repeat dialog, open with the form it starts from
+  const [repeatAsk, setRepeatAsk] = useState<RepeatForm | null>(null);
+  const ruleStart = parseDay(d.startDate || ymd(new Date()));
+  const chooseRepeat = (v: string) => {
+    if (v !== "edit") { set({ repeat: v as Draft["repeat"] }); return; }
+    const simple: Record<string, RepeatForm["freq"]> = { daily: "DAILY", weekly: "WEEKLY", monthly: "MONTHLY", yearly: "YEARLY" };
+    setRepeatAsk((d.repeat === "rule" ? parseRule(d.rrule, ruleStart) : null) ?? defaultForm(ruleStart, simple[d.repeat] ?? "WEEKLY"));
+  };
+  const repeatChosen = (f: RepeatForm) => {
+    setRepeatAsk(null);
+    const simple = simpleOf(f, ruleStart);
+    set(simple ? { repeat: simple, rrule: "" } : { repeat: "rule", rrule: toRule(f, ruleStart) });
+  };
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
   // the people invited: those of the event (but its organizer), as "Name <address>" for the address field
@@ -703,6 +838,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     .map((a) => a.name && a.name !== a.email ? `${a.name.replace(/[",;<>]/g, "")} <${a.email}>` : a.email).join(", "), [event]);
   const [people, setPeople] = useState(invitedAt);
   const removedSome = parseRecipients(invitedAt).some((a) => !parseRecipients(people).some((p) => p.address.toLowerCase() === a.address.toLowerCase()));
+  const invitedNow = useMemo(() => parseRecipients(people).filter((p) => p.valid).map((p) => ({ email: p.address, name: p.label !== p.address ? p.label : "" })), [people]);
   const title = useRef<HTMLInputElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
   useEffect(() => { const h = (e: KeyboardEvent) => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); onClose(); } }; window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, [onClose]);
@@ -731,6 +867,14 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     setRemoved(true);
   };
   const startAt = d.allDay ? null : atWall(d.startDate, d.startTime, d.timeZone);
+  const endAt = d.allDay ? null : atWall(d.endDate, d.endTime, d.timeZone);
+  const timesOk = !!startAt && !!endAt && !isNaN(startAt.getTime()) && !isNaN(endAt.getTime()) && endAt > startAt;
+  /** A time picked in free/busy: the event moves there, as long as it was. */
+  const moveTo = (at: Date) => {
+    if (!startAt || !endAt) return;
+    const ws = wallIn(at, d.timeZone), we = wallIn(new Date(at.getTime() + (endAt.getTime() - startAt.getTime())), d.timeZone);
+    set({ startDate: ws.date, startTime: ws.time, endDate: we.date, endTime: we.time });
+  };
   const lobbyAt = startAt && !isNaN(startAt.getTime()) ? fmtTime(startAt) : null;
   const talkChanges = !!plan || !!edit || !!dropRoom;
 
@@ -745,7 +889,11 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     if (invited.some((p) => !p.valid)) { setErr(`Not an email address: ${invited.find((p) => !p.valid)!.raw}`); return; }
     // sent only when changed here, so an event from another app keeps its list as that app wrote it
     if (mine && people !== invitedAt) body.attendees = invited.map((p) => ({ email: p.address, ...(p.label !== p.address ? { name: p.label } : {}) }));
-    if (d.repeat !== "custom" && (!event || !event.recurring || scope === "series")) body.repeat = d.repeat;
+    if (!event || !event.recurring || scope !== "occurrence") {
+      // a rule of your own only when made or changed here: one there is keeps what it has (a count left after "this and following")
+      if (d.repeat === "rule") { if (!event || d.rrule !== first.rrule || first.repeat !== "rule") body.rrule = d.rrule; }
+      else if (d.repeat !== "custom") body.repeat = d.repeat;
+    }
     // your zone for a new event; for one there is, only a zone chosen here (it keeps its own otherwise)
     if (!d.allDay && (!event || d.timeZone !== first.timeZone)) body.timeZone = d.timeZone;
     if (d.reminder !== "custom" && (!event || d.reminder !== first.reminder)) body.reminder = d.reminder;
@@ -812,9 +960,11 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
           </div>
           <div className="form-grid g2">
             <label className="field"><span className="field-label">Repeats</span>
-              <select value={d.repeat} onChange={(e) => set({ repeat: e.target.value as Draft["repeat"] })} disabled={!!event?.recurring && scope === "occurrence"}>
+              <select value={d.repeat} onChange={(e) => chooseRepeat(e.target.value)} disabled={!!event?.recurring && scope === "occurrence"}>
                 <option value="none">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option>
-                {d.repeat === "custom" && <option value="custom">As set in another app</option>}
+                {d.repeat === "rule" && <option value="rule">{describeRule(d.rrule, ruleStart)}</option>}
+                {d.repeat === "custom" && <option value="custom">Custom repeat (as set in another app)</option>}
+                <option value="edit">{d.repeat === "rule" ? "Change the custom repeat…" : "Custom…"}</option>
               </select></label>
             <label className="field"><span className="field-label">Reminder</span>
               <select value={String(d.reminder)} onChange={(e) => { setChose(true); set({ reminder: e.target.value === "null" ? null : Number(e.target.value) }); }}>
@@ -861,6 +1011,9 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
               <RecipientInput label="People" value={people} onChange={setPeople} />
               {people.trim() && <span className="hint">They are emailed the invitation when you save, and later any changes.</span>}
               {removedSome && <span className="hint">The people you take off are told the event is cancelled for them.</span>}
+              {invitedNow.length > 0 && timesOk && startAt && endAt && (
+                <FreeBusy start={startAt} end={endAt} people={invitedNow} calendarId={event?.calendarId ?? d.calendarId} uid={event?.uid} onMove={moveTo} />
+              )}
             </div>
           )}
           <div className="field">
@@ -871,10 +1024,13 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
             <fieldset className="cal-scope">
               <legend className="field-label">This event repeats. Change</legend>
               <label className="check-row"><input type="radio" name="scope" checked={scope === "occurrence"} onChange={() => setScope("occurrence")} /><span>Only this one</span></label>
+              <label className="check-row"><input type="radio" name="scope" checked={scope === "following"} onChange={() => setScope("following")} /><span>This and following events</span></label>
               <label className="check-row"><input type="radio" name="scope" checked={scope === "series"} onChange={() => setScope("series")} /><span>Every occurrence</span></label>
             </fieldset>
           )}
+          {scope === "following" && event?.recurring && <span className="hint">The series ends before this one, and a new series starts with it{mine && event.attendees.length ? "; the people invited are sent both" : ""}.</span>}
           {err && <div className="note error">{err}</div>}
+          {repeatAsk && <RepeatDialog start={ruleStart} initial={repeatAsk} onDone={repeatChosen} onCancel={() => setRepeatAsk(null)} />}
         </div>
         <div className="modal-foot"><span className="hint">{talkChanges ? "Changes to the meeting are made in Talk when you save." : event ? "" : "Saved to the calendar on the server."}</span>
           <div className="row"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button></div>

@@ -102,6 +102,12 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/calendar/events", get(routes::calendar_events).post(routes::add_event))
         .route("/api/calendar/event", patch(routes::update_event).delete(routes::remove_event))
         .route("/api/calendar/event/answer", post(routes::answer_event))
+        .route("/api/calendar/event/export", get(routes::export_event))
+        .route("/api/calendar/calendars/{id}", patch(routes::update_calendar))
+        .route("/api/calendar/calendars/{id}/export", get(routes::export_calendar))
+        .route("/api/calendar/freebusy", post(routes::free_busy))
+        // .ics files of up to 30 MB
+        .route("/api/calendar/import", post(routes::import_events).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
         .route("/api/calendar/settings", get(routes::calendar_settings).patch(routes::set_calendar_settings))
         .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
         .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
