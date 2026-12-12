@@ -174,6 +174,8 @@ pub(crate) struct Mail {
     pub references: Vec<String>,
     pub attachments: Vec<AttachmentIn>,
     pub read_receipt: bool,
+    /// The sender's Autocrypt header line (sent mail only, [`crate::encryption`]).
+    pub autocrypt: Option<String>,
 }
 
 /// Who a message is from: an identity of the account.
@@ -287,6 +289,7 @@ fn mail_in(i: &mut In, draft: bool) -> Mail {
         references: i.strings("references"),
         attachments: attachments_in(i),
         read_receipt: i.bool("readReceipt").unwrap_or(false),
+        autocrypt: None,
     }
 }
 
@@ -398,7 +401,7 @@ impl Core {
         };
         images.extend(files);
         let reply_to = (!from.reply_to.is_empty() && !from.reply_to.eq_ignore_ascii_case(&from.email)).then(|| from.reply_to.clone());
-        Ok(compose::build(&Outgoing {
+        let built = compose::build(&Outgoing {
             from_name: from.name.clone(),
             from_email: from.email.clone(),
             reply_to,
@@ -415,7 +418,12 @@ impl Core {
             attachments: images,
             keep_bcc,
             date_ms: store::now_ms(),
-        }))
+        });
+        // a header of its own at the top: everything else stays as built
+        Ok(match &m.autocrypt {
+            Some(h) => [format!("{h}\r\n").into_bytes(), built].concat(),
+            None => built,
+        })
     }
 
     pub(crate) async fn prepare(&self, from: &Sender, m: &Mail, security: Option<crate::protect::SecurityRequest>) -> Result<Prepared, Error> {
@@ -485,7 +493,7 @@ impl Core {
         let mut i = In::new(&input);
         let identity = i.uuid("identityId");
         let draft_uid = i.int("draftUid");
-        let m = mail_in(&mut i, false);
+        let mut m = mail_in(&mut i, false);
         let delay = i.int("delaySeconds").unwrap_or(0);
         if !(0..=60).contains(&delay) {
             i.issue(&["delaySeconds"], if delay < 0 { "Number must be greater than or equal to 0" } else { "Number must be less than or equal to 60" });
@@ -505,6 +513,7 @@ impl Core {
         i.done()?;
         self.account_servers(account_id).await?;
         let from = self.sender(account_id, identity.as_deref()).await?;
+        m.autocrypt = self.autocrypt_header(account_id, &from.email).await;
         let prepared = self.prepare(&from, &m, security).await?;
         let draft_uid = draft_uid.map(|u| u as u32);
         if let Some(Some(at)) = at {

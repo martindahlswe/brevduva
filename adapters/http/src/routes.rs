@@ -968,6 +968,45 @@ pub(crate) async fn save_signer_key(State(app): Shared, Path(id): Path<String>) 
     answer(app.core.save_signer_key(&id).await)
 }
 
+// ---- easy encryption: a key of your own, keys found by themselves, publishing yours
+
+pub(crate) async fn create_key(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.create_key(&id, input).await)
+}
+
+/// The backup of a key made here, as a file (the app saves it with its Save dialog).
+pub(crate) async fn key_backup(State(app): Shared, Path(id): Path<String>) -> Response {
+    match app.core.key_backup(&id).await {
+        Ok((name, data)) => file(
+            StatusCode::OK,
+            vec![
+                ("content-type", "application/pgp-keys".into()),
+                ("content-disposition", content_disposition("attachment", &name)),
+                ("cache-control", "no-store".into()),
+                ("x-content-type-options", "nosniff".into()),
+            ],
+            data,
+        ),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn encryption(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.encryption(&id).await)
+}
+
+pub(crate) async fn set_encryption(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_encryption(&id, input).await)
+}
+
+pub(crate) async fn wks_status(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.wks_status(&id).await)
+}
+
+pub(crate) async fn wks_publish(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.wks_publish(&id, input).await)
+}
+
 // --- step 11: Nextcloud ---
 
 pub(crate) async fn nextcloud_status(State(app): Shared) -> Response {

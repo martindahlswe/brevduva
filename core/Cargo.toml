@@ -27,6 +27,8 @@ getrandom = { workspace = true }
 base64 = { workspace = true }
 url = { workspace = true }
 mail-parser = { workspace = true }
+# WKD: finding people's OpenPGP keys at their provider (a client only, scripts/check-core.sh)
+reqwest = { workspace = true }
 
 [features]
 # a big mailbox for the checks (seed.rs); never in a release

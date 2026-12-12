@@ -4,6 +4,7 @@ import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { useToast } from "./ui.tsx";
+import { ChipLock } from "./encryptionHints.tsx";
 
 interface Suggestion { email: string; name: string; sentTo: number; group?: { book: string; members: { name: string; email: string }[]; skipped: number } }
 interface GroupHit { name: string; book: string; members: { name: string; email: string }[]; skipped: number }
@@ -124,6 +125,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
             dragged = d; setTimeout(() => { if (dragged === d) setDragged(d); });
           }}
           onDragEnd={() => { if (dragged) setDragged(null); }}>
+          {c.valid && <ChipLock address={c.address} />}
           <span>{c.label}</span>
           <button type="button" aria-label={`Remove ${c.label}`} onClick={(e) => { e.stopPropagation(); remove(i); }}><Icon name="x" size={12} /></button>
         </span>

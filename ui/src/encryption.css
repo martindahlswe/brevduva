@@ -1,0 +1,13 @@
+/* Easy encryption: the lock on recipient chips, the composer's "Everyone can get encrypted mail" line, and the key setup
+   card in Settings > (account) > Encryption. */
+.chip-lock { display: inline-grid; place-items: center; flex: none; color: var(--c-muted); }
+.chip-lock.has { color: var(--c-success); }
+.chip-lock.looking { animation: chip-lock-look 1.2s ease-in-out infinite; }
+@keyframes chip-lock-look { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .chip-lock.looking { animation: none; } }
+.encrypt-suggest { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 10px; border-radius: var(--r);
+  border: 1px solid color-mix(in srgb, var(--c-success) 35%, var(--c-bg)); background: color-mix(in srgb, var(--c-success) 8%, var(--c-bg)); font-size: 13px; }
+.encrypt-suggest .icon { color: var(--c-success); }
+.encrypt-suggest .btn { margin-left: auto; }
+.key-setup form { display: grid; gap: 10px; max-width: 420px; }
+.key-setup .row { flex-wrap: wrap; }
