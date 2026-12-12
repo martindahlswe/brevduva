@@ -6,6 +6,36 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- **Fedora:** a package of its own (`Brevduva-1.1.0-x86_64.rpm`), which updates itself as the .deb does.
+- **NixOS and Nix:** `nix run github:martindahlswe/brevduva`, or the flake's package in your configuration. Nix
+  keeps it up to date, not the app.
+
+### Changed
+
+- Secure connections to Nextcloud, calendars and contacts, and the update server now use the same TLS as the mail
+  connections (rustls, checked against your system's certificates). On Linux the app no longer needs the system's
+  OpenSSL, so it starts on systems with a newer OpenSSL, such as the latest Fedora.
+
+### Fixed
+
+- **The unread count is back** on the dock icon, the taskbar and the tray icon. It stayed empty in 1.0.
+- **New-mail notifications are back.** Since 1.0, Brevduva hasn't shown any notifications for new mail. They now appear
+  again, and go away once you read, move or delete the message.
+- A question such as "Delete this message?" no longer fills the whole window when the window is narrow, such as the
+  composer in a window of its own.
+- Nextcloud's sign-in asks to grant access to "Brevduva", and lists the connection under that name in Devices &
+  sessions, instead of "Mail".
+
+### Tested
+
+- Sign-in to Nextcloud approved in a browser, as you do it; the mail, the data move from 0.12 and the side-by-side
+  checks against 0.12 on x86_64 Linux; the .deb on Debian 12 and Ubuntu 24.04, the .rpm on Fedora and the Nix package
+  installed and started.
+
 ## [1.0.0] - 2026-12-11
 
 Brevduva 1.0 runs on a new engine under the same app. The mail, calendar and contacts service that ran beside the
@@ -368,7 +398,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.1.0
 [1.0.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.0.0
 [0.12.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.4
 [0.12.3]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.3
