@@ -1,8 +1,7 @@
 import { usePendingChanges } from "./connection.ts";
-import { inFloat } from "./FloatWindow.tsx";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
-import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
+import { api, folderPath, liveEvents, refreshSoon, sortFolders, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
@@ -10,16 +9,18 @@ import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import { canPopOut, openSettingsWindow, openWindow, ownWindows, sentToast, useComposeWindows, useSettingsWindow } from "./popout.ts";
 import { FolderTree } from "./FolderTree.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
-import { Icon } from "./icons.tsx";
+import { Icon, folderIcon } from "./icons.tsx";
+import type { PaletteFolder } from "./Palette.tsx";
 import { IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
 import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
-import { usePref } from "./prefs.ts";
+import { getPref, setPref, usePref } from "./prefs.ts";
+import { installKeys, useActions } from "./commands.ts";
 import { Resizer } from "./Resizer.tsx";
 import { desktop, onDesktop, tellDesktopReady } from "./embed.ts";
 import { ncBaseUrl } from "./nc.ts";
 import type { ScheduledItem } from "./Scheduled.tsx";
-import { Help, Scheduled, WaitingReply } from "./modals.tsx";
+import { Help, Palette, Scheduled, WaitingReply } from "./modals.tsx";
 import { refreshFollowUps, useFollowUps } from "./followUps.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { refreshLabels, useLabels, type Saved } from "./labels.ts";
@@ -60,7 +61,6 @@ const sameFolders = (a: Folder[], b: Folder[]) =>
   a.length === b.length && a.every((x, i) => { const y = b[i]!; return x.id === y.id && x.path === y.path && x.name === y.name && x.rights === y.rights && x.total === y.total && x.unseen === y.unseen && x.syncing === y.syncing && x.syncError === y.syncError && x.selectable === y.selectable; });
 
 const typing = isTyping;
-const GO: Record<string, string> = { i: "\\Inbox", s: "\\Sent", d: "\\Drafts", a: "\\Archive", t: "\\Trash", j: "\\Junk" };
 
 type Mode = "mail" | "calendar" | "contacts";
 /** Brevduva's single user needs no sign-in: the app's own token (a cookie the shell sets) is the session. */
@@ -387,31 +387,26 @@ function MailApp() {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [view, closeSettings]);
-  const goPending = useRef(false);
-  const goTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
-      if (goPending.current) {
-        if (e.key === "Shift") return;
-        goPending.current = false; clearTimeout(goTimer.current);
-        // the key after "g" belongs to it alone: "g a" goes to Archive, it does not also reply to all (this runs first, in the capture phase)
-        e.preventDefault(); e.stopImmediatePropagation();
-        const su = GO[e.key.toLowerCase()];
-        const f = su && live.current.accountId ? folderBySpecial(su) : undefined;
-        if (f) { setMode("mail"); openFolder(f.id); } // from Calendar or Contacts too: back to Mail, in that folder
-        return;
-      }
-      if (e.key === "g") { goPending.current = true; goTimer.current = setTimeout(() => { goPending.current = false; }, 1200); }
-      // "c" creates what the view holds: a message here, an event or a contact in those views (they handle it themselves)
-      // (not without a mail account: "New message" is disabled then too)
-      else if (e.key === "c" && shownRef.current === "mail") { if (accountsRef.current.length) { e.preventDefault(); setCompose({ accountId: live.current.accountId ?? undefined }); } }
-      else if (e.key === "?") { e.preventDefault(); setHelp(true); }
-      else if (e.key === "z") { if (runLastUndo()) e.preventDefault(); }
-    };
-    window.addEventListener("keydown", h, true);
-    return () => window.removeEventListener("keydown", h, true);
-  }, [openFolder, setMode]);
+  // the one key handler (commands.ts), and what can be asked for anywhere: by a key or in the command palette
+  useEffect(() => installKeys(), []);
+  const [palette, setPalette] = useState(false);
+  const goSpecial = (su: string) => { const f = live.current.accountId ? folderBySpecial(su) : undefined; return { ok: !!f, run: () => { if (f) { setMode("mail"); openFolder(f.id); } } }; };
+  useActions("app", () => ({
+    palette: { ok: true, run: () => setPalette(true) },
+    help: { ok: true, run: () => setHelp(true) },
+    undo: { ok: true, run: () => { runLastUndo(); } },
+    // "c" creates what the view holds: a message here, an event or a contact in those views (they handle it themselves)
+    // (not without a mail account: "New message" is disabled then too)
+    compose: { ok: shownRef.current === "mail" && accountsRef.current.length > 0, run: () => setCompose({ accountId: live.current.accountId ?? undefined }) },
+    search: { ok: shownRef.current === "mail" && accountsRef.current.length > 0, run: () => { setView("mail"); document.querySelector<HTMLInputElement>(".header .search input")?.focus(); } },
+    goInbox: goSpecial("\\Inbox"), goSent: goSpecial("\\Sent"), goDrafts: goSpecial("\\Drafts"), goArchive: goSpecial("\\Archive"), goTrash: goSpecial("\\Trash"), goJunk: goSpecial("\\Junk"),
+    goMail: { ok: shownRef.current !== "mail", run: () => { setMode("mail"); setView("mail"); } },
+    goCalendar: { ok: views && shownRef.current !== "calendar", run: () => { setMode("calendar"); setView("mail"); } },
+    goContacts: { ok: views && shownRef.current !== "contacts", run: () => { setMode("contacts"); setView("mail"); } },
+    goSettings: { ok: true, run: () => setView("settings") },
+    readingPane: { ok: shownRef.current === "mail", label: getPref("readingPane") === "off" ? "Show the reading pane" : "Hide the reading pane",
+      run: () => setPref("readingPane", getPref("readingPane") === "off" ? "right" : "off") },
+  }));
   // ---- a desktop app's menu-bar icon: what it shows, and what is picked there ----
   const menuBar = useMenuBar(accounts, loaded, folders);
   const [calendarAsk, setCalendarAsk] = useState<{ n: number; open?: CalEvent; create?: boolean } | null>(null);
@@ -455,6 +450,23 @@ function MailApp() {
       await openEvent.current(a.id, "", a.kind === "join");
     }
   });
+  // the command palette's folders (every account's), and what picking one of its places does
+  const paletteFolders = useMemo<PaletteFolder[]>(() => {
+    const list = accounts.length > 1 && allFolders.length ? allFolders : folders;
+    const name = (id: string) => { const a = accounts.find((x) => x.id === id); return accounts.length > 1 ? a?.name || a?.email : undefined; };
+    return sortFolders(list.filter((f) => f.selectable)).map((f) => ({ id: f.id, accountId: f.accountId, path: folderPath(f), account: name(f.accountId), icon: folderIcon(f.specialUse) }));
+  }, [accounts, allFolders, folders]);
+  const closePalette = useCallback(() => setPalette(false), []);
+  const paletteFolder = useCallback((f: PaletteFolder) => {
+    setMode("mail");
+    if (f.accountId === live.current.accountId) openFolder(f.id);
+    else { wantFolder.current = f.id; setAccountId(f.accountId); setView("mail"); runSearch(""); }
+  }, [openFolder, setMode, runSearch]);
+  const paletteSearch = useCallback((query: string) => { setScope("all"); runSearch(query); setView("mail"); setMode("mail"); }, [runSearch, setMode]);
+  const paletteWrite = useCallback((name: string, email: string) => {
+    if (!accountsRef.current.length) { toast({ kind: "error", message: "Add a mail account first." }); return; }
+    setCompose({ to: name ? `"${name.replace(/"/g, "")}" <${email}>` : email, accountId: live.current.accountId ?? undefined });
+  }, [toast]);
   const foldersRef = useRef(folders); foldersRef.current = folders;
   const accountsRef = useRef(accounts); accountsRef.current = accounts;
   const folderBySpecial = (su: string) => foldersRef.current.find((f) => f.specialUse === su);
@@ -561,6 +573,8 @@ function MailApp() {
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
       {waitingOpen && <WaitingReply items={followUps} onOpen={openMessage} onClose={() => setWaitingOpen(false)} />}
       {help && <Help views={views} onClose={() => setHelp(false)} />}
+      {palette && <Palette onClose={closePalette} folders={paletteFolders} labels={labels} saved={saved} accountId={accountId}
+        onFolder={paletteFolder} onSearch={paletteSearch} onWrite={paletteWrite} />}
     </div>
   );
 }

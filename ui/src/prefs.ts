@@ -15,7 +15,9 @@ const DEFAULTS = {
   composeFormat: "rich" as "rich" | "plain",
   /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */
   replyInOriginalFormat: true,
-  undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
+  undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
+  /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */
+  shortcuts: "" };
 export type Prefs = typeof DEFAULTS;
 
 const KEY = (k: string) => `ncmail.pref.${k}`;

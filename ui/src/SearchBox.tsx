@@ -1,6 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Icon } from "./icons.tsx";
-import { isTyping } from "./ui.tsx";
 
 const TIPS: { token: string; text: string }[] = [
   { token: "from:", text: "sender, e.g. from:anna" },
@@ -29,16 +28,6 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
   useImperativeHandle(handle, () => ({ set: now }), [onQuery]);
   useEffect(() => { const t = setTimeout(() => onQuery(value.trim()), 300); return () => clearTimeout(t); }, [value, onQuery]);
   const onChange = (v: string) => { setValue(v); onEdit?.(); };
-
-  // "/" focuses search from anywhere (unless you are typing in a field).
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      if (e.key === "/" && !isTyping(t)) { e.preventDefault(); ref.current?.focus(); }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
 
   const insert = (token: string) => {
     const t = token === '"..."' ? '""' : token;
