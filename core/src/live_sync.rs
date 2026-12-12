@@ -216,3 +216,30 @@ async fn new_mail_in_other_folders_arrives_at_once() {
     }
     unsafe { std::env::remove_var("BREVDUVA_NOTIFY") };
 }
+
+/// A big folder with gaps: Dovecot refuses a QRESYNC open whose known-UID list passes ~64 KB ("Too long argument").
+/// The list is left out above a cap, and what the server then reports is cut to the UIDs given.
+#[tokio::test]
+#[ignore = "needs the test stack's Dovecot"]
+async fn qresync_with_a_long_gappy_uid_list() {
+    let path = format!("BrevduvaQRLong{}", std::process::id());
+    let mut s = Session::open(&server()).await.unwrap();
+    s.create_folder(&path).await.unwrap();
+    for i in 0..6 {
+        s.append(&path, &[], &mail(20_000 + i)).await.unwrap();
+    }
+    let sel = s.select(&path).await.unwrap();
+    let uids = s.uids_from(1).await.unwrap();
+    let ms = sel.highest_modseq.unwrap();
+    s.delete_many(&uids[..2]).await.unwrap();
+    s.unselect().await;
+    // what a mirror of a folder with many gaps would hold: ~66 KB as a set
+    let mut known: Vec<u32> = uids.clone();
+    known.extend((1_000..25_000).step_by(2));
+    let (_, r) = s.select_qresync(&path, sel.uid_validity, ms, &known).await.unwrap();
+    let r = r.expect("resynced, not refused");
+    assert_eq!(r.vanished, uids[..2].to_vec());
+    s.unselect().await;
+    let _ = s.delete_coded(&path).await;
+    s.logout().await;
+}

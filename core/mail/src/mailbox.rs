@@ -257,16 +257,25 @@ impl Session {
         let (Some(uv), Some(ms)) = (NonZeroU32::new(uid_validity), NonZeroU64::new(modseq)) else {
             return Ok((self.select(path).await?, None));
         };
-        let known_uids = (!known.is_empty()).then(|| SequenceSet::try_from(compact(known).as_str()).ok()).flatten();
-        if known_uids.is_none() || !self.enable_qresync().await {
+        if known.is_empty() || !self.enable_qresync().await {
             return Ok((self.select(path).await?, None));
         }
+        // a big folder with gaps makes a long list, and servers cap a command's length (Dovecot answers BAD "Too long
+        // argument" at about 64 KB): above the cap the list is left out, and the server reports every deletion since
+        // (only those among the known UIDs are kept, below)
+        let set = compact(known);
+        let known_uids = if set.len() > KNOWN_UIDS_CAP { None } else { SequenceSet::try_from(set.as_str()).ok() };
         let parameters = vec![SelectParameter::QResync { uid_validity: uv, mod_sequence_value: ms, known_uids, seq_match_data: None }];
-        let (sel, data) = self.open_folder(path, parameters).await?;
+        let (sel, data) = match self.open_folder(path, parameters).await {
+            Ok(v) => v,
+            // refused (BAD or NO): opened the older way, which refuses again if it is the folder that can't be opened
+            Err(ImapError::Refused(_)) => return Ok((self.select(path).await?, None)),
+            Err(e) => return Err(e),
+        };
         if sel.uid_validity != uid_validity || sel.highest_modseq.is_none() {
             return Ok((sel, None));
         }
-        Ok((sel, Some(resync_of(data))))
+        Ok((sel, Some(resync_of(data, known))))
     }
 
     /// Opens a folder read-only (EXAMINE): for watching it, and for checking someone else's folder can be opened.
@@ -658,12 +667,19 @@ pub struct Resync {
     pub flags: Vec<(u32, Vec<String>)>,
 }
 
-/// The VANISHED (EARLIER) and FETCH answers of a QRESYNC open.
-pub fn resync_of(data: Vec<Data<'_>>) -> Resync {
+/// The longest known-UID list sent with a QRESYNC open; above it the list is left out.
+const KNOWN_UIDS_CAP: usize = 8 * 1024;
+
+/// The VANISHED (EARLIER) and FETCH answers of a QRESYNC open; of the deletions, only those among `known` (a server
+/// may report any range, "1:4000000000" included, when it wasn't given the known UIDs).
+pub fn resync_of(data: Vec<Data<'_>>, known: &[u32]) -> Resync {
+    let mut known = known.to_vec();
+    known.sort_unstable();
+    known.dedup();
     let mut out = Resync::default();
     for d in data {
         match d {
-            Data::Vanished { known_uids, .. } => out.vanished.extend(expand(&known_uids)),
+            Data::Vanished { known_uids, .. } => out.vanished.extend(expand(&known_uids, &known)),
             Data::Fetch { items, .. } => {
                 let (mut uid, mut flags) = (0, None);
                 for i in items.into_iter() {
@@ -701,16 +717,23 @@ pub fn compact(uids: &[u32]) -> String {
     out.join(",")
 }
 
-/// The UIDs of a set without "*" (which a server never sends in VANISHED).
-fn expand(set: &SequenceSet) -> Vec<u32> {
+/// The UIDs of a set without "*" (which a server never sends in VANISHED) that are among `known` (sorted, no
+/// duplicates): never more than those, however wide a range the server sent.
+fn expand(set: &SequenceSet, known: &[u32]) -> Vec<u32> {
     use imap_next::imap_types::sequence::{SeqOrUid, Sequence};
     let mut out = Vec::new();
     for s in set.0.as_ref() {
         match s {
-            Sequence::Single(SeqOrUid::Value(v)) => out.push(v.get()),
+            Sequence::Single(SeqOrUid::Value(v)) => {
+                if known.binary_search(&v.get()).is_ok() {
+                    out.push(v.get());
+                }
+            }
             Sequence::Range(SeqOrUid::Value(a), SeqOrUid::Value(b)) => {
                 let (lo, hi) = (a.get().min(b.get()), a.get().max(b.get()));
-                out.extend(lo..=hi);
+                let from = known.partition_point(|u| *u < lo);
+                let to = known.partition_point(|u| *u <= hi);
+                out.extend_from_slice(&known[from..to]);
             }
             _ => {}
         }
@@ -809,7 +832,51 @@ mod tests {
         assert_eq!(compact(&[9, 1, 2, 3, 5, 3, 10, 11, 12, 0]), "1:3,5,9:12");
         assert_eq!(compact(&[7]), "7");
         assert_eq!(compact(&[]), "");
-        assert_eq!(expand(&SequenceSet::try_from("2:3,7,12:10").unwrap()), vec![2, 3, 7, 10, 11, 12]);
+        let all: Vec<u32> = (1..=20).collect();
+        assert_eq!(expand(&SequenceSet::try_from("2:3,7,12:10").unwrap(), &all), vec![2, 3, 7, 10, 11, 12]);
+    }
+
+    /// A server may report a range far wider than what is mirrored: only the known UIDs come out, without walking it.
+    #[test]
+    fn vanished_ranges_are_cut_to_the_known_uids() {
+        assert_eq!(expand(&SequenceSet::try_from("1:20,40").unwrap(), &[2, 5, 30, 40]), vec![2, 5, 40]);
+        let t = std::time::Instant::now();
+        assert_eq!(expand(&SequenceSet::try_from("1:4000000000").unwrap(), &[3, 3_999_999_999]), vec![3, 3_999_999_999]);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    /// A big folder with gaps: the known-UID list is left out (it would pass a server's command-length cap), and
+    /// the deletions the server then reports are cut to what is mirrored.
+    #[tokio::test]
+    async fn a_long_known_uid_list_is_left_out() {
+        let port = scripted(script(vec![
+            ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
+            (
+                "SELECT QTest (QRESYNC (1796982001 11))",
+                vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "* VANISHED (EARLIER) 1:4000000000", "{tag} OK done"],
+            ),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let known: Vec<u32> = (1..20_000).step_by(2).collect();
+        assert!(compact(&known).len() > KNOWN_UIDS_CAP);
+        let (_, r) = s.select_qresync("QTest", 1796982001, 11, &known).await.unwrap();
+        assert_eq!(r.expect("resynced").vanished, known);
+    }
+
+    /// A refused QRESYNC open (Dovecot: BAD "Too long argument") is followed by the older one, not by an error.
+    #[tokio::test]
+    async fn a_refused_qresync_open_falls_back() {
+        let port = scripted(script(vec![
+            ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
+            ("SELECT QTest (QRESYNC (1796982001 11 1:2))", vec!["{tag} BAD Error in IMAP command SELECT: Too long argument"]),
+            ("SELECT QTest (CONDSTORE)", vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "{tag} OK done"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let (sel, r) = s.select_qresync("QTest", 1796982001, 11, &[1, 2]).await.unwrap();
+        assert_eq!((sel.exists, sel.highest_modseq), (8, Some(16)));
+        assert!(r.is_none());
     }
 
     const SIGN_IN: [(&str, &[&str]); 2] = [
