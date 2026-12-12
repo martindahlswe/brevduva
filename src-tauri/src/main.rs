@@ -1540,6 +1540,9 @@ fn stop_backend(app: &AppHandle) {
 }
 
 fn main() {
+    // a panic anywhere (this thread or a background task) leaves a crash report in logs/crashes, offered at the next
+    // start (core/src/crash.rs); nothing is ever sent
+    brevduva_core::crash::install(env!("CARGO_PKG_VERSION"));
     // HTTPS (the tray's reads, the updater, the proxy) uses rustls with ring, as the core does: no OpenSSL to link to
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1609,6 +1612,7 @@ fn main() {
         })
         .setup(|app| {
             let _ = LOGS.set(data_dir(app.handle()).join("logs"));
+            brevduva_core::crash::set_dir(data_dir(app.handle()).join("logs").join("crashes"));
             updater::start(app.handle());
             build_window(app.handle())?;
             // macOS: the Help menu gets the menu search field, the Window menu the list of windows

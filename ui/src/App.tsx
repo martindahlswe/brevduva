@@ -17,6 +17,7 @@ import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { getPref, setPref, usePref } from "./prefs.ts";
 import { installKeys, useActions, useHints } from "./commands.ts";
+import { CrashNotice } from "./CrashReport.tsx";
 import { Resizer } from "./Resizer.tsx";
 import { desktop, onDesktop, tellDesktopReady } from "./embed.ts";
 import { ncBaseUrl } from "./nc.ts";
@@ -608,6 +609,7 @@ function MailApp() {
       {schedOpen && <Scheduled items={scheduled} onChange={checkOutbox} onClose={() => setSchedOpen(false)} />}
       {waitingOpen && <WaitingReply items={followUps} onOpen={openMessage} onClose={() => setWaitingOpen(false)} />}
       {help && <Help views={views} onClose={() => setHelp(false)} />}
+      <CrashNotice />
       {palette && <Palette onClose={closePalette} folders={paletteFolders} labels={labels} saved={saved} accountId={accountId}
         onFolder={paletteFolder} onSearch={paletteSearch} onWrite={paletteWrite} />}
     </div>

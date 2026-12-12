@@ -62,6 +62,9 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
             patch(routes::update_identity).delete(routes::remove_identity),
         )
         .route("/api/prefs", get(routes::prefs).patch(routes::set_prefs))
+        // crash reports kept on this computer (core/src/crash.rs): the one to offer, the page's own, and handled
+        .route("/api/crash-report", get(routes::crash_report).post(routes::record_crash))
+        .route("/api/crash-report/handled", post(routes::crash_handled))
         .route("/api/accounts/{id}/sync", post(routes::sync_account))
         .route("/api/accounts/{id}/sync-window", get(routes::sync_window).put(routes::set_sync_window))
         .route("/api/accounts/{id}/watch", get(routes::watching).put(routes::set_watching))

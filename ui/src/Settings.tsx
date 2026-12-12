@@ -248,8 +248,20 @@ function Privacy({ accounts }: { accounts: AccountSummary[] }) {
             <span className="field-hint">Keeps the senders and subjects of recently viewed lists on this computer. Turn it off on a shared computer; this also clears what was stored.</span></span>
         </label>
         <ImageSenders />
+        <CrashReportsSetting />
       </section>
     </div>
+  );
+}
+
+function CrashReportsSetting() {
+  const [offer, setOffer] = useSavedPref("offerCrashReports");
+  return (
+    <label className="check-row">
+      <input type="checkbox" checked={offer} onChange={(e) => setOffer(e.target.checked)} />
+      <span><b>Offer to report crashes</b>
+        <span className="field-hint">When Brevduva closed unexpectedly, show the report at the next start so you can read it and, if you want, report it on GitHub yourself. Reports stay on this computer; nothing is ever sent by itself.</span></span>
+    </label>
   );
 }
 

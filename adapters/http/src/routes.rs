@@ -83,6 +83,36 @@ fn gone(r: Result<(), Error>) -> Response {
     }
 }
 
+/// The newest crash report not yet handled (null when there is none). Kept on this computer; nothing is sent anywhere.
+pub(crate) async fn crash_report() -> Response {
+    Json(brevduva_core::crash::pending()).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PageError {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    stack: String,
+}
+
+/// The page's error boundary caught an error that blanked a window: written down as a crash report.
+pub(crate) async fn record_crash(Body(e): Body<PageError>) -> Response {
+    let written = brevduva_core::crash::record_page_error(&e.message, &e.stack);
+    Json(json!({ "written": written })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Handled {
+    name: String,
+}
+
+/// The report was read and put away, or reported: not offered again.
+pub(crate) async fn crash_handled(Body(h): Body<Handled>) -> Response {
+    brevduva_core::crash::handled(&h.name);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 pub(crate) async fn accounts(State(app): Shared) -> Response {
     answer(app.core.accounts().await)
 }

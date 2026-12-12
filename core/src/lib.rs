@@ -14,6 +14,7 @@ pub use brevduva_store as store;
 
 pub mod accounts;
 pub mod log;
+pub mod crash;
 mod events;
 pub mod messages;
 pub mod reading;
