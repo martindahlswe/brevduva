@@ -99,6 +99,7 @@ fn host_of(u: &Url) -> String {
 }
 
 fn client() -> reqwest::Client {
+    crate::use_ring();
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
 }
 

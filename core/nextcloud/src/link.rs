@@ -72,6 +72,7 @@ impl<'a> Ask<'a> {
 }
 
 fn client() -> reqwest::Client {
+    brevduva_dav::use_ring();
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
 }
 

@@ -16,15 +16,18 @@ How Brevduva updates once it runs on Tauri, and what a release needs for that
     which keeps the data folder) and remove its folder and its entry in installed apps, and with `--force-run` start the
     new version afterwards.
   - Linux: `Brevduva-<version>-<arch>.AppImage` (x86_64 or arm64), which replaces the AppImage it runs from. The .deb
-    (`Brevduva-<version>-<amd64|arm64>.deb`) is for people to install themselves, as before.
+    (`Brevduva-<version>-<amd64|arm64>.deb`) is for people to install themselves, as before; from 1.1 so is the .rpm.
 - **From 0.12 on:** the Tauri app uses Tauri's updater plugin (`src-tauri/src/updater.rs`). It reads `latest.json` from
   the newest release and downloads this system's package. It accepts the package only if the package is signed with the
   release key for exactly that version (`requireSignedVersion`). The package is installed when the user quits, or now
   with "Restart now".
   - macOS: `Brevduva-<version>-<arch>-mac.app.tar.gz` and its `.sig`.
   - Windows: the same `-setup.exe`, and its `.sig`; the plugin runs it in passive mode.
-  - Linux: the same AppImage and .deb, each with a `.sig`. An AppImage replaces itself; a .deb install is updated with
-    the .deb, through `pkexec`.
+  - Linux: the same AppImage and .deb, and from 1.1 `Brevduva-<version>-<arch>.rpm` (Fedora), each with a `.sig`. An
+    AppImage replaces itself; a .deb install is updated with the .deb and an .rpm install with the .rpm, through
+    `pkexec`. A copy installed with Nix (`flake.nix`, `nix/package.nix`) doesn't update itself.
+  - Nix: after publishing, `node scripts/nix-source.mjs vX.Y.Z` points `nix/source.json` at the new .deb (its
+    SHA-256 as GitHub gives it); commit it, and `nix run github:martindahlswe/brevduva` installs that release.
   - `latest.json`: one entry per system (`scripts/latest-json.mjs`).
 
 The notice inside the window, the menu items and the "Check for Updates Automatically" setting work as under Electron,

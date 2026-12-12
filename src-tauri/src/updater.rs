@@ -205,6 +205,11 @@ fn cannot_install() -> Option<String> {
         }
         return app.parent().filter(|d| !writable(d)).map(|d| format!("cannot write to {}", d.display()));
     }
+    // installed with Nix (flake.nix): the store is read-only, and Nix updates it
+    #[cfg(target_os = "linux")]
+    if exe.starts_with("/nix/store") {
+        return Some("installed with Nix: update it with Nix".into());
+    }
     #[cfg(target_os = "linux")]
     if let Some(image) = std::env::var_os("APPIMAGE") {
         let dir = Path::new(&image).parent()?.to_path_buf();
