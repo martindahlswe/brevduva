@@ -547,6 +547,30 @@ fn reply_body(typed: &str, me: &Identity, who: &str, when: &str, quoted: Option<
 }
 
 impl Core {
+    /// The account's folders other than its Inbox whose new mail is announced (switched on, and notifications on for
+    /// the account): the background cycle syncs them, so their mail is announced without waiting for the window to open
+    /// them or for NOTIFY, which may not cover them (a server without it, or a folder shared with you).
+    pub(crate) async fn announced_folders(&self, account_id: &str) -> Result<Vec<String>, Error> {
+        let a = account_id.to_string();
+        self.read(move |c| {
+            let wanted: bool = c.query_row("select notify_new_mail from prefs where id = 1", [], |r| r.get(0)).optional()?.unwrap_or(true);
+            let muted: Vec<String> = json_of(c, MUTED)?;
+            if !wanted || muted.contains(&a) {
+                return Ok(Vec::new());
+            }
+            let chosen: HashMap<String, bool> = json_of(c, FOLDERS)?;
+            let on: Vec<&String> = chosen.iter().filter(|(_, on)| **on).map(|(id, _)| id).collect();
+            c.prepare(
+                "select id from folders where account_id = ?1 and selectable and unavailable_at is null
+                   and not (special_use = '\\Inbox' and namespace = 'personal')
+                   and cast(id as text) in (select value from json_each(?2)) order by id",
+            )?
+            .query_map(params![a, serde_json::to_string(&on).unwrap_or_default()], |r| Ok(r.get::<_, i64>(0)?.to_string()))?
+            .collect()
+        })
+        .await
+    }
+
     /// `POST /api/desktop/notifications/reply` `{ id, text }`: a reply typed into a new-mail notification, sent as the
     /// composer sends one: to the sender (or every Reply-To address; your own sent mail to its recipients), from the
     /// address the mail came to, with the signature and the message quoted, after the undo-send delay (the outbox, so it
@@ -945,6 +969,20 @@ mod tests {
         assert_eq!(core.desktop_notifications().await.unwrap().done, ["3"]);
         assert!(core.set_notify_settings(json!({ "folders": { "Inbox": true } })).await.is_err());
         assert!(core.set_notify_settings(json!({ "folders": { "12": "yes" } })).await.is_err());
+    }
+
+    /// The background cycle syncs the folders switched on (other than an Inbox), unless the account is muted.
+    #[tokio::test]
+    async fn folders_switched_on_are_synced_in_the_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        counted(&core).await;
+        assert!(core.announced_folders("a1").await.unwrap().is_empty());
+        core.set_notify_settings(json!({ "folders": { "12": true, "11": false, "10": true, "20": true } })).await.unwrap();
+        assert_eq!(core.announced_folders("a1").await.unwrap(), ["12"]);
+        assert!(core.announced_folders("a2").await.unwrap().is_empty());
+        core.set_notify_settings(json!({ "mutedAccounts": ["a1"] })).await.unwrap();
+        assert!(core.announced_folders("a1").await.unwrap().is_empty());
     }
 
     #[tokio::test]

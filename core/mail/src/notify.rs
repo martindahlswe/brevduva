@@ -16,13 +16,82 @@ use crate::{Server, utf7};
 const WHAT: &str = "mail server";
 
 /// What to ask for, best first: a server that refuses one is asked for the next. All personal folders (the app mirrors
-/// every folder, subscribed or not), and folder changes; then without those; then subscribed folders only.
+/// every folder, subscribed or not), and folder changes; then without those; then subscribed folders only. Where the
+/// server has folders shared with you (other users' and public namespaces), the first two are asked with those
+/// namespaces' folders too ([`with_shared`]) before without.
 const FILTERS: &[&str] = &[
     "NOTIFY SET (personal (MessageNew MessageExpunge FlagChange MailboxName SubscriptionChange))",
     "NOTIFY SET (personal (MessageNew MessageExpunge FlagChange))",
     "NOTIFY SET (subscribed (MessageNew MessageExpunge FlagChange))",
     "NOTIFY SET (subscribed (MessageNew MessageExpunge))",
 ];
+
+/// The filters to try in order, given the shared namespaces' prefixes ("Shared/", "Public/").
+fn filters(shared: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(extra) = with_shared(shared) {
+        out.extend(FILTERS[..2].iter().map(|f| format!("{f} {extra}")));
+    }
+    out.extend(FILTERS.iter().map(|f| f.to_string()));
+    out
+}
+
+/// The event group for the folders under the shared namespaces: `(subtree ("Shared" "Public") (...))`.
+fn with_shared(prefixes: &[String]) -> Option<String> {
+    let names: Vec<String> = prefixes
+        .iter()
+        .map(|p| p.trim_end_matches(['/', '.']))
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("\"{}\"", utf7::encode(p).replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect();
+    (!names.is_empty()).then(|| format!("(subtree ({}) (MessageNew MessageExpunge FlagChange))", names.join(" ")))
+}
+
+/// The other users' and shared namespaces' prefixes in a NAMESPACE answer
+/// (`* NAMESPACE (("" "/")) (("Shared/" "/")) (("Public/" "/"))`; NIL where there are none).
+fn shared_prefixes(line: &str) -> Vec<String> {
+    let Some(rest) = line.get(12..).filter(|_| line.get(..12).is_some_and(|h| h.eq_ignore_ascii_case("* NAMESPACE "))) else { return Vec::new() };
+    let (mut group, mut depth, mut want, mut out) = (0, 0, false, Vec::new());
+    let mut chars = rest.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' => {
+                depth += 1;
+                want = depth == 2;
+            }
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    group += 1;
+                }
+            }
+            '"' => {
+                let mut w = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => w.extend(chars.next()),
+                        '"' => break,
+                        c => w.push(c),
+                    }
+                }
+                if depth == 2 && want {
+                    want = false;
+                    if group >= 1 {
+                        out.push(w);
+                    }
+                }
+            }
+            'N' | 'n' if depth == 0 => {
+                // NIL
+                chars.next();
+                chars.next();
+                group += 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
 
 /// A change the server announced.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +116,7 @@ pub enum Waited {
 /// A signed-in connection with NOTIFY set.
 pub struct Notifier {
     s: AclSession,
-    filter: &'static str,
+    filter: String,
 }
 
 /// The change a line announces, if any.
@@ -93,8 +162,17 @@ impl Notifier {
         if has("CONDSTORE") || has("QRESYNC") {
             let _ = s.run(&["ENABLE CONDSTORE"]).await;
         }
-        for filter in FILTERS {
-            match s.run(&[filter]).await {
+        // the folders shared with you are mirrored too: their news asked for where the server has some
+        let mut shared = Vec::new();
+        if has("NAMESPACE")
+            && let Ok(lines) = s.run(&["NAMESPACE"]).await
+        {
+            for l in lines {
+                shared.extend(shared_prefixes(&l.0));
+            }
+        }
+        for filter in filters(&shared) {
+            match s.run(&[&filter]).await {
                 Ok(_) => return Ok(Some(Notifier { s, filter })),
                 Err(ImapError::Refused(_)) => continue,
                 Err(e) => return Err(e),
@@ -106,7 +184,7 @@ impl Notifier {
 
     /// Sets NOTIFY again: folders made since the last time are watched too.
     pub async fn refresh(&mut self) -> Result<(), ImapError> {
-        self.s.run(&[self.filter]).await.map(|_| ())
+        self.s.run(&[&self.filter]).await.map(|_| ())
     }
 
     /// How changes are being asked for (for the status line): "personal" or "subscribed".
@@ -219,6 +297,31 @@ mod tests {
         assert_eq!(change_of("* OK Still here"), None);
         assert_eq!(change_of("* 3 EXISTS"), None);
         assert_eq!(change_of("+ idling"), None);
+    }
+
+    #[test]
+    fn shared_namespaces_are_asked_for_too() {
+        let ns = shared_prefixes(r#"* NAMESPACE (("" "/")) (("Shared/" "/")) (("Public/" "/"))"#);
+        assert_eq!(ns, vec!["Shared/", "Public/"]);
+        assert_eq!(shared_prefixes(r#"* NAMESPACE (("" "/")) NIL (("Public." "."))"#), vec!["Public."]);
+        assert_eq!(shared_prefixes(r#"* NAMESPACE (("INBOX." ".")) NIL NIL"#), Vec::<String>::new());
+        let f = filters(&ns);
+        assert_eq!(f.len(), 6);
+        assert_eq!(
+            f[0],
+            "NOTIFY SET (personal (MessageNew MessageExpunge FlagChange MailboxName SubscriptionChange)) (subtree (\"Shared\" \"Public\") (MessageNew MessageExpunge FlagChange))"
+        );
+        assert_eq!(filters(&[]), FILTERS.to_vec());
+    }
+
+    /// The test stack's Dovecot: NOTIFY with the shared namespaces is accepted.
+    #[tokio::test]
+    #[ignore = "needs the test stack's Dovecot"]
+    async fn dovecot_takes_the_shared_namespaces() {
+        let server = Server { host: "127.0.0.1".into(), port: 11143, security: crate::Security::None, username: "u47@example.test".into(), password: "test".into() };
+        let n = Notifier::open(&server).await.unwrap().expect("NOTIFY");
+        assert!(n.filter.contains("(subtree (\"Shared\" \"Public\")"), "{}", n.filter);
+        n.logout().await;
     }
 
     #[tokio::test]

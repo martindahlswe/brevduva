@@ -8,7 +8,8 @@
 //!   stops answering is dropped after its IDLE should have ended, and after the computer wakes from sleep every
 //!   connection is made afresh and each account caught up.
 //! - every 30 seconds, each account whose turn it is gets its folder list, counts and Inbox synced, then Sent and
-//!   Drafts: every 3 minutes while its connection is up, every minute otherwise.
+//!   Drafts and the folders whose new mail is announced: every 3 minutes while its connection is up, every minute
+//!   otherwise.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -293,6 +294,10 @@ impl Core {
                             return;
                         }
                         for f in core.special_folders(&a.id, &["\\Sent", "\\Drafts"]).await.unwrap_or_default() {
+                            let _ = core.sync_folder(&f).await;
+                        }
+                        // folders whose new mail is announced: NOTIFY may not cover them, and nothing else syncs them
+                        for f in core.announced_folders(&a.id).await.unwrap_or_default() {
                             let _ = core.sync_folder(&f).await;
                         }
                     });
