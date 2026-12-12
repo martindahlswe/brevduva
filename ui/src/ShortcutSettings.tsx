@@ -119,7 +119,13 @@ export function QuickComposeSetting() {
   const { run, note, setErr } = useRun();
   const map = useKeyMap();
   const platform = desktop?.native?.platform ?? (isMac ? "darwin" : "");
-  const register = async (pause = false) => { try { setStatus((await desktop?.quickCompose?.(pause)) ?? null); } catch { /* an older app */ } };
+  // whether the system-wide shortcut is paused for recording: then it is registered again however recording ends
+  // (Settings closed, another tab, an error), not only by Save or Cancel
+  const paused = useRef(false);
+  const register = async (pause = false) => {
+    paused.current = pause;
+    try { setStatus((await desktop?.quickCompose?.(pause)) ?? null); } catch { /* an older app */ }
+  };
 
   useEffect(() => {
     api<QuickCompose>("/desktop/quick-compose").then((q) => { setS(q); register(); }).catch((e) => setErr(e.message));
@@ -131,7 +137,7 @@ export function QuickComposeSetting() {
     await register();
   };
   const stop = () => { setRecording(false); setHint(""); };
-  const cancel = () => { stop(); register(); };
+  const cancel = () => stop(); // (registered again as the recording ends, below)
 
   useEffect(() => {
     if (!recording) return;
@@ -141,11 +147,15 @@ export function QuickComposeSetting() {
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) { cancel(); return; }
       const got = globalFromEvent(e);
       if ("wait" in got) { setHint(WAIT_HINT[got.wait]); return; }
+      paused.current = false; // (saving registers it)
       stop();
       save({ shortcut: got.combo });
     };
     window.addEventListener("keydown", h, true);
-    return () => window.removeEventListener("keydown", h, true);
+    return () => {
+      window.removeEventListener("keydown", h, true);
+      if (paused.current) register();
+    };
   }, [recording]);
 
   if (!s) return note;
