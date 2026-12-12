@@ -54,6 +54,10 @@ All notable changes to Brevduva are documented here. The format follows
 - **Sending recovers by itself.** A message that couldn't go because of a passing problem is tried again; if the
   server refuses it, Brevduva says why. A retry sends only the parts that didn't go (for example the copy to
   Sent), and a message that did go is never sent twice.
+- **Keys that only came with someone's mail (Autocrypt) are marked unverified** in the composer and in Settings.
+  Brevduva never suggests or turns on encryption because of one; you can still encrypt to it yourself.
+- **Looking up people's keys at their mail providers is off until you turn it on**, because it tells each
+  recipient's provider whom you're writing to. Keys that come with mail are still kept.
 
 ### Fixed
 
