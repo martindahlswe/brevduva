@@ -786,42 +786,67 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const labelItems = (rows: MessageItem[]): MenuItem[] => allLabels.length
     ? allLabels.map((l) => { const all = rows.length > 0 && rows.every((r) => (r.labels ?? []).includes(l.slug)); return { label: l.name, checked: all, onClick: () => runBulk(all ? "unlabel" : "label", undefined, rows, { label: l.slug }) }; })
     : [{ label: noLabelsYet(accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }];
+  /**
+   * The right-click menu of a message (or of a selection): the everyday actions as a row of icons on top, then what needs a
+   * choice (snooze, move, labels), then the sender's own submenu and More for what is rarely used.
+   */
   const rowMenu = (rows: MessageItem[]): MenuItem[] => {
     const one = rows.length === 1 ? rows[0]! : null;
+    const inDrafts = folder.specialUse === "\\Drafts";
     const items: MenuItem[] = [];
-    if (one) {
-      if (folder.specialUse === "\\Drafts") items.push({ label: t("Edit draft"), icon: "edit", onClick: () => compose(one, "draft") });
-      else {
-        items.push({ label: t("Reply"), icon: "reply", hint: hint("reply"), onClick: () => compose(one, "reply") }, { label: t("Reply all"), icon: "replyAll", hint: hint("replyAll"), onClick: () => compose(one, "replyAll") });
-        // known once the message was opened or hovered (its details are cached then)
-        if (peek<MessageFull>(`/messages/${one.id}`)?.listPost) items.push({ label: t("Reply to list"), icon: "thread", hint: hint("replyList"), onClick: () => compose(one, "replyList") });
-        items.push({ label: t("Forward"), icon: "forward", hint: hint("forward"), onClick: () => compose(one, "forward") }, { label: t("Forward as attachment"), icon: "forward", onClick: () => forwardAsAttachments([one]) });
-      }
-      items.push({ divider: true, label: "" });
-    } else if (folder.specialUse !== "\\Drafts" && rows.length <= 20) {
-      items.push({ label: tn("Forward {count} message as an attachment", "Forward {count} messages as attachments", rows.length), icon: "forward", onClick: () => forwardAsAttachments(rows) }, { divider: true, label: "" });
+    // the icon row: reply, reply all, forward | archive, delete | read, star (the reader's and the toolbar's order)
+    const icons: MenuItem[] = [];
+    if (one && !inDrafts) {
+      icons.push({ label: t("Reply"), icon: "reply", hint: hint("reply"), onClick: () => compose(one, "reply") },
+        { label: t("Reply all"), icon: "replyAll", hint: hint("replyAll"), onClick: () => compose(one, "replyAll") },
+        { label: t("Forward"), icon: "forward", hint: hint("forward"), onClick: () => compose(one, "forward") });
     }
-    // the same order as the reader's and the selection toolbar: remove | mark | file
-    if (mayRemove && (isUnified || (archive && folder.id !== archive.id))) items.push({ label: t("Archive"), icon: "archive", hint: hint("archive"), onClick: () => runBulk("move", undefined, rows, { __archive: true }) });
-    if (mayRemove) items.push({ label: inTrash ? t("Delete forever…") : t("Delete"), icon: "trash", hint: hint("delete"), danger: true, onClick: () => { if (inTrash) confirmDelete(rows); else runBulk("delete", undefined, rows); } });
-    if (hasJunk && mayRemove) items.push({ label: inJunk ? t("Not spam") : t("Report spam"), icon: "spam", hint: hint("spam"), onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
-    if (items.length && !items[items.length - 1]!.divider) items.push({ divider: true, label: "" });
+    if (mayRemove && (isUnified || (archive && folder.id !== archive.id))) icons.push({ label: t("Archive"), icon: "archive", hint: hint("archive"), onClick: () => runBulk("move", undefined, rows, { __archive: true }) });
+    if (mayRemove) icons.push({ label: inTrash ? t("Delete forever…") : t("Delete"), icon: "trash", hint: hint("delete"), danger: true, onClick: () => { if (inTrash) confirmDelete(rows); else runBulk("delete", undefined, rows); } });
     const unread = rows.some((r) => !r.seen);
-    if (maySeen) items.push({ label: unread ? t("Mark as read") : t("Mark as unread"), icon: unread ? "mailOpen" : "mail", hint: hint(unread ? "read" : "unread"), onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
+    if (maySeen) icons.push({ label: unread ? t("Mark as read") : t("Mark as unread"), icon: unread ? "mailOpen" : "mail", hint: hint(unread ? "read" : "unread"), onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
     const starred = rows.every((r) => r.flagged);
-    if (mayFlag) items.push({ label: starred ? t("Remove star") : t("Star"), icon: "star", hint: hint("star"), onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
+    if (mayFlag) icons.push({ label: starred ? t("Remove star") : t("Star"), icon: "star", hint: hint("star"), onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
+    if (one && inDrafts) items.push({ label: t("Edit draft"), icon: "edit", onClick: () => compose(one, "draft") });
+    if (icons.length) items.push({ label: t("Quick actions"), row: icons });
+    if (items.length) items.push({ divider: true, label: "" });
+
+    // what needs a choice, or is less common
     if (mayRemove) items.push({ label: t("Snooze"), icon: "clock", hint: hint("snooze"), children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
+    if (!isUnified && mayRemove) items.push({ label: t("Move to"), icon: "move", hint: hint("move"), filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
+    if (!isUnified && mayFlag) items.push({ label: t("Labels"), icon: "tag", children: labelItems(rows) });
     if (mayRemove && mayMute) items.push(muteItem(rows));
+    if (hasJunk && mayRemove) items.push({ label: inJunk ? t("Not spam") : t("Report spam"), icon: "spam", hint: hint("spam"), onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
     if (one && folder.specialUse === "\\Sent") items.push(remindItem(one));
-    if (!isUnified) {
-      items.push({ divider: true, label: "" });
-      if (mayRemove) items.push({ label: t("Move to"), icon: "move", hint: hint("move"), filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
-      items.push({ label: t("Copy to"), icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
-      if (mayFlag) items.push({ label: t("Labels"), icon: "tag", children: labelItems(rows) });
+    if (items.length && !items[items.length - 1]!.divider) items.push({ divider: true, label: "" });
+
+    // about the person who wrote it
+    if (one && one.fromAddr && !inDrafts && folder.specialUse !== "\\Sent") {
+      items.push({ label: one.fromName || one.fromAddr, icon: "user", children: [
+        { label: t("Find their messages"), icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${one.fromAddr}` })) },
+        vipMenuItem(vips, { name: one.fromName, address: one.fromAddr }, (message, error) => toast({ message, kind: error ? "error" : "success" })),
+        { divider: true, label: "" },
+        { label: t("Make a filter from this message…"), icon: "filter", onClick: () => setFilterFrom(one.id) },
+      ] });
     }
-    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: t("Find messages from {who}", { who: one.fromName || one.fromAddr }), icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${one.fromAddr}` })) },
-      vipMenuItem(vips, { name: one.fromName, address: one.fromAddr }, (message, error) => toast({ message, kind: error ? "error" : "success" })));
-    if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: t("Make a filter from this message…"), icon: "filter", onClick: () => setFilterFrom(one.id) }, { label: t("View source and headers"), icon: "info", onClick: () => setSourceId(one.id) }, { label: t("Download as .eml"), icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
+
+    // what is rarely used
+    const more: MenuItem[] = [];
+    if (one && !inDrafts) {
+      // known once the message was opened or hovered (its details are cached then)
+      if (peek<MessageFull>(`/messages/${one.id}`)?.listPost) more.push({ label: t("Reply to list"), icon: "thread", hint: hint("replyList"), onClick: () => compose(one, "replyList") });
+      more.push({ label: t("Forward as attachment"), icon: "forward", onClick: () => forwardAsAttachments([one]) });
+    } else if (!one && !inDrafts && rows.length <= 20) {
+      more.push({ label: tn("Forward {count} message as an attachment", "Forward {count} messages as attachments", rows.length), icon: "forward", onClick: () => forwardAsAttachments(rows) });
+    }
+    if (!isUnified) more.push({ label: t("Copy to"), icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
+    if (one) {
+      if (more.length) more.push({ divider: true, label: "" });
+      if (inDrafts || folder.specialUse === "\\Sent" || !one.fromAddr) more.push({ label: t("Make a filter from this message…"), icon: "filter", onClick: () => setFilterFrom(one.id) });
+      more.push({ label: t("View source and headers"), icon: "info", onClick: () => setSourceId(one.id) }, { label: t("Download as .eml"), icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
+    }
+    if (more.length) items.push({ label: t("More"), icon: "more", children: more });
+    while (items.length && items[items.length - 1]!.divider) items.pop();
     return items;
   };
   const onRowContext = (e: React.MouseEvent, m: MessageItem, key: string) => {

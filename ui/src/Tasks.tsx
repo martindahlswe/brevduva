@@ -156,7 +156,7 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
               </button>
             </div>
           ))}
-          <label className="check-row task-show-done"><input type="checkbox" checked={showDone} onChange={(e) => { setShowDone(e.target.checked); localStorage.setItem("ncmail.tasks.done", e.target.checked ? "1" : "0"); }} /><span>{t("Show completed")}</span></label>
+          <label className="check-row task-show-done"><span className="task-list-check"><input type="checkbox" checked={showDone} onChange={(e) => { setShowDone(e.target.checked); localStorage.setItem("ncmail.tasks.done", e.target.checked ? "1" : "0"); }} /></span><span>{t("Show completed")}</span></label>
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">{t("Calendars and contacts")}</span></button>
         </div>
       </nav>

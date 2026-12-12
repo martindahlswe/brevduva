@@ -697,7 +697,7 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
         <VipStar card={card} />
         {!card.readOnly && <button className="btn" title={withHint(t("Edit"), hint("conEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>}
         <button className="btn" title={t("Download this contact as a .vcf file")} onClick={onExport}><Icon name="download" size={15} /> {t("Export")}</button>
-        {!card.readOnly && <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> {t("Delete…")}</button>}
+        {!card.readOnly && <IconButton icon="trash" label={t("Delete…")} danger size={15} className="con-delete" onClick={onDelete} />}
       </div>
       <dl className="con-fields">
         {card.emails.map((e, i) => <Field key={`e${i}`} icon="mail" label={typeText(e.type) || t("Email")}><a href={`mailto:${e.value}`} onClick={(x) => { x.preventDefault(); onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${e.value}>` : e.value); }}>{e.value}</a></Field>)}

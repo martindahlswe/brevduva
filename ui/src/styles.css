@@ -796,6 +796,9 @@ body.resizing iframe { pointer-events: none; }
 .ctx > .ctx-panel { position: fixed; pointer-events: auto; }
 .ctx-panel { min-width: 220px; max-width: 360px; padding: 5px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); display: grid; gap: 1px; outline: none; }
 .ctx-row { position: relative; }
+/* a row of icon buttons at the top of a right-click menu: the everyday actions, one click each */
+.ctx-iconrow { display: flex; gap: 2px; }
+.ctx-panel .ctx-iconrow .menu-icon { flex: 1; width: auto; min-width: 32px; justify-content: center; padding: 0; height: 34px; }
 .ctx-sub { overflow-y: auto; position: absolute; left: calc(100% - 4px); top: -5px; z-index: 2; pointer-events: auto; max-height: 70vh; min-width: 200px; }
 .ctx-sub.flip { left: auto; right: calc(100% - 4px); }
 .ctx-panel .menu-item { width: 100%; }

@@ -138,7 +138,9 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 }
 
 // ------------------------------------------------------------------ menus
-export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; /** secondary text such as a time ("Tue 08:00"), shown plain, not as a key */ detail?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean }
+export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; /** secondary text such as a time ("Tue 08:00"), shown plain, not as a key */ detail?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean;
+  /** right-click menus: a row of icon buttons (each needs an icon; its label is the tooltip). `label` names the row for screen readers. */
+  row?: MenuItem[] }
 
 /** A button that opens a small list of actions. Closes on outside click or Escape. */
 export function Menu({ label, icon, items, align = "left", variant = "ghost", iconOnly, title, filterable, disabled }: {

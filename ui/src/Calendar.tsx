@@ -522,14 +522,25 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew }: { days: Dat
   useEffect(() => { if (scroller.current) scroller.current.scrollTop = 7 * HOUR - 10; }, [days.length]);
   const allDay = (d: Date) => events.filter((e) => (e.allDay || endOf(e).getTime() - startOf(e).getTime() >= 86_400_000) && startOf(e) < addDays(d, 1) && endOf(e) > d);
   const timed = events.filter((e) => !e.allDay && endOf(e).getTime() - startOf(e).getTime() < 86_400_000);
+  // the hours' scroll bar takes room from their columns (where scroll bars aren't overlaid): the day headers and the
+  // all-day row above leave the same room, so their columns line up with the days below
+  const [bar, setBar] = useState(0);
+  useEffect(() => {
+    const el = scroller.current; if (!el) return;
+    const measure = () => setBar(el.offsetWidth - el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure); ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const cols = { gridTemplateColumns: `56px repeat(${days.length}, minmax(0, 1fr))` };
+  const headCols = { ...cols, paddingRight: bar || undefined };
   return (
     <div className="tg">
-      <div className="tg-head" style={cols}>
+      <div className="tg-head" style={headCols}>
         <span />
         {days.map((d) => <div key={ymd(d)} className={`tg-day${sameDay(d, now) ? " today" : ""}`}>{fmtDayShort(d)}</div>)}
       </div>
-      <div className="tg-allday" style={cols}>
+      <div className="tg-allday" style={headCols}>
         <span className="tg-allday-label">{t("All day")}</span>
         {days.map((d) => (
           <div key={ymd(d)} className="tg-allday-cell" data-day={ymd(d)} data-allday="" onDoubleClick={() => onNew(d, true)}>

@@ -18,5 +18,21 @@
 .tp-main .tp-btn { margin-top: auto; align-self: flex-end; width: 18px; height: 8px; }
 .theme-name { font-size: 12.5px; font-weight: 400; }
 
+/* ---- fields inside a box of their own ----
+   The desktop looks style every input as a field (a border, a fill, their own height). A field drawn by its box (the quick
+   add of a task, the command palette, recipients, a contact's groups) keeps its input bare in every theme. */
+:root[data-ncmail-theme] :is(.task-add, .palette-field, .rcpt, .con-groups-input) input,
+:root[data-ncmail-theme] :is(.task-add, .palette-field, .rcpt, .con-groups-input) input:is(:hover, :focus) {
+  border: 0; border-radius: 0; background: none; box-shadow: none; outline: none; }
+:root[data-ncmail-theme] .task-add input { height: auto; padding: 9px 0; }
+:root[data-ncmail-theme] .palette-field input { height: 52px; padding: 0; font-size: 16px; }
+:root[data-ncmail-theme] .rcpt input { height: 28px; padding: 0 4px; }
+:root[data-ncmail-theme] .con-groups-input input { height: auto; padding: 3px 4px; }
+
+/* icon buttons stay square: the desktop looks give .btn its side padding and height, which would widen every icon (a
+   toolbar's row of them then wraps) */
+:root[data-ncmail-theme] .btn.icon { padding: 0; }
+:root[data-ncmail-theme] .btn.icon.sm { height: 28px; }
+
 /* text in the header and the sidebar takes that area's own colour (the page's would be dark on a dark header) */
 .header, .nav, .settings-nav { color: var(--c-text); }
