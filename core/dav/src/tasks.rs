@@ -223,8 +223,9 @@ RELATED-TO:parent-9\r\nCATEGORIES:Home,Money\r\nX-APPLE-SORT-ORDER:3\r\nBEGIN:VA
         assert_eq!(t.parent, "parent-9");
         assert_eq!(t.categories, ["Home", "Money"]);
         assert_eq!(t.created.as_deref(), Some("2026-12-01T10:00:00Z"));
-        // a moment in a time zone comes out in UTC; done by its completion alone
-        let z = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:z\r\nDUE;TZID=Europe/Stockholm:20270115T090000\r\nCOMPLETED:20270116T080000Z\r\nEND:VTODO\r\nEND:VCALENDAR";
+        // a moment in a time zone (described in the object, as servers send it) comes out in UTC; done by its
+        // completion alone
+        let z = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:19700329T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VTODO\r\nUID:z\r\nDUE;TZID=Europe/Stockholm:20270115T090000\r\nCOMPLETED:20270116T080000Z\r\nEND:VTODO\r\nEND:VCALENDAR";
         let t = &todos(z).unwrap()[0];
         assert_eq!(t.due.as_deref(), Some("2027-01-15T08:00:00Z"));
         assert!(t.done);
