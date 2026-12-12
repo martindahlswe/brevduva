@@ -11,7 +11,11 @@ pub const MAX_ACTION_VALUE: usize = 200;
 pub const SCRIPT_NAME: &str = "ncmail";
 
 const FIELDS: [&str; 6] = ["from", "to", "cc", "subject", "list-id", "size"];
-const OPS: [&str; 6] = ["contains", "is", "not-contains", "starts-with", "ends-with", "over"];
+/// "address-is": the address in the field is exactly the value (any case), not the whole header: `from` "bo@x.test"
+/// doesn't match jumbo@x.test or "bo@x.test.evil".
+const OPS: [&str; 7] = ["contains", "is", "not-contains", "starts-with", "ends-with", "over", "address-is"];
+/// The fields that hold addresses, for "address-is" (on another field it is "is").
+const ADDRESS_FIELDS: [&str; 3] = ["from", "to", "cc"];
 const ACTIONS: [&str; 7] = ["move", "read", "star", "label", "discard", "forward", "stop"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -400,8 +404,9 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
                 }
                 let h = q(&c.field);
                 match c.op.as_str() {
+                    "address-is" if ADDRESS_FIELDS.contains(&c.field.as_str()) => format!("address :is :all {h} {}", q(&c.value)),
+                    "is" | "address-is" => format!("header :is {h} {}", q(&c.value)),
                     "not-contains" => format!("not header :contains {h} {}", q(&c.value)),
-                    "is" => format!("header :is {h} {}", q(&c.value)),
                     "starts-with" => format!("header :matches {h} {}", q(&format!("{}*", lit(&c.value)))),
                     "ends-with" => format!("header :matches {h} {}", q(&format!("*{}", lit(&c.value)))),
                     _ => format!("header :contains {h} {}", q(&c.value)),
@@ -503,5 +508,24 @@ mod tests {
         assert!(parse_config(&json!({ "rules": [{ "id": "x", "conditions": [], "actions": [{ "type": "read" }] }] })).is_err());
         assert_eq!(js_int(1e22), "1e+22");
         assert_eq!(js_int(12345678901234567890.0), "12345678901234567000");
+    }
+
+    #[test]
+    fn an_exact_address_matches_only_that_address() {
+        let cfg = parse_config(&json!({
+            "rules": [{ "id": "s1", "name": "Screener: bo@x.test", "conditions": [{ "field": "from", "op": "address-is", "value": "bo@x.test" }],
+                        "actions": [{ "type": "move", "value": "Junk" }, { "type": "stop" }] },
+                      { "id": "s2", "conditions": [{ "field": "subject", "op": "address-is", "value": "Hi" }], "actions": [{ "type": "read" }] }]
+        }))
+        .unwrap();
+        let s = build_script(&cfg, &[]);
+        assert!(s.contains("if address :is :all \"from\" \"bo@x.test\" {\r\n  fileinto :create \"Junk\";\r\n  stop;\r\n}"), "{s}");
+        assert!(!s.contains("header :contains \"from\""), "{s}");
+        // only address fields hold an address: elsewhere it is the whole header
+        assert!(s.contains("if header :is \"subject\" \"Hi\""), "{s}");
+        // read back as written; scripts with the older ops stay readable
+        assert_eq!(read_config(Some(&s)), Some(cfg));
+        let old = parse_config(&json!({ "rules": [{ "id": "s1", "conditions": [{ "field": "from", "op": "contains", "value": "bo@x.test" }], "actions": [{ "type": "move", "value": "Junk" }] }] })).unwrap();
+        assert_eq!(read_config(Some(&build_script(&old, &[]))), Some(old));
     }
 }

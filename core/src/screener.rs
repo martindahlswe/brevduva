@@ -178,7 +178,8 @@ pub(crate) fn add_refusal(cfg: &mut Config, address: &str, junk: &str) -> bool {
             name,
             enabled: true,
             matching: "all".into(),
-            conditions: vec![Condition { field: "from".into(), op: "contains".into(), value: address.into() }],
+            // the sender's address exactly (any case): not a header that merely contains it (jumbo@x.test)
+            conditions: vec![Condition { field: "from".into(), op: "address-is".into(), value: address.into() }],
             actions: vec![Action { kind: "move".into(), value: junk.into() }, Action { kind: "stop".into(), value: String::new() }],
         },
     );
@@ -663,11 +664,15 @@ mod tests {
         assert!(add_refusal(&mut cfg, "spam@y.test", "Junk"));
         assert!(!add_refusal(&mut cfg, "spam@y.test", "Junk"));
         assert_eq!(cfg.rules[0].conditions[0].value, "spam@y.test");
+        assert_eq!(cfg.rules[0].conditions[0].op, "address-is");
         assert_eq!(cfg.rules[0].actions[0].value, "Junk");
         assert!(cfg.rules[0].id.len() <= 40);
         // the rules survive the trip through the script
         let text = crate::sieve::script::build_script(&cfg, &[]);
         assert!(text.contains("fileinto :create \"Junk\""), "{text}");
+        // the address exactly: "jumbo@y.test" or "spam@y.test.evil" is not the sender said No to
+        assert!(text.contains("if address :is :all \"from\" \"spam@y.test\" {"), "{text}");
+        assert!(!text.contains("header :contains \"from\""), "{text}");
         assert_eq!(crate::sieve::script::read_config(Some(&text)).unwrap(), cfg);
         assert!(remove_refusal(&mut cfg, "spam@y.test"));
         assert!(!remove_refusal(&mut cfg, "spam@y.test"));
