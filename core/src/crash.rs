@@ -307,7 +307,8 @@ pub fn format(r: &Report) -> String {
     }
     out.push('\n');
     if let Some(l) = &r.location {
-        out.push_str(&format!("Where: {}\n", redact(l)));
+        // the same on every system: Windows gives the file with backslashes
+        out.push_str(&format!("Where: {}\n", redact(&l.replace('\\', "/"))));
     }
     let message = redact(r.message.trim());
     out.push_str(&format!("Message: {}\n", message.replace('\n', "\n  ")));
