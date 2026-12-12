@@ -221,5 +221,15 @@ const sv: Catalogue = {
   "PIN": "PIN-kod",
   "Nextcloud Talk is starting. It cannot be opened at a conversation by other apps, so the link to “{name}” is copied: paste it into any chat there and click it, or search for the conversation.": "Nextcloud Talk startar. Andra appar kan inte öppna det vid en viss konversation, så länken till ”{name}” har kopierats: klistra in den i valfri chatt där och klicka på den, eller sök efter konversationen.",
   "Nextcloud Talk is starting. It cannot be opened at a conversation by other apps, so the link is copied: paste it into any chat there and click it, or search for the conversation.": "Nextcloud Talk startar. Andra appar kan inte öppna det vid en viss konversation, så länken har kopierats: klistra in den i valfri chatt där och klicka på den, eller sök efter konversationen.",
+  // crash reports (CrashReport.tsx)
+  "Something went wrong": "Något gick fel",
+  "This window ran into a problem. A report was saved on this computer; nothing was sent.": "Det här fönstret stötte på ett problem. En rapport sparades på den här datorn; inget skickades.",
+  "Brevduva closed unexpectedly last time": "Brevduva avslutades oväntat förra gången",
+  "Brevduva ran into a problem last time": "Brevduva stötte på ett problem förra gången",
+  "A report was saved on this computer. Nothing is sent unless you choose to report it.": "En rapport sparades på den här datorn. Inget skickas om du inte själv väljer att rapportera den.",
+  "View report": "Visa rapporten",
+  "Report on GitHub": "Rapportera på GitHub",
+  "Crash report": "Kraschrapport",
+  "This is the exact text. Mail addresses, subjects, links and server names were taken out. Report on GitHub opens it in your browser for you to check and submit.": "Det här är den exakta texten. E-postadresser, ämnen, länkar och servernamn har tagits bort. Rapportera på GitHub öppnar den i din webbläsare så att du kan granska och skicka in den.",
 };
 export default sv;

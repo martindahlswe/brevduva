@@ -474,6 +474,8 @@ impl Core {
         let (store, id) = (self.store.clone(), id.to_string());
         blocking(move || store.with(|c| c.execute("delete from accounts where id = ?1", [&id]))).await?.map_err(store::StoreError::from)?;
         self.reconcile_idle().await;
+        // its mail leaves Spotlight too
+        self.spotlight_wake().notify_one();
         Ok(())
     }
 

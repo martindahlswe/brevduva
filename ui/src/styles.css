@@ -221,6 +221,12 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .toast-msg { flex: 1; }
 .toast-action { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+/* the crash report the last run left (CrashReport.tsx), and the page an error blanked */
+.crash-notice { position: fixed; right: 16px; bottom: 16px; z-index: 150; width: min(420px, calc(100vw - 32px)); display: grid; gap: 10px; padding: 14px; border: 1px solid var(--c-border); border-radius: var(--r-lg); background: var(--c-bg); box-shadow: var(--shadow-lg); animation: rise .18s ease-out; }
+.crash-notice-text { display: grid; gap: 4px; }
+.crash-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.crash-text { max-height: 60vh; overflow: auto; margin: 0; padding: 10px; border: 1px solid var(--c-border); border-radius: var(--r); font-size: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; }
+.crash-page { display: grid; place-content: center; justify-items: center; gap: 12px; height: 100%; padding: 24px; text-align: center; }
 
 /* ---- 5. App shell ---- */
 .app { display: flex; flex-direction: column; height: 100%; }

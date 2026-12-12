@@ -249,6 +249,8 @@ function Privacy({ accounts }: { accounts: AccountSummary[] }) {
             <span className="field-hint">{t("Keeps the senders and subjects of recently viewed lists on this computer. Turn it off on a shared computer; this also clears what was stored.")}</span></span>
         </label>
         <ImageSenders />
+        <SpotlightSetting />
+        <CrashReportsSetting />
       </section>
     </div>
   );
@@ -264,6 +266,36 @@ function LanguageField() {
         <option value="sv">Svenska</option>
       </select>
     </Field>
+  );
+}
+
+/** Mail in Spotlight (macOS only: elsewhere the core says it isn't available and nothing is shown). */
+function SpotlightSetting() {
+  const [state, setState] = useState<{ enabled: boolean; available: boolean } | null>(null);
+  const { run, busy, note } = useRun();
+  useEffect(() => { api<{ enabled: boolean; available: boolean }>("/desktop/spotlight").then(setState).catch(() => {}); }, []);
+  if (!state?.available) return null;
+  const change = (enabled: boolean) => run(async () => setState(await api("/desktop/spotlight", { method: "PATCH", body: JSON.stringify({ enabled }) })), t("Saved"));
+  return (
+    <>
+      <label className="check-row">
+        <input type="checkbox" checked={state.enabled} disabled={busy} onChange={(e) => change(e.target.checked)} />
+        <span><b>{t("Show mail in Spotlight")}</b>
+          <span className="field-hint">{t("Spotlight finds your messages by subject, sender and their first lines, and opens them here. Anyone using this computer account can search them. Turning it off removes your mail from Spotlight.")}</span></span>
+      </label>
+      {note}
+    </>
+  );
+}
+
+function CrashReportsSetting() {
+  const [offer, setOffer] = useSavedPref("offerCrashReports");
+  return (
+    <label className="check-row">
+      <input type="checkbox" checked={offer} onChange={(e) => setOffer(e.target.checked)} />
+      <span><b>{t("Offer to report crashes")}</b>
+        <span className="field-hint">{t("When Brevduva closed unexpectedly, show the report at the next start so you can read it and, if you want, report it on GitHub yourself. Reports stay on this computer; nothing is ever sent by itself.")}</span></span>
+    </label>
   );
 }
 

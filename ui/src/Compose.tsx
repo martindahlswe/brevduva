@@ -8,7 +8,9 @@ import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.
 import { EncryptSuggestion, useSecurityCaps } from "./encryptionHints.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
-import { settingsPath, withMod } from "./wording.ts";
+import { settingsPath } from "./wording.ts";
+import { hintFor } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { useNc } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
@@ -544,7 +546,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           <b>{subject.trim() || t("New message")}</b>
           <span className="hint compose-status">{status}</span>
           {popOut && !solo && !narrow && <IconButton icon="popOut" label={t("Open in a new window")} onClick={popOutNow} disabled={busy} />}
-          <IconButton icon="x" label={t("Close")} hint="Esc" onClick={close} />
+          <IconButton icon="x" label={t("Close")} hint={hintFor("composeClose")} onClick={close} />
         </div>
         <div className="modal-body">
           <div className="from-row">
@@ -634,7 +636,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           <div className="row">
             {/* Send, with sending later on its arrow */}
             <div className="split-btn">
-              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={t("Send ({keys})", { keys: withMod("Enter") })}>
+              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={withHint(t("Send"), hintFor("send"))}>
                 <Icon name="send" size={15} />{busy ? t("Sending…") : uploading ? t("Uploading…") : t("Send")}
               </button>
               <Menu icon="chevronDown" iconOnly variant="primary" label={t("Send later")} disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
@@ -665,7 +667,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             ]} />
           </div>
           <div className="row">
-            <button type="button" className="btn ghost" title={t("Save draft ({keys})", { keys: withMod("S") })} onClick={saveNow}>{t("Save draft")}</button>
+            <button type="button" className="btn ghost" title={withHint(t("Save draft"), hintFor("saveDraft"))} onClick={saveNow}>{t("Save draft")}</button>
             <button type="button" className="btn ghost icon danger" onClick={discard} title={t("Delete draft…")} aria-label={t("Delete draft…")}><Icon name="trash" size={16} /></button>
           </div>
         </div>

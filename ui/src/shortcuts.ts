@@ -248,6 +248,19 @@ export function formatShortcut(s: string, mac = isMac): string {
   return shortcutKeys(s, mac).map((k) => k.join(" ")).join(` ${t("then")} `);
 }
 
+/**
+ * A command's first shortcut as a tooltip writes it ("e", "⌘ K", "g then i"), from the keys as they are now (Settings may
+ * have changed or removed them), else the desktop menu's own; "" when it has none.
+ */
+export function hintOf(id: string, map: KeyMap, mac = isMac): string {
+  const k = map[id]?.[0] ?? COMMAND.get(id)?.native?.[0];
+  return k ? formatShortcut(k, mac) : "";
+}
+/** A label with its key after it, as a tooltip: "Archive (e)", or just "Archive" when the command has no key. */
+export function withHint(label: string, hint: string): string {
+  return hint ? `${label} (${hint})` : label;
+}
+
 // ------------------------------------------------------------------ custom shortcuts
 /** The shortcuts changed in Settings: a command's own list (empty: none), the others keep their defaults. */
 export type CustomMap = Record<string, string[]>;

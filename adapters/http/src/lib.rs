@@ -62,6 +62,9 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
             patch(routes::update_identity).delete(routes::remove_identity),
         )
         .route("/api/prefs", get(routes::prefs).patch(routes::set_prefs))
+        // crash reports kept on this computer (core/src/crash.rs): the one to offer, the page's own, and handled
+        .route("/api/crash-report", get(routes::crash_report).post(routes::record_crash))
+        .route("/api/crash-report/handled", post(routes::crash_handled))
         .route("/api/accounts/{id}/sync", post(routes::sync_account))
         .route("/api/accounts/{id}/sync-window", get(routes::sync_window).put(routes::set_sync_window))
         .route("/api/accounts/{id}/watch", get(routes::watching).put(routes::set_watching))
@@ -206,6 +209,8 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/desktop/reminders/snooze", post(routes::snooze_reminder))
         // the desktop app's system-wide New Message shortcut
         .route("/api/desktop/quick-compose", get(routes::quick_compose).patch(routes::set_quick_compose))
+        // mail in the system's search (macOS Spotlight), switched on here; the app does the indexing (spotlight.rs)
+        .route("/api/desktop/spotlight", get(routes::spotlight).patch(routes::set_spotlight))
         .fallback(move |req: Request| async move {
             match web {
                 Some(root) => web::page(root, req).await,

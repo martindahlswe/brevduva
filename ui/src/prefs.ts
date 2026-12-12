@@ -20,6 +20,8 @@ const DEFAULTS = {
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
   /** The smart folders in the sidebar: every account's starred mail, and every account's unread mail. */
   smartStarred: true, smartUnread: true,
+  /** At the start, offer the crash report the last run left (kept on this computer; nothing is sent by itself). */
+  offerCrashReports: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */
   shortcuts: "",
   /** The app's language (i18n.ts): "auto" follows the system (Swedish for sv*, otherwise English). */

@@ -7,6 +7,8 @@ import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
 import { Avatar } from "./ThreadBits.tsx";
 import { Icon, type IconName } from "./icons.tsx";
+import { useHints } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { IconButton, Menu, Skeleton, useDialog, useMedia, useToast, type MenuItem } from "./ui.tsx";
 import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
@@ -129,6 +131,7 @@ const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN
 function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, ...c }: Common & {
   item: MessageItem; folder: Folder; expanded: boolean; onToggle?: () => void; standalone?: boolean; inThread?: boolean; primary?: boolean;
 }) {
+  const hint = useHints();
   const toast = useToast();
   const dialog = useDialog();
   const [unsubscribed, setUnsubscribed] = useState(false);
@@ -267,7 +270,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     const find = (q: string) => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: q }));
     return [
       { label: t("Write to {who}", { who }), icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
-      ...(sender && !isDraft ? [{ label: t("Reply"), icon: "reply" as const, hint: "r", onClick: () => reply(false) }] : []),
+      ...(sender && !isDraft ? [{ label: t("Reply"), icon: "reply" as const, hint: hint("reply"), onClick: () => reply(false) }] : []),
       { divider: true, label: "" },
       { label: t("Copy email address"), icon: "copy", onClick: () => copy(p.address) },
       ...(p.name ? [{ label: t("Copy name and address"), icon: "copy" as const, onClick: () => copy(fmtAddr(p)) }] : []),
@@ -295,7 +298,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   /** Snooze from the phone's More menu: the same choices as the toolbar's, opened under the toolbar. */
   const snoozeMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, snoozeItems); };
   const toggleSeen = () => patch({ seen: !seen });
-  const readItem = seen ? { label: t("Mark as unread"), icon: "mail" as const, hint: "u" } : { label: t("Mark as read"), icon: "mailOpen" as const, hint: "Shift I" };
+  const readItem = seen ? { label: t("Mark as unread"), icon: "mail" as const, hint: hint("unread") } : { label: t("Mark as read"), icon: "mailOpen" as const, hint: hint("read") };
   const snooze = async (d: Date) => { try { await c.act("snooze", [m.id], undefined, { until: d.toISOString() }); c.onRemoved(m.id); } catch { /* toast already shown */ } };
   const toggleLabel = async (slug: string) => {
     const has = (m.labels ?? []).includes(slug);
@@ -352,44 +355,44 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <IconButton icon="chevronLeft" label={t("Back to the list")} className="back" onClick={c.onBack} />
           {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> {t("Edit draft")}</button> : (
             <>
-              {tight ? <IconButton icon="reply" label={t("Reply")} hint="r" onClick={() => reply(false)} />
-                : <button className="btn sm ghost" title={t("Reply") + " (r)"} onClick={() => reply(false)}><Icon name="reply" size={15} /> {t("Reply")}</button>}
-              <IconButton icon="replyAll" label={t("Reply all")} hint="a" onClick={() => reply(true)} />
-              {m.listPost && <IconButton icon="thread" label={t("Reply to list ({address})", { address: m.listPost })} hint="l" onClick={replyList} />}
-              <IconButton icon="forward" label={t("Forward")} hint="f" onClick={forward} />
+              {tight ? <IconButton icon="reply" label={t("Reply")} hint={hint("reply")} onClick={() => reply(false)} />
+                : <button className="btn sm ghost" title={withHint(t("Reply"), hint("reply"))} onClick={() => reply(false)}><Icon name="reply" size={15} /> {t("Reply")}</button>}
+              <IconButton icon="replyAll" label={t("Reply all")} hint={hint("replyAll")} onClick={() => reply(true)} />
+              {m.listPost && <IconButton icon="thread" label={t("Reply to list ({address})", { address: m.listPost })} hint={hint("replyList")} onClick={replyList} />}
+              <IconButton icon="forward" label={t("Forward")} hint={hint("forward")} onClick={forward} />
             </>
           )}
           {/* the same order as the selection toolbar and the right-click menu: remove | mark | file */}
           <span className="sep" />
-          {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label={t("Archive")} hint="e" onClick={() => run("move", archive)} />}
-          {mayRemove && <IconButton icon="trash" label={inTrash ? t("Delete forever…") : t("Delete")} hint="#" danger onClick={del} />}
-          {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? t("Not spam") : t("Report spam")} hint="!" onClick={() => run(inJunk ? "notspam" : "spam")} />}
+          {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label={t("Archive")} hint={hint("archive")} onClick={() => run("move", archive)} />}
+          {mayRemove && <IconButton icon="trash" label={inTrash ? t("Delete forever…") : t("Delete")} hint={hint("delete")} danger onClick={del} />}
+          {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? t("Not spam") : t("Report spam")} hint={hint("spam")} onClick={() => run(inJunk ? "notspam" : "spam")} />}
           {!narrow && <>
             <span className="sep" />
             {maySeen && <IconButton icon={readItem.icon} label={readItem.label} hint={readItem.hint} onClick={toggleSeen} />}
-            {mayFlag && <IconButton icon="star" label={m.flagged ? t("Remove star") : t("Star")} hint="s" active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
-            {mayRemove && <Menu icon="clock" iconOnly label={t("Snooze")} title={t("Snooze") + " (b)"} items={snoozeItems} />}
+            {mayFlag && <IconButton icon="star" label={m.flagged ? t("Remove star") : t("Star")} hint={hint("star")} active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
+            {mayRemove && <Menu icon="clock" iconOnly label={t("Snooze")} title={withHint(t("Snooze"), hint("snooze"))} items={snoozeItems} />}
           </>}
           <span className="sep" />
-          {mayRemove && <Menu icon="move" label={t("Move to")} title={t("Move to") + " (v)"} iconOnly={tight} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
+          {mayRemove && <Menu icon="move" label={t("Move to")} title={withHint(t("Move to"), hint("move"))} iconOnly={tight} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
           {!narrow && <Menu icon="copy" iconOnly label={t("Copy to")} filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
           {mayFlag && <Menu icon="tag" iconOnly label={t("Labels")} items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
           <span style={{ flex: 1 }} />
           <Menu icon="more" iconOnly label={t("More")} align="right" items={[
             // phones: what the toolbar has no room for, in the same order (spam | read, star, snooze)
             ...(narrow ? [
-              ...(junk && mayRemove ? [{ label: inJunk ? t("Not spam") : t("Report spam"), icon: "spam" as const, hint: "!", onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
+              ...(junk && mayRemove ? [{ label: inJunk ? t("Not spam") : t("Report spam"), icon: "spam" as const, hint: hint("spam"), onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
               ...(maySeen ? [{ ...readItem, onClick: toggleSeen }] : []),
-              ...(mayFlag ? [{ label: m.flagged ? t("Remove star") : t("Star"), icon: "star" as const, hint: "s", onClick: () => patch({ flagged: !m.flagged }) }] : []),
-              ...(mayRemove ? [{ label: t("Snooze"), icon: "clock" as const, hint: "b", onClick: snoozeMenu }] : []),
+              ...(mayFlag ? [{ label: m.flagged ? t("Remove star") : t("Star"), icon: "star" as const, hint: hint("star"), onClick: () => patch({ flagged: !m.flagged }) }] : []),
+              ...(mayRemove ? [{ label: t("Snooze"), icon: "clock" as const, hint: hint("snooze"), onClick: snoozeMenu }] : []),
               { label: "", divider: true },
             ] : []),
             ...(!isDraft ? [
-              ...(m.listPost && narrow ? [{ label: t("Reply to list"), icon: "thread" as const, hint: "l", onClick: replyList }] : []),
+              ...(m.listPost && narrow ? [{ label: t("Reply to list"), icon: "thread" as const, hint: hint("replyList"), onClick: replyList }] : []),
               { label: t("Forward as attachment"), icon: "forward" as const, onClick: forwardAsAttachment },
               { label: "", divider: true },
             ] : []),
-            ...(!isDraft && c.onMute && c.mayMute && mayRemove ? [{ label: c.muted ? t("Unmute conversation") : t("Mute conversation"), icon: (c.muted ? "bell" : "bellOff") as IconName, hint: "m", onClick: () => { c.onMute!(!c.muted); } }] : []),
+            ...(!isDraft && c.onMute && c.mayMute && mayRemove ? [{ label: c.muted ? t("Unmute conversation") : t("Mute conversation"), icon: (c.muted ? "bell" : "bellOff") as IconName, hint: hint("mute"), onClick: () => { c.onMute!(!c.muted); } }] : []),
             ...(folder.specialUse === "\\Sent" ? [reminder
               ? { label: t("Cancel reminder"), icon: "bell" as const, detail: whenLabel(new Date(reminder.due)), onClick: unremind }
               : { label: t("Remind me if no reply…"), icon: "bell" as const, onClick: remindMenu }] : []),

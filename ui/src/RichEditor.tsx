@@ -1,4 +1,6 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import { hintFor } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { EditorContent, Extension, Mark, Node, useEditor, useEditorState, type CommandProps, type Editor, type EditorOptions } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { EditorView } from "@tiptap/pm/view";
@@ -268,9 +270,9 @@ export const RichEditor = forwardRef<EditorHandle, {
   return (
     <div className={`editor${compact ? " compact" : ""}`}>
       <div className="toolbar-rt" role="toolbar" aria-label={t("Formatting")}>
-        <Btn label={<b>B</b>} title={t("Bold ({keys})", { keys: "Ctrl+B" })} active={s.bold} onClick={() => run().toggleBold().run()} />
-        <Btn label={<i>I</i>} title={t("Italic ({keys})", { keys: "Ctrl+I" })} active={s.italic} onClick={() => run().toggleItalic().run()} />
-        <Btn label={<u>U</u>} title={t("Underline ({keys})", { keys: "Ctrl+U" })} active={s.underline} onClick={() => run().toggleUnderline().run()} />
+        <Btn label={<b>B</b>} title={withHint(t("Bold"), hintFor("bold"))} active={s.bold} onClick={() => run().toggleBold().run()} />
+        <Btn label={<i>I</i>} title={withHint(t("Italic"), hintFor("italic"))} active={s.italic} onClick={() => run().toggleItalic().run()} />
+        <Btn label={<u>U</u>} title={withHint(t("Underline"), hintFor("underline"))} active={s.underline} onClick={() => run().toggleUnderline().run()} />
         <Btn label={<s>S</s>} title={t("Strikethrough")} active={s.strike} onClick={() => run().toggleStrike().run()} />
         <span className="tb-sep" />
         <select className="tb-select" aria-label={t("Font")} title={t("Font")} value={fontKey(s.font)} onChange={(e) => setStyle({ fontFamily: e.target.value || null })}>

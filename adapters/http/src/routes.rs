@@ -83,6 +83,36 @@ fn gone(r: Result<(), Error>) -> Response {
     }
 }
 
+/// The newest crash report not yet handled (null when there is none). Kept on this computer; nothing is sent anywhere.
+pub(crate) async fn crash_report() -> Response {
+    Json(brevduva_core::crash::pending()).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PageError {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    stack: String,
+}
+
+/// The page's error boundary caught an error that blanked a window: written down as a crash report.
+pub(crate) async fn record_crash(Body(e): Body<PageError>) -> Response {
+    let written = brevduva_core::crash::record_page_error(&e.message, &e.stack);
+    Json(json!({ "written": written })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Handled {
+    name: String,
+}
+
+/// The report was read and put away, or reported: not offered again.
+pub(crate) async fn crash_handled(Body(h): Body<Handled>) -> Response {
+    brevduva_core::crash::handled(&h.name);
+    StatusCode::NO_CONTENT.into_response()
+}
+
 pub(crate) async fn accounts(State(app): Shared) -> Response {
     answer(app.core.accounts().await)
 }
@@ -1255,6 +1285,14 @@ pub(crate) async fn quick_compose(State(app): Shared) -> Response {
 
 pub(crate) async fn set_quick_compose(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.set_quick_compose(input).await)
+}
+
+pub(crate) async fn spotlight(State(app): Shared) -> Response {
+    answer(app.core.spotlight().await)
+}
+
+pub(crate) async fn set_spotlight(State(app): Shared, Body(input): Body<brevduva_core::spotlight::SpotlightPatch>) -> Response {
+    answer(app.core.set_spotlight(input).await)
 }
 
 pub(crate) async fn desktop_reminders(State(app): Shared) -> Response {

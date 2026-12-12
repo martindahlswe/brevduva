@@ -526,6 +526,9 @@ const MIGRATIONS: &[&str] = &[
     // 23 (1.2 review): the message is encrypted (its body structure says multipart/encrypted or S/MIME), so a reply
     // from a notification can refuse it when the body can't be read (offline). Mail mirrored before counts as not.
     "alter table messages add column encrypted integer not null default 0;",
+    // 24 (Spotlight): the messages handed to the system's search (core/src/spotlight.rs), by id. No reference to
+    // messages: a row whose message is gone is one to take back from Spotlight.
+    "create table spotlight (message_id integer primary key) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

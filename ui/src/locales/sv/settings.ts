@@ -604,5 +604,10 @@ const sv: Catalogue = {
   "Keep editing": "Fortsätt redigera",
   "Discard": "Släng",
   "Unsaved changes": "Osparade ändringar",
+  // Privacy: Spotlight and crash reports
+  "Show mail in Spotlight": "Visa e-post i Spotlight",
+  "Spotlight finds your messages by subject, sender and their first lines, and opens them here. Anyone using this computer account can search them. Turning it off removes your mail from Spotlight.": "Spotlight hittar dina meddelanden via ämne, avsändare och de första raderna och öppnar dem här. Alla som använder det här användarkontot på datorn kan söka bland dem. Stänger du av det tas din e-post bort från Spotlight.",
+  "Offer to report crashes": "Erbjud att rapportera krascher",
+  "When Brevduva closed unexpectedly, show the report at the next start so you can read it and, if you want, report it on GitHub yourself. Reports stay on this computer; nothing is ever sent by itself.": "Om Brevduva avslutades oväntat visas rapporten vid nästa start, så att du kan läsa den och, om du vill, själv rapportera den på GitHub. Rapporterna stannar på den här datorn; inget skickas någonsin automatiskt.",
 };
 export default sv;
