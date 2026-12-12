@@ -174,6 +174,8 @@ pub(crate) struct Mail {
     pub references: Vec<String>,
     pub attachments: Vec<AttachmentIn>,
     pub read_receipt: bool,
+    /// The sender's Autocrypt header line (sent mail only, [`crate::encryption`]).
+    pub autocrypt: Option<String>,
 }
 
 /// Who a message is from: an identity of the account.
@@ -287,6 +289,7 @@ fn mail_in(i: &mut In, draft: bool) -> Mail {
         references: i.strings("references"),
         attachments: attachments_in(i),
         read_receipt: i.bool("readReceipt").unwrap_or(false),
+        autocrypt: None,
     }
 }
 
@@ -398,7 +401,7 @@ impl Core {
         };
         images.extend(files);
         let reply_to = (!from.reply_to.is_empty() && !from.reply_to.eq_ignore_ascii_case(&from.email)).then(|| from.reply_to.clone());
-        Ok(compose::build(&Outgoing {
+        let built = compose::build(&Outgoing {
             from_name: from.name.clone(),
             from_email: from.email.clone(),
             reply_to,
@@ -415,7 +418,12 @@ impl Core {
             attachments: images,
             keep_bcc,
             date_ms: store::now_ms(),
-        }))
+        });
+        // a header of its own at the top: everything else stays as built
+        Ok(match &m.autocrypt {
+            Some(h) => [format!("{h}\r\n").into_bytes(), built].concat(),
+            None => built,
+        })
     }
 
     pub(crate) async fn prepare(&self, from: &Sender, m: &Mail, security: Option<crate::protect::SecurityRequest>) -> Result<Prepared, Error> {
@@ -447,13 +455,30 @@ impl Core {
     /// SMTP delivery, then a copy in Sent (unless the provider files one itself). `delivered` runs as soon as the server
     /// has taken the message, before the copy is saved.
     pub(crate) async fn deliver(&self, account_id: &str, p: &Prepared, delivered: impl AsyncFnOnce() -> Result<(), Error>) -> Result<(), Error> {
+        self.deliver_parts(account_id, p, false, |_| std::future::ready(()), delivered).await
+    }
+
+    /// [`Core::deliver`] in parts: the main transaction (skipped when `main_sent`: an earlier try sent it), then each
+    /// Bcc copy, `sent` told of each that went, so that a try after a failure sends only what didn't go.
+    pub(crate) async fn deliver_parts<F: Future<Output = ()>>(
+        &self,
+        account_id: &str,
+        p: &Prepared,
+        main_sent: bool,
+        sent: impl Fn(Part) -> F,
+        delivered: impl AsyncFnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let (imap, smtp_server) = self.account_servers(account_id).await?;
-        if !p.to.is_empty() {
-            smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
+        if !p.to.is_empty() && !main_sent {
+            let r = smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await;
+            went(r, &imap.host).await?;
+            sent(Part::Main).await;
         }
         // Bcc copies encrypted one by one go in transactions of their own
         for (to, raw) in &p.copies {
-            smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
+            let r = smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await;
+            went(r, &imap.host).await?;
+            sent(Part::Copy(to.clone())).await;
         }
         delivered().await?;
         if auto_saves_sent(&smtp_server.host) {
@@ -485,7 +510,7 @@ impl Core {
         let mut i = In::new(&input);
         let identity = i.uuid("identityId");
         let draft_uid = i.int("draftUid");
-        let m = mail_in(&mut i, false);
+        let mut m = mail_in(&mut i, false);
         let delay = i.int("delaySeconds").unwrap_or(0);
         if !(0..=60).contains(&delay) {
             i.issue(&["delaySeconds"], if delay < 0 { "Number must be greater than or equal to 0" } else { "Number must be less than or equal to 60" });
@@ -505,6 +530,7 @@ impl Core {
         i.done()?;
         self.account_servers(account_id).await?;
         let from = self.sender(account_id, identity.as_deref()).await?;
+        m.autocrypt = self.autocrypt_header(account_id, &from.email).await;
         let prepared = self.prepare(&from, &m, security).await?;
         let draft_uid = draft_uid.map(|u| u as u32);
         if let Some(Some(at)) = at {
@@ -703,7 +729,7 @@ impl Core {
                 date_ms: store::now_ms(),
             });
             let (_, smtp_server) = self.account_servers(&m.account_id).await?;
-            smtp::send(&smtp_server, &from.email, std::slice::from_ref(&to), &raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
+            smtp::send(&smtp_server, &from.email, std::slice::from_ref(&to), &raw).await.map_err(smtp_refused)?;
         }
         let uid = m.uid;
         // the server may not keep keywords
@@ -835,6 +861,46 @@ impl Core {
     }
 }
 
+/// A part of a delivery that went: the main transaction (To and Cc, or everyone), or the copy for one Bcc recipient.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Part {
+    Main,
+    Copy(String),
+}
+
+/// A send's result as the core's error. The outgoing server not reached with no network is waited for; but when the
+/// incoming server's name (`imap_host`) can be looked up, the network is there, and the outgoing server's name may be
+/// wrong (a typo would otherwise be waited for forever): then it is a failure that may pass, tried for a day.
+async fn went(r: Result<(), smtp::SmtpError>, imap_host: &str) -> Result<(), Error> {
+    match r {
+        Ok(()) => Ok(()),
+        Err(e) => Err(smtp_refused(offline_or_not(e, imap_host).await)),
+    }
+}
+
+/// See [`went`]: an `Offline` failure is only that when `imap_host` can't be looked up either.
+pub(crate) async fn offline_or_not(e: smtp::SmtpError, imap_host: &str) -> smtp::SmtpError {
+    if e.1 != smtp::Failure::Offline {
+        return e;
+    }
+    let found = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((imap_host, 0)))
+        .await
+        .is_ok_and(|r| r.is_ok_and(|mut a| a.next().is_some()));
+    if found { smtp::SmtpError(e.0, smtp::Failure::Temporary) } else { e }
+}
+
+/// An SMTP failure as the core's error: what may work later is `Lost`, no network `Offline` (the outbox tells them
+/// apart from a refusal, which stops).
+pub(crate) fn smtp_refused(e: smtp::SmtpError) -> Error {
+    let why = match e.1 {
+        smtp::Failure::Offline => Refusal::Offline,
+        smtp::Failure::Temporary => Refusal::Lost,
+        // it may have been delivered: never sent again by itself
+        smtp::Failure::Permanent | smtp::Failure::MaybeSent => Refusal::Unavailable,
+    };
+    Error::Refused(why, e.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -850,5 +916,78 @@ mod tests {
         let m = mail_in(&mut i, false);
         assert_eq!(m.to.len(), 1);
         assert_eq!(i.issues.len(), 1);
+    }
+
+    fn me() -> Sender {
+        Sender { name: "Anna".into(), email: "anna@example.test".into(), signature_text: "Anna".into(), ..Default::default() }
+    }
+
+    /// A message written as plain text (no `html`) is sent as one text/plain part, its lines as typed.
+    #[tokio::test]
+    async fn plain_text_is_sent_as_text_plain_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let text = "Hej Bo,\n\nA line that is rather long, longer than the seventy-two characters mail used to wrap at, kept whole.\n\n-- \nAnna\n\nOn Monday, Bo wrote:\n> Hej";
+        let v = json!({ "to": ["Bo <bo@example.test>"], "subject": "Plain", "text": text });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, false);
+        i.done().unwrap();
+        assert!(m.html.is_none());
+        let raw = core.build_raw(&me(), &m, false, None).await.unwrap();
+        let s = String::from_utf8(raw.clone()).unwrap();
+        assert!(s.contains("Content-Type: text/plain; charset=utf-8\r\n"), "{s}");
+        assert!(!s.contains("multipart") && !s.contains("text/html"), "{s}");
+        let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(p.body_text(0).unwrap().replace("\r\n", "\n").trim_end(), text);
+        assert!(p.body_html(0).is_none_or(|h| !h.contains("<p>")));
+
+        // the same with html: both parts, as before
+        let v = json!({ "to": ["bo@example.test"], "text": "Hej", "html": "<p>Hej</p>" });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, false);
+        let s = String::from_utf8(core.build_raw(&me(), &m, false, None).await.unwrap()).unwrap();
+        assert!(s.contains("multipart/alternative") && s.contains("text/html"), "{s}");
+    }
+
+    /// A plain-text draft has no HTML part, so it comes back (load_draft) with `html` null and opens as plain text;
+    /// a rich one comes back with its HTML, its styles kept.
+    #[tokio::test]
+    async fn drafts_keep_their_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let v = json!({ "to": ["bo@example.test"], "subject": "Utkast", "text": "Hej\n> citat\n\n-- \nAnna" });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, true);
+        let raw = core.build_raw(&me(), &m, true, None).await.unwrap();
+        let b = body::parse(&raw);
+        assert!(b.html.is_none());
+        assert_eq!(b.text.trim_end(), "Hej\n> citat\n\n-- \nAnna");
+        assert_eq!(compose::draft_fields(&raw).subject, "Utkast");
+
+        let html = r#"<p style="text-align: center"><span style="font-family: Georgia, serif; font-size: 18px; color: #c0392b">Hej</span> <u>du</u></p>"#;
+        let v = json!({ "to": ["bo@example.test"], "text": "Hej du", "html": html });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, true);
+        let raw = core.build_raw(&me(), &m, true, None).await.unwrap();
+        let b = body::parse(&raw);
+        let back = sanitize::sanitize(&b.html.unwrap(), true).html;
+        assert!(back.contains("text-align:center") || back.contains("text-align: center"), "{back}");
+        assert!(back.contains("font-family:Georgia, serif") || back.contains("font-family: Georgia, serif"), "{back}");
+        assert!(back.contains("color:#c0392b") || back.contains("color: #c0392b"), "{back}");
+        assert!(back.contains("font-size:18px") || back.contains("font-size: 18px"), "{back}");
+        assert!(back.contains("<u>du</u>"), "{back}");
+    }
+
+    #[tokio::test]
+    async fn an_outgoing_server_not_found_with_the_network_there_is_not_waited_for_forever() {
+        let not_found = || smtp::SmtpError("The outgoing mail server address \"smtp.exmaple.test\" could not be found.".into(), smtp::Failure::Offline);
+        // the incoming server's name can be looked up: the network is there, the outgoing server's name may be wrong
+        let e = offline_or_not(not_found(), "localhost").await;
+        assert_eq!(e.1, smtp::Failure::Temporary);
+        assert!(matches!(smtp_refused(e), Error::Refused(Refusal::Lost, _)));
+        // neither can: no network, wait for it
+        assert_eq!(offline_or_not(not_found(), "imap.nowhere.invalid").await.1, smtp::Failure::Offline);
+        // anything else is left as it is
+        assert_eq!(offline_or_not(smtp::SmtpError("x".into(), smtp::Failure::Permanent), "localhost").await.1, smtp::Failure::Permanent);
     }
 }

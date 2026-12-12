@@ -49,6 +49,9 @@ struct UndoEntry {
 
 /// An Undo: (account, where the messages went, when).
 type Undoable = (String, Vec<UndoEntry>, Instant);
+/// An Undo of a move made while the server couldn't be reached: (account, each message's id and the folder it came
+/// from, the folder it went to, when).
+type QueuedUndo = (String, Vec<(i64, i64)>, i64, Instant);
 /// A snooze that's due: (id, the Snoozed folder's id, its path, the UID there, the folder it goes back to).
 type Due = (i64, i64, String, i64, String);
 
@@ -61,6 +64,7 @@ pub(crate) struct Changes {
     /// one flag change to a folder's mirror at a time (a sync that read flags before a change mustn't write them after)
     flag_locks: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     undo: Mutex<HashMap<String, Undoable>>,
+    queued_undo: Mutex<HashMap<String, QueuedUndo>>,
     snoozing: Mutex<bool>,
 }
 
@@ -427,8 +431,84 @@ impl Core {
         Some(token)
     }
 
+    /// An Undo for messages moved while the server couldn't be reached (`moved`: each one's id and the folder it came
+    /// from; `dest`: where it went), so a decision that moved them can be taken back as one moved online is. The token.
+    pub(crate) fn remember_queued_undo(&self, account: &str, moved: Vec<(i64, i64)>, dest: i64) -> Option<String> {
+        if moved.is_empty() {
+            return None;
+        }
+        let token = store::new_id();
+        let mut undo = self.changes.queued_undo.lock().unwrap_or_else(|p| p.into_inner());
+        undo.retain(|_, (_, _, _, at)| at.elapsed() < UNDO_FOR);
+        undo.insert(token.clone(), (account.to_string(), moved, dest, Instant::now()));
+        Some(token)
+    }
+
+    /// Takes back a move made while the server couldn't be reached: a move still waiting is dropped from the queue (the
+    /// message is back where it was, here and on the server, which never saw it); one the server has made since is
+    /// moved back as any message is (online, or queued again). Messages moved on since are left where they are.
+    async fn undo_queued(&self, account: &str, moved: Vec<(i64, i64)>, dest: i64) -> Result<Value, Error> {
+        let (dropped, made): (usize, Vec<(i64, i64)>) = {
+            // not while the queue is being sent: a move half made can't be taken back here
+            let lock = self.changes.replaying.lock().unwrap_or_else(|p| p.into_inner()).entry(account.to_string()).or_default().clone();
+            let _one = lock.lock().await;
+            self.read(move |c| {
+                let tx = c.transaction()?;
+                let (mut dropped, mut made, mut touched) = (0, Vec::new(), vec![dest]);
+                for (id, from) in moved {
+                    let Some((folder, uid)) = tx.query_row("select folder_id, uid from messages where id = ?1", [id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).optional()? else {
+                        continue;
+                    };
+                    if folder != dest {
+                        continue;
+                    }
+                    let waiting: Option<(i64, i64, i64)> = tx
+                        .query_row(
+                            "select id, folder_id, uid from pending_changes where message_id = ?1 and action = 'move' and dest_folder_id = ?2 order by id desc limit 1",
+                            params![id, dest],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    match (uid < 0, waiting) {
+                        (true, Some((pid, pfolder, puid))) => {
+                            tx.execute("delete from pending_changes where id = ?1", [pid])?;
+                            tx.execute("update messages set folder_id = ?2, uid = ?3 where id = ?1", params![id, pfolder, puid])?;
+                            touched.push(pfolder);
+                            dropped += 1;
+                        }
+                        // made on the server since: moved back as any message is
+                        (false, _) => made.push((id, from)),
+                        _ => {}
+                    }
+                }
+                recount(&tx, &touched)?;
+                tx.commit()?;
+                Ok((dropped, made))
+            })
+            .await?
+        };
+        let mut sources: Vec<i64> = made.iter().map(|m| m.1).collect();
+        sources.sort_unstable();
+        sources.dedup();
+        let mut restored = dropped;
+        for from in sources {
+            let ids: Vec<String> = made.iter().filter(|m| m.1 == from).map(|m| m.0.to_string()).collect();
+            // (its own Undo isn't offered: this is the Undo)
+            restored += self.bulk(json!({ "action": "move", "messageIds": ids, "targetFolderId": from.to_string() })).await?.affected;
+        }
+        self.publish(Event::Sync { account_id: account.to_string(), folder_id: None });
+        Ok(json!({ "restored": restored }))
+    }
+
     /// `POST /api/undo/:token`: moves exactly the moved messages back.
     pub async fn undo(&self, token: &str) -> Result<Value, Error> {
+        let queued = self.changes.queued_undo.lock().unwrap_or_else(|p| p.into_inner()).remove(token);
+        if let Some((account, moved, dest, at)) = queued {
+            if at.elapsed() >= UNDO_FOR {
+                return Err(Error::Refused(Refusal::Gone, "This can no longer be undone".into()));
+            }
+            return self.undo_queued(&account, moved, dest).await;
+        }
         let entry = self.changes.undo.lock().unwrap_or_else(|p| p.into_inner()).remove(token);
         let Some((account, entries, at)) = entry.filter(|(_, _, at)| at.elapsed() < UNDO_FOR) else {
             return Err(Error::Refused(Refusal::Gone, "This can no longer be undone".into()));
@@ -773,7 +853,12 @@ impl Core {
             s.logout().await;
             r.map(|_| (touched, undo))
         };
-        let Some((touched, undo)) = self.online_or_queued(&account, online, queue).await? else {
+        let queued = self.online_or_queued(&account, online, queue).await?;
+        // starred senders are known ones: a No about them in the Screener goes
+        if action == "star" {
+            self.forgive_known_later();
+        }
+        let Some((touched, undo)) = queued else {
             return Ok(Bulk { affected, undo: Some(None), queued: Some(true) });
         };
         self.read(move |c| recount(c, &touched)).await?;

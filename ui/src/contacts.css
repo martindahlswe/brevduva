@@ -96,3 +96,35 @@ button.con-chip:hover { background: color-mix(in srgb, var(--c-primary) 22%, var
   .con-back { display: inline-flex; justify-self: start; }
   .con-address-grid { margin: 0; grid-template-columns: 1fr 1fr; }
 }
+
+/* photos: in the editor (choose, crop, remove), and the square they are cropped in */
+.con-photo-edit { display: flex; align-items: center; gap: 14px; }
+.con-photo-edit .con-photo { width: 64px; height: 64px; }
+.con-photo-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.con-photo-buttons .btn { display: inline-flex; align-items: center; gap: 5px; }
+img.avatar { object-fit: cover; }
+.con-crop .modal-body { display: grid; gap: 10px; justify-items: center; }
+.con-crop .dialog-title, .con-crop .dialog-message { justify-self: stretch; }
+.con-crop-box { position: relative; overflow: hidden; border-radius: var(--r); background: var(--c-hover); cursor: grab; touch-action: none; user-select: none; }
+.con-crop-box:active { cursor: grabbing; }
+.con-crop-box:focus-visible { outline: 2px solid var(--c-primary); outline-offset: 2px; }
+.con-crop-box img { position: absolute; left: 0; top: 0; max-width: none; transform-origin: 0 0; pointer-events: none; }
+.con-crop-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgb(0 0 0 / 35%); pointer-events: none; }
+.con-crop-zoom { display: flex; align-items: center; gap: 8px; width: 288px; }
+.con-crop-zoom input { flex: 1; accent-color: var(--c-primary); }
+
+/* merging duplicates: the cards side by side, what is kept from each */
+.con-merge { max-width: none; }
+.con-merge-head { display: grid; gap: 6px; }
+.con-merge-cols { display: grid; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+.con-merge-col { display: grid; align-content: start; justify-items: start; gap: 6px; min-width: 0; padding: 12px; border: 1px solid var(--c-border); border-radius: var(--r); }
+.con-merge-col.kept { border-color: var(--c-primary); box-shadow: 0 0 0 1px var(--c-primary); }
+.con-merge-col.left-out { opacity: .55; }
+.con-merge-col .con-photo { width: 56px; height: 56px; font-size: 19px; }
+.con-merge-use, .con-merge-pick label, .con-merge-nophoto { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.con-merge-name { overflow-wrap: anywhere; }
+.con-merge-facts { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12.5px; min-width: 0; }
+.con-merge-facts li { display: flex; gap: 6px; align-items: baseline; overflow-wrap: anywhere; min-width: 0; }
+.con-merge-facts .icon { flex: none; color: var(--c-muted); position: relative; top: 2px; }
+.con-merge-pick { border: 0; margin: 4px 0 0; padding: 6px 0 0; border-top: 1px solid var(--c-border); display: grid; gap: 4px; justify-self: stretch; }
+.con-merge-sum { margin: 0; }

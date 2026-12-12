@@ -594,3 +594,144 @@ pub fn pgp_verify(signed: &[u8], armored_signature: &str, known: &[StoredKey], f
     }));
     judge(Some(s), checked, &known, from)
 }
+
+/// A key made here: as stored (unlocked; the app seals it), and the backup file (armored, locked with the passphrase).
+pub struct Generated {
+    pub key: ParsedKey,
+    pub backup: String,
+}
+
+/// Makes an OpenPGP key for these addresses: an Ed25519 primary key that certifies and signs, and a Curve25519 subkey
+/// that encrypts (v4, the kind every OpenPGP program reads). It doesn't expire. `passphrase` locks the backup copy.
+pub fn pgp_generate(name: &str, emails: &[String], passphrase: &str) -> Result<Generated, String> {
+    use pgp::composed::{EncryptionCaps, KeyType, SecretKeyParamsBuilder, SubkeyParamsBuilder};
+    use pgp::crypto::ecc_curve::ECCCurve;
+    use pgp::crypto::hash::HashAlgorithm as H;
+    use pgp::crypto::sym::SymmetricKeyAlgorithm as S;
+    if emails.is_empty() {
+        return Err("A key needs at least one address".into());
+    }
+    if passphrase.chars().count() < 8 {
+        return Err("Choose a passphrase of at least 8 characters".into());
+    }
+    let clean = |s: &str| s.chars().filter(|c| !c.is_control() && !"<>".contains(*c)).collect::<String>().trim().to_string();
+    let name = clean(name);
+    let uid = |e: &str| if name.is_empty() { format!("<{e}>") } else { format!("{name} <{e}>") };
+    let mut enc = SubkeyParamsBuilder::default();
+    enc.key_type(KeyType::ECDH(ECCCurve::Curve25519Legacy)).can_encrypt(EncryptionCaps::All);
+    let mut p = SecretKeyParamsBuilder::default();
+    p.key_type(KeyType::Ed25519Legacy)
+        .can_certify(true)
+        .can_sign(true)
+        .primary_user_id(uid(&emails[0]))
+        .user_ids(emails[1..].iter().map(|e| uid(e)).collect())
+        .preferred_symmetric_algorithms([S::AES256, S::AES128].into_iter().collect())
+        .preferred_hash_algorithms([H::Sha256, H::Sha512].into_iter().collect())
+        .subkeys(vec![enc.build().map_err(err_text)?]);
+    let params = p.build().map_err(err_text)?;
+    let mut rng = rand::thread_rng();
+    let secret = params.generate(&mut rng).map_err(err_text)?;
+    let plain = secret.to_armored_string(Default::default()).map_err(err_text)?;
+    let mut locked = secret;
+    let pw = Password::from(passphrase);
+    locked.primary_key.set_password(&mut rng, &pw).map_err(err_text)?;
+    for s in &mut locked.secret_subkeys {
+        s.key.set_password(&mut rng, &pw).map_err(err_text)?;
+    }
+    let backup = locked.to_armored_string(Default::default()).map_err(err_text)?;
+    let r = parse_pgp(plain.as_bytes(), None);
+    let key = r.keys.into_iter().next().ok_or_else(|| r.errors.join("; "))?;
+    Ok(Generated { key, backup })
+}
+
+/// The smallest form of a public key for an Autocrypt header (binary): the primary key, the user IDs for `addr` (or the
+/// first one when none name it), and the subkeys that sign and encrypt now.
+pub fn autocrypt_keydata(public_armored: &str, addr: &str) -> Result<Vec<u8>, String> {
+    use pgp::ser::Serialize;
+    let k = read_public(public_armored).ok_or("the key cannot be read")?;
+    let now = now_secs();
+    let addr = addr.trim().to_lowercase();
+    let mut users: Vec<_> = k.details.users.iter().filter(|u| String::from_utf8_lossy(u.id.id()).to_lowercase().contains(&addr)).cloned().collect();
+    if users.is_empty() {
+        users.extend(k.details.users.first().cloned());
+    }
+    let keep: Vec<usize> = [encryption_key(&k, now).ok().flatten(), signing_key(&k, now).ok().flatten()].into_iter().flatten().collect();
+    let small = SignedPublicKey {
+        primary_key: k.primary_key.clone(),
+        details: pgp::composed::SignedKeyDetails {
+            revocation_signatures: k.details.revocation_signatures.clone(),
+            direct_signatures: k.details.direct_signatures.clone(),
+            users,
+            user_attributes: Vec::new(),
+        },
+        public_subkeys: k.public_subkeys.iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, s)| s.clone()).collect(),
+    };
+    small.to_bytes().map_err(err_text)
+}
+
+/// The public key in `data` (armored or binary, maybe several) that can encrypt and, with `named`, has a user ID for
+/// `addr`: what a Web Key Directory (named) or an Autocrypt header (the header says whose it is) gives. Only `addr` is
+/// kept as its address.
+pub fn public_key_for(data: &[u8], addr: &str, named: bool) -> Option<ParsedKey> {
+    let addr = addr.trim().to_lowercase();
+    let r = parse_pgp(data, None);
+    let mut k = r.keys.into_iter().find(|k| !k.has_private && k.can_encrypt && (!named || k.emails.contains(&addr)))?;
+    k.emails = vec![addr];
+    Some(k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(k: &ParsedKey) -> StoredKey {
+        k.stored("x")
+    }
+
+    #[test]
+    fn made_key_round_trip() {
+        let g = pgp_generate("Ada Lovelace", &["ada@example.org".into(), "ada@work.example".into()], "correct horse battery").unwrap();
+        let k = &g.key;
+        assert!(k.has_private && k.can_sign && k.can_encrypt);
+        assert_eq!(k.emails, vec!["ada@example.org", "ada@work.example"]);
+        assert_eq!(k.name, "Ada Lovelace");
+        assert!(k.not_after.is_none(), "it doesn't expire");
+        // encrypt to self, decrypt with the stored key
+        let me = stored(k);
+        let sealed = pgp_encrypt(b"hello me", std::slice::from_ref(&me)).unwrap();
+        let open = pgp_decrypt(&sealed, std::slice::from_ref(&me), &[], "ada@example.org");
+        assert_eq!(open.data.as_deref(), Some(&b"hello me"[..]));
+        // the backup needs the passphrase, and with it gives the same key again
+        assert!(g.backup.contains("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+        let locked = parse_pgp(g.backup.as_bytes(), None);
+        assert!(locked.needs_password && locked.keys.is_empty());
+        assert!(parse_pgp(g.backup.as_bytes(), Some("wrong")).keys.is_empty());
+        let back = parse_pgp(g.backup.as_bytes(), Some("correct horse battery"));
+        assert_eq!(back.keys.len(), 1);
+        let again = stored(&back.keys[0]);
+        assert_eq!(again.fingerprint, k.fingerprint);
+        let open = pgp_decrypt(&sealed, std::slice::from_ref(&again), &[], "ada@example.org");
+        assert_eq!(open.data.as_deref(), Some(&b"hello me"[..]));
+        // and it signs
+        let sig = pgp_sign(b"signed text", &me).unwrap();
+        let v = pgp_verify(b"signed text", &sig, std::slice::from_ref(&me), "ada@example.org");
+        assert_eq!(v.status, SignatureStatus::Valid);
+        // short passphrases are refused
+        assert!(pgp_generate("A", &["a@b.se".into()], "short").is_err());
+    }
+
+    #[test]
+    fn autocrypt_key_is_small_and_works() {
+        let g = pgp_generate("Bo", &["bo@example.org".into(), "bo@other.example".into()], "a long passphrase").unwrap();
+        let data = autocrypt_keydata(&g.key.public_data, "bo@other.example").unwrap();
+        let k = public_key_for(&data, "bo@other.example", true).unwrap();
+        assert_eq!(k.fingerprint, g.key.fingerprint);
+        assert_eq!(k.emails, vec!["bo@other.example"]);
+        assert_eq!(k.info["userIds"].as_array().map(Vec::len), Some(1), "only the user ID for that address");
+        assert!(public_key_for(&data, "bo@example.org", true).is_none(), "the other address was left out");
+        assert_eq!(public_key_for(&data, "Bo@Example.org", false).unwrap().emails, vec!["bo@example.org"], "an Autocrypt header names it");
+        // what was found encrypts
+        let sealed = pgp_encrypt(b"x", &[k.stored("y")]).unwrap();
+        assert_eq!(pgp_decrypt(&sealed, &[g.key.stored("z")], &[], "").data.as_deref(), Some(&b"x"[..]));
+    }
+}

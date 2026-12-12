@@ -2,9 +2,15 @@
 //! ones shown have been read since; at most five are shown and the rest summed up; a click opens the message), and
 //! reminders for calendar events (the service works out which alarms are due, asked at the turn of each minute).
 //!
-//! Buttons: new mail has Reply (the app's reply composer), Archive (when the account has an Archive folder) and Mark as
-//! read; those two are the message list's own change, made through the service (queued when offline), and the
-//! notification goes. A reminder has Join (when the event has an online meeting; the page joins it as the menu bar
+//! Buttons: new mail has Reply, Archive (when the account has an Archive folder) and Mark as read; those two are the
+//! message list's own change, made through the service (queued when offline), and the notification goes. Reply takes
+//! the answer in the notification itself where the system can (macOS, Windows): the service sends it as the composer
+//! would (`/api/desktop/notifications/reply`: the signature, the quote, the undo-send delay), and if it can't, a notice
+//! says so and a click on it opens the reply composer with what was typed. On Linux Reply opens the composer.
+//!
+//! Quiet hours (the service says which new mail is `quiet`): shown without a banner or a sound, only listed, where the
+//! system can (macOS: a passive notification; Windows: a toast that goes straight to the notification centre), and not
+//! at all on Linux. The system's own Focus / Do Not Disturb is left to the system. A reminder has Join (when the event has an online meeting; the page joins it as the menu bar
 //! does) and Snooze, which the service hands out again five minutes later. A click on a reminder opens the event in
 //! the calendar. Alarms missed while the computer slept come as one notice.
 //!
@@ -20,6 +26,7 @@
 //! still holds the toast. They go under the app's ID, which the installer's Start menu shortcut registers, tagged with
 //! the notification's id so they can be withdrawn.
 
+use crate::lang::{tr, trf};
 use std::{
     collections::HashMap,
     sync::{
@@ -50,22 +57,24 @@ pub struct Note<'a> {
     pub subtitle: &'a str,
     pub body: &'a str,
     pub kind: Kind,
+    /// Quiet hours: no banner and no sound.
+    pub quiet: bool,
 }
 
 /// The buttons, in the order they're shown: (action id, label).
 pub fn buttons(kind: Kind) -> Vec<(&'static str, &'static str)> {
     match kind {
         Kind::Plain => vec![],
-        Kind::Mail { archive: true } => vec![("reply", "Reply"), ("archive", "Archive"), ("read", "Mark as Read")],
-        Kind::Mail { archive: false } => vec![("reply", "Reply"), ("read", "Mark as Read")],
-        Kind::Reminder { join: true } => vec![("join", "Join"), ("snooze", "Snooze 5 min")],
-        Kind::Reminder { join: false } => vec![("snooze", "Snooze 5 min")],
+        Kind::Mail { archive: true } => vec![("reply", tr("Reply")), ("archive", tr("Archive")), ("read", tr("Mark as Read"))],
+        Kind::Mail { archive: false } => vec![("reply", tr("Reply")), ("read", tr("Mark as Read"))],
+        Kind::Reminder { join: true } => vec![("join", tr("Join")), ("snooze", tr("Snooze 5 min"))],
+        Kind::Reminder { join: false } => vec![("snooze", tr("Snooze 5 min"))],
     }
 }
 
 /// A notification with no buttons (the updater's, the checks').
 pub fn show(id: &str, title: &str, subtitle: &str, body: &str) {
-    show_note(&Note { id, title, subtitle, body, kind: Kind::Plain });
+    show_note(&Note { id, title, subtitle, body, kind: Kind::Plain, quiet: false });
 }
 
 /// The reminders shown, by notification id ("r-<launch>-<n>"), for their buttons (a restart forgets them: a click then
@@ -89,17 +98,26 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::t
     withdraw(&done);
     for m in fresh.iter().take(5) {
         let (id, from, subject) = (text(&m["id"]), text(&m["from"]), text(&m["subject"]));
+        // the account, and the folder when it isn't the Inbox (a shared folder switched on)
+        let subtitle = match (text(&m["account"]), text(&m["folder"])) {
+            (a, f) if f.is_empty() => a,
+            (a, f) if a.is_empty() => f,
+            (a, f) => format!("{a} \u{2013} {f}"),
+        };
         show_note(&Note {
             id: &id,
-            title: if from.is_empty() { "New mail" } else { &from },
-            subtitle: m["account"].as_str().unwrap_or(""),
-            body: if subject.is_empty() { "(no subject)" } else { &subject },
+            title: if from.is_empty() { tr("New mail") } else { &from },
+            subtitle: &subtitle,
+            body: if subject.is_empty() { tr("(no subject)") } else { &subject },
             kind: Kind::Mail { archive: m["canArchive"].as_bool().unwrap_or(false) },
+            quiet: m["quiet"].as_bool().unwrap_or(false),
         });
     }
     if fresh.len() > 5 {
         let id = format!("more-{}", chrono::Utc::now().timestamp_millis());
-        show(&id, "New mail", "", &format!("{} more new messages", fresh.len() - 5));
+        let body = trf("{0} more new messages", &[&(fresh.len() - 5).to_string()]);
+        let quiet = fresh[5..].iter().all(|m| m["quiet"].as_bool().unwrap_or(false));
+        show_note(&Note { id: &id, title: tr("New mail"), subtitle: "", body: &body, kind: Kind::Plain, quiet });
     }
     let _ = app;
 }
@@ -122,12 +140,12 @@ pub async fn remind(app: AppHandle, client: reqwest::Client) {
         }
         match missed.len() {
             0 => {}
-            1 => show_reminder(missed[0].clone(), "Missed: "),
+            1 => show_reminder(missed[0].clone(), tr("Missed: ")),
             n => {
                 let titles: Vec<&str> = missed.iter().filter_map(|m| m["title"].as_str()).take(2).collect();
-                let body = if n > 2 { format!("{} and {} more", titles.join(", "), n - 2) } else { titles.join(" and ") };
+                let body = if n > 2 { trf("{0} and {1} more", &[&titles.join(", "), &(n - 2).to_string()]) } else { trf("{0} and {1}", &[titles.first().copied().unwrap_or(""), titles.get(1).copied().unwrap_or("")]) };
                 let id = format!("missed-{}", chrono::Utc::now().timestamp_millis());
-                show(&id, "Missed reminders", "", &body);
+                show(&id, tr("Missed reminders"), "", &body);
             }
         }
     }
@@ -135,11 +153,11 @@ pub async fn remind(app: AppHandle, client: reqwest::Client) {
 
 fn show_reminder(r: Value, prefix: &str) {
     let id = format!("r-{}-{}", *LAUNCH, NEXT.fetch_add(1, Ordering::SeqCst));
-    let title = format!("{prefix}{}", r["title"].as_str().unwrap_or("Event"));
-    let body = r["body"].as_str().unwrap_or("").to_string();
+    let title = format!("{prefix}{}", r["title"].as_str().unwrap_or(tr("Event")));
+    let body = crate::lang::reminder_line(r["body"].as_str().unwrap_or(""));
     let join = r["joinable"].as_bool().unwrap_or(false);
     REMINDERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.clone(), r);
-    show_note(&Note { id: &id, title: &title, subtitle: "", body: &body, kind: Kind::Reminder { join } });
+    show_note(&Note { id: &id, title: &title, subtitle: "", body: &body, kind: Kind::Reminder { join }, quiet: false });
 }
 
 /// A click on a notification: its message opens (a summary just brings the window up), or its event.
@@ -184,6 +202,15 @@ pub(crate) fn acted(app: &AppHandle, id: &str, action: &str) {
         }
         return;
     }
+    if id.starts_with("unsent-") {
+        // a reply that could not be sent: the composer, with what was typed
+        let unsent = UNSENT.lock().unwrap().get_or_insert_with(HashMap::new).remove(id);
+        match unsent {
+            Some((message, text)) => crate::navigate(app, json!({ "reply": message, "text": text })),
+            None => crate::show(app),
+        }
+        return;
+    }
     if id.starts_with("more-") || id.is_empty() {
         crate::show(app);
         return;
@@ -201,6 +228,32 @@ pub(crate) fn acted(app: &AppHandle, id: &str, action: &str) {
         "reply" => crate::navigate(app, json!({ "reply": id })),
         _ => crate::navigate(app, json!({ "message": id })),
     }
+}
+
+/// Replies that could not be sent, by their notice's id: (the message, what was typed), for a click on the notice.
+static UNSENT: Mutex<Option<HashMap<String, (String, String)>>> = Mutex::new(None);
+
+/// A reply typed into the notification of message `id`: sent by the service as the composer sends one, and the
+/// notification goes. An empty one opens the composer instead; one that can't be sent leaves a notice whose click
+/// opens the composer with it.
+pub(crate) fn replied(app: &AppHandle, id: &str, text: &str) {
+    eprintln!("[spike] notification reply: {id}");
+    if text.trim().is_empty() {
+        crate::navigate(app, json!({ "reply": id }));
+        return;
+    }
+    withdraw(&[id.to_string()]);
+    let (app, id, text) = (app.clone(), id.to_string(), text.to_string());
+    tauri::async_runtime::spawn(async move {
+        let sent = send(&app, "/api/desktop/notifications/reply", json!({ "id": id, "text": text })).await;
+        if sent.is_some_and(|r| r["ok"].as_bool() == Some(true)) {
+            return;
+        }
+        eprintln!("[spike] the reply to {id} was not sent");
+        let note = format!("unsent-{}-{}", *LAUNCH, NEXT.fetch_add(1, Ordering::SeqCst));
+        UNSENT.lock().unwrap().get_or_insert_with(HashMap::new).insert(note.clone(), (id, text));
+        show(&note, tr("Your reply was not sent"), "", tr("Click to finish it in Brevduva."));
+    });
 }
 
 /// POSTs to the service, waiting for it to be up (a button may start the app: Windows, and macOS after a restart).
@@ -221,22 +274,29 @@ pub use linux::{delivered, setup, show_note, withdraw};
 #[cfg(windows)]
 pub use win::{delivered, setup, show_note, withdraw};
 
+/// The language changed (lang.rs): the buttons the system keeps (macOS registers them once) take the new words.
+pub fn relabel() {
+    #[cfg(target_os = "macos")]
+    mac::relabel();
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::{ptr::NonNull, sync::OnceLock};
 
     use block2::RcBlock;
-    use objc2::{define_class, msg_send, rc::Retained, runtime::{Bool, ProtocolObject}, AllocAnyThread, DefinedClass};
+    use objc2::{define_class, msg_send, rc::Retained, runtime::{Bool, ProtocolObject}, sel, AllocAnyThread, DefinedClass};
     use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSSet, NSString};
     use objc2_user_notifications::{
         UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction, UNNotificationActionOptions,
         UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier,
-        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings, UNNotificationSound,
-        UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+        UNNotificationInterruptionLevel, UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
+        UNNotificationSound, UNTextInputNotificationAction, UNTextInputNotificationResponse, UNUserNotificationCenter,
+        UNUserNotificationCenterDelegate,
     };
     use tauri::AppHandle;
 
-    use super::{buttons, Kind, Note};
+    use super::{buttons, tr, Kind, Note};
 
     /// The category of a kind of notification (its buttons), or None for none.
     fn category(kind: Kind) -> Option<&'static str> {
@@ -249,7 +309,8 @@ mod mac {
         }
     }
 
-    /// The categories, each with its buttons: Reply and Join bring the app forward, the others work in the background.
+    /// The categories, each with its buttons: Join brings the app forward, the others work in the background. Reply takes
+    /// the answer in the notification (a text field with Send).
     fn categories() -> Retained<NSSet<UNNotificationCategory>> {
         let kinds = [Kind::Mail { archive: true }, Kind::Mail { archive: false }, Kind::Reminder { join: true }, Kind::Reminder { join: false }];
         let list: Vec<Retained<UNNotificationCategory>> = kinds
@@ -258,7 +319,17 @@ mod mac {
                 let actions: Vec<Retained<UNNotificationAction>> = buttons(k)
                     .into_iter()
                     .map(|(id, label)| {
-                        let options = if matches!(id, "reply" | "join") { UNNotificationActionOptions::Foreground } else { UNNotificationActionOptions::empty() };
+                        if id == "reply" {
+                            let field = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+                                &NSString::from_str(id),
+                                &NSString::from_str(label),
+                                UNNotificationActionOptions::empty(),
+                                &NSString::from_str(tr("Send")),
+                                &NSString::from_str(tr("Reply")),
+                            );
+                            return Retained::into_super(field);
+                        }
+                        let options = if id == "join" { UNNotificationActionOptions::Foreground } else { UNNotificationActionOptions::empty() };
                         UNNotificationAction::actionWithIdentifier_title_options(&NSString::from_str(id), &NSString::from_str(label), options)
                     })
                     .collect();
@@ -294,6 +365,8 @@ mod mac {
                     // (only sent for categories that ask for it: none do)
                 } else if *action == *default {
                     super::clicked(self.ivars(), &id);
+                } else if let Some(typed) = response.downcast_ref::<UNTextInputNotificationResponse>() {
+                    super::replied(self.ivars(), &id, &typed.userText().to_string());
                 } else {
                     super::acted(self.ivars(), &id, &action.to_string());
                 }
@@ -305,10 +378,16 @@ mod mac {
             fn will_present(
                 &self,
                 _center: &UNUserNotificationCenter,
-                _notification: &UNNotification,
+                notification: &UNNotification,
                 handler: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
             ) {
-                handler.call((UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List | UNNotificationPresentationOptions::Sound,));
+                // (one in quiet hours: only listed)
+                let quiet = passive_known() && notification.request().content().interruptionLevel() == UNNotificationInterruptionLevel::Passive;
+                handler.call((if quiet {
+                    UNNotificationPresentationOptions::List
+                } else {
+                    UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List | UNNotificationPresentationOptions::Sound
+                },));
             }
         }
     );
@@ -321,10 +400,23 @@ mod mac {
         }
     }
 
+    /// Whether this macOS has interruption levels (12 and later): quiet notifications are passive there.
+    fn passive_known() -> bool {
+        let content = UNMutableNotificationContent::new();
+        content.respondsToSelector(sel!(setInterruptionLevel:))
+    }
+
     /// The center, only in an app bundle (the framework throws without a bundle identifier).
     fn center() -> Option<Retained<UNUserNotificationCenter>> {
         NSBundle::mainBundle().bundleIdentifier()?;
         Some(UNUserNotificationCenter::currentNotificationCenter())
+    }
+
+    /// The buttons again, in the language now.
+    pub fn relabel() {
+        if let Some(center) = center() {
+            center.setNotificationCategories(&categories());
+        }
     }
 
     /// The delegate must live as long as the app (the center holds it weakly).
@@ -369,7 +461,14 @@ mod mac {
             content.setSubtitle(&NSString::from_str(n.subtitle));
         }
         content.setBody(&NSString::from_str(n.body));
-        content.setSound(Some(&UNNotificationSound::defaultSound()));
+        if n.quiet {
+            // quiet hours: in Notification Centre, without a banner or a sound (before macOS 12: without a sound)
+            if passive_known() {
+                content.setInterruptionLevel(UNNotificationInterruptionLevel::Passive);
+            }
+        } else {
+            content.setSound(Some(&UNNotificationSound::defaultSound()));
+        }
         if let Some(c) = category(n.kind) {
             content.setCategoryIdentifier(&NSString::from_str(c));
         }
@@ -418,7 +517,7 @@ mod linux {
 
     use tauri::AppHandle;
 
-    use super::{buttons, Kind, Note};
+    use super::{buttons, tr, Kind, Note};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// What is on screen: the message's id → the notification service's id for it.
@@ -431,9 +530,13 @@ mod linux {
         let _ = APP.set(app.clone());
     }
 
-    /// Shows it and, on a thread of its own, waits for its click or a button (or for it to go).
+    /// Shows it and, on a thread of its own, waits for its click or a button (or for it to go). In quiet hours, not at
+    /// all: the notification services have no way to only list one.
     pub fn show_note(n: &Note) {
         let Some(app) = APP.get().cloned() else { return };
+        if n.quiet {
+            return;
+        }
         let (id, title, kind) = (n.id.to_string(), n.title.to_string(), n.kind);
         // the account under the subject, as there is no subtitle
         let body = if n.subtitle.is_empty() { n.body.to_string() } else { format!("{}\n{}", n.body, n.subtitle) };
@@ -443,7 +546,7 @@ mod linux {
                 .summary(&title)
                 .body(&body)
                 .hint(notify_rust::Hint::DesktopEntry("Brevduva".into()))
-                .action("default", "Open");
+                .action("default", tr("Open"));
             match kind {
                 Kind::Reminder { .. } => note.icon("appointment-soon").hint(notify_rust::Hint::Category("x-brevduva.reminder".into())),
                 _ => note.icon("mail-unread").hint(notify_rust::Hint::Category("email.arrived".into())),
@@ -495,20 +598,30 @@ mod linux {
 
 #[cfg(windows)]
 mod win {
+    use std::collections::VecDeque;
     use std::sync::{Mutex, OnceLock};
 
     use tauri::AppHandle;
     use windows::{
-        core::HSTRING,
+        core::{IInspectable, Interface, Ref, HSTRING},
         Data::Xml::Dom::XmlDocument,
-        UI::Notifications::{ToastNotification, ToastNotificationManager},
+        Foundation::{IPropertyValue, TypedEventHandler},
+        UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager},
     };
 
-    use super::{buttons, Note};
+    use super::{buttons, tr, Kind, Note};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// What was shown, for checks.
     static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    /// New-mail toasts shown by this run, kept so their Send (a reply typed into the toast) reaches the app: Windows
+    /// tells only the copy that holds the toast. One no longer held (after a restart, or the oldest let go) may reach the
+    /// app as brevduva:send/<id>, which opens the composer (main.rs); the toast's Reply opens it too.
+    static HELD: Mutex<VecDeque<(String, ToastNotification)>> = Mutex::new(VecDeque::new());
+    /// At most this many held: beyond, the oldest is let go.
+    const KEEP: usize = 50;
+    /// The text field's id in a toast.
+    const FIELD: &str = "reply";
     const GROUP: &str = "mail";
     /// PowerShell's, for a build run from the repository, which has no app ID registered
     const POWERSHELL: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
@@ -548,13 +661,27 @@ mod win {
         // a click: the message, the event; a summary just brings the window up
         let click = if id.starts_with("more-") || id.starts_with("missed-") { "brevduva:show".to_string() } else { link("message", id) };
         let account = if subtitle.is_empty() { String::new() } else { format!(r#"<text placement="attribution">{}</text>"#, xml(subtitle)) };
+        // new mail: a text field to reply in, with Send (handled by this run, below), above the buttons
+        let mail = matches!(n.kind, Kind::Mail { .. });
+        let field = if mail {
+            format!(
+                r#"<input id="{FIELD}" type="text" placeHolderContent="{}"/><action content="{}" hint-inputId="{FIELD}" activationType="foreground" arguments="{}"/>"#,
+                xml(tr("Reply")),
+                xml(tr("Send")),
+                xml(&link("send", id))
+            )
+        } else {
+            String::new()
+        };
         let actions: String = buttons(n.kind)
             .into_iter()
             .map(|(action, label)| format!(r#"<action content="{}" activationType="protocol" arguments="{}"/>"#, xml(label), xml(&link(action, id))))
             .collect();
-        let actions = if actions.is_empty() { String::new() } else { format!("<actions>{actions}</actions>") };
+        let actions = if actions.is_empty() && field.is_empty() { String::new() } else { format!("<actions>{field}{actions}</actions>") };
+        // quiet hours: no sound, and (SuppressPopup) no banner
+        let audio = if n.quiet { r#"<audio silent="true"/>"# } else { "" };
         let toast = format!(
-            r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual>{actions}</toast>"#,
+            r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual>{actions}{audio}</toast>"#,
             xml(&click), xml(title), xml(body)
         );
         let shown = (|| -> windows::core::Result<()> {
@@ -563,6 +690,24 @@ mod win {
             let note = ToastNotification::CreateToastNotification(&doc)?;
             note.SetTag(&HSTRING::from(tag(id)))?;
             note.SetGroup(&HSTRING::from(GROUP))?;
+            if n.quiet {
+                note.SetSuppressPopup(true)?;
+            }
+            if mail {
+                let (app, message) = (app.clone(), id.to_string());
+                note.Activated(&TypedEventHandler::new(move |_: Ref<ToastNotification>, args: Ref<IInspectable>| {
+                    if let Some(text) = args.as_ref().and_then(typed) {
+                        super::replied(&app, &message, &text);
+                    }
+                    Ok(())
+                }))?;
+                let mut held = HELD.lock().unwrap();
+                held.retain(|(h, _)| h != id);
+                while held.len() >= KEEP {
+                    held.pop_front();
+                }
+                held.push_back((id.to_string(), note.clone()));
+            }
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id(app)))?.Show(&note)
         })();
         match shown {
@@ -571,8 +716,24 @@ mod win {
         }
     }
 
+    /// What was typed into a toast whose Send was pressed; `None` for anything else (only Send is handled here: the
+    /// rest are brevduva: links). Text that can't be read comes as "", which opens the composer instead of losing the
+    /// reply without a word.
+    fn typed(args: &IInspectable) -> Option<String> {
+        let args: ToastActivatedEventArgs = args.cast().ok()?;
+        if !args.Arguments().ok()?.to_string().starts_with("brevduva:send/") {
+            return None;
+        }
+        let text = (|| -> windows::core::Result<String> {
+            let value = args.UserInput()?.Lookup(&HSTRING::from(FIELD))?;
+            Ok(value.cast::<IPropertyValue>()?.GetString()?.to_string())
+        })();
+        Some(text.unwrap_or_default())
+    }
+
     /// Takes away the notifications of messages read since.
     pub fn withdraw(ids: &[String]) {
+        HELD.lock().unwrap().retain(|(h, _)| !ids.contains(h));
         let Some(app) = APP.get() else { return };
         let Ok(history) = ToastNotificationManager::History() else { return };
         let (group, app_id) = (HSTRING::from(GROUP), HSTRING::from(app_id(app)));

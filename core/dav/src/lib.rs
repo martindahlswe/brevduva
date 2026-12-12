@@ -7,6 +7,7 @@ pub mod client;
 pub mod events;
 pub mod ical;
 pub mod invite;
+pub mod tasks;
 pub mod vcard;
 
 /// HTTPS (reqwest) uses rustls with ring, as the mail connections do, so the app links to no OpenSSL: set ring as the

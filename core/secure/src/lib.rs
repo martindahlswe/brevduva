@@ -3,10 +3,12 @@
 //!
 //! Part of brevduva-core: no HTTP, Tauri or UI types here (`scripts/check-core.sh`).
 
+pub mod autocrypt;
 pub mod der;
 pub mod keys;
 pub mod mime;
 pub mod pgp;
 pub mod smime;
 pub mod types;
+pub mod wkd;
 pub mod x509;

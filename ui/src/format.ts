@@ -1,9 +1,11 @@
 import { getPref, onPrefChange } from "./prefs.ts";
+import { lang } from "./i18n.ts";
 
 /**
  * Every date and time the app shows goes through here, so one screen never mixes 12- and 24-hour times or
  * "7 December" with "December 7". The "dateStyle" setting picks the convention: "auto" follows this browser,
- * "24h" is day-month with a 24-hour clock, "12h" is month-day with a 12-hour clock.
+ * "24h" is day-month with a 24-hour clock, "12h" is month-day with a 12-hour clock. In Swedish (i18n.ts) the words and the
+ * order are Swedish whatever the style ("7 december 2026", "mån 7"); the style still picks the clock (Automatic: 24-hour).
  */
 export type DateStyle = "auto" | "24h" | "12h";
 const LOCALE: Record<DateStyle, string | undefined> = { auto: undefined, "24h": "en-GB", "12h": "en-US" };
@@ -12,11 +14,12 @@ let cache = new Map<string, Intl.DateTimeFormat>();
 onPrefChange(() => { cache = new Map(); });
 
 /** The locale the formatters use (undefined: the browser's own). */
-export const locale = (): string | undefined => LOCALE[(getPref("dateStyle") as DateStyle) ?? "auto"] ?? undefined;
+export const locale = (): string | undefined => (lang() === "sv" ? "sv-SE" : LOCALE[(getPref("dateStyle") as DateStyle) ?? "auto"] ?? undefined);
 
 function dtf(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   const style = getPref("dateStyle") as DateStyle;
-  const key = style + JSON.stringify(opts);
+  const sv = lang() === "sv";
+  const key = (sv ? "sv:" : "") + style + JSON.stringify(opts);
   let f = cache.get(key);
   if (!f) {
     const o = { ...opts };
@@ -24,7 +27,7 @@ function dtf(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
       if (style === "24h") o.hourCycle = "h23";
       else if (style === "12h") o.hourCycle = "h12";
     }
-    f = new Intl.DateTimeFormat(LOCALE[style] ?? [], o);
+    f = new Intl.DateTimeFormat(sv ? "sv-SE" : LOCALE[style] ?? [], o);
     cache.set(key, f);
   }
   return f;

@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { api, type MessageFull } from "./api.ts";
 import { IconButton } from "./ui.tsx";
 import type { ToKind } from "./integrations.ts";
+import { N_, t } from "./i18n.ts";
 
-const TITLE: Record<ToKind, string> = { task: "Create a task", event: "Create an event", talk: "Share to Talk" };
+const TITLE: Record<ToKind, string> = { task: N_("Create a task"), event: N_("Create an event"), talk: N_("Share to Talk") };
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const localTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -29,7 +30,7 @@ export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; 
     const load = kind === "talk"
       ? api<{ token: string; name: string }[]>("/nextcloud/talk/rooms").then((r) => r.map((x) => ({ id: x.token, name: x.name })))
       : api<{ url: string; name: string }[]>(`/nextcloud/calendars?kind=${kind === "task" ? "tasks" : "events"}`).then((r) => r.map((x) => ({ id: x.url, name: x.name })));
-    load.then((t) => { setTargets(t); setTarget(t[0]?.id ?? ""); }).catch((e) => { setErr(e.message); setTargets([]); });
+    load.then((list) => { setTargets(list); setTarget(list[0]?.id ?? ""); }).catch((e) => { setErr(e.message); setTargets([]); });
   }, [kind]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); onClose(); } };
@@ -42,57 +43,57 @@ export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; 
     try {
       if (kind === "task") {
         const r = await api<{ list: string }>(`/messages/${message.id}/task`, { method: "POST", body: JSON.stringify({ list: target, title, note, ...(due ? { due } : {}) }) });
-        onDone(`Task added to ${r.list}`);
+        onDone(t("Task added to {list}", { list: r.list }));
       } else if (kind === "event") {
         const start = allDay ? startDay : new Date(`${startDay}T${startTime}`).toISOString();
         const end = allDay ? startDay : new Date(`${startDay}T${endTime}`).toISOString();
         const r = await api<{ calendar: string }>(`/messages/${message.id}/event`, { method: "POST", body: JSON.stringify({ calendar: target, title, note, location, allDay, start, end }) });
-        onDone(`Event added to ${r.calendar}`);
+        onDone(t("Event added to {calendar}", { calendar: r.calendar }));
       } else {
         const r = await api<{ conversation: string; url?: string }>(`/messages/${message.id}/talk`, { method: "POST", body: JSON.stringify({ token: target, note, includeText }) });
-        onDone(`Shared to ${r.conversation}`, r.url); // "Open chat" opens the conversation at the shared message
+        onDone(t("Shared to {conversation}", { conversation: r.conversation }), r.url); // "Open chat" opens the conversation at the shared message
       }
     } catch (e: any) { setErr(e.message); setBusy(false); }
   };
   const ok = !!target && (kind === "talk" || !!title.trim()) && (kind !== "event" || allDay || endTime > startTime);
-  const label = kind === "task" ? "Task list" : kind === "event" ? "Calendar" : "Conversation";
+  const label = kind === "task" ? t("Task list") : kind === "event" ? t("Calendar") : t("Conversation");
 
   return (
     <div className="modal-backdrop" style={{ zIndex: 130 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="modal md" role="dialog" aria-label={TITLE[kind]} onSubmit={(e) => { e.preventDefault(); if (ok && !busy) submit(); }}>
-        <div className="modal-head"><b>{TITLE[kind]}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
+      <form className="modal md" role="dialog" aria-label={t(TITLE[kind])} onSubmit={(e) => { e.preventDefault(); if (ok && !busy) submit(); }}>
+        <div className="modal-head"><b>{t(TITLE[kind])}</b><span style={{ flex: 1 }} /><IconButton icon="x" label={t("Close")} hint="Esc" onClick={onClose} /></div>
         <div className="modal-body">
-          {targets === null ? <span className="hint">Loading…</span> : targets.length === 0 && !err ? (
-            <span className="hint">{kind === "talk" ? "You are not in any conversation you can write to." : kind === "task" ? "You have no task lists in Nextcloud." : "You have no calendars in Nextcloud."}</span>
+          {targets === null ? <span className="hint">{t("Loading…")}</span> : targets.length === 0 && !err ? (
+            <span className="hint">{kind === "talk" ? t("You are not in any conversation you can write to.") : kind === "task" ? t("You have no task lists in Nextcloud.") : t("You have no calendars in Nextcloud.")}</span>
           ) : (
             <label className="field"><span className="field-label">{label}</span>
-              <select aria-label={label} value={target} onChange={(e) => setTarget(e.target.value)}>{targets.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
+              <select aria-label={label} value={target} onChange={(e) => setTarget(e.target.value)}>{targets.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
             </label>
           )}
-          {kind !== "talk" && <label className="field"><span className="field-label">Title</span><input aria-label="Title" value={title} onChange={(e) => setTitle(e.target.value)} autoFocus /></label>}
-          {kind === "task" && <label className="field"><span className="field-label">Due <span className="field-hint">(optional)</span></span><input aria-label="Due date" type="date" value={due} onChange={(e) => setDue(e.target.value)} /></label>}
+          {kind !== "talk" && <label className="field"><span className="field-label">{t("Title")}</span><input aria-label={t("Title")} value={title} onChange={(e) => setTitle(e.target.value)} autoFocus /></label>}
+          {kind === "task" && <label className="field"><span className="field-label">{t("Due")} <span className="field-hint">{t("(optional)")}</span></span><input aria-label={t("Due date")} type="date" value={due} onChange={(e) => setDue(e.target.value)} /></label>}
           {kind === "event" && (
             <>
-              <label className="check-row"><input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} /><span>All day</span></label>
+              <label className="check-row"><input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} /><span>{t("All day")}</span></label>
               <div className="row" style={{ alignItems: "end" }}>
-                <label className="field" style={{ flex: 2 }}><span className="field-label">Day</span><input aria-label="Day" type="date" value={startDay} onChange={(e) => setStartDay(e.target.value)} /></label>
-                {!allDay && <label className="field" style={{ flex: 1 }}><span className="field-label">From</span><input aria-label="From" type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} /></label>}
-                {!allDay && <label className="field" style={{ flex: 1 }}><span className="field-label">To</span><input aria-label="To" type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} /></label>}
+                <label className="field" style={{ flex: 2 }}><span className="field-label">{t("Day")}</span><input aria-label={t("Day")} type="date" value={startDay} onChange={(e) => setStartDay(e.target.value)} /></label>
+                {!allDay && <label className="field" style={{ flex: 1 }}><span className="field-label">{t("From")}</span><input aria-label={t("From")} type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} /></label>}
+                {!allDay && <label className="field" style={{ flex: 1 }}><span className="field-label">{t("To")}</span><input aria-label={t("To")} type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} /></label>}
               </div>
-              <label className="field"><span className="field-label">Location <span className="field-hint">(optional)</span></span><input aria-label="Location" value={location} onChange={(e) => setLocation(e.target.value)} /></label>
+              <label className="field"><span className="field-label">{t("Location")} <span className="field-hint">{t("(optional)")}</span></span><input aria-label={t("Location")} value={location} onChange={(e) => setLocation(e.target.value)} /></label>
             </>
           )}
-          <label className="field"><span className="field-label">{kind === "talk" ? "Message" : "Notes"} <span className="field-hint">(optional)</span></span>
-            <textarea aria-label={kind === "talk" ? "Message" : "Notes"} rows={3} value={note} onChange={(e) => setNote(e.target.value)} autoFocus={kind === "talk"} />
+          <label className="field"><span className="field-label">{kind === "talk" ? t("Message") : t("Notes")} <span className="field-hint">{t("(optional)")}</span></span>
+            <textarea aria-label={kind === "talk" ? t("Message") : t("Notes")} rows={3} value={note} onChange={(e) => setNote(e.target.value)} autoFocus={kind === "talk"} />
           </label>
           {kind === "talk" ? (
-            <label className="check-row"><input type="checkbox" checked={includeText} onChange={(e) => setIncludeText(e.target.checked)} /><span>Include the opening lines<span className="field-hint">The sender and subject are always included. Everyone in the conversation can read them.</span></span></label>
+            <label className="check-row"><input type="checkbox" checked={includeText} onChange={(e) => setIncludeText(e.target.checked)} /><span>{t("Include the opening lines")}<span className="field-hint">{t("The sender and subject are always included. Everyone in the conversation can read them.")}</span></span></label>
           ) : (
-            <span className="hint">The sender, date, subject and a link back to this message are added{kind === "task" ? " to the task" : " to the event"}.</span>
+            <span className="hint">{kind === "task" ? t("The sender, date, subject and a link back to this message are added to the task.") : t("The sender, date, subject and a link back to this message are added to the event.")}</span>
           )}
           {err && <div className="note error">{err}</div>}
         </div>
-        <div className="modal-foot"><span /><div className="row"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!ok || busy}>{busy ? "Working…" : kind === "talk" ? "Share" : "Create"}</button></div></div>
+        <div className="modal-foot"><span /><div className="row"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={!ok || busy}>{busy ? t("Working…") : kind === "talk" ? t("Share") : t("Create")}</button></div></div>
       </form>
     </div>
   );

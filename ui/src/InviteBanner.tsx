@@ -6,6 +6,7 @@ import { openTalk, talkLinkIn } from "./talk.ts";
 import { meetingIn, openMeeting, placeWithout } from "./meetingLink.ts";
 import { useNc } from "./nc.ts";
 import { fmtFullDate, fmtWith } from "./format.ts";
+import { N_, t, tn } from "./i18n.ts";
 
 interface Invite {
   method: string; summary: string; start: string; end: string; allDay: boolean; location: string; status: string;
@@ -22,12 +23,12 @@ function when(i: Invite) {
     if (isNaN(+d)) return s;
     return day ? fmtFullDate(d) : fmtWith(d, { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", ...(zoned[2] && !zoned[1]!.endsWith("Z") ? { timeZone: "UTC" } : {}) }) + (zoned[2] ? ` (${zoned[2]})` : "");
   };
-  return i.end && i.end !== i.start ? `${f(i.start)} to ${f(i.end)}` : f(i.start);
+  return i.end && i.end !== i.start ? t("{start} to {end}", { start: f(i.start), end: f(i.end) }) : f(i.start);
 }
 
 type Answer = "accepted" | "tentative" | "declined";
 /** The same words as the calendar's own answer buttons. */
-const ANSWERS: { value: Answer; label: string }[] = [{ value: "accepted", label: "Going" }, { value: "tentative", label: "Maybe" }, { value: "declined", label: "Not going" }];
+const ANSWERS: { value: Answer; label: string }[] = [{ value: "accepted", label: N_("Going") }, { value: "tentative", label: N_("Maybe") }, { value: "declined", label: N_("Not going") }];
 
 /** A calendar invitation in a message: what it is, and whether it is in your calendar yet. */
 export function InviteBanner({ messageId }: { messageId: string }) {
@@ -41,17 +42,17 @@ export function InviteBanner({ messageId }: { messageId: string }) {
   const cancelled = inv.method === "CANCEL" || inv.status === "CANCELLED";
   const meeting = cancelled ? null : talkLinkIn(nc.baseUrl, inv.location, inv.description); // a Talk meeting on the user's own Nextcloud
   const online = cancelled || meeting ? null : meetingIn(inv.location, inv.description); // or a Teams or Google Meet one
-  const place = meeting && inv.location.trim() === meeting ? "Talk meeting" : online ? [placeWithout(inv.location, online), online.short].filter(Boolean).join(" · ") : inv.location;
+  const place = meeting && inv.location.trim() === meeting ? t("Talk meeting") : online ? [placeWithout(inv.location, online), online.short].filter(Boolean).join(" · ") : inv.location;
   const add = async () => {
     setBusy(true);
-    try { await api(`/messages/${messageId}/invite/add`, { method: "POST" }); toast({ kind: "success", message: "Added to your calendar as tentative." }); await load(); }
+    try { await api(`/messages/${messageId}/invite/add`, { method: "POST" }); toast({ kind: "success", message: t("Added to your calendar as tentative.") }); await load(); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
     setBusy(false);
   };
   // answering also adds it to the calendar first when it is not there; the calendar server sends the reply to the organizer
   const answer = async (a: Answer) => {
     setBusy(true);
-    try { await api(`/messages/${messageId}/invite/answer`, { method: "POST", body: JSON.stringify({ answer: a }) }); toast({ kind: "success", message: `Answered: ${ANSWERS.find((x) => x.value === a)!.label}.` }); await load(); }
+    try { await api(`/messages/${messageId}/invite/answer`, { method: "POST", body: JSON.stringify({ answer: a }) }); toast({ kind: "success", message: t("Answered: {answer}.", { answer: t(ANSWERS.find((x) => x.value === a)!.label) }) }); await load(); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
     setBusy(false);
   };
@@ -61,28 +62,28 @@ export function InviteBanner({ messageId }: { messageId: string }) {
     <div className={`sec ${cancelled ? "bad" : "ok"}`} style={{ alignItems: "center", flexWrap: "wrap" }}>
       <Icon name="calendar" size={18} />
       <div style={{ flex: 1, minWidth: 0 }}>
-        <b>{cancelled ? "Cancelled: " : "Invitation: "}{inv.summary || "(no title)"}</b>
-        <div className="hint">{when(inv)}{place ? ` · ${place}` : ""}{inv.organizer ? ` · from ${inv.organizer.name || inv.organizer.email}` : ""}{inv.attendees > 1 ? ` · ${inv.attendees} people` : ""}</div>
+        <b>{cancelled ? t("Cancelled: {title}", { title: inv.summary || t("(no title)") }) : t("Invitation: {title}", { title: inv.summary || t("(no title)") })}</b>
+        <div className="hint">{when(inv)}{place ? ` · ${place}` : ""}{inv.organizer ? " · " + t("from {who}", { who: inv.organizer.name || inv.organizer.email }) : ""}{inv.attendees > 1 ? " · " + tn("{count} person", "{count} people", inv.attendees) : ""}</div>
         <div className="hint" style={{ marginTop: 2 }}>
-          {inv.imported ? (inv.imported === "cancelled" ? "Marked as cancelled in your calendar."
-            : inv.answer === "accepted" ? "You are going. It is in your calendar."
-            : inv.answer === "declined" ? "You are not going."
-            : inv.answer === "tentative" ? "You answered maybe. It is in your calendar."
-            : removed ? "You removed it from your calendar."
-            : <>In your calendar{inv.calendarName ? ` (${inv.calendarName})` : ""} as tentative, not answered yet.</>)
-            : inv.linked ? (cancelled ? "Not in your calendar." : "Not in your calendar yet.") : "Choose a calendar for invitations under Settings › Calendars and contacts › Invitations to add and answer them here."}
+          {inv.imported ? (inv.imported === "cancelled" ? t("Marked as cancelled in your calendar.")
+            : inv.answer === "accepted" ? t("You are going. It is in your calendar.")
+            : inv.answer === "declined" ? t("You are not going.")
+            : inv.answer === "tentative" ? t("You answered maybe. It is in your calendar.")
+            : removed ? t("You removed it from your calendar.")
+            : inv.calendarName ? t("In your calendar ({calendar}) as tentative, not answered yet.", { calendar: inv.calendarName }) : t("In your calendar as tentative, not answered yet."))
+            : inv.linked ? (cancelled ? t("Not in your calendar.") : t("Not in your calendar yet.")) : t("Choose a calendar for invitations under Settings › Calendars and contacts › Invitations to add and answer them here.")}
         </div>
       </div>
-      {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting, toast, inv.summary)}><Icon name="video" size={14} /> Join meeting</button>}
-      {online && <button className="btn sm primary" title={online.url} onClick={() => openMeeting(online.url)}><Icon name="video" size={14} /> Join meeting</button>}
+      {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting, toast, inv.summary)}><Icon name="video" size={14} /> {t("Join meeting")}</button>}
+      {online && <button className="btn sm primary" title={online.url} onClick={() => openMeeting(online.url)}><Icon name="video" size={14} /> {t("Join meeting")}</button>}
       {canAnswer && (
-        <div className="seg" role="group" aria-label="Your answer">
-          {ANSWERS.map((a) => <button key={a.value} className={inv.answer === a.value ? "on" : ""} aria-pressed={inv.answer === a.value} disabled={busy} onClick={() => answer(a.value)}>{a.label}</button>)}
+        <div className="seg" role="group" aria-label={t("Your answer")}>
+          {ANSWERS.map((a) => <button key={a.value} className={inv.answer === a.value ? "on" : ""} aria-pressed={inv.answer === a.value} disabled={busy} onClick={() => answer(a.value)}>{t(a.label)}</button>)}
         </div>
       )}
-      {inv.linked && (!inv.imported || removed) && !cancelled && <button className="btn sm" disabled={busy} onClick={add}>Add to calendar</button>}
-      {inv.imported && inv.answer !== "removed" && inv.inApp && <button className="btn sm" onClick={() => window.dispatchEvent(new CustomEvent("brevduva:show-date", { detail: inv.start.slice(0, 10) }))}>Show in calendar</button>}
-      {inv.imported && inv.answer !== "removed" && !inv.inApp && inv.calendarAppUrl && <a className="btn sm" href={inv.calendarAppUrl} target="_blank" rel="noreferrer">Open calendar</a>}
+      {inv.linked && (!inv.imported || removed) && !cancelled && <button className="btn sm" disabled={busy} onClick={add}>{t("Add to calendar")}</button>}
+      {inv.imported && inv.answer !== "removed" && inv.inApp && <button className="btn sm" onClick={() => window.dispatchEvent(new CustomEvent("brevduva:show-date", { detail: inv.start.slice(0, 10) }))}>{t("Show in calendar")}</button>}
+      {inv.imported && inv.answer !== "removed" && !inv.inApp && inv.calendarAppUrl && <a className="btn sm" href={inv.calendarAppUrl} target="_blank" rel="noreferrer">{t("Open calendar")}</a>}
     </div>
   );
 }

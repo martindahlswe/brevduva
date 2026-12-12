@@ -28,6 +28,7 @@
     "allow-open-talk",
     "allow-talk-apps",
     "allow-set-talk-app",
+    "allow-set-language",
     "allow-set-native-look",
     "allow-set-menubar",
     "allow-spike-log",
@@ -38,6 +39,8 @@
     "allow-spike-buttons",
     "allow-spike-theme",
     "allow-events",
-    "allow-page-memory"
+    "allow-pick-model-file",
+    "allow-page-memory",
+    "allow-quick-compose"
   ]
 }

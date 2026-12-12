@@ -482,6 +482,71 @@ const MIGRATIONS: &[&str] = &[
     // 16 (1.1.2): each Inbox's newest message for the new-mail notices (notices.rs, every check), found at once rather
     // than by going through every message of the folder: no other index has the id right after the folder
     "create index messages_folder_id on messages (folder_id, id);",
+    // 17 (split inbox and the Screener): each message's kind ('people', 'newsletter', 'notification'; null until known,
+    // as for mail mirrored before this), and what you decided about a sender who wrote to you for the first time
+    // ('yes', 'no', 'newsletter'), by lower-case address for every account, since when, and the accounts whose filters
+    // got a rule for a 'no'. The senders of mail you starred or answered are known senders: found in a small index of
+    // only those messages
+    "alter table messages add column category text;
+     create table screener (
+       address text primary key,
+       decision text not null check (decision in ('yes', 'no', 'newsletter')),
+       decided_at integer not null,
+       sieve_accounts text not null default '[]'
+     ) strict;
+     create index messages_kept_from on messages (lower(from_addr)) where flagged or instr(flags, 'Answered') > 0;",
+    // 18 (contacts): each copied card's photo fingerprint ('' when it has none), so the list and the mail list show
+    // contact photos without opening every card. The copies are read again from the servers once (their ETags are
+    // forgotten) to fill it in.
+    "alter table dav_contacts add column photo text not null default '';
+     update dav_contacts set etag = '';",
+    // 19 (1.2): sending that recovers by itself. A message whose sending failed for a while (the connection, a busy
+    // server) waits again ('pending', error = why) until `send_at`: `retry` says how ('later', or 'offline': waiting
+    // for the connection, which isn't counted), `attempts` how many tries failed, `failing_since` (milliseconds) when
+    // the first one did, so it stops after a day.
+    "alter table outbox add column retry text;
+     alter table outbox add column attempts integer not null default 0;
+     alter table outbox add column failing_since integer;",
+    // 20 (1.2): a message sent in parts (encrypted mail with Bcc: the main transaction, then one per Bcc copy) keeps
+    // what went: `main_sent` once the main transaction went, and each copy that went leaves `copies`. A try after a
+    // failure sends only the rest, never a part twice.
+    // A Screener decision keeps the newest message id mirrored when it was made (`decided_id`): mail that arrived after
+    // it is told by its id, not by its Date header, which the sender writes (and can backdate). Decisions made before
+    // count from now.
+    "alter table outbox add column main_sent integer not null default 0;
+     alter table screener add column decided_id integer not null default 0;
+     update screener set decided_id = (select coalesce(max(id), 0) from messages);",
+    // 21 (VIPs): mail by its sender, for the VIP smart folder and its count (vips.rs), found without going through
+    // every message
+    "create index messages_from on messages (lower(from_addr), date desc, id desc);",
+    // 22 (mail extras): which kinds of things each calendar holds (its supported-calendar-component-set, e.g.
+    // "VEVENT,VTODO"; '' when the server doesn't say), so task lists (VTODO) are found for the Tasks view and lists that
+    // hold only tasks stay out of the calendar. Filled in when the collections are next listed.
+    "alter table dav_collections add column components text not null default '';",
+    // 23 (1.2 review): the message is encrypted (its body structure says multipart/encrypted or S/MIME), so a reply
+    // from a notification can refuse it when the body can't be read (offline). Mail mirrored before counts as not.
+    "alter table messages add column encrypted integer not null default 0;",
+    // 24 (Spotlight): the messages handed to the system's search (core/src/spotlight.rs), by id. No reference to
+    // messages: a row whose message is gone is one to take back from Spotlight.
+    "create table spotlight (message_id integer primary key) strict;",
+    // 25 (smart features): the answers of the language model on this computer (a conversation's summary, what to do),
+    // kept by kind, model and conversation (its first and newest message and how many), sealed with the data folder's
+    // key as they may come from encrypted mail (smart.rs). Turning the features off empties it.
+    "create table smart_cache (
+       key text primary key,
+       sealed blob not null,
+       made_at integer not null
+     ) strict;",
+    // 26 (smart features, review): each kept answer says whose mail it came from (`account_id`), so removing an
+    // account removes its answers too. What was kept before is let go (it's only a cache).
+    "drop table smart_cache;
+     create table smart_cache (
+       key text primary key,
+       account_id text not null references accounts(id) on delete cascade,
+       sealed blob not null,
+       made_at integer not null
+     ) strict;
+     create index smart_cache_account on smart_cache (account_id);",
 ];
 
 pub(crate) const fn latest() -> i64 {

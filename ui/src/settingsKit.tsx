@@ -2,6 +2,7 @@ import { cloneElement, isValidElement, useCallback, useEffect, useId, useRef, us
 import { useDialog, useDismissToast, useToast } from "./ui.tsx";
 import { usePref } from "./prefs.ts";
 import type { Prefs } from "./prefs.ts";
+import { N_, intlLocale, t } from "./i18n.ts";
 
 /**
  * What every settings page shares, so they behave alike:
@@ -19,7 +20,7 @@ export function Field({ label, hint, optional, group, className, children }: {
 }) {
   const id = useId();
   const cls = `field${className ? ` ${className}` : ""}`;
-  const name = <>{label}{optional && <span className="field-optional"> (optional)</span>}</>;
+  const name = <>{label}{optional && <span className="field-optional"> {t("(optional)")}</span>}</>;
   const tail = hint && <span className="field-hint" id={`${id}-h`}>{hint}</span>;
   if (group) return <div className={cls} role="group" aria-labelledby={`${id}-l`}><span className="field-label" id={`${id}-l`}>{name}</span>{children}{tail}</div>;
   // one control: the label names it and the hint describes it (the hint is not part of its name)
@@ -32,14 +33,14 @@ export function Field({ label, hint, optional, group, className, children }: {
 }
 
 /** The connection security choices, in one order and wording wherever a server is entered. */
-export const SECURITY_OPTIONS: ["tls" | "starttls" | "none", string][] = [["tls", "SSL/TLS"], ["starttls", "STARTTLS"], ["none", "None (not recommended)"]];
+export const SECURITY_OPTIONS: ["tls" | "starttls" | "none", string][] = [["tls", "SSL/TLS"], ["starttls", "STARTTLS"], ["none", N_("None (not recommended)")]]; // shown with t()
 
 // ------------------------------------------------------------------ unsaved edits
 interface Unsaved { what: string; message: string }
 const unsaved = new Map<object, Unsaved>();
 
-/** A form says it has unsaved edits: `what` names them in the question ("“Invoices”", "the account details"). */
-export function useUnsaved(dirty: boolean, what: string, message = "You changed it but haven't saved it.") {
+/** A form says it has unsaved edits: `what` names them in the question ("“Invoices”", "the account details"), translated. */
+export function useUnsaved(dirty: boolean, what: string, message = t("You changed it but haven't saved it.")) {
   const key = useRef({}).current;
   useEffect(() => {
     if (dirty) unsaved.set(key, { what, message }); else unsaved.delete(key);
@@ -53,26 +54,26 @@ export async function confirmDiscard(dialog: ReturnType<typeof useDialog>): Prom
   const list = [...unsaved.values()];
   const one = list.length === 1 ? list[0]! : null;
   const ok = await dialog.confirm({
-    title: one ? `Discard your changes to ${one.what}?` : "Discard your changes?",
-    message: one ? one.message : `You changed ${list.map((u) => u.what).join(" and ")} but haven't saved them.`,
-    cancelLabel: "Keep editing", confirmLabel: "Discard", danger: true,
+    title: one ? t("Discard your changes to {what}?", { what: one.what }) : t("Discard your changes?"),
+    message: one ? one.message : t("You changed {what} but haven't saved them.", { what: new Intl.ListFormat(intlLocale(), { type: "conjunction" }).format(list.map((u) => u.what)) }),
+    cancelLabel: t("Keep editing"), confirmLabel: t("Discard"), danger: true,
   });
   if (ok) unsaved.clear(); // the forms go with the page
   return ok;
 }
 
 /** The bar under a form with unsaved edits. Sticks to the bottom of the settings page while it scrolls. */
-export function SaveBar({ busy, canSave = true, text = "You have unsaved changes", saveLabel = "Save", onDiscard, onSave, children }: {
+export function SaveBar({ busy, canSave = true, text = t("You have unsaved changes"), saveLabel = t("Save"), onDiscard, onSave, children }: {
   busy?: boolean; canSave?: boolean; text?: string; saveLabel?: string; onDiscard: () => void; onSave: () => void;
   /** more buttons, before Discard (e.g. Test connection) */
   children?: React.ReactNode;
 }) {
   return (
-    <div className="save-bar" role="group" aria-label="Unsaved changes">
+    <div className="save-bar" role="group" aria-label={t("Unsaved changes")}>
       <span className="save-bar-text">{text}</span>
       {children}
-      <button type="button" className="btn" disabled={busy} onClick={onDiscard}>Discard</button>
-      <button type="button" className="btn primary" disabled={busy || !canSave} onClick={onSave}>{busy ? "Saving…" : saveLabel}</button>
+      <button type="button" className="btn" disabled={busy} onClick={onDiscard}>{t("Discard")}</button>
+      <button type="button" className="btn primary" disabled={busy || !canSave} onClick={onSave}>{busy ? t("Saving…") : saveLabel}</button>
     </div>
   );
 }
@@ -82,7 +83,7 @@ let lastSaved = 0;
 /** The one quiet confirmation: a short success toast that replaces the one before it (so quick changes show one). */
 export function useSaved() {
   const toast = useToast(), dismiss = useDismissToast();
-  return useCallback((message = "Saved") => {
+  return useCallback((message = t("Saved")) => {
     if (lastSaved) dismiss(lastSaved);
     lastSaved = toast({ kind: "success", message, ttl: 3000 });
   }, [toast, dismiss]);

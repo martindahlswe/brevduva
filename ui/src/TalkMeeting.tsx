@@ -3,6 +3,7 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton, Skeleton, useDialog, useToast } from "./ui.tsx";
 import type { TalkOptions } from "./integrations.ts";
+import { t } from "./i18n.ts";
 
 /**
  * A Talk meeting on an event: who can join, a password, the lobby. Talk keeps these on the conversation and never gives a password
@@ -73,12 +74,12 @@ export function useMeetingInfo(token: string | null, enabled: boolean): MeetingI
 export function useCopy() {
   const toast = useToast();
   return (text: string, what: string) => navigator.clipboard.writeText(text).then(
-    () => toast({ message: `Copied ${what}` }), () => toast({ kind: "error", message: `Could not copy ${what}` }));
+    () => toast({ message: t("Copied {what}", { what }) }), () => toast({ kind: "error", message: t("Could not copy {what}", { what }) }));
 }
 /** The small copy button of the event panel. */
 export function CopyPassword({ password }: { password: string }) {
   const copy = useCopy();
-  return <IconButton icon="copy" label="Copy the password" onClick={() => { copy(password, "the password"); }} />;
+  return <IconButton icon="copy" label={t("Copy the password")} onClick={() => { copy(password, t("the password")); }} />;
 }
 
 /**
@@ -88,9 +89,10 @@ export function CopyPassword({ password }: { password: string }) {
 export function useAskAboutConversation() {
   const dialog = useDialog();
   return (title: string, deleting: boolean) => dialog.choose<"keep" | "delete">({
-    title: deleting ? `Delete “${title}”?` : `Remove the Talk meeting from “${title}”?`,
-    message: `${deleting ? "The event is deleted from the calendar on the server." : "The link and password come off the event."} The conversation in Talk can stay, or you can delete it with its chat and files for everyone in it.`,
-    choices: [{ value: "delete", label: "Delete the conversation", danger: true }, { value: "keep", label: "Keep the conversation" }],
+    title: deleting ? t("Delete “{title}”?", { title }) : t("Remove the Talk meeting from “{title}”?", { title }),
+    message: deleting ? t("The event is deleted from the calendar on the server. The conversation in Talk can stay, or you can delete it with its chat and files for everyone in it.")
+      : t("The link and password come off the event. The conversation in Talk can stay, or you can delete it with its chat and files for everyone in it."),
+    choices: [{ value: "delete", label: t("Delete the conversation"), danger: true }, { value: "keep", label: t("Keep the conversation") }],
   });
 }
 
@@ -100,8 +102,8 @@ export function MeetingCard({ url, children }: { url: string | null; children?: 
     <div className="talk-card">
       <Icon name="video" size={18} />
       <div className="talk-card-text">
-        <b>Nextcloud Talk meeting</b>
-        <span className="hint">{url ? shortLink(url) : "The link is made when you save"}</span>
+        <b>{t("Nextcloud Talk meeting")}</b>
+        <span className="hint">{url ? shortLink(url) : t("The link is made when you save")}</span>
       </div>
       <div className="talk-card-actions">{children}</div>
     </div>
@@ -123,44 +125,44 @@ export function MeetingOptions({ value: v, onChange, options, lobbyAt, exists = 
   return (
     <div className="talk-opts">
       <fieldset>
-        <legend className="field-label">Who can join</legend>
-        <label className="check-row"><input type="radio" name="talk-who" checked={v.public} onChange={() => set({ public: true, ...(forced && !asking ? { password: newPassword() } : {}) })} /><span>Anyone with the link, guests too</span></label>
-        <label className="check-row"><input type="radio" name="talk-who" checked={!v.public} onChange={() => set({ public: false })} /><span>Only people added in Talk</span></label>
-        {!v.public && exists && <span className="hint">Add them to the conversation in Talk.</span>}
+        <legend className="field-label">{t("Who can join")}</legend>
+        <label className="check-row"><input type="radio" name="talk-who" checked={v.public} onChange={() => set({ public: true, ...(forced && !asking ? { password: newPassword() } : {}) })} /><span>{t("Anyone with the link, guests too")}</span></label>
+        <label className="check-row"><input type="radio" name="talk-who" checked={!v.public} onChange={() => set({ public: false })} /><span>{t("Only people added in Talk")}</span></label>
+        {!v.public && exists && <span className="hint">{t("Add them to the conversation in Talk.")}</span>}
       </fieldset>
       {v.public && (
-        <div className="talk-pw" role="group" aria-label="Meeting password">
-          <span className="field-label">Meeting password</span>
+        <div className="talk-pw" role="group" aria-label={t("Meeting password")}>
+          <span className="field-label">{t("Meeting password")}</span>
           {kept ? (
-            <div className="talk-pw-row"><Icon name="lock" size={15} /><span className="talk-pw-state">Password is set</span>
-              {knownPassword && <button type="button" className="btn sm" aria-label="Copy the password" onClick={() => copy(knownPassword, "the password")}><Icon name="copy" size={14} /> Copy</button>}
-              <button type="button" className="btn sm" onClick={() => set({ password: newPassword() })}>New password</button>
-              {!forced && <button type="button" className="btn sm danger" aria-label="Remove the password" onClick={() => set({ password: null })}>Remove</button>}
+            <div className="talk-pw-row"><Icon name="lock" size={15} /><span className="talk-pw-state">{t("Password is set")}</span>
+              {knownPassword && <button type="button" className="btn sm" aria-label={t("Copy the password")} onClick={() => copy(knownPassword, t("the password"))}><Icon name="copy" size={14} /> {t("Copy")}</button>}
+              <button type="button" className="btn sm" onClick={() => set({ password: newPassword() })}>{t("New password")}</button>
+              {!forced && <button type="button" className="btn sm danger" aria-label={t("Remove the password")} onClick={() => set({ password: null })}>{t("Remove")}</button>}
             </div>
           ) : typeof v.password === "string" ? (
             <div className="talk-pw-row"><Icon name="lock" size={15} />
-              <input className="talk-pw-value" aria-label="Talk password" readOnly value={v.password} onFocus={(e) => e.target.select()} />
-              <button type="button" className="btn sm" aria-label="Copy the password" onClick={() => copy(v.password as string, "the password")}><Icon name="copy" size={14} /> Copy</button>
+              <input className="talk-pw-value" aria-label={t("Talk password")} readOnly value={v.password} onFocus={(e) => e.target.select()} />
+              <button type="button" className="btn sm" aria-label={t("Copy the password")} onClick={() => copy(v.password as string, t("the password"))}><Icon name="copy" size={14} /> {t("Copy")}</button>
               {hasPassword
-                ? <button type="button" className="btn sm" onClick={() => set({ password: undefined })}>Undo</button>
+                ? <button type="button" className="btn sm" onClick={() => set({ password: undefined })}>{t("Undo")}</button>
                 : <>
-                  <button type="button" className="btn sm" onClick={() => set({ password: newPassword() })}>New password</button>
-                  {!forced && <button type="button" className="btn sm danger" aria-label="Remove the password" onClick={() => set({ password: null })}>Remove</button>}
+                  <button type="button" className="btn sm" onClick={() => set({ password: newPassword() })}>{t("New password")}</button>
+                  {!forced && <button type="button" className="btn sm danger" aria-label={t("Remove the password")} onClick={() => set({ password: null })}>{t("Remove")}</button>}
                 </>}
             </div>
           ) : (
-            <div className="talk-pw-row"><Icon name="lock" size={15} /><span className="talk-pw-state">{hasPassword ? "The password is taken away when you save" : "No password"}</span>
+            <div className="talk-pw-row"><Icon name="lock" size={15} /><span className="talk-pw-state">{hasPassword ? t("The password is taken away when you save") : t("No password")}</span>
               {hasPassword
-                ? <button type="button" className="btn sm" onClick={() => set({ password: undefined })}>Undo</button>
-                : <button type="button" className="btn sm" onClick={() => set({ password: newPassword() })}>Add password</button>}
+                ? <button type="button" className="btn sm" onClick={() => set({ password: undefined })}>{t("Undo")}</button>
+                : <button type="button" className="btn sm" onClick={() => set({ password: newPassword() })}>{t("Add password")}</button>}
             </div>
           )}
-          {forced && <span className="hint">This Nextcloud needs a password for meetings anyone can join.</span>}
+          {forced && <span className="hint">{t("This Nextcloud needs a password for meetings anyone can join.")}</span>}
         </div>
       )}
       {lobbyAt && (!options || options.lobby) && (
         <label className="check-row talk-lobby"><input type="checkbox" checked={v.lobby} onChange={(e) => set({ lobby: e.target.checked })} />
-          <span>Guests wait in the lobby until the meeting starts at {lobbyAt}<span className="hint">Moderators can let them in earlier.</span></span></label>
+          <span>{t("Guests wait in the lobby until the meeting starts at {time}", { time: lobbyAt })}<span className="hint">{t("Moderators can let them in earlier.")}</span></span></label>
       )}
     </div>
   );
@@ -168,5 +170,5 @@ export function MeetingOptions({ value: v, onChange, options, lobbyAt, exists = 
 
 /** Space for the options while Talk is asked about them, so the editor does not jump when they come. */
 export function MeetingOptionsLoading() {
-  return <div className="talk-skel"><Skeleton label="Loading the meeting’s settings" lines={5} /></div>;
+  return <div className="talk-skel"><Skeleton label={t("Loading the meeting’s settings")} lines={5} /></div>;
 }

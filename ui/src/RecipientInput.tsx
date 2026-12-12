@@ -4,6 +4,8 @@ import { Avatar } from "./ThreadBits.tsx";
 import { Icon } from "./icons.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { useToast } from "./ui.tsx";
+import { ChipLock } from "./encryptionHints.tsx";
+import { t, tn } from "./i18n.ts";
 
 interface Suggestion { email: string; name: string; sentTo: number; group?: { book: string; members: { name: string; email: string }[]; skipped: number } }
 interface GroupHit { name: string; book: string; members: { name: string; email: string }[]; skipped: number }
@@ -60,7 +62,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
     const q = text.trim();
     if (q.length < 1) { setList([]); return; }
     const mine = ++seq.current;
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       // people, and after them the contact groups whose name matches: picking a group adds everyone in it
       Promise.all([
         api<Suggestion[]>(`/contacts?q=${encodeURIComponent(q)}${accountId ? `&accountId=${accountId}` : ""}`),
@@ -72,21 +74,21 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
         setHi(0);
       }).catch(() => {});
     }, 100);
-    return () => clearTimeout(t);
+    return () => clearTimeout(timer);
   }, [text, accountId]);
 
   const remove = (i: number) => emit(chips.filter((_, j) => j !== i));
   const accepts = () => !!dragged && dragged.field !== field;
   const menuFor = (c: typeof chips[number], i: number) => [
-    { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(c.address); toast({ message: `Copied ${c.address}` }); } },
-    ...(moveTo ?? []).map((m) => ({ label: `Move to ${m.label}`, icon: "move" as const, onClick: () => { m.add(c.raw); remove(i); } })),
-    { label: "Remove", icon: "x" as const, danger: true, onClick: () => remove(i) },
+    { label: t("Copy email address"), icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(c.address); toast({ message: t("Copied {address}", { address: c.address }) }); } },
+    ...(moveTo ?? []).map((m) => ({ label: t("Move to {field}", { field: t(m.label) }), icon: "move" as const, onClick: () => { m.add(c.raw); remove(i); } })),
+    { label: t("Remove"), icon: "x" as const, danger: true, onClick: () => remove(i) },
   ];
 
   const pick = (s: Suggestion) => {
     if (!s.group) { commit(s.name ? `${s.name.replace(/[<>,;]/g, "")} <${s.email}>` : s.email); return; }
     commit(s.group.members.map((m) => (m.name ? `${m.name.replace(/[<>,;"]/g, "")} <${m.email}>` : m.email)).join(", "));
-    if (s.group.skipped) toast({ message: `${s.group.skipped === 1 ? "1 member" : `${s.group.skipped} members`} of ${s.name} ${s.group.skipped === 1 ? "has" : "have"} no email address and ${s.group.skipped === 1 ? "was" : "were"} left out.` });
+    if (s.group.skipped) toast({ message: tn("{count} member of {group} has no email address and was left out.", "{count} members of {group} have no email address and were left out.", s.group.skipped, { group: s.name }) });
   };
 
   return (
@@ -103,7 +105,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
         d.remove(); setDragged(null);
       }}>
       {chips.map((c, i) => (
-        <span key={i} className={`rcpt-chip${c.valid ? "" : " invalid"}`} title={c.valid ? c.address : "This is not a valid address"} tabIndex={0} draggable
+        <span key={i} className={`rcpt-chip${c.valid ? "" : " invalid"}`} title={c.valid ? c.address : t("This is not a valid address")} tabIndex={0} draggable
           onContextMenu={(e) => ctx(e, menuFor(c, i))}
           onKeyDown={(e) => {
             // the menu key or Shift+F10 opens the chip's menu (with its "Move to" entries) from the keyboard
@@ -124,18 +126,19 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
             dragged = d; setTimeout(() => { if (dragged === d) setDragged(d); });
           }}
           onDragEnd={() => { if (dragged) setDragged(null); }}>
+          {c.valid && <ChipLock address={c.address} />}
           <span>{c.label}</span>
-          <button type="button" aria-label={`Remove ${c.label}`} onClick={(e) => { e.stopPropagation(); remove(i); }}><Icon name="x" size={12} /></button>
+          <button type="button" aria-label={t("Remove {name}", { name: c.label })} onClick={(e) => { e.stopPropagation(); remove(i); }}><Icon name="x" size={12} /></button>
         </span>
       ))}
-      <input ref={input} aria-label={label} value={text} autoFocus={autoFocus} autoComplete="off" spellCheck={false}
+      <input ref={input} aria-label={t(label)} value={text} autoFocus={autoFocus} autoComplete="off" spellCheck={false}
         onChange={(e) => {
           const v = e.target.value;
           if (/[,;]\s*$/.test(v) || /\s$/.test(v) && isEmail(v.trim())) commit(v); else setText(v);
         }}
         onPaste={(e) => {
-          const t = e.clipboardData.getData("text");
-          if (/[,;\n]/.test(t)) { e.preventDefault(); commit(t.replace(/\n/g, ",")); }
+          const pasted = e.clipboardData.getData("text");
+          if (/[,;\n]/.test(pasted)) { e.preventDefault(); commit(pasted.replace(/\n/g, ",")); }
         }}
         onKeyDown={(e) => {
           if ((e.key === "Enter" || e.key === "Tab") && list[hi] && text.trim()) { e.preventDefault(); pick(list[hi]!); }
@@ -153,7 +156,7 @@ export function RecipientInput({ value, onChange, accountId, label, autoFocus, o
               onMouseDown={(e) => e.preventDefault()} onMouseEnter={() => setHi(i)} onClick={() => pick(s)}>
               {s.group ? <span className="suggest-group" aria-hidden><Icon name="users" size={15} /></span> : <Avatar name={s.name} address={s.email} small />}
               {s.group
-                ? <span className="who"><span>{s.name}</span><span>Group{s.group.book ? ` in ${s.group.book}` : ""} · {s.group.members.length === 1 ? "1 person" : `${s.group.members.length} people`}</span></span>
+                ? <span className="who"><span>{s.name}</span><span>{s.group.book ? t("Group in {book}", { book: s.group.book }) : t("Group")} · {tn("{count} person", "{count} people", s.group.members.length)}</span></span>
                 : <span className="who"><span>{s.name || s.email}</span>{s.name && <span>{s.email}</span>}</span>}
             </button>
           ))}

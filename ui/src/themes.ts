@@ -1,6 +1,7 @@
 import { getPref, onPrefChange, type ThemeId } from "./prefs.ts";
 import { setNextcloudThemeOn } from "./theme.ts";
 import { desktop } from "./embed.ts";
+import { N_ } from "./i18n.ts";
 // the themes' CSS, one file each (themes/): the colour themes, what they share, then the desktop looks
 import "./themes/colours.css";
 import "./themes/shared.css";
@@ -17,20 +18,21 @@ import "./themes/gnome.css";
  * `dark`: always dark. `followsSystem`: light or dark as the system is set (Automatic and the desktop looks), so a preview
  * should show both; `swatch` is then its light look.
  */
+/** `label` is shown with t(label). */
 export interface ThemeOption { id: ThemeId; label: string; dark: boolean; followsSystem?: true; swatch: { header: string; nav: string; bg: string; accent: string } }
 
 export const THEMES: ThemeOption[] = [
-  { id: "auto", label: "Automatic", dark: false, followsSystem: true, swatch: { header: "#ffffff", nav: "#f6f7f8", bg: "#ffffff", accent: "#0b6bcb" } },
-  { id: "light", label: "Light", dark: false, swatch: { header: "#ffffff", nav: "#f8f8f9", bg: "#ffffff", accent: "#0b6bcb" } },
-  { id: "dark", label: "Dark", dark: true, swatch: { header: "#16181b", nav: "#1d1f23", bg: "#16181b", accent: "#5aa9f0" } },
+  { id: "auto", label: N_("Automatic"), dark: false, followsSystem: true, swatch: { header: "#ffffff", nav: "#f6f7f8", bg: "#ffffff", accent: "#0b6bcb" } },
+  { id: "light", label: N_("Light"), dark: false, swatch: { header: "#ffffff", nav: "#f8f8f9", bg: "#ffffff", accent: "#0b6bcb" } },
+  { id: "dark", label: N_("Dark"), dark: true, swatch: { header: "#16181b", nav: "#1d1f23", bg: "#16181b", accent: "#5aa9f0" } },
   { id: "macos", label: "macOS", dark: false, followsSystem: true, swatch: { header: "#ebeaf0", nav: "#e3e2e8", bg: "#ffffff", accent: "#007aff" } },
   { id: "kde", label: "KDE", dark: false, followsSystem: true, swatch: { header: "#eff0f1", nav: "#eff0f1", bg: "#ffffff", accent: "#3daee9" } },
   { id: "gnome", label: "GNOME", dark: false, followsSystem: true, swatch: { header: "#ebebed", nav: "#ebebed", bg: "#ffffff", accent: "#3584e4" } },
-  { id: "denim", label: "Denim", dark: false, swatch: { header: "#192a4d", nav: "#1e325c", bg: "#ffffff", accent: "#1c58d9" } },
-  { id: "sapphire", label: "Sapphire", dark: false, swatch: { header: "#1542a2", nav: "#174ab5", bg: "#ffffff", accent: "#1c58d9" } },
-  { id: "quartz", label: "Quartz", dark: false, swatch: { header: "#e8e9ed", nav: "#f4f4f6", bg: "#ffffff", accent: "#1c58d9" } },
-  { id: "indigo", label: "Indigo", dark: true, swatch: { header: "#11192a", nav: "#151e32", bg: "#111827", accent: "#7a9ff0" } },
-  { id: "onyx", label: "Onyx", dark: true, swatch: { header: "#24272d", nav: "#202228", bg: "#191b1f", accent: "#3aa5ea" } },
+  { id: "denim", label: N_("Denim"), dark: false, swatch: { header: "#192a4d", nav: "#1e325c", bg: "#ffffff", accent: "#1c58d9" } },
+  { id: "sapphire", label: N_("Sapphire"), dark: false, swatch: { header: "#1542a2", nav: "#174ab5", bg: "#ffffff", accent: "#1c58d9" } },
+  { id: "quartz", label: N_("Quartz"), dark: false, swatch: { header: "#e8e9ed", nav: "#f4f4f6", bg: "#ffffff", accent: "#1c58d9" } },
+  { id: "indigo", label: N_("Indigo"), dark: true, swatch: { header: "#11192a", nav: "#151e32", bg: "#111827", accent: "#7a9ff0" } },
+  { id: "onyx", label: N_("Onyx"), dark: true, swatch: { header: "#24272d", nav: "#202228", bg: "#191b1f", accent: "#3aa5ea" } },
 ];
 
 const known = new Set(THEMES.map((t) => t.id));
