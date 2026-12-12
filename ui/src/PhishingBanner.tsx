@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Icon } from "./icons.tsx";
 import type { LinkIssue } from "./linkCheck.ts";
+import { serverText, t, tNode } from "./i18n.ts";
 
 export interface Warning { kind: string; level: "bad" | "warn"; message: string }
 
@@ -13,14 +14,14 @@ export function PhishingBanner({ warnings, links }: { warnings: Warning[]; links
     <div className={`sec ${bad ? "bad" : "warn"}`}>
       <Icon name="shieldAlert" size={17} />
       <div style={{ flex: 1, minWidth: 0 }}>
-        <b>Be careful with this message</b>
+        <b>{t("Be careful with this message")}</b>
         <ul className="warn-list">
-          {warnings.map((w, i) => <li key={i}>{w.message}</li>)}
-          {links.length > 0 && <li>It has links that do not go where they say: {links.map((l, i) => <span key={i}>{i ? "; " : ""}<code>{l.text || l.to}</code> goes to <b>{l.to}</b></span>)}. They are outlined in red below, and asking before they open.</li>}
+          {warnings.map((w, i) => <li key={i}>{serverText(w.message)}</li>)}
+          {links.length > 0 && <li>{tNode("It has links that do not go where they say: {links}. They are outlined in red below, and asking before they open.", { links: links.map((l, i) => <span key={i}>{i ? "; " : ""}{tNode("{text} goes to {to}", { text: <code>{l.text || l.to}</code>, to: <b>{l.to}</b> })}</span>) })}</li>}
         </ul>
-        <div className="hint">Do not enter passwords or payment details, and do not open attachments, unless you are sure it is genuine. Check with the sender another way.</div>
+        <div className="hint">{t("Do not enter passwords or payment details, and do not open attachments, unless you are sure it is genuine. Check with the sender another way.")}</div>
       </div>
-      <button className="btn sm ghost" onClick={() => setHidden(true)}>Dismiss</button>
+      <button className="btn sm ghost" onClick={() => setHidden(true)}>{t("Dismiss")}</button>
     </div>
   );
 }

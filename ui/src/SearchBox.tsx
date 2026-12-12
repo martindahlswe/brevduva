@@ -1,17 +1,18 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { N_, t } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 
 const TIPS: { token: string; text: string }[] = [
-  { token: "from:", text: "sender, e.g. from:anna" },
-  { token: "to:", text: "recipient" },
-  { token: "subject:", text: "words in the subject" },
-  { token: "has:attachment", text: "with attachments" },
-  { token: "is:unread", text: "also is:read, is:starred" },
-  { token: "before:", text: "e.g. before:2026-01-31" },
-  { token: "after:", text: "e.g. after:2026-01-01" },
-  { token: "in:", text: "folder, e.g. in:sent or in:clients" },
-  { token: "label:", text: "messages with a label, e.g. label:work" },
-  { token: '"..."', text: "exact phrase;  -word excludes" },
+  { token: "from:", text: N_("sender, e.g. from:anna") },
+  { token: "to:", text: N_("recipient") },
+  { token: "subject:", text: N_("words in the subject") },
+  { token: "has:attachment", text: N_("with attachments") },
+  { token: "is:unread", text: N_("also is:read, is:starred") },
+  { token: "before:", text: N_("e.g. before:2026-01-31") },
+  { token: "after:", text: N_("e.g. after:2026-01-01") },
+  { token: "in:", text: N_("folder, e.g. in:sent or in:clients") },
+  { token: "label:", text: N_("messages with a label, e.g. label:work") },
+  { token: '"..."', text: N_("exact phrase;  -word excludes") },
 ];
 
 export interface SearchHandle { set: (v: string) => void }
@@ -26,13 +27,13 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
   const [value, setValue] = useState("");
   const now = (v: string) => { setValue(v); onQuery(v.trim()); }; // applied at once, without the pause
   useImperativeHandle(handle, () => ({ set: now }), [onQuery]);
-  useEffect(() => { const t = setTimeout(() => onQuery(value.trim()), 300); return () => clearTimeout(t); }, [value, onQuery]);
+  useEffect(() => { const tm = setTimeout(() => onQuery(value.trim()), 300); return () => clearTimeout(tm); }, [value, onQuery]);
   const onChange = (v: string) => { setValue(v); onEdit?.(); };
 
   const insert = (token: string) => {
-    const t = token === '"..."' ? '""' : token;
+    const tok = token === '"..."' ? '""' : token;
     // Operators that take a value stay open for typing; complete ones end with a space so the next tip can be picked.
-    onChange((value && !value.endsWith(" ") ? value + " " : value) + t + (t.endsWith(":") || t === '""' ? "" : " "));
+    onChange((value && !value.endsWith(" ") ? value + " " : value) + tok + (tok.endsWith(":") || tok === '""' ? "" : " "));
     ref.current?.focus();
   };
 
@@ -42,16 +43,16 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false); }}
       onKeyDown={(e) => { if (e.key === "Escape" && e.target !== ref.current) { e.preventDefault(); ref.current?.focus(); setFocused(false); } }}>
       <Icon name="search" size={16} className="search-icon" />
-      <input ref={ref} type="search" aria-label="Search mail" placeholder="Search mail" value={value} spellCheck={false}
+      <input ref={ref} type="search" aria-label={t("Search mail")} placeholder={t("Search mail")} value={value} spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Escape") { now(""); ref.current?.blur(); } }} />
-      {value && <button className="search-clear" aria-label="Clear search" title="Clear search (Esc)" onMouseDown={(e) => e.preventDefault()} onClick={() => now("")}><Icon name="x" size={14} /></button>}
+      {value && <button className="search-clear" aria-label={t("Clear search")} title={t("Clear search (Esc)")} onMouseDown={(e) => e.preventDefault()} onClick={() => now("")}><Icon name="x" size={14} /></button>}
       {focused && (!value || value.endsWith(" ")) && (
-        <div className="search-tips" role="group" aria-label="Search operators">
-          <div className="hint search-tips-intro">Search narrows with operators. Click one to add it:</div>
-          {TIPS.map((t) => (
-            <button key={t.token} className="tip" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(t.token)}>
-              <code>{t.token}</code><span className="hint">{t.text}</span>
+        <div className="search-tips" role="group" aria-label={t("Search operators")}>
+          <div className="hint search-tips-intro">{t("Search narrows with operators. Click one to add it:")}</div>
+          {TIPS.map((tip) => (
+            <button key={tip.token} className="tip" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(tip.token)}>
+              <code>{tip.token}</code><span className="hint">{t(tip.text)}</span>
             </button>
           ))}
         </div>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { N_, t, tn } from "./i18n.ts";
 import { api } from "./api.ts";
 import { getPref, onPrefChange, setPref } from "./prefs.ts";
 import { splitStore } from "./splitStore.ts";
@@ -10,11 +11,12 @@ import { splitStore } from "./splitStore.ts";
  * in a setting, so a change made in the Settings window reaches the main window at once (splitStore.ts).
  */
 export type InboxTab = "important" | "newsletters" | "notifications" | "screener";
+/** Label and hint shown with t(). */
 export const INBOX_TABS: { id: InboxTab; label: string; hint: string }[] = [
-  { id: "important", label: "Important", hint: "Mail from people you know" },
-  { id: "newsletters", label: "Newsletters", hint: "Newsletters and mailing lists" },
-  { id: "notifications", label: "Notifications", hint: "Receipts, alerts and other mail sent by machines" },
-  { id: "screener", label: "Screener", hint: "People writing to you for the first time" },
+  { id: "important", label: N_("Important"), hint: N_("Mail from people you know") },
+  { id: "newsletters", label: N_("Newsletters"), hint: N_("Newsletters and mailing lists") },
+  { id: "notifications", label: N_("Notifications"), hint: N_("Receipts, alerts and other mail sent by machines") },
+  { id: "screener", label: N_("Screener"), hint: N_("People writing to you for the first time") },
 ];
 export type Decision = "yes" | "no" | "newsletter";
 
@@ -58,9 +60,10 @@ export const undecide = (address: string) => api<{ address: string; removed: boo
 
 /** What a decision's toast says. */
 export function decidedText(d: Decided, who: string): string {
-  if (d.decision === "yes") return `${who} can reach your inbox`;
-  if (d.decision === "newsletter") return `Mail from ${who} goes to Newsletters`;
-  const moved = d.moved ? ` ${d.moved === 1 ? "1 message" : `${d.moved.toLocaleString()} messages`} moved to Junk.` : "";
-  const later = d.filter === "added" ? " A filter on your mail server files their new mail there too." : " Their new mail is moved there when it arrives.";
-  return `Mail from ${who} goes to Junk.${moved}${later}`;
+  if (d.decision === "yes") return t("{who} can reach your inbox", { who });
+  if (d.decision === "newsletter") return t("Mail from {who} goes to Newsletters", { who });
+  const parts = [t("Mail from {who} goes to Junk.", { who })];
+  if (d.moved) parts.push(tn("{count} message moved to Junk.", "{count} messages moved to Junk.", d.moved));
+  parts.push(d.filter === "added" ? t("A filter on your mail server files their new mail there too.") : t("Their new mail is moved there when it arrives."));
+  return parts.join(" ");
 }

@@ -6,6 +6,7 @@ import { Icon } from "./icons.tsx";
 import { isInlinePicture, picturesIn, preparePicture, type PictureLimits } from "./pictures.ts";
 import { HtmlSignature, pastedSignatureHtml } from "./htmlSignature.ts";
 import { COLORS, FONTS, SIZES, fontKey, toHexColor } from "./plainText.ts";
+import { t, useLang } from "./i18n.ts";
 
 /** Pasted text this long goes in unchecked (uncheckedPaste): checking it would hold up the window for a noticeable while. */
 const LONG_PASTE = 5_000;
@@ -142,6 +143,7 @@ export const RichEditor = forwardRef<EditorHandle, {
   /** Pasted HTML this editor would flatten (tables, styles, or HTML source pasted as text). Return true to take it over. */
   onPasteHtml?: (html: string) => boolean;
 }>(function RichEditor({ initialHtml, autofocus = false, compact, onChange, onEdit, pictures, onError, onPasteHtml }, ref) {
+  const lang = useLang();
   // the editor's handlers are created once, so they read the current props through a ref
   const props = useRef({ pictures, onError, onPasteHtml, onChange, onEdit });
   props.current = { pictures, onError, onPasteHtml, onChange, onEdit };
@@ -172,7 +174,7 @@ export const RichEditor = forwardRef<EditorHandle, {
   // Made once: TipTap compares the options on every render, and new objects here would reconfigure the editor on each keystroke.
   const extensions = useMemo(() => [StarterKit.configure({ link: { openOnClick: false, autolink: true, defaultProtocol: "https" } }), TextStyle, TextAlign, Signature, HtmlSignature, Picture], []);
   const editorProps = useMemo((): EditorOptions["editorProps"] => ({
-    attributes: { "aria-label": "Message", class: "editor-body" },
+    attributes: { "aria-label": t("Message"), class: "editor-body" },
     // text pasted from elsewhere comes without its fonts, sizes and colours, as before they could be chosen here (a page's
     // white text on its dark background would be invisible in a message); copied within the editor, it keeps them
     transformPastedHTML: (html) => (html.includes("data-pm-slice") ? html : unstyled(html)),
@@ -193,7 +195,7 @@ export const RichEditor = forwardRef<EditorHandle, {
       return true;
     },
     handleKeyDown: (_v, e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); window.dispatchEvent(new Event("brevduva:editor-link")); return true; } return false; },
-  }), []);
+  }), [lang]);
   const editor = useEditor({
     extensions,
     content: initialHtml,
@@ -265,58 +267,58 @@ export const RichEditor = forwardRef<EditorHandle, {
 
   return (
     <div className={`editor${compact ? " compact" : ""}`}>
-      <div className="toolbar-rt" role="toolbar" aria-label="Formatting">
-        <Btn label={<b>B</b>} title="Bold (Ctrl+B)" active={s.bold} onClick={() => run().toggleBold().run()} />
-        <Btn label={<i>I</i>} title="Italic (Ctrl+I)" active={s.italic} onClick={() => run().toggleItalic().run()} />
-        <Btn label={<u>U</u>} title="Underline (Ctrl+U)" active={s.underline} onClick={() => run().toggleUnderline().run()} />
-        <Btn label={<s>S</s>} title="Strikethrough" active={s.strike} onClick={() => run().toggleStrike().run()} />
+      <div className="toolbar-rt" role="toolbar" aria-label={t("Formatting")}>
+        <Btn label={<b>B</b>} title={t("Bold ({keys})", { keys: "Ctrl+B" })} active={s.bold} onClick={() => run().toggleBold().run()} />
+        <Btn label={<i>I</i>} title={t("Italic ({keys})", { keys: "Ctrl+I" })} active={s.italic} onClick={() => run().toggleItalic().run()} />
+        <Btn label={<u>U</u>} title={t("Underline ({keys})", { keys: "Ctrl+U" })} active={s.underline} onClick={() => run().toggleUnderline().run()} />
+        <Btn label={<s>S</s>} title={t("Strikethrough")} active={s.strike} onClick={() => run().toggleStrike().run()} />
         <span className="tb-sep" />
-        <select className="tb-select" aria-label="Font" title="Font" value={fontKey(s.font)} onChange={(e) => setStyle({ fontFamily: e.target.value || null })}>
-          {FONTS.map((f) => <option key={f.label} value={f.value}>{f.label}</option>)}
+        <select className="tb-select" aria-label={t("Font")} title={t("Font")} value={fontKey(s.font)} onChange={(e) => setStyle({ fontFamily: e.target.value || null })}>
+          {FONTS.map((f) => <option key={f.label} value={f.value}>{t(f.label)}</option>)}
         </select>
-        <select className="tb-select" aria-label="Text size" title="Text size" value={sizeShown} onChange={(e) => setStyle({ fontSize: e.target.value || null })}>
-          {SIZES.map((x) => <option key={x.label} value={x.value}>{x.label}</option>)}
+        <select className="tb-select" aria-label={t("Text size")} title={t("Text size")} value={sizeShown} onChange={(e) => setStyle({ fontSize: e.target.value || null })}>
+          {SIZES.map((x) => <option key={x.label} value={x.value}>{t(x.label)}</option>)}
         </select>
         <Btn label={<span className="tb-color"><span>A</span><span className="tb-color-bar" style={{ background: s.color || "currentColor" }} /></span>}
-          title="Text colour" active={colorOpen} onClick={() => setColorOpen(!colorOpen)} />
+          title={t("Text colour")} active={colorOpen} onClick={() => setColorOpen(!colorOpen)} />
         <span className="tb-sep" />
-        <Btn label={<Icon name="alignLeft" />} title="Align left" active={s.align === "left"} onClick={() => setAlign("left")} />
-        <Btn label={<Icon name="alignCenter" />} title="Centre" active={s.align === "center"} onClick={() => setAlign("center")} />
-        <Btn label={<Icon name="alignRight" />} title="Align right" active={s.align === "right"} onClick={() => setAlign("right")} />
+        <Btn label={<Icon name="alignLeft" />} title={t("Align left")} active={s.align === "left"} onClick={() => setAlign("left")} />
+        <Btn label={<Icon name="alignCenter" />} title={t("Centre")} active={s.align === "center"} onClick={() => setAlign("center")} />
+        <Btn label={<Icon name="alignRight" />} title={t("Align right")} active={s.align === "right"} onClick={() => setAlign("right")} />
         <span className="tb-sep" />
-        <Btn label={<Icon name="list" />} title="Bulleted list" active={s.bullet} onClick={() => run().toggleBulletList().run()} />
-        <Btn label={<Icon name="listOrdered" />} title="Numbered list" active={s.ordered} onClick={() => run().toggleOrderedList().run()} />
-        <Btn label={<Icon name="quote" size={15} />} title="Quote" active={s.quote} onClick={() => run().toggleBlockquote().run()} />
+        <Btn label={<Icon name="list" />} title={t("Bulleted list")} active={s.bullet} onClick={() => run().toggleBulletList().run()} />
+        <Btn label={<Icon name="listOrdered" />} title={t("Numbered list")} active={s.ordered} onClick={() => run().toggleOrderedList().run()} />
+        <Btn label={<Icon name="quote" size={15} />} title={t("Quote")} active={s.quote} onClick={() => run().toggleBlockquote().run()} />
         <span className="tb-sep" />
-        <Btn label={<Icon name="link" />} title="Add or edit link" active={s.link} onClick={openLink} />
-        {pictures && <Btn label={<Icon name="image" />} title="Insert a picture (you can also paste or drop one into the text)" onClick={() => pickRef.current?.click()} />}
-        <Btn label={<Icon name="eraser" />} title="Clear formatting" onClick={() => run().unsetAllMarks().clearNodes().updateAttributes("paragraph", { textAlign: null }).updateAttributes("heading", { textAlign: null }).run()} />
+        <Btn label={<Icon name="link" />} title={t("Add or edit link")} active={s.link} onClick={openLink} />
+        {pictures && <Btn label={<Icon name="image" />} title={t("Insert a picture (you can also paste or drop one into the text)")} onClick={() => pickRef.current?.click()} />}
+        <Btn label={<Icon name="eraser" />} title={t("Clear formatting")} onClick={() => run().unsetAllMarks().clearNodes().updateAttributes("paragraph", { textAlign: null }).updateAttributes("heading", { textAlign: null }).run()} />
         <span className="tb-grow" />
-        <Btn label={<Icon name="undo" size={15} />} title="Undo" disabled={!s.canUndo} onClick={() => run().undo().run()} />
-        <Btn label={<Icon name="redo" size={15} />} title="Redo" disabled={!s.canRedo} onClick={() => run().redo().run()} />
+        <Btn label={<Icon name="undo" size={15} />} title={t("Undo")} disabled={!s.canUndo} onClick={() => run().undo().run()} />
+        <Btn label={<Icon name="redo" size={15} />} title={t("Redo")} disabled={!s.canRedo} onClick={() => run().redo().run()} />
       </div>
       {linkOpen && (
         <div className="link-row">
-          <input aria-label="Link address" placeholder="https://… or name@example.com" value={url} autoFocus
+          <input aria-label={t("Link address")} placeholder={t("https://… or name@example.com")} value={url} autoFocus
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); applyLink(); } if (e.key === "Escape") setLinkOpen(false); }} />
-          <button type="button" className="btn primary" onClick={applyLink}>{url.trim() ? "Apply" : "Remove link"}</button>
-          <button type="button" className="btn" onClick={() => setLinkOpen(false)}>Cancel</button>
+          <button type="button" className="btn primary" onClick={applyLink}>{url.trim() ? t("Apply") : t("Remove link")}</button>
+          <button type="button" className="btn" onClick={() => setLinkOpen(false)}>{t("Cancel")}</button>
         </div>
       )}
       {colorOpen && (
-        <div className="color-row" role="group" aria-label="Text colour">
-          <button type="button" className={`btn sm${!s.color ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => pickColor(null)}>Automatic</button>
+        <div className="color-row" role="group" aria-label={t("Text colour")}>
+          <button type="button" className={`btn sm${!s.color ? " on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => pickColor(null)}>{t("Automatic")}</button>
           {COLORS.map((c) => (
-            <button key={c.value} type="button" className={`swatch${toHexColor(s.color) === c.value ? " on" : ""}`} style={{ background: c.value }} title={c.label} aria-label={c.label}
+            <button key={c.value} type="button" className={`swatch${toHexColor(s.color) === c.value ? " on" : ""}`} style={{ background: c.value }} title={t(c.label)} aria-label={t(c.label)}
               onMouseDown={(e) => e.preventDefault()} onClick={() => pickColor(c.value)} />
           ))}
-          <label className="swatch-custom" title="Another colour">
-            <span className="hint">Other</span>
-            <input type="color" aria-label="Another colour" value={toHexColor(s.color) ?? "#000000"} onChange={(e) => setStyle({ color: e.target.value }, false)} />
+          <label className="swatch-custom" title={t("Another colour")}>
+            <span className="hint">{t("Other")}</span>
+            <input type="color" aria-label={t("Another colour")} value={toHexColor(s.color) ?? "#000000"} onChange={(e) => setStyle({ color: e.target.value }, false)} />
           </label>
           <span className="tb-grow" />
-          <button type="button" className="btn sm ghost" onClick={() => setColorOpen(false)}>Done</button>
+          <button type="button" className="btn sm ghost" onClick={() => setColorOpen(false)}>{t("Done")}</button>
         </div>
       )}
       {pictures && <input ref={pickRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden

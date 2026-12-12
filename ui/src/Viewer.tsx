@@ -4,6 +4,7 @@ import { api, fmtSize } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { useToast } from "./ui.tsx";
 import { FloatWindow } from "./FloatWindow.tsx";
+import { t } from "./i18n.ts";
 
 function useEscape(onClose: () => void) {
   useEffect(() => {
@@ -23,22 +24,22 @@ export function SourceModal({ messageId, onClose }: { messageId: string; onClose
   useEffect(() => { api<any>(`/messages/${messageId}/source`).then(setD).catch((e) => setErr(e.message)); }, [messageId]);
   return (
     <div className="modal-backdrop" style={{ zIndex: 120 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal lg" role="dialog" aria-label="Message source" style={{ height: "min(700px, calc(100vh - 32px))" }}>
+      <div className="modal lg" role="dialog" aria-label={t("Message source")} style={{ height: "min(700px, calc(100vh - 32px))" }}>
         <div className="modal-head">
-          <b>Message source</b>
-          <div className="seg" style={{ marginLeft: 12 }}><button className={tab === "headers" ? "on" : ""} onClick={() => setTab("headers")}>Headers</button><button className={tab === "source" ? "on" : ""} onClick={() => setTab("source")}>Full source</button></div>
+          <b>{t("Message source")}</b>
+          <div className="seg" style={{ marginLeft: 12 }}><button className={tab === "headers" ? "on" : ""} onClick={() => setTab("headers")}>{t("Headers")}</button><button className={tab === "source" ? "on" : ""} onClick={() => setTab("source")}>{t("Full source")}</button></div>
           <span style={{ flex: 1 }} />
-          {d && <button className="btn sm" onClick={() => { navigator.clipboard.writeText(tab === "headers" ? d.headers.map((h) => `${h.name}: ${h.value}`).join("\n") : d.source); toast({ message: "Copied" }); }}><Icon name="copy" size={14} /> Copy</button>}
-          <a className="btn sm" href={`/api/messages/${messageId}/source?download=1`}><Icon name="download" size={14} /> Download .eml</a>
-          <button className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
+          {d && <button className="btn sm" onClick={() => { navigator.clipboard.writeText(tab === "headers" ? d.headers.map((h) => `${h.name}: ${h.value}`).join("\n") : d.source); toast({ message: t("Copied") }); }}><Icon name="copy" size={14} /> {t("Copy")}</button>}
+          <a className="btn sm" href={`/api/messages/${messageId}/source?download=1`}><Icon name="download" size={14} /> {t("Download .eml")}</a>
+          <button className="btn icon sm ghost" aria-label={t("Close")} onClick={onClose}><Icon name="x" /></button>
         </div>
         <div style={{ flex: 1, overflow: "auto", padding: 16 }}>
           {err && <div className="note error">{err}</div>}
-          {!d && !err && <p className="hint">Loading…</p>}
+          {!d && !err && <p className="hint">{t("Loading…")}</p>}
           {d && tab === "headers" && (
             <table className="hdr-table"><tbody>{d.headers.map((h, i) => <tr key={i}><th>{h.name}</th><td>{h.value}</td></tr>)}</tbody></table>
           )}
-          {d && tab === "source" && <><pre className="source">{d.source}</pre>{d.truncated && <p className="hint">Only the first 2 MB are shown ({fmtSize(d.size)} in total). Download the .eml for everything.</p>}</>}
+          {d && tab === "source" && <><pre className="source">{d.source}</pre>{d.truncated && <p className="hint">{t("Only the first 2 MB are shown ({size} in total). Download the .eml for everything.", { size: fmtSize(d.size) })}</p>}</>}
         </div>
       </div>
     </div>
@@ -58,20 +59,20 @@ export function AttachmentPreview({ messageId, items, start, onClose, extra }: {
   }, [items.length]);
   const a = items[i]!;
   const url = `/api/messages/${messageId}/attachments/${a.idx}`;
-  const t = a.contentType.split(";")[0]!.toLowerCase();
+  const type = a.contentType.split(";")[0]!.toLowerCase();
   return (
-    <FloatWindow kind="viewer" width="min(1100px, 100%)" onBackdrop={onClose} layerClassName="float-over" className="preview" label={`Preview ${a.filename}`}>
+    <FloatWindow kind="viewer" width="min(1100px, 100%)" onBackdrop={onClose} layerClassName="float-over" className="preview" label={t("Preview {name}", { name: a.filename })}>
         <div className="preview-bar">
-          <b className="att-name" style={{ flex: 1 }}>{a.filename}</b><span className="hint">{fmtSize(a.size)}{items.length > 1 ? ` · ${i + 1} of ${items.length}` : ""}</span>
-          {items.length > 1 && <><button className="btn icon sm ghost" aria-label="Previous" disabled={i === 0} onClick={() => setI(i - 1)}><Icon name="chevronLeft" /></button><button className="btn icon sm ghost" aria-label="Next" disabled={i === items.length - 1} onClick={() => setI(i + 1)}><Icon name="chevronRight" /></button></>}
+          <b className="att-name" style={{ flex: 1 }}>{a.filename}</b><span className="hint">{fmtSize(a.size)}{items.length > 1 ? " · " + t("{n} of {total}", { n: i + 1, total: items.length }) : ""}</span>
+          {items.length > 1 && <><button className="btn icon sm ghost" aria-label={t("Previous")} disabled={i === 0} onClick={() => setI(i - 1)}><Icon name="chevronLeft" /></button><button className="btn icon sm ghost" aria-label={t("Next")} disabled={i === items.length - 1} onClick={() => setI(i + 1)}><Icon name="chevronRight" /></button></>}
           {extra?.(a)}
-          <a className="btn sm" href={url}><Icon name="download" size={14} /> Download</a>
-          <button className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
+          <a className="btn sm" href={url}><Icon name="download" size={14} /> {t("Download")}</a>
+          <button className="btn icon sm ghost" aria-label={t("Close")} onClick={onClose}><Icon name="x" /></button>
         </div>
         <div className="preview-body">
-          {t.startsWith("image/") ? <img key={url} src={`${url}?inline=1`} alt={a.filename} />
-            : t.startsWith("video/") ? <video key={url} src={`${url}?inline=1`} controls />
-            : t.startsWith("audio/") ? <audio key={url} src={`${url}?inline=1`} controls />
+          {type.startsWith("image/") ? <img key={url} src={`${url}?inline=1`} alt={a.filename} />
+            : type.startsWith("video/") ? <video key={url} src={`${url}?inline=1`} controls />
+            : type.startsWith("audio/") ? <audio key={url} src={`${url}?inline=1`} controls />
             : <iframe key={url} src={`${url}?inline=1`} title={a.filename} />}
         </div>
     </FloatWindow>

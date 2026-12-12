@@ -83,7 +83,7 @@ export interface SearchState { q: string; scope: "all" | "folder"; text: boolean
 
 /** The standard folders' names, as the app says them (translated: i18n.ts). */
 const SPECIAL_NAMES: Record<string, string> = {
-  "\\Inbox": N_("Inbox"), "\\Sent": N_("Sent"), "\\Drafts": N_("Drafts"), "\\Archive": N_("Archive"), "\\Junk": N_("Junk"), "\\Trash": N_("Trash"),
+  "\\Inbox": N_("Inbox"), "\\Sent": N_("Sent"), "\\Drafts": N_("Drafts"), "\\Archive": N_("Archive|folder"), "\\Junk": N_("Junk"), "\\Trash": N_("Trash"),
 };
 /** The English names servers give the standard folders: these show in the app's language; a name of the person's own stays. */
 const STANDARD = /^(inbox|sent|sent (items|messages|mail)|drafts?|archives?|junk|junk (e-?mail|mail)|spam|bulk mail|trash|deleted (items|messages))$/i;

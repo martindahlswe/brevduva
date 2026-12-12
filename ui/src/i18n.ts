@@ -18,6 +18,8 @@ import { serverSv } from "./locales/svServer.ts";
  * - `tNode(text, params)`: as `t`, where a parameter is a React element (a <b>, a link, keys).
  * - `N_(text)`: marks a text kept in a constant (a command's label, a menu's items) for the catalogue check; it is
  *   translated where it is shown, with `t(x.label)`.
+ * - One English word with two meanings gets a context after "|": `t("Archive|folder")` is "Arkiv", `t("Archive")` (the
+ *   command) "Arkivera"; English shows the part before the "|".
  *
  * A component that shows texts re-renders when the language changes if it, or a parent, calls `useLang()` (App and each
  * window's root do, and so do the memoised ones). A `useMemo` that builds texts lists the language among its inputs.
@@ -57,13 +59,16 @@ export function useLang(): Lang {
 
 const CATALOGUES: Record<Lang, Catalogue | null> = { en: null, sv };
 
+/** The English of a key: without its "|context". */
+const english = (key: string) => { const i = key.indexOf("|"); return i < 0 ? key : key.slice(0, i); };
+
 const fill = (s: string, params?: Params) =>
   params ? s.replace(/\{(\w+)\}/g, (m, k: string) => (k in params && params[k] != null ? String(params[k]) : m)) : s;
 
 /** The text in the chosen language, `{name}` filled in from params. */
 export function t(text: string, params?: Params): string {
   const e = CATALOGUES[lang()]?.[text];
-  const s = typeof e === "string" ? e : e ? e.other : text;
+  const s = typeof e === "string" ? e : e ? e.other : english(text);
   return fill(s, params);
 }
 
@@ -78,7 +83,7 @@ export function pluralOf(count: number): "one" | "other" {
 /** The form of the text for `count`: `tn("{count} message", "{count} messages", n)`. */
 export function tn(one: string, other: string, count: number, params?: Params): string {
   const e = CATALOGUES[lang()]?.[other];
-  const forms: Plural = e && typeof e === "object" ? e : typeof e === "string" ? { one: e, other: e } : { one, other };
+  const forms: Plural = e && typeof e === "object" ? e : typeof e === "string" ? { one: e, other: e } : { one: english(one), other: english(other) };
   return fill(forms[pluralOf(count)], { count: fmtNumber(count), ...params });
 }
 

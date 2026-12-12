@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { t } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { at, whenLabel } from "./schedule.tsx";
 
@@ -16,12 +17,12 @@ export function PickTime({ title, onPick, onClose }: { title: string; onPick: (d
   return (
     <div className="modal-backdrop" style={{ zIndex: 130 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <form className="modal sm" role="dialog" aria-label={title} onSubmit={(e) => { e.preventDefault(); if (ok) onPick(d); }}>
-        <div className="modal-head"><b>{title}</b><span style={{ flex: 1 }} /><button type="button" className="btn icon sm ghost" aria-label="Close" onClick={onClose}><Icon name="x" /></button></div>
+        <div className="modal-head"><b>{title}</b><span style={{ flex: 1 }} /><button type="button" className="btn icon sm ghost" aria-label={t("Close")} onClick={onClose}><Icon name="x" /></button></div>
         <div className="modal-body">
-          <input type="datetime-local" aria-label="Date and time" value={v} min={local(new Date())} onChange={(e) => setV(e.target.value)} autoFocus />
-          <span className="hint">{ok ? whenLabel(d) : "Choose a time in the future"}</span>
+          <input type="datetime-local" aria-label={t("Date and time")} value={v} min={local(new Date())} onChange={(e) => setV(e.target.value)} autoFocus />
+          <span className="hint">{ok ? whenLabel(d) : t("Choose a time in the future")}</span>
         </div>
-        <div className="modal-foot"><span /><div className="row"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!ok}>Set</button></div></div>
+        <div className="modal-foot"><span /><div className="row"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={!ok}>{t("Set")}</button></div></div>
       </form>
     </div>
   );

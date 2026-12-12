@@ -1,4 +1,5 @@
 import type { BulkAction, Folder, MessageItem, SearchState } from "./api.ts";
+import { t } from "./i18n.ts";
 import type { Acts } from "./commands.ts";
 import type { MenuItem } from "./ui.tsx";
 import { onControl } from "./listInput.ts";
@@ -74,20 +75,20 @@ export function mailActs(s: MailState): Acts {
     forward: { ok: !!selection, run: () => cmd("forward") },
     archive: { ok: any && may.archive, run: () => d.bulk("move", sel, { __archive: true }) },
     delete: {
-      ok: any && may.remove, label: s.inTrash ? "Delete forever…" : undefined,
+      ok: any && may.remove, label: s.inTrash ? t("Delete forever…") : undefined,
       run: () => { if (anyChecked) d.askDelete(); else if (s.inTrash) d.confirmDelete(sel); else d.bulk("delete", sel); },
     },
-    spam: { ok: any && may.junk && may.remove, label: s.inJunk ? "Not spam" : undefined, run: () => d.bulk(s.inJunk ? "notspam" : "spam", sel) },
-    star: { ok: any && may.flag, label: starred ? "Remove star" : "Star", run: () => { if (byReader) cmd("star"); else d.bulk(starred ? "unstar" : "star", sel); } },
+    spam: { ok: any && may.junk && may.remove, label: s.inJunk ? t("Not spam") : undefined, run: () => d.bulk(s.inJunk ? "notspam" : "spam", sel) },
+    star: { ok: any && may.flag, label: starred ? t("Remove star") : t("Star"), run: () => { if (byReader) cmd("star"); else d.bulk(starred ? "unstar" : "star", sel); } },
     unread: { ok: any && may.seen, run: () => { if (byReader) cmd("unread"); else d.bulk("unread", sel); } },
     read: { ok: any && may.seen, run: () => { if (byReader) cmd("read"); else d.bulk("read", sel); } },
     move: { ok: any && may.remove && may.fileAway, run: () => d.menu(d.moveTargets((f) => d.move(f, sel)), true) },
     copy: { ok: any && may.fileAway, run: () => d.menu(d.folders((f) => d.copy(f, sel)), true) },
     label: { ok: any && may.flag && may.fileAway, run: () => d.menu(d.labels(sel)) },
-    mute: { ok: any && may.remove && may.mute, label: `${muted ? "Unmute" : "Mute"} the ${sel.length > 1 ? "conversations" : "conversation"}`, run: () => d.mute(sel) },
+    mute: { ok: any && may.remove && may.mute, label: muted ? (sel.length > 1 ? t("Unmute the conversations") : t("Unmute the conversation")) : (sel.length > 1 ? t("Mute the conversations") : t("Mute the conversation")), run: () => d.mute(sel) },
     snooze: { ok: any && may.remove, run: () => d.menu(d.snoozeMenu(sel)) },
     refresh: { ok: !s.search, run: d.refresh },
-    threads: { ok: !s.search, label: s.threadPref ? "Turn conversations off" : "Group into conversations", run: d.threads },
+    threads: { ok: !s.search, label: s.threadPref ? t("Turn conversations off") : t("Group into conversations"), run: d.threads },
     saveSearch: { ok: !!s.search, run: d.saveSearch },
     source: { ok: !!one, run: () => one && d.source(one.id) },
     makeFilter: { ok: !!one, run: () => one && d.makeFilter(one.id) },

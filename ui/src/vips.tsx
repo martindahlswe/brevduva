@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { fmtNumber, t } from "./i18n.ts";
 import { api, type Folder } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import type { MenuItem } from "./ui.tsx";
@@ -59,13 +60,13 @@ export async function removeVips(addresses: string[]): Promise<VipView> {
 export function vipMenuItem(v: VipView | null, p: { name: string; address: string }, say: (message: string, error?: boolean) => void): MenuItem {
   const who = p.name || p.address;
   return isVip(v, p.address)
-    ? { label: "Remove from VIPs", icon: "star", onClick: () => { removeVips([p.address]).then(() => say(`${who} is no longer a VIP`), (e) => say(e.message, true)); } }
-    : { label: "Add to VIPs", icon: "star", onClick: () => { addVips([p.address], p.name).then(() => say(`${who} is a VIP: their mail is in VIPs`), (e) => say(e.message, true)); } };
+    ? { label: t("Remove from VIPs"), icon: "star", onClick: () => { removeVips([p.address]).then(() => say(t("{who} is no longer a VIP", { who })), (e) => say(e.message, true)); } }
+    : { label: t("Add to VIPs"), icon: "star", onClick: () => { addVips([p.address], p.name).then(() => say(t("{who} is a VIP: their mail is in VIPs", { who })), (e) => say(e.message, true)); } };
 }
 
 /** The VIP smart folder as the message list sees a folder (it lists like All inboxes). */
 export const vipFolder = (accountId: string, v: VipView | null): Folder => ({
-  id: VIP_FOLDER, accountId, path: "", delimiter: null, name: "VIPs", specialUse: null, selectable: true, syncing: false, syncError: null,
+  id: VIP_FOLDER, accountId, path: "", delimiter: null, name: t("VIPs"), specialUse: null, selectable: true, syncing: false, syncError: null,
   total: v?.total ?? 0, unseen: v?.unseen ?? 0,
 });
 
@@ -76,9 +77,9 @@ export function VipNavItem({ active, onSelect }: { active: boolean; onSelect: (i
   return (
     <div className="nav-row">
       <button className="twisty" tabIndex={-1} aria-hidden style={{ visibility: "hidden" }} />
-      <button className={`nav-item${active ? " active" : ""}`} aria-current={active ? "true" : undefined} title="Mail from your VIPs, in every account"
+      <button className={`nav-item${active ? " active" : ""}`} aria-current={active ? "true" : undefined} title={t("Mail from your VIPs, in every account")}
         style={{ flex: 1, minWidth: 0 }} onClick={() => onSelect(VIP_FOLDER)}>
-        <Icon name="star" size={16} /><span className="nav-name">VIPs</span>{v.unseen > 0 && <span className="nav-count">{v.unseen.toLocaleString()}</span>}
+        <Icon name="star" size={16} /><span className="nav-name">{t("VIPs")}</span>{v.unseen > 0 && <span className="nav-count">{fmtNumber(v.unseen)}</span>}
       </button>
     </div>
   );

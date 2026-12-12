@@ -28,6 +28,7 @@ import { usePref } from "./prefs.ts";
 import { unsubscribeFrom } from "./unsubscribe.ts";
 import { canPopOut, openMessageWindow } from "./popout.ts";
 import { isVip, useVips, vipMenuItem } from "./vips.tsx";
+import { t, tn, tNode, useLang } from "./i18n.ts";
 
 /** This page is one message in a window of its own (MessageWindow.tsx): no "Open in new window" in it. */
 const soloMessage = new URLSearchParams(location.search).has("message");
@@ -79,7 +80,7 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
     if (el.style.height !== `${h}px`) el.style.height = `${h}px`;
   };
   return (
-    <iframe ref={ref} title="Message" className={`reader-frame${sheet ? " sheet" : ""}`} srcDoc={doc}
+    <iframe ref={ref} title={t("Message")} className={`reader-frame${sheet ? " sheet" : ""}`} srcDoc={doc}
       sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
       onLoad={() => {
         const d = ref.current?.contentDocument;
@@ -97,7 +98,7 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
           const a = (e.target as Element | null)?.closest?.("a[data-ncmail-warn]") as HTMLAnchorElement | null;
           if (!a) return;
           e.preventDefault();
-          const ok = await dialog.confirm({ title: "Open this link?", message: a.getAttribute("data-ncmail-warn"), confirmLabel: "Open anyway", danger: true });
+          const ok = await dialog.confirm({ title: t("Open this link?"), message: a.getAttribute("data-ncmail-warn"), confirmLabel: t("Open anyway"), danger: true });
           if (ok) window.open(a.href, "_blank", "noopener,noreferrer");
         });
         // the app's single-key shortcuts work from inside the message too; ⌘/Ctrl/Alt keys stay the browser's (⌘C copies, it does not write a message)
@@ -232,7 +233,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     );
   }
   if (err) return <div className="note error" style={{ margin: 12 }}>{err}</div>;
-  if (!m) return <div className="reader-loading"><Skeleton label="Loading the message" lines={4} /></div>;
+  if (!m) return <div className="reader-loading"><Skeleton label={t("Loading the message")} lines={4} /></div>;
 
   // Optimistic: the button reacts at once; if the server refuses, it goes back.
   const patch = async (p: Patch) => {
@@ -246,34 +247,34 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       setM(before); setSeen(before.seen); c.onChanged(m.id, { seen: before.seen, flagged: before.flagged });
       if (delta) c.onUnseen?.(folder.id, -delta);
       patchCached<MessageFull>(`/messages/${m.id}`, () => before);
-      toast({ message: `Could not update the message: ${e.message}`, kind: "error" });
+      toast({ message: t("Could not update the message: {error}", { error: e.message }), kind: "error" });
     }
   };
   const saveToNc = async (folderPath: string) => {
     const pick = savePick!; setSavePick(null);
-    try { const r = await api<{ saved: string[] }>(`/messages/${m.id}/attachments/${pick.idx}/save-to-nextcloud`, { method: "POST", body: JSON.stringify({ folder: folderPath }) }); toast({ kind: "success", message: `Saved to Nextcloud: ${r.saved.join(", ")}` }); }
+    try { const r = await api<{ saved: string[] }>(`/messages/${m.id}/attachments/${pick.idx}/save-to-nextcloud`, { method: "POST", body: JSON.stringify({ folder: folderPath }) }); toast({ kind: "success", message: t("Saved to Nextcloud: {files}", { files: r.saved.join(", ") }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const addContact = async () => {
-    try { await api("/nextcloud/contacts", { method: "POST", body: JSON.stringify({ name: m.fromName, email: m.fromAddr }) }); setKnown(true); setKnownContact(m.fromAddr); toast({ kind: "success", message: `Added ${m.fromName || m.fromAddr} to your Nextcloud contacts` }); }
+    try { await api("/nextcloud/contacts", { method: "POST", body: JSON.stringify({ name: m.fromName, email: m.fromAddr }) }); setKnown(true); setKnownContact(m.fromAddr); toast({ kind: "success", message: t("Added {who} to your Nextcloud contacts", { who: m.fromName || m.fromAddr }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const isDraft = folder.specialUse === "\\Drafts";
   /** The right-click menu of a person in the header: the sender, or someone it went to. */
   const personMenu = (p: { name: string; address: string }, sender = false): MenuItem[] => {
     const who = p.name || p.address;
-    const copy = (text: string) => { navigator.clipboard.writeText(text); toast({ message: `Copied ${text}` }); };
+    const copy = (text: string) => { navigator.clipboard.writeText(text); toast({ message: t("Copied {text}", { text }) }); };
     const find = (q: string) => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: q }));
     return [
-      { label: `Write to ${who}`, icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
-      ...(sender && !isDraft ? [{ label: "Reply", icon: "reply" as const, hint: "r", onClick: () => reply(false) }] : []),
+      { label: t("Write to {who}", { who }), icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
+      ...(sender && !isDraft ? [{ label: t("Reply"), icon: "reply" as const, hint: "r", onClick: () => reply(false) }] : []),
       { divider: true, label: "" },
-      { label: "Copy email address", icon: "copy", onClick: () => copy(p.address) },
-      ...(p.name ? [{ label: "Copy name and address", icon: "copy" as const, onClick: () => copy(fmtAddr(p)) }] : []),
+      { label: t("Copy email address"), icon: "copy", onClick: () => copy(p.address) },
+      ...(p.name ? [{ label: t("Copy name and address"), icon: "copy" as const, onClick: () => copy(fmtAddr(p)) }] : []),
       { divider: true, label: "" },
-      { label: `Find messages from ${who}`, icon: "search", onClick: () => find(`from:${p.address}`) },
-      { label: `Find messages to ${who}`, icon: "search", onClick: () => find(`to:${p.address}`) },
-      ...(sender && nc.connected && known === false ? [{ label: "Add to contacts", icon: "user" as const, onClick: addContact }] : []),
+      { label: t("Find messages from {who}", { who }), icon: "search", onClick: () => find(`from:${p.address}`) },
+      { label: t("Find messages to {who}", { who }), icon: "search", onClick: () => find(`to:${p.address}`) },
+      ...(sender && nc.connected && known === false ? [{ label: t("Add to contacts"), icon: "user" as const, onClick: addContact }] : []),
       vipMenuItem(vips, p, (message, error) => toast({ message, kind: error ? "error" : "success" })),
     ];
   };
@@ -287,14 +288,14 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const run = async (action: BulkAction, target?: Folder) => { try { await c.act(action, [m.id], target); c.onRemoved(m.id); } catch { /* toast already shown */ } };
   // in Trash, deleting is for good: asked the same way as everywhere else
   const del = async () => {
-    if (inTrash && !(await dialog.confirm({ title: "Delete this message forever?", message: "This cannot be undone.", confirmLabel: "Delete forever", danger: true }))) return;
+    if (inTrash && !(await dialog.confirm({ title: t("Delete this message forever?"), message: t("This cannot be undone."), confirmLabel: t("Delete forever"), danger: true }))) return;
     run("delete");
   };
   const snoozeItems = timeMenu((d) => snooze(d), () => setPickSnooze(true));
   /** Snooze from the phone's More menu: the same choices as the toolbar's, opened under the toolbar. */
   const snoozeMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, snoozeItems); };
   const toggleSeen = () => patch({ seen: !seen });
-  const readItem = seen ? { label: "Mark as unread", icon: "mail" as const, hint: "u" } : { label: "Mark as read", icon: "mailOpen" as const, hint: "Shift I" };
+  const readItem = seen ? { label: t("Mark as unread"), icon: "mail" as const, hint: "u" } : { label: t("Mark as read"), icon: "mailOpen" as const, hint: "Shift I" };
   const snooze = async (d: Date) => { try { await c.act("snooze", [m.id], undefined, { until: d.toISOString() }); c.onRemoved(m.id); } catch { /* toast already shown */ } };
   const toggleLabel = async (slug: string) => {
     const has = (m.labels ?? []).includes(slug);
@@ -304,13 +305,13 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   // "Remind me if no reply" on a message you sent, or its reminder cancelled
   const reminder = followUpOf(m.id, followUps);
   const remind = async (d: Date) => {
-    try { await remindMe(m.id, d); toast({ kind: "success", message: `Reminder set for ${whenLabel(d)}. If nobody replies by then, the message comes back to your Inbox.` }); }
+    try { await remindMe(m.id, d); toast({ kind: "success", message: t("Reminder set for {when}. If nobody replies by then, the message comes back to your Inbox.", { when: whenLabel(d) }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const remindMenu = () => { const r = toolbar.current?.getBoundingClientRect(); ctxMenu({ clientX: (r?.right ?? 0) - 220, clientY: r?.bottom ?? 0, preventDefault() {} }, followUpMenu(remind, () => setPickRemind(true))); };
   const unremind = async () => {
     if (!reminder) return;
-    try { await cancelReminder(reminder.id); toast({ message: "Reminder cancelled", action: { label: "Undo", run: () => { remind(new Date(reminder.due)); } } }); }
+    try { await cancelReminder(reminder.id); toast({ message: t("Reminder cancelled"), action: { label: t("Undo"), run: () => { remind(new Date(reminder.due)); } } }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const copyTo = async (target: Folder) => { try { await c.act("copy", [m.id], target); } catch { /* toast already shown */ } };
@@ -330,7 +331,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
 
   const fromDomain = m.fromAddr.split("@")[1]?.toLowerCase() ?? "";
   const alwaysImages = async (sender: string) => {
-    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: `Images from ${sender.startsWith("@") ? `everyone at ${sender.slice(1)}` : sender} will load automatically. You can change this in ${settingsPath("Notifications and privacy")}.` }); }
+    try { await allowImagesFrom(sender); setAllowImages(true); toast({ kind: "success", message: sender.startsWith("@") ? t("Images from everyone at {domain} will load automatically. You can change this in {place}.", { domain: sender.slice(1), place: settingsPath(t("Notifications and privacy")) }) : t("Images from {sender} will load automatically. You can change this in {place}.", { sender, place: settingsPath(t("Notifications and privacy")) }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   // a read receipt is sent or declined once; either way it is not asked again
@@ -339,7 +340,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       await api(`/messages/${m.id}/receipt`, { method: "POST", body: JSON.stringify({ send }) });
       setReceiptDone(true);
       patchCached<MessageFull>(`/messages/${m.id}`, (v) => ({ ...v, receiptTo: null }));
-      if (send) toast({ kind: "success", message: `Read receipt sent to ${m.receiptTo}` });
+      if (send) toast({ kind: "success", message: t("Read receipt sent to {address}", { address: m.receiptTo }) });
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
 
@@ -347,83 +348,83 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     <article className={`thread-card${standalone ? " standalone" : ""}${inThread ? " in-thread" : ""}`}>
       {inThread && <div className="gutter"><Avatar name={m.fromName} address={m.fromAddr} small /></div>}
       <div className="card-main">
-        <div className="reader-toolbar" role="toolbar" aria-label="Message actions" ref={toolbar}>
-          <IconButton icon="chevronLeft" label="Back to the list" className="back" onClick={c.onBack} />
-          {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> Edit draft</button> : (
+        <div className="reader-toolbar" role="toolbar" aria-label={t("Message actions")} ref={toolbar}>
+          <IconButton icon="chevronLeft" label={t("Back to the list")} className="back" onClick={c.onBack} />
+          {isDraft ? <button className="btn sm primary" data-compose onClick={editDraft}><Icon name="edit" size={14} /> {t("Edit draft")}</button> : (
             <>
-              {tight ? <IconButton icon="reply" label="Reply" hint="r" onClick={() => reply(false)} />
-                : <button className="btn sm ghost" title="Reply (r)" onClick={() => reply(false)}><Icon name="reply" size={15} /> Reply</button>}
-              <IconButton icon="replyAll" label="Reply all" hint="a" onClick={() => reply(true)} />
-              {m.listPost && <IconButton icon="thread" label={`Reply to list (${m.listPost})`} hint="l" onClick={replyList} />}
-              <IconButton icon="forward" label="Forward" hint="f" onClick={forward} />
+              {tight ? <IconButton icon="reply" label={t("Reply")} hint="r" onClick={() => reply(false)} />
+                : <button className="btn sm ghost" title={t("Reply") + " (r)"} onClick={() => reply(false)}><Icon name="reply" size={15} /> {t("Reply")}</button>}
+              <IconButton icon="replyAll" label={t("Reply all")} hint="a" onClick={() => reply(true)} />
+              {m.listPost && <IconButton icon="thread" label={t("Reply to list ({address})", { address: m.listPost })} hint="l" onClick={replyList} />}
+              <IconButton icon="forward" label={t("Forward")} hint="f" onClick={forward} />
             </>
           )}
           {/* the same order as the selection toolbar and the right-click menu: remove | mark | file */}
           <span className="sep" />
-          {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label="Archive" hint="e" onClick={() => run("move", archive)} />}
-          {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger onClick={del} />}
-          {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" onClick={() => run(inJunk ? "notspam" : "spam")} />}
+          {mayRemove && archive && archive.id !== folder.id && <IconButton icon="archive" label={t("Archive")} hint="e" onClick={() => run("move", archive)} />}
+          {mayRemove && <IconButton icon="trash" label={inTrash ? t("Delete forever…") : t("Delete")} hint="#" danger onClick={del} />}
+          {!narrow && junk && mayRemove && <IconButton icon="spam" label={inJunk ? t("Not spam") : t("Report spam")} hint="!" onClick={() => run(inJunk ? "notspam" : "spam")} />}
           {!narrow && <>
             <span className="sep" />
             {maySeen && <IconButton icon={readItem.icon} label={readItem.label} hint={readItem.hint} onClick={toggleSeen} />}
-            {mayFlag && <IconButton icon="star" label={m.flagged ? "Remove star" : "Star"} hint="s" active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
-            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title="Snooze (b)" items={snoozeItems} />}
+            {mayFlag && <IconButton icon="star" label={m.flagged ? t("Remove star") : t("Star")} hint="s" active={m.flagged} onClick={() => patch({ flagged: !m.flagged })} />}
+            {mayRemove && <Menu icon="clock" iconOnly label={t("Snooze")} title={t("Snooze") + " (b)"} items={snoozeItems} />}
           </>}
           <span className="sep" />
-          {mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" iconOnly={tight} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
-          {!narrow && <Menu icon="copy" iconOnly label="Copy to" filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
-          {mayFlag && <Menu icon="tag" iconOnly label="Labels" items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
+          {mayRemove && <Menu icon="move" label={t("Move to")} title={t("Move to") + " (v)"} iconOnly={tight} filterable items={sameAcct.filter((f) => f.id !== folder.id && can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => run("move", f) }))} />}
+          {!narrow && <Menu icon="copy" iconOnly label={t("Copy to")} filterable items={sameAcct.filter((f) => can(f, "i")).map((f) => ({ label: folderPath(f), onClick: () => copyTo(f) }))} />}
+          {mayFlag && <Menu icon="tag" iconOnly label={t("Labels")} items={allLabels.length ? allLabels.map((l) => ({ label: l.name, checked: (m.labels ?? []).includes(l.slug), onClick: () => toggleLabel(l.slug) })) : [{ label: noLabelsYet(c.accounts.find((a) => a.id === folder.accountId)), disabled: true, onClick: () => {} }]} />}
           <span style={{ flex: 1 }} />
-          <Menu icon="more" iconOnly label="More" align="right" items={[
+          <Menu icon="more" iconOnly label={t("More")} align="right" items={[
             // phones: what the toolbar has no room for, in the same order (spam | read, star, snooze)
             ...(narrow ? [
-              ...(junk && mayRemove ? [{ label: inJunk ? "Not spam" : "Report spam", icon: "spam" as const, hint: "!", onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
+              ...(junk && mayRemove ? [{ label: inJunk ? t("Not spam") : t("Report spam"), icon: "spam" as const, hint: "!", onClick: () => run(inJunk ? "notspam" : "spam") }, { label: "", divider: true }] : []),
               ...(maySeen ? [{ ...readItem, onClick: toggleSeen }] : []),
-              ...(mayFlag ? [{ label: m.flagged ? "Remove star" : "Star", icon: "star" as const, hint: "s", onClick: () => patch({ flagged: !m.flagged }) }] : []),
-              ...(mayRemove ? [{ label: "Snooze", icon: "clock" as const, hint: "b", onClick: snoozeMenu }] : []),
+              ...(mayFlag ? [{ label: m.flagged ? t("Remove star") : t("Star"), icon: "star" as const, hint: "s", onClick: () => patch({ flagged: !m.flagged }) }] : []),
+              ...(mayRemove ? [{ label: t("Snooze"), icon: "clock" as const, hint: "b", onClick: snoozeMenu }] : []),
               { label: "", divider: true },
             ] : []),
             ...(!isDraft ? [
-              ...(m.listPost && narrow ? [{ label: "Reply to list", icon: "thread" as const, hint: "l", onClick: replyList }] : []),
-              { label: "Forward as attachment", icon: "forward" as const, onClick: forwardAsAttachment },
+              ...(m.listPost && narrow ? [{ label: t("Reply to list"), icon: "thread" as const, hint: "l", onClick: replyList }] : []),
+              { label: t("Forward as attachment"), icon: "forward" as const, onClick: forwardAsAttachment },
               { label: "", divider: true },
             ] : []),
-            ...(!isDraft && c.onMute && c.mayMute && mayRemove ? [{ label: c.muted ? "Unmute conversation" : "Mute conversation", icon: (c.muted ? "bell" : "bellOff") as IconName, hint: "m", onClick: () => { c.onMute!(!c.muted); } }] : []),
+            ...(!isDraft && c.onMute && c.mayMute && mayRemove ? [{ label: c.muted ? t("Unmute conversation") : t("Mute conversation"), icon: (c.muted ? "bell" : "bellOff") as IconName, hint: "m", onClick: () => { c.onMute!(!c.muted); } }] : []),
             ...(folder.specialUse === "\\Sent" ? [reminder
-              ? { label: "Cancel reminder", icon: "bell" as const, detail: whenLabel(new Date(reminder.due)), onClick: unremind }
-              : { label: "Remind me if no reply…", icon: "bell" as const, onClick: remindMenu }] : []),
+              ? { label: t("Cancel reminder"), icon: "bell" as const, detail: whenLabel(new Date(reminder.due)), onClick: unremind }
+              : { label: t("Remind me if no reply…"), icon: "bell" as const, onClick: remindMenu }] : []),
             ...(!isDraft && ((c.onMute && c.mayMute && mayRemove) || folder.specialUse === "\\Sent") ? [{ label: "", divider: true }] : []),
-            ...(integrations?.tasks ? [{ label: "Create a task…", icon: "check" as const, onClick: () => setToNc("task") }] : []),
-            ...(integrations?.calendar ? [{ label: "Create an event…", icon: "calendar" as const, onClick: () => setToNc("event") }] : []),
-            ...(integrations?.talk ? [{ label: "Share to Talk…", icon: "send" as const, onClick: () => setToNc("talk") }] : []),
+            ...(integrations?.tasks ? [{ label: t("Create a task…"), icon: "check" as const, onClick: () => setToNc("task") }] : []),
+            ...(integrations?.calendar ? [{ label: t("Create an event…"), icon: "calendar" as const, onClick: () => setToNc("event") }] : []),
+            ...(integrations?.talk ? [{ label: t("Share to Talk…"), icon: "send" as const, onClick: () => setToNc("talk") }] : []),
             ...(integrations && (integrations.tasks || integrations.calendar || integrations.talk) ? [{ label: "", divider: true }] : []),
-            ...(canPopOut && !soloMessage ? [{ label: "Open in new window", icon: "popOut" as const, onClick: () => { if (!openMessageWindow(m.id)) toast({ kind: "error", message: "A new window could not be opened." }); } }] : []),
-            { label: "Print", icon: "file", onClick: () => printMessage(m, showImages) },
-            ...(!isDraft ? [{ label: "Make a filter from this message…", icon: "filter" as const, onClick: () => setMakeFilter(true) }] : []),
-            { label: "View source and headers", icon: "info", onClick: () => setShowSource(true) },
-            { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },
+            ...(canPopOut && !soloMessage ? [{ label: t("Open in new window"), icon: "popOut" as const, onClick: () => { if (!openMessageWindow(m.id)) toast({ kind: "error", message: t("A new window could not be opened.") }); } }] : []),
+            { label: t("Print"), icon: "file", onClick: () => printMessage(m, showImages) },
+            ...(!isDraft ? [{ label: t("Make a filter from this message…"), icon: "filter" as const, onClick: () => setMakeFilter(true) }] : []),
+            { label: t("View source and headers"), icon: "info", onClick: () => setShowSource(true) },
+            { label: t("Download as .eml"), icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },
           ]} />
         </div>
         <div className="reader-head">
-          {standalone && <h2>{m.subject || "(no subject)"}</h2>}
+          {standalone && <h2>{m.subject || t("(no subject)")}</h2>}
           <div className="sender">
             {!inThread && <Avatar name={m.fromName} address={m.fromAddr} />}
             <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
               <div><span className="sender-name">{m.fromName || m.fromAddr}</span>{isVip(vips, m.fromAddr) && <> <Icon name="star" size={12} filled className="star-on" title="VIP" /></>} <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
               <div className="sender-meta">
-                {fullDate(m.date)} · to {m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{a.name || a.address}</span></Fragment>)}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? ` · cc ${m.cc.length}` : ""}
-                {" "}<button className="btn link" onClick={(e) => { e.stopPropagation(); setDetails(!details); }}>{details ? "Hide details" : "Details"}</button>
-                {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>Add to contacts</button></>}
-                {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>Unsubscribe</button></>}
+                {fullDate(m.date)} · {tNode("to {people}", { people: m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{a.name || a.address}</span></Fragment>) })}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? " · " + t("cc {count}", { count: m.cc.length }) : ""}
+                {" "}<button className="btn link" onClick={(e) => { e.stopPropagation(); setDetails(!details); }}>{details ? t("Hide details") : t("Details")}</button>
+                {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>{t("Add to contacts")}</button></>}
+                {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>{t("Unsubscribe")}</button></>}
               </div>
               {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}</div>}
               {details && (
                 <div className="sender-meta reader-details">
-                  <div>From: {fmtAddr({ name: m.fromName, address: m.fromAddr })}</div>
-                  <div>To: {people(m.to)}</div>
-                  {m.cc.length > 0 && <div>Cc: {people(m.cc)}</div>}
-                  {m.auth?.present && <div>Sender checks: SPF {m.auth.spf || "n/a"} · DKIM {m.auth.dkim || "n/a"} · DMARC {m.auth.dmarc || "n/a"}</div>}
-                  {m.replyTo.length > 0 && <div>Reply-To: {m.replyTo.map(fmtAddr).join(", ")}</div>}
+                  <div>{t("From:")} {fmtAddr({ name: m.fromName, address: m.fromAddr })}</div>
+                  <div>{t("To:")} {people(m.to)}</div>
+                  {m.cc.length > 0 && <div>{t("Cc:")} {people(m.cc)}</div>}
+                  {m.auth?.present && <div>{t("Sender checks:")} SPF {m.auth.spf || t("n/a")} · DKIM {m.auth.dkim || t("n/a")} · DMARC {m.auth.dmarc || t("n/a")}</div>}
+                  {m.replyTo.length > 0 && <div>{t("Reply-To:")} {m.replyTo.map(fmtAddr).join(", ")}</div>}
                 </div>
               )}
             </div>
@@ -432,53 +433,53 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
-        {m.remoteBlocked && <div className="note warning">Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.</div>}
+        {m.remoteBlocked && <div className="note warning">{t("Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.")}</div>}
         {m.receiptTo && !receiptDone && prefs.readReceipts === "ask" && (
-          <div className="note" role="group" aria-label="Read receipt">
-            {m.fromName || m.fromAddr} asked to be told when you read this.{" "}
-            <button className="btn link" onClick={() => answerReceipt(true)}>Send a read receipt</button>{" · "}
-            <button className="btn link" onClick={() => answerReceipt(false)}>Don't send</button>
+          <div className="note" role="group" aria-label={t("Read receipt")}>
+            {t("{who} asked to be told when you read this.", { who: m.fromName || m.fromAddr })}{" "}
+            <button className="btn link" onClick={() => answerReceipt(true)}>{t("Send a read receipt")}</button>{" · "}
+            <button className="btn link" onClick={() => answerReceipt(false)}>{t("Don't send")}</button>
           </div>
         )}
         {m.hasRemoteImages && !m.remoteBlocked && !showImages && (
-          <div className="note warning">Remote images are blocked to protect your privacy. <button className="btn link" onClick={() => setAllowImages(true)}>Load images</button>
+          <div className="note warning">{t("Remote images are blocked to protect your privacy.")} <button className="btn link" onClick={() => setAllowImages(true)}>{t("Load images")}</button>
             {m.imagesTrustable && fromDomain && <>
-              {" · "}<button className="btn link" onClick={() => alwaysImages(m.fromAddr.toLowerCase())}>Always from {m.fromAddr}</button>
-              {" · "}<button className="btn link" onClick={() => alwaysImages(`@${fromDomain}`)}>Always from everyone at {fromDomain}</button>
+              {" · "}<button className="btn link" onClick={() => alwaysImages(m.fromAddr.toLowerCase())}>{t("Always from {sender}", { sender: m.fromAddr })}</button>
+              {" · "}<button className="btn link" onClick={() => alwaysImages(`@${fromDomain}`)}>{t("Always from everyone at {domain}", { domain: fromDomain })}</button>
             </>}
           </div>
         )}
         {look.dark && m.html && (
           <div className="look-bar">
             {asWritten
-              ? <span className="hint">Shown in its own colours: they can't be changed for the theme.</span>
-              : <button className="btn sm ghost" onClick={() => setOriginal(!original)}><Icon name={original ? "check" : "file"} size={14} />{original ? "Show in theme colours" : "Show original"}</button>}
+              ? <span className="hint">{t("Shown in its own colours: they can't be changed for the theme.")}</span>
+              : <button className="btn sm ghost" onClick={() => setOriginal(!original)}><Icon name={original ? "check" : "file"} size={14} />{original ? t("Show in theme colours") : t("Show original")}</button>}
           </div>
         )}
         <AutoFrame key={themed ? "themed" : "original"} doc={doc} recolorWith={themed ? look : undefined} sheet={!themed} onCannotRecolor={() => setAsWritten(true)} />
-        {pickRemind && <PickTime title="Remind me if no reply by" onPick={(d) => { setPickRemind(false); remind(d); }} onClose={() => setPickRemind(false)} />}
-        {pickSnooze && <PickTime title="Snooze until" onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
+        {pickRemind && <PickTime title={t("Remind me if no reply by")} onPick={(d) => { setPickRemind(false); remind(d); }} onClose={() => setPickRemind(false)} />}
+        {pickSnooze && <PickTime title={t("Snooze until")} onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
         {showSource && <SourceModal messageId={m.id} onClose={() => setShowSource(false)} />}
         {makeFilter && <MakeFilter messageId={m.id} onClose={() => setMakeFilter(false)} />}
-        {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: "Open chat", run: () => openTalk(open, toast) } } : {}) }); }} />}
-        {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> Save to Nextcloud…</button> : undefined} />}
-        {savePick && <NcFilePicker mode="folder" title={`Save ${savePick.label} to Nextcloud`} onPick={(p) => saveToNc(p[0]!)} onClose={() => setSavePick(null)} />}
+        {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: t("Open chat"), run: () => openTalk(open, toast) } } : {}) }); }} />}
+        {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> {t("Save to Nextcloud…")}</button> : undefined} />}
+        {savePick && <NcFilePicker mode="folder" title={t("Save {name} to Nextcloud", { name: savePick.label })} onPick={(p) => saveToNc(p[0]!)} onClose={() => setSavePick(null)} />}
         {m.attachments.length > 0 && (
           <div className="attachments">
             {m.attachments.map((a) => (
               <span key={a.idx} className="att-chip" onContextMenu={(e) => ctxMenu(e, [
-                ...(canPreview(a.contentType) ? [{ label: "Preview", icon: "search" as const, onClick: () => setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)) }] : []),
-                { label: "Download", icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/attachments/${a.idx}`; } },
-                ...(nc.connected ? [{ label: "Save to Nextcloud…", icon: "cloud" as const, onClick: () => setSavePick({ idx: String(a.idx), label: a.filename }) }] : []),
-                { label: "Copy file name", icon: "copy", onClick: () => { navigator.clipboard.writeText(a.filename); toast({ message: `Copied ${a.filename}` }); } },
+                ...(canPreview(a.contentType) ? [{ label: t("Preview"), icon: "search" as const, onClick: () => setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)) }] : []),
+                { label: t("Download"), icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/attachments/${a.idx}`; } },
+                ...(nc.connected ? [{ label: t("Save to Nextcloud…"), icon: "cloud" as const, onClick: () => setSavePick({ idx: String(a.idx), label: a.filename }) }] : []),
+                { label: t("Copy file name"), icon: "copy", onClick: () => { navigator.clipboard.writeText(a.filename); toast({ message: t("Copied {text}", { text: a.filename }) }); } },
               ])}>
                 {canPreview(a.contentType)
-                  ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title="Preview" onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>
+                  ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title={t("Preview")} onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>
                   : <a href={`/api/messages/${m.id}/attachments/${a.idx}`}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>}
-                {nc.connected && <IconButton icon="cloud" size={14} label={`Save ${a.filename} to Nextcloud…`} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })} />}
+                {nc.connected && <IconButton icon="cloud" size={14} label={t("Save {name} to Nextcloud…", { name: a.filename })} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })} />}
               </span>
             ))}
-            {nc.connected && m.attachments.length > 1 && <button className="btn sm ghost" onClick={() => setSavePick({ idx: "all", label: "all attachments" })}><Icon name="cloud" size={14} /> Save all to Nextcloud…</button>}
+            {nc.connected && m.attachments.length > 1 && <button className="btn sm ghost" onClick={() => setSavePick({ idx: "all", label: t("all attachments") })}><Icon name="cloud" size={14} /> {t("Save all to Nextcloud…")}</button>}
           </div>
         )}
       </div>
@@ -525,7 +526,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   }, [threadId, folder.id]);
 
   if (err) return <div className="reader-empty"><div className="note error">{err}</div></div>;
-  if (!items) return <div className="reader-loading"><Skeleton label="Loading the conversation" lines={4} /></div>;
+  if (!items) return <div className="reader-loading"><Skeleton label={t("Loading the conversation")} lines={4} /></div>;
   const last = items[items.length - 1]!;
   const people = new Set(items.map((m) => (m.fromAddr || m.fromName).toLowerCase())).size;
   const primaryId = [...items].reverse().find((m) => open.has(m.id))?.id;
@@ -536,7 +537,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   const removable = items.filter((m) => can(folderOf(m), "te") && (folderOf(m).specialUse === "\\Trash") === fromTrash);
   const deleteAll = async () => {
     const ids = removable.map((m) => m.id);
-    if (fromTrash && !(await dialog.confirm({ title: "Delete this conversation forever?", message: `${ids.length === 1 ? "Its message" : `Its ${ids.length} messages`} in Trash will be deleted. This cannot be undone.`, confirmLabel: "Delete forever", danger: true }))) return;
+    if (fromTrash && !(await dialog.confirm({ title: t("Delete this conversation forever?"), message: tn("Its message in Trash will be deleted. This cannot be undone.", "Its {count} messages in Trash will be deleted. This cannot be undone.", ids.length), confirmLabel: t("Delete forever"), danger: true }))) return;
     try { await c.act("delete", ids); } catch { return; /* toast already shown */ }
     ids.forEach((id) => c.onRemoved(id));
     const rest = items.filter((m) => !ids.includes(m.id));
@@ -547,15 +548,15 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
   return (
     <div className="reader">
       <div className="thread-banner">
-        <span className="thread-badge"><Icon name="thread" size={13} /> Conversation</span>
-        <h2>{stripSubject(last.subject) || "(no subject)"}</h2>
+        <span className="thread-badge"><Icon name="thread" size={13} /> {t("Conversation")}</span>
+        <h2>{stripSubject(last.subject) || t("(no subject)")}</h2>
         <div className="thread-meta">
-          <span className="hint">{items.length} messages · {people} {people === 1 ? "person" : "people"}</span>
+          <span className="hint">{tn("{count} message", "{count} messages", items.length)} · {tn("{count} person", "{count} people", people)}</span>
           <button className="btn link" onClick={() => setOpen(open.size === items.length ? new Set() : new Set(items.map((m) => m.id)))}>
-            {open.size === items.length ? "Collapse all" : "Expand all"}
+            {open.size === items.length ? t("Collapse all") : t("Expand all")}
           </button>
           {removable.length > 0 && (
-            <button className="btn ghost danger" onClick={deleteAll}><Icon name="trash" size={14} /> {fromTrash ? "Delete conversation forever…" : "Delete conversation"}</button>
+            <button className="btn ghost danger" onClick={deleteAll}><Icon name="trash" size={14} /> {fromTrash ? t("Delete conversation forever…") : t("Delete conversation")}</button>
           )}
         </div>
       </div>
@@ -581,6 +582,7 @@ function ReaderImpl({ selection, folder, onEmpty, ...c }: Common & {
   selection: { messageId: string; threadId: string | null; item: MessageItem }; folder: Folder; onEmpty: () => void;
 }) {
   usePref("dateStyle"); // dates follow the setting
+  useLang(); // and the texts the language (a memo: the app re-rendering does not reach it)
   if (selection.threadId) return <ThreadView threadId={selection.threadId} folder={folder} onEmpty={onEmpty} {...c} />;
   return (
     <div className="reader">

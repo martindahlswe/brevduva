@@ -14,7 +14,7 @@ function files(dir: string): string[] {
   return readdirSync(dir).flatMap((n) => {
     const p = join(dir, n);
     if (statSync(p).isDirectory()) return n === "locales" ? [] : files(p);
-    return /\.(ts|tsx)$/.test(n) ? [p] : [];
+    return /\.(ts|tsx)$/.test(n) && n !== "i18n.ts" ? [p] : [];
   });
 }
 
@@ -103,6 +103,9 @@ test("two parts of the catalogue never translate one text differently", () => {
 test("outside a page (and by default) the app speaks English", () => {
   assert.equal(lang(), "en");
   assert.equal(t("Inbox"), "Inbox");
+  assert.equal(t("Archive|folder"), "Archive"); // a context is not shown
+  setLangOverride("sv");
+  try { assert.equal(t("Archive|folder"), "Arkiv"); assert.equal(t("Archive"), "Arkivera"); } finally { setLangOverride(null); }
   assert.equal(t("Not in any catalogue {x}", { x: 1 }), "Not in any catalogue 1");
 });
 

@@ -1,4 +1,5 @@
 import { Node } from "@tiptap/react";
+import { t } from "./i18n.ts";
 
 /**
  * Signatures entered as HTML (pasted from a signature generator or another mail program: tables, inline styles, a logo).
@@ -13,7 +14,7 @@ export const signatureDoc = (html: string) =>
   `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'"><base target="_blank"><style>html,body{margin:0;padding:0;background:transparent}body{font:14px/1.45 system-ui,sans-serif;color:#222;overflow:hidden}img{max-width:100%;height:auto}</style></head><body>${html}</body></html>`;
 
 /** A sandboxed frame (no scripts) that grows to the height of what it shows. */
-export function signatureFrame(html: string, title = "Signature"): HTMLIFrameElement {
+export function signatureFrame(html: string, title = t("Signature")): HTMLIFrameElement {
   const f = document.createElement("iframe");
   f.setAttribute("sandbox", "allow-same-origin"); // same origin only to read its height; scripts never run in it
   f.title = title;
@@ -69,7 +70,7 @@ export const HtmlSignature = Node.create({
     const dom = document.createElement("div");
     dom.className = "html-sig";
     dom.contentEditable = "false";
-    dom.title = "Your signature. Change it in Settings › Sender addresses.";
+    dom.title = t("Your signature. Change it in Settings › Sender addresses.");
     dom.append(signatureFrame(node.attrs.html as string));
     return { dom };
   },
