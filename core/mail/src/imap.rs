@@ -104,6 +104,8 @@ pub struct Session {
     next_tag: u32,
     /// Response codes of untagged OKs (SELECT's UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ), until read.
     pub(crate) untagged_codes: Vec<Code<'static>>,
+    /// ENABLE QRESYNC was accepted (from then on the server reports deletions as VANISHED).
+    pub(crate) qresync_on: bool,
 }
 
 /// Signs in and says what the server supports, then signs out.
@@ -161,7 +163,7 @@ impl Session {
         options.crlf_relaxed = true;
         options.discard_greeting = discard_greeting;
         let client = Client::new(options);
-        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new() }
+        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new(), qresync_on: false }
     }
 
     /// What the server supports.

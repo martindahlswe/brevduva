@@ -40,6 +40,38 @@ function SyncWindow({ account }: { account: AccountSummary }) {
   );
 }
 
+/** How new mail in folders other than the Inbox is heard of: NOTIFY where the server has it, else extra connections. */
+function OtherFolders({ account }: { account: AccountSummary }) {
+  const [st, setSt] = useState<{ extra: number; max: number; mode: string; folders: string[] } | null>(null);
+  const { run, busy, note, setErr } = useRun();
+  const load = () => api<NonNullable<typeof st>>(`/accounts/${account.id}/watch`).then(setSt);
+  useEffect(() => { load().catch((e) => setErr(e.message)); }, [account.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = (extra: number) => run(async () => {
+    setSt(await api(`/accounts/${account.id}/watch`, { method: "PUT", body: JSON.stringify({ extra }) }));
+  }, "Saved");
+  const now = !st ? "" : st.mode === "notify"
+    ? "This mail server announces new mail in every folder over one connection, so no extra connections are needed."
+    : st.mode === "poll" ? "This mail server cannot announce new mail; all folders are checked every minute."
+    : st.folders.length ? `Watched now: ${st.folders.join(", ")}.` : "";
+  return (
+    <section className="card">
+      <h3>New mail in other folders</h3>
+      <p className="hint">
+        New mail in the Inbox shows up at once. Where the mail server can say when other folders change, they show new mail at once too.
+        Where it cannot, the app can keep extra connections open to the folders that got the most mail lately; the rest are checked every few minutes.
+      </p>
+      <Field label="Extra connections when needed" hint={now || undefined}>
+        <select className="w-medium" aria-label="Extra connections" value={st?.extra ?? ""} disabled={busy || !st} onChange={(e) => save(Number(e.target.value))}>
+          <option value={2}>Up to 2 (recommended)</option>
+          <option value={1}>1</option>
+          <option value={0}>None (check other folders every few minutes)</option>
+        </select>
+      </Field>
+      {note}
+    </section>
+  );
+}
+
 /** Opt-in local index of message text: toggle, progress, and what it does. */
 export function IndexSettings({ account, onChanged }: { account: AccountSummary; onChanged: () => void }) {
   const dialog = useDialog();
@@ -60,6 +92,7 @@ export function IndexSettings({ account, onChanged }: { account: AccountSummary;
   return (
     <div className="stack">
       <SyncWindow account={account} />
+      <OtherFolders account={account} />
       <section className="card">
         <h3>Search inside message text</h3>
         <p className="hint">

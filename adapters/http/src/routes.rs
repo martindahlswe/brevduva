@@ -200,6 +200,19 @@ pub(crate) async fn set_sync_window(State(app): Shared, Path(id): Path<String>, 
     Json(json!({ "ok": true, "started": started })).into_response()
 }
 
+pub(crate) async fn watching(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.watching(&id).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Watch {
+    extra: u8,
+}
+
+pub(crate) async fn set_watching(State(app): Shared, Path(id): Path<String>, Body(w): Body<Watch>) -> Response {
+    answer(app.core.set_watching(&id, w.extra).await)
+}
+
 pub(crate) async fn folders(State(app): Shared, Path(id): Path<String>) -> Response {
     answer(app.core.folders(&id).await)
 }

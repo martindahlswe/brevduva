@@ -1,7 +1,9 @@
 //! The mirror: each account's folder list and counts, and per folder its message headers and flags (NCMail's
-//! sync.ts). Per folder: new UIDs (newest first, in chunks), flag changes (CHANGEDSINCE where the server has
-//! CONDSTORE, a full pass otherwise), and deletions (a count that disagrees, then a UID diff); a new UIDVALIDITY drops
-//! the folder's copy. The first sync of a big folder takes only the recent months; older mail stays on the server
+//! sync.ts). Per folder: new UIDs (newest first, in chunks), flag changes and deletions. Where the server has QRESYNC
+//! (RFC 7162), opening the folder with the last sync's UIDVALIDITY, HIGHESTMODSEQ and mirrored UIDs brings the
+//! deletions (VANISHED) and flag changes since in the same answer. Otherwise flags come by CHANGEDSINCE where the server
+//! has CONDSTORE (a full pass where it hasn't), and deletions by a count that disagrees, then a UID diff (which also
+//! stays as the check after QRESYNC). A new UIDVALIDITY drops the folder's copy. The first sync of a big folder takes only the recent months; older mail stays on the server
 //! until asked for.
 //!
 //! IDLE and the background cycle that calls this are in background.rs; conversations in threads.rs.
@@ -15,7 +17,7 @@ use crate::mail::headers::Row;
 use crate::mail::imap::{ImapError, Session};
 use crate::mail::Server;
 use crate::mail::acl::AclSession;
-use crate::mail::mailbox::{Listed, Namespace, Selected};
+use crate::mail::mailbox::{Listed, Namespace, Resync, Selected};
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::store::{self, now_ms};
 use crate::{Core, Error, Event, Refusal, blocking};
@@ -670,7 +672,20 @@ impl Core {
     }
 
     async fn sync_folder_with(&self, s: &mut Session, f: &Position) -> Result<bool, Error> {
-        let sel: Selected = s.select(&f.path).await.map_err(refused)?;
+        // QRESYNC: deletions and flag changes since the last sync come with opening the folder
+        let (sel, resync): (Selected, Option<Resync>) = match (f.uidvalidity, f.highestmodseq) {
+            (Some(uv), Some(ms)) if s.has("QRESYNC") && qresync_allowed() && uv > 0 && ms > 0 => {
+                let fid = f.id;
+                let known: Vec<u32> = self
+                    .read(move |c| {
+                        let mut q = c.prepare("select uid from messages where folder_id = ?1 and uid > 0")?;
+                        q.query_map([fid], |r| r.get::<_, i64>(0))?.map(|r| r.map(|u| u as u32)).collect()
+                    })
+                    .await?;
+                s.select_qresync(&f.path, uv as u32, ms as u64, &known).await.map_err(refused)?
+            }
+            _ => (s.select(&f.path).await.map_err(refused)?, None),
+        };
         let mut f = f.clone();
         let mut changed = false;
         if f.uidvalidity.is_some_and(|v| v != i64::from(sel.uid_validity)) {
@@ -727,7 +742,29 @@ impl Core {
         }
         // 2) flag changes on messages already mirrored
         let modseq_now = sel.highest_modseq.map(|m| m as i64);
-        if had > 0 {
+        let mut vanished = 0;
+        if let Some(r) = resync {
+            // only what changed since the last sync, from the server's answer to opening the folder
+            changed |= self.update_flags(fid, r.flags).await? > 0;
+            if !r.vanished.is_empty() {
+                let uids = r.vanished;
+                vanished = self
+                    .write(move |c| {
+                        let tx = c.transaction()?;
+                        let mut n = 0;
+                        {
+                            let mut q = tx.prepare("delete from messages where folder_id = ?1 and uid = ?2")?;
+                            for u in uids {
+                                n += q.execute(params![fid, u])?;
+                            }
+                        }
+                        tx.commit()?;
+                        Ok(n)
+                    })
+                    .await?;
+                changed |= vanished > 0;
+            }
+        } else if had > 0 {
             let use_modseq = modseq_now.is_some() && f.highestmodseq.is_some();
             if !use_modseq || modseq_now != f.highestmodseq {
                 let since = if use_modseq { f.highestmodseq.map(|m| m as u64) } else { None };
@@ -741,7 +778,7 @@ impl Core {
         // 2b) the kind of Inbox mail mirrored before kinds were kept, a batch per sync (the split inbox)
         changed |= self.backfill_categories(s, fid).await? > 0;
         // 3) deletions: a cheap count check, a UID diff only when it disagrees (mail older than the window isn't counted)
-        let after = if inserted > 0 { count(self.store.clone()).await? } else { had };
+        let after = if inserted > 0 || vanished > 0 { count(self.store.clone()).await? } else { had };
         if after != i64::from(sel.exists) - older {
             let all = s.uid_search(imap_all()).await.map_err(refused)?;
             let keep: HashSet<u32> = all.iter().copied().collect();
@@ -1124,6 +1161,12 @@ fn position(r: &rusqlite::Row) -> rusqlite::Result<Position> {
         window_start: r.get("window_start")?,
         unsynced_older: r.get("unsynced_older")?,
     })
+}
+
+/// QRESYNC is used where the server has it, unless BREVDUVA_QRESYNC=off (to compare, or to rule it out when a server
+/// misbehaves).
+fn qresync_allowed() -> bool {
+    std::env::var("BREVDUVA_QRESYNC").map_or(true, |v| v != "off")
 }
 
 fn imap_all() -> crate::mail::imap::SearchKey<'static> {
