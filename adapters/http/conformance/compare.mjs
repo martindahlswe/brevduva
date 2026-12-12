@@ -106,7 +106,8 @@ function strip(a, ids) {
     }
     if (key === "version" && typeof v === "string") return "(version)";
     if (key === "createdAt" && typeof v === "string") return "(time)";
-    if (key === "lastSyncedAt" && typeof v === "string") return "(time)";
+    // 1.2 syncs every folder (NOTIFY, extra IDLE), NCMail only some: whether one was synced yet differs by design
+    if (key === "lastSyncedAt" && (typeof v === "string" || v === null)) return "(time)";
     if (key === "lastEvent" && typeof v === "string") return "(time)";
     if (key === "sendAt" && typeof v === "string") return "(time)";
     // the background cycle may be syncing at any moment, in either service (the waits below look at the real values)
@@ -1051,6 +1052,7 @@ const checks = [
   { path: "/api/addressbook/cards" },
   { method: "PATCH", path: "/api/dav/collections/{work}", body: { color: "#ABCDEF" } },
   { method: "PATCH", path: "/api/dav/collections/{work}", body: { color: "blue" } },
+  { run: async () => { colourWritten = true; } },
   { method: "PATCH", path: "/api/dav/accounts/{dav}", body: { name: "Min server" }, compare: davUser },
   { method: "PATCH", path: "/api/dav/accounts/{dav}", body: { password: "wrong" } },
   { method: "POST", path: "/api/dav/accounts/{dav}/refresh", compare: davUser },
@@ -1417,15 +1419,31 @@ const checks = [
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
 /** Brevduva's answer without what it added after NCMail, which NCMail has no counterpart for: 1.1.2, an event's time zone
- * and reminder; 1.2, an event's repeat rule and free/busy transparency, a contact's photo, the outbox's retries, and
- * the encryption hints (a key's backup, where a recipient's key came from, the composer's suggestion). Only taken out of
+ * and reminder; 1.2, an event's repeat rule and free/busy transparency, the outbox's retries, the encryption hints (a
+ * key's backup, where a recipient's key came from, the composer's suggestion), how new mail is watched (`mode`), what a
+ * calendar holds (`events`, `tasks`) and the Sieve server's extensions (`extensions`, and `body` when it is a yes/no). Only taken out of
  * Brevduva's side: if NCMail ever has one of these, the answers still differ. */
 const NEWER_FIELDS = new Set([
-  "timeZone", "reminder", "rrule", "transparent", "photo", "retry", "attempts",
+  "timeZone", "reminder", "rrule", "transparent", "retry", "attempts",
   "hasBackup", "pgpFrom", "pgpStale", "looking", "suggest", "autoEncrypt",
+  "mode", "extensions",
 ]);
-const newer = (v) => Array.isArray(v) ? v.map(newer)
-  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => !NEWER_FIELDS.has(k)).map(([k, x]) => [k, newer(x)]))
+/** Only inside a calendar (what it holds): `events` and `tasks` are other things elsewhere. */
+const NEWER_CALENDAR_FIELDS = new Set(["events", "tasks"]);
+/** 1.2 writes a calendar's colour to its server; NCMail keeps it here only, so once a colour was set (below) the server's
+ * listing differs by design and the calendars' colours are left out on both sides. */
+let colourWritten = false;
+const noCalendarColour = (v, key) => Array.isArray(v) ? v.map((x) => noCalendarColour(x, key))
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, key === "calendars" && k === "color" ? "(colour)" : noCalendarColour(x, k)]))
+  : v;
+const newer = (v, key) => Array.isArray(v) ? v.map((x) => newer(x, key))
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v)
+    .filter(([k, x]) => !NEWER_FIELDS.has(k) && !(k === "body" && typeof x === "boolean") && !(key === "calendars" && NEWER_CALENDAR_FIELDS.has(k)))
+    .map(([k, x]) => [k, newer(x, k)]))
+  : v;
+/** A contact's photo: NCMail has it on one card, 1.2 on the list too. Left out on both sides. */
+const noPhoto = (v) => Array.isArray(v) ? v.map(noPhoto)
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "photo").map(([k, x]) => [k, noPhoto(x)]))
   : v;
 let failed = 0;
 const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test", nc: "http://127.0.0.1:18601" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test", nc: "http://127.0.0.1:18602" } }]]);
@@ -1452,7 +1470,8 @@ try {
       if (mail) a = { ...a, mail: await caught(mail === true ? 1 : mail) };
       // and opened by the judge (NCMail's own code, with every party's keys)
       if (c.inspect) a = { ...a, judged: await judged(c.inspect) };
-      answers.push(compare(strip(svc === rust ? newer(a) : a, st.ids)));
+      const own = noPhoto(svc === rust ? newer(a) : a);
+      answers.push(compare(strip(colourWritten ? noCalendarColour(own) : own, st.ids)));
     }
     const [a, b] = answers;
     const same = isDeepStrictEqual(a, b);
