@@ -34,6 +34,7 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
     subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
     html: `<p></p><p>On ${escapeHtml(fmtDateTime(new Date(m.date)))}, ${escapeHtml(m.fromName || m.fromAddr)} wrote:</p><blockquote>${original(m)}</blockquote>`,
     inReplyTo: m.messageId ?? undefined, references: [...m.references, ...(m.messageId ? [m.messageId] : [])],
+    originalPlain: !m.html,
     // an encrypted conversation stays encrypted
     security: m.security?.encryption?.status === "decrypted" ? { sign: false, encrypt: true, protocol: m.security.encryption.protocol } : undefined,
   };

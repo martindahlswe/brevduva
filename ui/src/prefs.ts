@@ -9,6 +9,10 @@ const DEFAULTS = {
   listLayout: "comfortable" as ListLayout, listPictures: true, listGroupDates: false, listPreviewLines: 2 as 1 | 2,
   /** Where an opened message is shown: beside the list, under it, or over it (Back returns to the list). */
   readingPane: "right" as "right" | "below" | "off",
+  /** New messages are written as rich text or plain text (each message can switch). */
+  composeFormat: "rich" as "rich" | "plain",
+  /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */
+  replyInOriginalFormat: true,
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
 export type Prefs = typeof DEFAULTS;
 
@@ -24,6 +28,7 @@ export function getPref<K extends keyof Prefs>(k: K): Prefs[K] {
   if (typeof d === "boolean") return (raw !== "0" && raw !== "false") as Prefs[K];
   if (typeof d === "number") return (Number.isFinite(Number(raw)) ? Number(raw) : d) as Prefs[K];
   if (k === "listLayout" && !["comfortable", "compact", "preview", "table"].includes(raw!)) return d as Prefs[K];
+  if (k === "composeFormat" && raw !== "rich" && raw !== "plain") return d as Prefs[K];
   return raw as Prefs[K];
 }
 export function setPref<K extends keyof Prefs>(k: K, v: Prefs[K]) {
