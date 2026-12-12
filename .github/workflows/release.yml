@@ -20,6 +20,9 @@ env:
   GGML_AVX2: "ON"
   GGML_FMA: "ON"
   GGML_F16C: "ON"
+  # llama.cpp's vendored HTTP library looks for OpenSSL (for downloads Brevduva doesn't use) and finds Homebrew's on
+  # macOS runners, headers or not: the app needs none, so it isn't looked for
+  CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: "ON"
 
 jobs:
   draft:
