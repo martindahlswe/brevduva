@@ -7,6 +7,7 @@ import compose from "./sv/compose.ts";
 import calendar from "./sv/calendar.ts";
 import people from "./sv/people.ts";
 import settings from "./sv/settings.ts";
+import smart from "./sv/smart.ts";
 
 /**
  * Brevduva in Swedish: each English text the app shows (the key, as the code writes it) and its Swedish. One file per part
@@ -35,7 +36,7 @@ import settings from "./sv/settings.ts";
  *   Back Tillbaka · Open Öppna · Change Ändra · Show Visa · Hide Dölj · Theme Tema · Appearance Utseende
  * Names stay as they are: Brevduva, Nextcloud, Nextcloud Talk, IMAP, SMTP, CalDAV, CardDAV, PGP, S/MIME, Sieve.
  */
-const sv: Catalogue = { ...common, ...app, ...mail, ...reader, ...compose, ...calendar, ...people, ...settings };
+const sv: Catalogue = { ...common, ...app, ...mail, ...reader, ...compose, ...calendar, ...people, ...settings, ...smart };
 export default sv;
 /** Each part's catalogue, for the test that finds two parts translating one text differently. */
-export const parts: Record<string, Catalogue> = { common, app, mail, reader, compose, calendar, people, settings };
+export const parts: Record<string, Catalogue> = { common, app, mail, reader, compose, calendar, people, settings, smart };

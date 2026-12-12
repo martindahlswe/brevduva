@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { useActions } from "./commands.ts";
 import { Icon } from "./icons.tsx";
+import { serverText, t, tNode } from "./i18n.ts";
 import { jobWords, runJob, useSmartReady, type Job, type QueryResult, type Running } from "./smart.ts";
 import "./smart.css";
 
@@ -42,7 +43,7 @@ export function useAsk(search: (q: string) => void, focus: () => void): Ask {
         setOnState(false);
         setDone({ question: q, r: j.result });
         search(j.result.query);
-      } else if (j.status === "failed") setErr(j.error ?? "The model could not answer.");
+      } else if (j.status === "failed") setErr(j.error ? serverText(j.error) : t("The model could not answer."));
     } catch (e: any) { setErr(e.message); }
     finally { running.current = null; setJob(undefined); }
   };
@@ -51,23 +52,24 @@ export function useAsk(search: (q: string) => void, focus: () => void): Ask {
   const busy = job !== undefined;
   const panel = !ready ? null : busy ? (
     <div className="search-tips smart-ask" role="status">
-      <span className="hint">{jobWords(job ?? null, "Making the search")}</span>
-      <button className="btn sm link" onMouseDown={(e) => e.preventDefault()} onClick={stop}>Stop</button>
+      <span className="hint">{jobWords(job ?? null, t("Making the search"))}</span>
+      <button className="btn sm link" onMouseDown={(e) => e.preventDefault()} onClick={stop}>{t("Stop")}</button>
     </div>
   ) : err ? (
     <div className="search-tips smart-ask" role="alert"><span className="note error">{err}</span></div>
   ) : done ? (
     <div className="search-tips smart-ask" role="status">
       <span className="hint sm">
-        {done.r.fallback ? "The model's search could not be used, so the words of your question are searched: " : "Your question as a search, made on this computer: "}
-        <code>{done.r.query || "(nothing to search for)"}</code>
+        {(() => { const query = <code>{done.r.query || t("(nothing to search for)")}</code>; return done.r.fallback
+          ? tNode("The model's search could not be used, so the words of your question are searched: {query}", { query })
+          : tNode("Your question as a search, made on this computer: {query}", { query }); })()}
       </span>
-      {done.r.dropped.length > 0 && <span className="hint sm">Left out (not something the search knows): {done.r.dropped.join(" ")}</span>}
+      {done.r.dropped.length > 0 && <span className="hint sm">{t("Left out (not something the search knows): {words}", { words: done.r.dropped.join(" ") })}</span>}
       <span className="hint sm">“{done.question}”</span>
     </div>
   ) : on ? (
     <div className="search-tips smart-ask">
-      <span className="hint sm">Ask in your own words, such as “the PDF Johan sent before Christmas”, then press Enter. The model on this computer turns it into a search; your mail is searched as usual.</span>
+      <span className="hint sm">{t("Ask in your own words, such as “the PDF Johan sent before Christmas”, then press Enter. The model on this computer turns it into a search; your mail is searched as usual.")}</span>
     </div>
   ) : null;
 
@@ -77,8 +79,8 @@ export function useAsk(search: (q: string) => void, focus: () => void): Ask {
 /** The search box's switch between a search and a question. */
 export function AskButton({ ask }: { ask: Ask }) {
   return (
-    <button type="button" className={`smart-ask-btn${ask.on ? " on" : ""}`} aria-pressed={ask.on} aria-label="Ask in plain words"
-      title={ask.on ? "Back to a normal search" : "Ask in plain words"} onMouseDown={(e) => e.preventDefault()} onClick={() => ask.setOn(!ask.on)}>
+    <button type="button" className={`smart-ask-btn${ask.on ? " on" : ""}`} aria-pressed={ask.on} aria-label={t("Ask in plain words")}
+      title={ask.on ? t("Back to a normal search") : t("Ask in plain words")} onMouseDown={(e) => e.preventDefault()} onClick={() => ask.setOn(!ask.on)}>
       <Icon name="help" size={14} />
     </button>
   );

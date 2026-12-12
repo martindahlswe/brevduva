@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
+import { lang, t } from "./i18n.ts";
 
 /**
  * The smart features (a language model on this computer, Settings › Smart features): whether they are on and a model is
@@ -82,16 +83,16 @@ export function runJob<R>(body: { kind: JobKind; messageIds?: string[]; question
   return { done, cancel };
 }
 
-/** What a running job is doing, in words. */
+/** What a running job is doing, in words (`doing` already in the app's language). */
 export function jobWords(j: Job | null, doing: string): string {
-  if (!j) return "Starting…";
+  if (!j) return t("Starting…");
   switch (j.status) {
-    case "waiting": return "Waiting for the model to finish another answer…";
-    case "loading": return "Loading the model…";
-    case "reading": return "Reading the messages…";
-    case "writing": return `${doing}… ${j.tokens ? `(${Math.round((100 * j.tokens) / Math.max(1, j.maxTokens))}% of the longest answer)` : ""}`;
+    case "waiting": return t("Waiting for the model to finish another answer…");
+    case "loading": return t("Loading the model…");
+    case "reading": return t("Reading the messages…");
+    case "writing": return j.tokens ? t("{doing}… ({percent}% of the longest answer)", { doing, percent: Math.round((100 * j.tokens) / Math.max(1, j.maxTokens)) }) : t("{doing}…", { doing });
     default: return "";
   }
 }
 
-export const fmtGB = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+export const fmtGB = (n: number) => { const g = (n / 1e9).toFixed(1); return `${lang() === "sv" ? g.replace(".", ",") : g} GB`; };

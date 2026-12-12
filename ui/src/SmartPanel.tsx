@@ -6,6 +6,7 @@ import { replyInit } from "./replies.ts";
 import type { ComposeInit } from "./Compose.tsx";
 import { useActions } from "./commands.ts";
 import { Icon } from "./icons.tsx";
+import { serverText, t } from "./i18n.ts";
 import { useToast } from "./ui.tsx";
 import { jobWords, runJob, useSmartReady, type Action, type ActionsResult, type Job, type Running, type SummaryResult } from "./smart.ts";
 import "./smart.css";
@@ -57,7 +58,7 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
     try {
       const j = await r.done;
       if (j.status === "done" && j.result) (kind === "summary" ? setSummary : setActions)(j.result as any);
-      else if (j.status === "failed") setErr(j.error ?? "The model could not answer.");
+      else if (j.status === "failed") setErr(j.error ? serverText(j.error) : t("The model could not answer."));
     } catch (e: any) { setErr(e.message); }
     finally { if (running.current === r) { running.current = null; setJob(null); } }
   };
@@ -79,14 +80,14 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
 
   if (!ready) return null;
   return (
-    <section className="smart-panel" aria-label="Smart features">
+    <section className="smart-panel" aria-label={t("Smart features")}>
       <div className="row">
-        <button className="btn sm" disabled={!!job} onClick={() => ask("summary", !!summary)}><Icon name="list" size={14} /> {summary ? "Summarize again" : "Summarize"}</button>
-        <button className="btn sm" disabled={!!job} onClick={() => ask("actions", !!actions)}><Icon name="check" size={14} /> What do I need to do?</button>
+        <button className="btn sm" disabled={!!job} onClick={() => ask("summary", !!summary)}><Icon name="list" size={14} /> {summary ? t("Summarize again") : t("Summarize")}</button>
+        <button className="btn sm" disabled={!!job} onClick={() => ask("actions", !!actions)}><Icon name="check" size={14} /> {t("What do I need to do?")}</button>
         {job && (
           <span className="smart-busy" role="status">
-            <span className="hint sm">{jobWords(job.job, job.kind === "summary" ? "Summarizing" : "Looking for things to do")}</span>
-            <button className="btn sm link" onClick={stop}>Stop</button>
+            <span className="hint sm">{jobWords(job.job, job.kind === "summary" ? t("Summarizing") : t("Looking for things to do"))}</span>
+            <button className="btn sm link" onClick={stop}>{t("Stop")}</button>
           </span>
         )}
       </div>
@@ -100,8 +101,8 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
 function Made({ cut, onHide }: { cut: boolean; onHide: () => void }) {
   return (
     <div className="smart-made hint sm">
-      <Icon name="lock" size={12} /> Made on this computer{cut ? " (cut short: the model reached its limit)" : ""}. It can be wrong.
-      <button className="btn link sm" onClick={onHide}>Hide</button>
+      <Icon name="lock" size={12} /> {cut ? t("Made on this computer (cut short: the model reached its limit). It can be wrong.") : t("Made on this computer. It can be wrong.")}
+      <button className="btn link sm" onClick={onHide}>{t("Hide")}</button>
     </div>
   );
 }
@@ -114,16 +115,16 @@ function Points({ title, items }: { title: string; items: string[] }) {
 function SummaryView({ r, onReply, onHide }: { r: SummaryResult; onReply: (text: string) => void; onHide: () => void }) {
   const s = r.summary;
   return (
-    <div className="smart-result" aria-label="Summary">
+    <div className="smart-result" aria-label={t("Summary")}>
       {s.summary && <p className="smart-summary">{s.summary}</p>}
-      <Points title="Decisions" items={s.decisions} />
-      <Points title="Open questions" items={s.questions} />
-      <Points title="Deadlines" items={s.deadlines} />
+      <Points title={t("Decisions")} items={s.decisions} />
+      <Points title={t("Open questions")} items={s.questions} />
+      <Points title={t("Deadlines")} items={s.deadlines} />
       {s.replies.length > 0 && (
         <div className="smart-points">
-          <h4>Suggested replies</h4>
+          <h4>{t("Suggested replies")}</h4>
           <div className="smart-replies">
-            {s.replies.map((x, i) => <button key={i} className="smart-reply" title="Reply with this text (opens the composer)" onClick={() => onReply(x)}>{x}</button>)}
+            {s.replies.map((x, i) => <button key={i} className="smart-reply" title={t("Reply with this text (opens the composer)")} onClick={() => onReply(x)}>{x}</button>)}
           </div>
         </div>
       )}
@@ -147,31 +148,31 @@ function ActionsView({ r, messageId, onHide }: { r: ActionsResult; messageId: st
     try {
       await api("/tasks", { method: "POST", body: JSON.stringify({ listId: list, title: a.task, messageId, ...(a.due ? { due: a.due } : {}) }) });
       setAdded((cur) => new Set(cur).add(i));
-      toast({ kind: "success", message: `Task added: ${a.task}` });
+      toast({ kind: "success", message: t("Task added: {task}", { task: a.task }) });
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
     finally { setBusy(null); }
   };
   return (
-    <div className="smart-result" aria-label="What to do">
-      <h4>What you need to do</h4>
-      {r.actions.length === 0 ? <p className="hint">Nothing found that you are asked to do.</p> : (
+    <div className="smart-result" aria-label={t("What to do")}>
+      <h4>{t("What you need to do")}</h4>
+      {r.actions.length === 0 ? <p className="hint">{t("Nothing found that you are asked to do.")}</p> : (
         <>
           <ul className="smart-actions">
             {r.actions.map((a, i) => (
               <li key={i}>
-                <span>{a.task}{a.due && <span className="chip">by {a.due}</span>}</span>
+                <span>{a.task}{a.due && <span className="chip">{t("by {due}", { due: a.due })}</span>}</span>
                 {lists && lists.length > 0 && (added.has(i)
-                  ? <span className="chip ok">Added</span>
-                  : <button className="btn sm" disabled={busy !== null} onClick={() => add(a, i)}><Icon name="plus" size={13} /> Add to Tasks</button>)}
+                  ? <span className="chip ok">{t("Added")}</span>
+                  : <button className="btn sm" disabled={busy !== null} onClick={() => add(a, i)}><Icon name="plus" size={13} /> {t("Add to Tasks")}</button>)}
               </li>
             ))}
           </ul>
           {lists && lists.length > 1 && (
-            <label className="row hint sm">Add to
-              <select aria-label="Task list" value={list} onChange={(e) => setList(e.target.value)}>{lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
+            <label className="row hint sm">{t("Add to")}
+              <select aria-label={t("Task list")} value={list} onChange={(e) => setList(e.target.value)}>{lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}</select>
             </label>
           )}
-          {lists && lists.length === 0 && <p className="hint sm">To add these to Tasks, connect a server with task lists in Settings › Calendars and contacts.</p>}
+          {lists && lists.length === 0 && <p className="hint sm">{t("To add these to Tasks, connect a server with task lists in Settings › Calendars and contacts.")}</p>}
         </>
       )}
       <Made cut={r.cut} onHide={onHide} />
