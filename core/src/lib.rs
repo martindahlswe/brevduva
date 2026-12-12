@@ -28,6 +28,7 @@ pub mod folders;
 pub mod keys;
 pub mod protect;
 pub mod contacts;
+pub mod cards;
 pub mod labels;
 pub mod outbox;
 pub mod followups;

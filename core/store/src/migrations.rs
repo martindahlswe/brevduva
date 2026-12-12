@@ -482,6 +482,11 @@ const MIGRATIONS: &[&str] = &[
     // 16 (1.1.2): each Inbox's newest message for the new-mail notices (notices.rs, every check), found at once rather
     // than by going through every message of the folder: no other index has the id right after the folder
     "create index messages_folder_id on messages (folder_id, id);",
+    // 21 (contacts): each copied card's photo fingerprint ('' when it has none), so the list and the mail list show
+    // contact photos without opening every card. The copies are read again from the servers once (their ETags are
+    // forgotten) to fill it in. (Numbered 21: 17 to 20 are other changes made at the same time; it goes after them.)
+    "alter table dav_contacts add column photo text not null default '';
+     update dav_contacts set etag = '';",
 ];
 
 pub(crate) const fn latest() -> i64 {

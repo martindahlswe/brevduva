@@ -661,6 +661,56 @@ pub(crate) async fn teams(State(app): Shared) -> Response {
     answer(app.core.teams().await)
 }
 
+pub(crate) async fn card_photo(State(app): Shared, Query(q): Query<IdQuery>) -> Response {
+    match app.core.card_photo(q.id.as_deref().unwrap_or_default()).await {
+        // asked for with the photo's fingerprint in the address (v=), so a changed photo has another address
+        Ok((mime, bytes)) => file(
+            StatusCode::OK,
+            vec![("content-type", mime), ("cache-control", "private, max-age=31536000, immutable".into()), ("x-content-type-options", "nosniff".into())],
+            bytes,
+        ),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn contact_photos(State(app): Shared) -> Response {
+    answer(app.core.contact_photos().await)
+}
+
+pub(crate) async fn duplicate_cards(State(app): Shared) -> Response {
+    answer(app.core.duplicate_cards().await)
+}
+
+pub(crate) async fn merge_cards(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.merge_cards(input).await)
+}
+
+pub(crate) async fn restore_cards(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.restore_cards(input).await)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ExportQuery {
+    book: Option<String>,
+    ids: Option<String>,
+}
+
+/// A .vcf file, downloaded.
+pub(crate) async fn export_cards(State(app): Shared, Query(q): Query<ExportQuery>) -> Response {
+    match app.core.export_cards(q.book.as_deref(), q.ids.as_deref()).await {
+        Ok((name, text)) => file(
+            StatusCode::OK,
+            vec![("content-type", "text/vcard; charset=utf-8".into()), ("content-disposition", content_disposition("attachment", &name)), ("x-content-type-options", "nosniff".into())],
+            text.into_bytes(),
+        ),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn import_cards(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.import_cards(input).await)
+}
+
 #[derive(Deserialize)]
 pub(crate) struct EventsQuery {
     from: Option<String>,

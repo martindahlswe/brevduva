@@ -134,11 +134,11 @@ pub(crate) fn inside(col_url: &str, name: &str, not_found: &str) -> Result<Strin
     Ok(u.to_string())
 }
 
-fn card_id(book_id: &str, book_url: &str, href: &str) -> String {
+pub(crate) fn card_id(book_id: &str, book_url: &str, href: &str) -> String {
     b64(&json!([book_id, name_in(book_url, href)]))
 }
 
-fn parse_card_id(id: &str) -> Result<(String, String), Error> {
+pub(crate) fn parse_card_id(id: &str) -> Result<(String, String), Error> {
     if let Some(v) = unb64(id)
         && let [Value::String(b), Value::String(n), ..] = v.as_slice()
         && !n.is_empty()
@@ -148,7 +148,7 @@ fn parse_card_id(id: &str) -> Result<(String, String), Error> {
     Err(refuse(Refusal::NotFound, "That contact was not found."))
 }
 
-fn list(v: &str) -> Vec<String> {
+pub(crate) fn list(v: &str) -> Vec<String> {
     serde_json::from_str(v).unwrap_or_default()
 }
 
@@ -210,6 +210,16 @@ fn fields_input(v: &Value, i: &mut In) -> ContactFields {
     }
     if v.get("categories").is_some() {
         f.categories = Some(i.strings("categories"));
+    }
+    // absent: the photo stays as it is; null: it's taken off
+    match v.get("photo") {
+        None => {}
+        Some(Value::Null) => f.photo = Some(None),
+        Some(Value::String(p)) => match vcard::clean_photo(p) {
+            Some(p) => f.photo = Some(Some(p)),
+            None => i.issue(&["photo"], "The picture must be a PNG, JPEG, GIF or WebP picture of at most 512 KB."),
+        },
+        Some(_) => i.issue(&["photo"], "Expected string"),
     }
     f
 }
@@ -731,7 +741,7 @@ impl Core {
 
     // ---- the Contacts view ----
 
-    async fn book(&self, id: &str, write: bool) -> Result<Col, Error> {
+    pub(crate) async fn book(&self, id: &str, write: bool) -> Result<Col, Error> {
         let b = self.collection(id, Some("addressbook")).await.map_err(|_| refuse(Refusal::NotFound, "That address book was not found."))?;
         if !b.enabled {
             return Err(refuse(Refusal::BadInput, &format!("The address book \"{}\" is switched off under Settings > Calendars and contacts.", b.name)));
@@ -743,14 +753,14 @@ impl Core {
     }
 
     /// Keeps the copy as the server has the card now (the server may have tidied it up, and it gives the new ETag).
-    async fn store_card(&self, book_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
+    pub(crate) async fn store_card(&self, book_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
         let s = vcard::summary_of(data);
         let sealed = self.secrets.seal_for("card", data.as_bytes(), url)?;
         let (b, u, e) = (book_id.to_string(), url.to_string(), etag.to_string());
         self.read(move |c| upsert_card(c, &b, &u, &e, &sealed, &s)).await
     }
 
-    async fn written(&self, c: &Creds, book_id: &str, url: &str, sent: &str, etag: &str) -> Result<(), Error> {
+    pub(crate) async fn written(&self, c: &Creds, book_id: &str, url: &str, sent: &str, etag: &str) -> Result<(), Error> {
         let back = client::get_object(c, url).await.ok().flatten();
         let e = back.as_ref().map(|b| b.etag.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| etag.to_string());
         self.store_card(book_id, url, &e, back.as_ref().map_or(sent, |b| b.data.as_str())).await
@@ -831,14 +841,14 @@ impl Core {
             }
         }
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(String, String, String, String, String, String, String, String, String, String, String, String)> = self
+        let rows: Vec<(String, String, String, String, String, String, String, String, String, String, String, String, String)> = self
             .read(|c| {
                 c.prepare(
-                    "select k.collection_id, c.dav_account_id, c.url, k.href, k.name, k.emails, k.phones, k.org, k.uid, k.categories, k.kind, k.members
+                    "select k.collection_id, c.dav_account_id, c.url, k.href, k.name, k.emails, k.phones, k.org, k.uid, k.categories, k.kind, k.members, k.photo
                      from dav_contacts k join dav_collections c on c.id = k.collection_id
                      where c.enabled order by k.name collate text, k.href",
                 )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)))?
                 .collect()
             })
             .await?;
@@ -852,7 +862,8 @@ impl Core {
             .iter()
             .filter(|r| r.10 != "group")
             .map(|r| {
-                json!({ "id": card_id(&r.0, &r.2, &r.3), "bookId": r.0, "name": r.4, "emails": list(&r.5), "phones": list(&r.6), "org": r.7, "categories": list(&r.9) })
+                json!({ "id": card_id(&r.0, &r.2, &r.3), "bookId": r.0, "name": r.4, "emails": list(&r.5), "phones": list(&r.6), "org": r.7, "categories": list(&r.9),
+                    "photo": (!r.12.is_empty()).then_some(&r.12) })
             })
             .collect();
         let groups: Vec<Value> = rows
@@ -1134,10 +1145,10 @@ impl Core {
 
 fn upsert_card(c: &rusqlite::Connection, book: &str, href: &str, etag: &str, sealed: &[u8], s: &vcard::Summary) -> rusqlite::Result<()> {
     c.execute(
-        "insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members, photo) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones, etag = excluded.etag,
-           sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members",
-        params![book, href, s.name, jlist(&s.emails), s.org, jlist(&s.phones), etag, sealed, s.uid, jlist(&s.categories), s.kind, jlist(&s.members)],
+           sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members, photo = excluded.photo",
+        params![book, href, s.name, jlist(&s.emails), s.org, jlist(&s.phones), etag, sealed, s.uid, jlist(&s.categories), s.kind, jlist(&s.members), s.photo],
     )?;
     Ok(())
 }
