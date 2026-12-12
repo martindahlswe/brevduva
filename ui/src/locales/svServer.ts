@@ -8,6 +8,7 @@ export const EXACT: Record<string, string> = {
   "It may have been delivered: check Sent before sending it again.": "Det kan ha levererats: titta i Skickat innan du skickar det igen.",
   "Sending took too long.": "Det tog för lång tid att skicka.",
   "Sending was interrupted.": "Sändningen avbröts.",
+  "Part of it had already gone, so it is not tried again by itself.": "En del av det hade redan skickats, så det skickas inte igen automatiskt.",
   "The connection was lost.": "Anslutningen bröts.",
   "It has already been sent": "Det har redan skickats",
   "It is being sent already, or it can no longer be sent.": "Det håller redan på att skickas, eller kan inte längre skickas.",

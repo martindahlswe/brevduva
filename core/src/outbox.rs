@@ -67,6 +67,9 @@ pub struct Waiting {
     pub attempts: i64,
 }
 
+/// Said of a message stopped after a failure because a part of it went but that could not be noted.
+const PART_WENT: &str = "Part of it had already gone, so it is not tried again by itself.";
+
 /// What to do after a failed try.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AfterFailure {
@@ -305,6 +308,8 @@ impl Core {
 
     async fn deliver_row(&self, r: Row) {
         let delivered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // a part went but that could not be kept: a later try would send it again, so this one is not retried by itself
+        let unkept = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let attempt = async {
             if r.raw.is_empty() {
                 return Err(Error::Refused(Refusal::Unavailable, "The waiting message could not be read.".into()));
@@ -326,7 +331,7 @@ impl Core {
             let flag = delivered.clone();
             // what an earlier try sent is kept, so that this one sends only the rest
             let part_sent = |part: Part| {
-                let core = self.clone();
+                let (core, unkept) = (self.clone(), unkept.clone());
                 async move {
                     let r = match part {
                         Part::Main => core.read(move |c| c.execute("update outbox set main_sent = 1 where id = ?1", [id])).await,
@@ -343,6 +348,7 @@ impl Core {
                     };
                     if let Err(e) = r {
                         crate::note!("could not keep what of queued message {id} went: {e}");
+                        unkept.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                 }
             };
@@ -363,6 +369,13 @@ impl Core {
             Ok(r) => r,
             Err(_) => Err(Error::Refused(Refusal::Unavailable, format!("Sending took too long. {MAYBE_SENT}"))),
         };
+        let result = result.map_err(|e| {
+            if unkept.load(std::sync::atomic::Ordering::SeqCst) && after_failure(&e) != AfterFailure::Stop {
+                Error::Refused(Refusal::Unavailable, format!("{e} {PART_WENT} {MAYBE_SENT}"))
+            } else {
+                e
+            }
+        });
         if let Err(e) = result {
             if delivered.load(std::sync::atomic::Ordering::SeqCst) {
                 crate::note!("queued message {} was sent, but the copy in Sent was not saved: {e}", r.id);
@@ -599,5 +612,49 @@ mod tests {
         // the next try sends only the copy that didn't go
         assert!(settled().await.is_empty());
         assert_eq!(*took.lock().unwrap(), [one("bo@x.test"), one("cy@x.test"), one("dy@x.test")]);
+    }
+
+    /// The main transaction went but that could not be noted: a busy server for a Bcc copy afterwards doesn't bring a
+    /// try that would send the message to everyone again. It stops, saying it may have been delivered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_part_that_went_unnoted_is_not_sent_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (port, took) = fake_smtp("cy@x.test").await;
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', 993, 'tls', 'u', ?1, '127.0.0.1', ?2, 'none', 'u', ?1, 0)",
+                params![pw, port],
+            )?;
+            // the database refuses to note it
+            c.execute_batch("create temp trigger no_main_sent before update of main_sent on outbox begin select raise(abort, 'disk full'); end;")
+        })
+        .await
+        .unwrap();
+        let raw = b"From: me@x.test\r\nTo: bo@x.test\r\nSubject: Hi\r\n\r\nHello\r\n".to_vec();
+        let p = Prepared { raw: raw.clone(), from: "me@x.test".into(), to: vec!["bo@x.test".into()], copies: vec![("cy@x.test".into(), raw)], message_id: String::new() };
+        core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
+        let settled = async || {
+            for _ in 0..200 {
+                let w = core.outbox().await.unwrap();
+                if w.iter().all(|w| w.status != "sending") {
+                    return w;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("still sending");
+        };
+        core.outbox_tick().await;
+        let w = settled().await;
+        assert_eq!((w[0].status.as_str(), w[0].retry.as_deref()), ("failed", None), "{:?}", w[0].error);
+        let error = w[0].error.clone().unwrap_or_default();
+        assert!(error.contains(PART_WENT) && error.ends_with(MAYBE_SENT), "{error}");
+        core.read(|c| c.execute("update outbox set send_at = 0", [])).await.unwrap();
+        core.outbox_tick().await;
+        settled().await;
+        assert_eq!(*took.lock().unwrap(), [vec!["bo@x.test".to_string()]]);
     }
 }
