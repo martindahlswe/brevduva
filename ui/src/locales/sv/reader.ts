@@ -254,7 +254,7 @@ const sv: Catalogue = {
 
   // who can get encrypted mail (encryptionHints.tsx)
   "{address} can get encrypted mail (key found at their mail provider)": "{address} kan ta emot krypterad e-post (nyckeln hittades hos deras e-postleverantör)",
-  "{address} can get encrypted mail (key sent along with their mail)": "{address} kan ta emot krypterad e-post (nyckeln skickades med deras e-post)",
+  "Unverified key for {address}: it came with their mail, so encrypting isn't suggested. You can still encrypt by hand.": "Overifierad nyckel för {address}: den följde med deras e-post, så kryptering föreslås inte. Du kan fortfarande kryptera själv.",
   "Their recent mail came without their key, so it may be out of date.": "Deras senaste e-post kom utan nyckeln, så den kan vara inaktuell.",
   "Looking for a key for {address}…": "Letar efter en nyckel för {address}…",
   "No key for {address}: they can't get encrypted mail yet": "Ingen nyckel för {address}: de kan inte ta emot krypterad e-post än",

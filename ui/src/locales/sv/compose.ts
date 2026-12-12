@@ -93,6 +93,7 @@ const sv: Catalogue = {
   "No key of this type for your address": "Ingen nyckel av den här typen för din adress",
   "Signed as {address} ({type}).": "Signeras som {address} ({type}).",
   "Encrypted for {addresses} and you.": "Krypteras för {addresses} och dig.",
+  "Unverified keys for {addresses}: they came with their mail, and nobody has confirmed they are theirs.": "Overifierade nycklar för {addresses}: de följde med deras e-post, och ingen har bekräftat att de är deras.",
   "Drafts are saved encrypted to your own key.": "Utkast sparas krypterade med din egen nyckel.",
   "Drafts are saved on your mail server without encryption.": "Utkast sparas okrypterade på din e-postserver.",
   "If nobody replies {when} after it is sent, the message comes back to your Inbox.": "Om ingen har svarat {when} efter att det skickats kommer meddelandet tillbaka till din inkorg.",

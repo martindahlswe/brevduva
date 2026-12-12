@@ -2,18 +2,11 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import "./encryption.css";
-import { N_, t } from "./i18n.ts";
+import { t } from "./i18n.ts";
+import { lockOf, lockText, type KeyReach } from "./keyTrust.ts";
 
 /** One recipient as the composer's security check sees them. */
-export interface RecipientCaps {
-  email: string; pgp: boolean; smime: boolean;
-  /** where their OpenPGP key came from: "wkd" (their provider), "autocrypt" (their mail), else imported or made here */
-  pgpFrom?: string | null;
-  /** only an old key from their mail: usable, but not a reason to suggest encrypting */
-  pgpStale?: boolean;
-  /** their provider is being asked for a key right now */
-  looking?: boolean;
-}
+export type RecipientCaps = KeyReach;
 /** What this message could use: signing and encrypted drafts for the sender, which recipients have a key, and what to suggest. */
 export interface Caps {
   from: string; sign: Record<"pgp" | "smime", boolean>; drafts?: Record<"pgp" | "smime", boolean>; recipients: RecipientCaps[];
@@ -26,33 +19,31 @@ export interface Caps {
 
 // ---- the recipient chips' locks: what the last check said about each address, shared with every address field
 
-interface Hint { has: boolean; from?: string | null; looking: boolean; stale: boolean }
-let hints = new Map<string, Hint>();
+let hints = new Map<string, RecipientCaps>();
 /** Locks are shown once encryption is in play for this message: you have a key, someone you write to has one, or it is switched on. */
 let relevant = false;
 const listeners = new Set<() => void>();
 const publish = (c: Caps | null, wanted: boolean) => {
-  const next = new Map<string, Hint>();
-  for (const r of c?.recipients ?? []) next.set(r.email.toLowerCase(), { has: r.pgp || r.smime, from: r.pgpFrom, looking: !!r.looking, stale: !!r.pgpStale });
+  const next = new Map<string, RecipientCaps>();
+  for (const r of c?.recipients ?? []) next.set(r.email.toLowerCase(), r);
   hints = next;
   relevant = !!c && (wanted || !!c.sign.pgp || !!c.sign.smime || (c.recipients ?? []).some((r) => r.pgp || r.smime));
   listeners.forEach((l) => l());
 };
 const subscribe = (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; };
 
-const FROM: Record<string, string> = { wkd: N_("{address} can get encrypted mail (key found at their mail provider)"), autocrypt: N_("{address} can get encrypted mail (key sent along with their mail)") };
-
-/** The lock on a recipient chip: closed when they can get encrypted mail, open when not, nothing while encryption isn't in play. */
+/** The lock on a recipient chip: closed when they can get encrypted mail (marked when their key is unverified), open
+ * when not, nothing while encryption isn't in play. */
 export function ChipLock({ address }: { address: string }) {
   const h = useSyncExternalStore(subscribe, () => hints.get(address.toLowerCase()));
   const show = useSyncExternalStore(subscribe, () => relevant);
   if (!h || !show) return null;
-  const title = h.has
-    ? t(h.from && FROM[h.from] ? FROM[h.from]! : "{address} can get encrypted mail", { address }) + (h.stale ? ". " + t("Their recent mail came without their key, so it may be out of date.") : "")
-    : h.looking ? t("Looking for a key for {address}…", { address }) : t("No key for {address}: they can't get encrypted mail yet", { address });
+  const lock = lockOf(h);
+  const title = lockText(h).map((k) => t(k, { address })).join(" ");
+  const has = lock === "verified" || lock === "unverified";
   return (
-    <span className={`chip-lock${h.has ? " has" : ""}${h.looking ? " looking" : ""}`} title={title} aria-label={title} role="img">
-      <Icon name={h.has ? "lock" : "unlock"} size={12} />
+    <span className={`chip-lock${lock === "verified" ? " has" : ""}${lock === "unverified" ? " unverified" : ""}${lock === "looking" ? " looking" : ""}`} title={title} aria-label={title} role="img">
+      <Icon name={has ? "lock" : "unlock"} size={12} />
     </span>
   );
 }

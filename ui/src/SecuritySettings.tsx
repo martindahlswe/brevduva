@@ -33,6 +33,7 @@ function KeyRow({ k, busy, onDelete }: { k: KeyView; busy: boolean; onDelete: ()
         {k.canEncrypt && <span className="chip on">{k.hasPrivate ? t("Decrypts") : t("Encrypts")}</span>}
         {k.info?.origin === "wkd" && <span className="chip" title={t("Found in their mail provider's key directory")}>{t("From their provider")}</span>}
         {k.info?.origin === "autocrypt" && <span className="chip" title={t("Came with their mail (Autocrypt)")}>{t("From their mail")}</span>}
+        {k.info?.origin === "autocrypt" && <span className="chip warn" title={t("Nobody has confirmed this key is theirs, so encrypting to them is never suggested. Import their key to verify it.")}>{t("Unverified")}</span>}
       </div>
       <div className="hint">
         {k.name && <>{k.name} · </>}{k.emails.join(", ")}
@@ -144,7 +145,7 @@ export function SecuritySettings({ account }: { account: AccountSummary }) {
 
       <section className="card">
         <h3>{t("Other people's keys")}</h3>
-        <p className="hint">{t("Public keys and certificates of the people you write to. They let you encrypt to them and check their signatures. A certificate in a signed message can be kept with one click when you open that message, and OpenPGP keys are found by themselves when “Look up people's keys” is on.")}</p>
+        <p className="hint">{t("Public keys and certificates of the people you write to. They let you encrypt to them and check their signatures. A certificate in a signed message can be kept with one click when you open that message. OpenPGP keys that come with people's mail are kept (unverified), and keys are looked up at their mail providers when “Look up keys at mail providers” is on.")}</p>
         {list && list.contacts.length === 0 && <EmptyState small icon="shield" title={t("No keys of other people yet")} text={t("Add a public key or certificate above, or keep one from a signed message.")} />}
         {list && list.contacts.length > 0 && <div className="list">{list.contacts.map((k) => <KeyRow key={k.id} k={k} busy={keys.busy} onDelete={() => remove(k)} />)}</div>}
       </section>

@@ -1426,7 +1426,7 @@ const checks = [
  * Brevduva's side: if NCMail ever has one of these, the answers still differ. */
 const NEWER_FIELDS = new Set([
   "timeZone", "reminder", "rrule", "transparent", "retry", "attempts",
-  "hasBackup", "pgpFrom", "pgpStale", "looking", "suggest", "autoEncrypt",
+  "hasBackup", "pgpFrom", "pgpStale", "pgpUnverified", "looking", "suggest", "autoEncrypt",
   "mode", "extensions",
 ]);
 /** Only inside a calendar (what it holds): `events` and `tasks` are other things elsewhere. */

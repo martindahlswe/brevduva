@@ -908,6 +908,18 @@ impl Core {
             self.read(move |c| c.query_row("select etag, sealed from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
         let mut etag = row.as_ref().map(|r| r.0.clone()).unwrap_or_default();
         let mut data = row.and_then(|r| r.1).and_then(|s| self.secrets.open_for("card", &s, &url).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+        if data.is_some() && etag.is_empty() {
+            // a copy whose ETag isn't known (forgotten by migration 18 until the next sync, or a server that gives none)
+            // may be older than the server's: read it again, so an edit starts from the card as it is now and the
+            // version opened is known. Offline, the copy is shown as it is.
+            if let Ok(c) = self.dav_creds(&b.account).await
+                && let Ok(Some(o)) = client::get_object(&c, &url).await
+            {
+                self.store_card(&b.id, &url, &o.etag, &o.data).await?;
+                etag = o.etag;
+                data = Some(o.data);
+            }
+        }
         if data.is_none() {
             // not copied yet: ask the server
             let c = self.dav_creds(&b.account).await?;
@@ -963,12 +975,23 @@ impl Core {
         let o = client::get_object(&c, &url).await.map_err(dav_refused)?;
         let Some(o) = o else { return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")) };
         // the version that was opened for editing: a change made since in another app isn't overwritten
-        if let Some(e) = etag.filter(|e| !e.is_empty())
+        if let Some(e) = etag.as_deref().filter(|e| !e.is_empty())
             && !o.etag.is_empty()
             && e != o.etag
         {
             self.store_card(&b.id, &url, &o.etag, &o.data).await?;
             return Err(refuse(Refusal::Conflict, "This contact was changed in another app while you edited it. Open it again to see that change, then make yours."));
+        }
+        // opened without a known version (a copy whose ETag was forgotten, read while offline): the copy is what was
+        // shown, so a server card that differs from it was changed elsewhere
+        if etag.as_deref().unwrap_or_default().is_empty() && !o.etag.is_empty() {
+            let (bid, u) = (b.id.clone(), url.clone());
+            let sealed: Option<Vec<u8>> = self.read(move |c| c.query_row("select sealed from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| r.get(0)).optional()).await?;
+            let copy = sealed.and_then(|s| self.secrets.open_for("card", &s, &url).ok());
+            if copy.is_some_and(|c| c != o.data.as_bytes()) {
+                self.store_card(&b.id, &url, &o.etag, &o.data).await?;
+                return Err(refuse(Refusal::Conflict, "This contact was changed in another app while you edited it. Open it again to see that change, then make yours."));
+            }
         }
         let data = vcard::build_card(&f, Some(&o.data), "", store::now_ms());
         let etag = client::put_object(&c, &url, &data, false, Some(&o.etag), "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
@@ -1163,4 +1186,100 @@ fn upsert_card(c: &rusqlite::Connection, book: &str, href: &str, etag: &str, sea
         params![book, href, s.name, jlist(&s.emails), s.org, jlist(&s.phones), etag, sealed, s.uid, jlist(&s.categories), s.kind, jlist(&s.members), s.photo],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A tiny CardDAV server holding one card: GET gives it with its ETag, PUT is counted (and changes nothing).
+    async fn one_card_server(data: &'static str, etag: &'static str) -> (u16, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let puts = Arc::new(AtomicUsize::new(0));
+        let p = puts.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // the head, then as much body as it announces
+                let head_end = loop {
+                    let n = tcp.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(i + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                while buf.len() < head_end + len {
+                    let n = tcp.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let answer = if head.starts_with("get ") {
+                    format!("HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Type: text/vcard\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len())
+                } else if head.starts_with("put ") {
+                    p.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 204 No Content\r\nETag: \"v3\"\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = tcp.write_all(answer.as_bytes()).await;
+            }
+        });
+        (port, puts)
+    }
+
+    /// A copy whose ETag migration 18 forgot (until the next sync) is read again when opened, so an edit starts from
+    /// the card as the server has it, with its version. Saved without a known version, an edit of a copy that the
+    /// server's card no longer matches is refused rather than overwriting the change made elsewhere.
+    #[tokio::test]
+    async fn a_copy_without_its_etag_is_read_again_before_an_edit() {
+        const OLD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Old Name\r\nEMAIL:old@example.test\r\nEND:VCARD\r\n";
+        const NEW: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Phone Name\r\nEMAIL:new@example.test\r\nEND:VCARD\r\n";
+        let (port, puts) = one_card_server(NEW, "\"v2\"").await;
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let book = "00000000-0000-4000-8000-000000000002";
+        let base = format!("http://127.0.0.1:{port}/b/");
+        let b = base.clone();
+        core.read(move |c| {
+            c.execute("insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', ?1, 0)", [&b])?;
+            c.execute("insert into dav_collections (id, dav_account_id, url, kind, name, enabled) values (?1, 'd', ?2, 'addressbook', 'B', 1)", [book, &b])
+        })
+        .await
+        .unwrap();
+        let url = format!("{base}a.vcf");
+        let id = card_id(book, &base, &url);
+        core.store_card(book, &url, "", OLD).await.unwrap();
+
+        let card = core.address_card(&id).await.unwrap();
+        assert_eq!((card["etag"].as_str(), card["name"].as_str()), (Some("\"v2\""), Some("Phone Name")));
+        let u = url.clone();
+        let kept: String = core.read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0))).await.unwrap();
+        assert_eq!(kept, "\"v2\"");
+
+        // the copy the old one and no version known (opened while offline): the save is refused
+        core.store_card(book, &url, "", OLD).await.unwrap();
+        let r = core.update_card(&id, json!({ "etag": "", "name": "Old Name, edited" })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::Conflict, _))), "{r:?}");
+        assert_eq!(puts.load(Ordering::SeqCst), 0);
+        // and the server's card became the copy, so opening it again shows that change
+        let u = url.clone();
+        let kept: String = core.read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0))).await.unwrap();
+        assert_eq!(kept, "\"v2\"");
+        // opened as it is now, the edit goes
+        core.update_card(&id, json!({ "etag": "\"v2\"", "name": "Phone Name, edited" })).await.unwrap();
+        assert_eq!(puts.load(Ordering::SeqCst), 1);
+    }
 }
