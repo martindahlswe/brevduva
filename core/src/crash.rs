@@ -17,7 +17,7 @@ use serde::Serialize;
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static VERSION: OnceLock<String> = OnceLock::new();
 /// Reports written by this run: a panic that repeats (or a page that keeps failing) writes a few, not hundreds.
-static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+static WRITTEN: Limits = Limits::new();
 const MOST_PER_RUN: usize = 3;
 /// Reports kept in the folder; older ones are removed.
 const KEEP: usize = 10;
@@ -27,7 +27,29 @@ pub const LOG_LINES: usize = 200;
 pub const URL_MAX: usize = 8000;
 /// Where an issue is opened.
 pub const ISSUES: &str = "https://github.com/martindahlswe/brevduva/issues/new";
-const HANDLED: &str = ".handled";
+/// The names of the reports handled, one per line.
+const HANDLED: &str = ".handled-reports";
+/// Earlier versions: the name of the newest report handled (it and every one sorting before it were handled).
+const HANDLED_BEFORE: &str = ".handled";
+
+/// Reports per run, counted apart for panics and for the page's errors: a page that keeps failing doesn't use up
+/// the room for a panic's report (or the other way round).
+struct Limits {
+    panics: AtomicUsize,
+    pages: AtomicUsize,
+}
+
+impl Limits {
+    const fn new() -> Limits {
+        Limits { panics: AtomicUsize::new(0), pages: AtomicUsize::new(0) }
+    }
+
+    /// Whether one more report of this kind may be written.
+    fn allow(&self, kind: Kind) -> bool {
+        let n = if kind == Kind::Page { &self.pages } else { &self.panics };
+        n.fetch_add(1, Ordering::SeqCst) < MOST_PER_RUN
+    }
+}
 
 /// What kind of failure a report is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -114,7 +136,7 @@ pub fn record_page_error(message: &str, stack: &str) -> bool {
 
 fn record(kind: Kind, thread: Option<String>, message: String, location: Option<String>, backtrace: String) -> bool {
     let Some(dir) = dir() else { return false };
-    if WRITTEN.fetch_add(1, Ordering::SeqCst) >= MOST_PER_RUN {
+    if !WRITTEN.allow(kind) {
         return false;
     }
     let now = chrono::Utc::now();
@@ -165,17 +187,34 @@ pub fn tail(path: &Path, n: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(n)..].iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// A report's name in order: its time, then the number added when that millisecond had one already (none first).
+fn name_key(name: &str) -> (String, u32) {
+    let stem = name.strip_prefix("crash-").and_then(|n| n.strip_suffix(".txt")).unwrap_or(name);
+    match stem.rsplit_once('-') {
+        Some((stamp, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => (stamp.to_owned(), n.parse().unwrap_or(u32::MAX)),
+        _ => (stem.to_owned(), 0),
+    }
+}
+
+/// The reports, oldest first: by when the file was written (the clock may have been set back since a name was made),
+/// then by name.
 fn reports(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
+    let mut found: Vec<(std::time::SystemTime, (String, u32), String)> = std::fs::read_dir(dir)
         .map(|r| {
             r.filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| n.starts_with("crash-") && n.ends_with(".txt"))
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    if !(name.starts_with("crash-") && name.ends_with(".txt")) {
+                        return None;
+                    }
+                    let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    Some((when, name_key(&name), name))
+                })
                 .collect()
         })
         .unwrap_or_default();
-    names.sort();
-    names
+    found.sort();
+    found.into_iter().map(|(_, _, n)| n).collect()
 }
 
 fn prune(dir: &Path) {
@@ -185,6 +224,20 @@ fn prune(dir: &Path) {
     }
 }
 
+/// The reports handled, of those in `names`.
+fn handled_of(dir: &Path, names: &[String]) -> std::collections::HashSet<String> {
+    let list = std::fs::read_to_string(dir.join(HANDLED)).unwrap_or_default();
+    let mut done: std::collections::HashSet<String> = list.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    let before = std::fs::read_to_string(dir.join(HANDLED_BEFORE)).unwrap_or_default();
+    let before = before.trim();
+    if !before.is_empty() {
+        let key = name_key(before);
+        done.extend(names.iter().filter(|n| name_key(n) <= key).cloned());
+    }
+    done.retain(|n| names.contains(n));
+    done
+}
+
 /// The newest report not yet handled (viewed and put away, or reported), if any.
 pub fn pending() -> Option<Pending> {
     let dir = dir()?;
@@ -192,8 +245,9 @@ pub fn pending() -> Option<Pending> {
 }
 
 fn pending_in(dir: &Path) -> Option<Pending> {
-    let handled = std::fs::read_to_string(dir.join(HANDLED)).unwrap_or_default();
-    let name = reports(dir).into_iter().next_back().filter(|n| n.as_str() > handled.trim())?;
+    let names = reports(dir);
+    let done = handled_of(dir, &names);
+    let name = names.into_iter().rev().find(|n| !done.contains(n))?;
     let text = std::fs::read_to_string(dir.join(&name)).ok()?;
     let kind = if text.contains("\nKind: window") {
         Kind::Page
@@ -205,7 +259,7 @@ fn pending_in(dir: &Path) -> Option<Pending> {
     Some(Pending { github_url: github_url(&text), name, kind, text })
 }
 
-/// The report `name` (and every one before it) was handled: not offered again.
+/// The report `name` (and every one written before it) was handled: not offered again.
 pub fn handled(name: &str) {
     if let Some(dir) = dir() {
         handled_in(&dir, name);
@@ -213,9 +267,15 @@ pub fn handled(name: &str) {
 }
 
 fn handled_in(dir: &Path, name: &str) {
-    let before = std::fs::read_to_string(dir.join(HANDLED)).unwrap_or_default();
-    if name.starts_with("crash-") && !name.contains(['/', '\\']) && name > before.trim() {
-        let _ = std::fs::write(dir.join(HANDLED), name);
+    let names = reports(dir);
+    let Some(at) = names.iter().position(|n| n == name) else { return };
+    let mut done = handled_of(dir, &names);
+    done.extend(names[..=at].iter().cloned());
+    let mut list: Vec<&String> = names.iter().filter(|n| done.contains(*n)).collect();
+    list.dedup();
+    let text: String = list.iter().map(|n| format!("{n}\n")).collect();
+    if std::fs::write(dir.join(HANDLED), text).is_ok() {
+        let _ = std::fs::remove_file(dir.join(HANDLED_BEFORE));
     }
 }
 
@@ -599,6 +659,67 @@ mod tests {
         }
         prune(d.path());
         assert_eq!(reports(d.path()).len(), KEEP);
+    }
+
+    fn written_at(path: &Path, secs: u64) {
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn a_second_report_in_the_same_millisecond_is_the_newer() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, at) in [("crash-20261212T100000000Z.txt", 1_000), ("crash-20261212T100000000Z-1.txt", 1_000), ("crash-20261212T100000000Z-2.txt", 1_000)] {
+            std::fs::write(d.path().join(name), "x").unwrap();
+            written_at(&d.path().join(name), at);
+        }
+        assert_eq!(reports(d.path()), ["crash-20261212T100000000Z.txt", "crash-20261212T100000000Z-1.txt", "crash-20261212T100000000Z-2.txt"]);
+        assert_eq!(pending_in(d.path()).unwrap().name, "crash-20261212T100000000Z-2.txt");
+        handled_in(d.path(), "crash-20261212T100000000Z-2.txt");
+        assert!(pending_in(d.path()).is_none(), "and every one before it");
+    }
+
+    #[test]
+    fn a_report_written_after_the_clock_went_back_is_still_offered() {
+        let d = tempfile::tempdir().unwrap();
+        let (later_name, earlier_name) = ("crash-20261213T100000000Z.txt", "crash-20261212T090000000Z.txt");
+        std::fs::write(d.path().join(later_name), "x").unwrap();
+        written_at(&d.path().join(later_name), 1_000);
+        handled_in(d.path(), later_name);
+        assert!(pending_in(d.path()).is_none());
+        // the clock was set back a day: the next report's name sorts first, but it was written after
+        std::fs::write(d.path().join(earlier_name), "x").unwrap();
+        written_at(&d.path().join(earlier_name), 2_000);
+        assert_eq!(pending_in(d.path()).unwrap().name, earlier_name);
+        handled_in(d.path(), earlier_name);
+        assert!(pending_in(d.path()).is_none());
+    }
+
+    #[test]
+    fn what_an_earlier_version_marked_handled_stays_handled() {
+        let d = tempfile::tempdir().unwrap();
+        for (i, name) in ["crash-20261211T100000000Z.txt", "crash-20261212T100000000Z.txt", "crash-20261213T100000000Z.txt"].iter().enumerate() {
+            std::fs::write(d.path().join(name), "x").unwrap();
+            written_at(&d.path().join(name), 1_000 + i as u64);
+        }
+        std::fs::write(d.path().join(HANDLED_BEFORE), "crash-20261212T100000000Z.txt").unwrap();
+        assert_eq!(pending_in(d.path()).unwrap().name, "crash-20261213T100000000Z.txt");
+        handled_in(d.path(), "crash-20261213T100000000Z.txt");
+        assert!(pending_in(d.path()).is_none());
+        assert!(!d.path().join(HANDLED_BEFORE).exists());
+    }
+
+    #[test]
+    fn page_errors_and_panics_have_room_of_their_own() {
+        let limits = Limits::new();
+        for _ in 0..MOST_PER_RUN {
+            assert!(limits.allow(Kind::Page));
+        }
+        assert!(!limits.allow(Kind::Page), "a page that keeps failing writes a few");
+        assert!(limits.allow(Kind::Crash), "a panic after them is still written");
+        assert!(limits.allow(Kind::Background));
+        assert!(limits.allow(Kind::Crash));
+        assert!(!limits.allow(Kind::Background));
     }
 
     #[test]
