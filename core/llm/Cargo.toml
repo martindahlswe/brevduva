@@ -1,0 +1,17 @@
+[package]
+name = "brevduva-llm"
+description = "Brevduva: a language model on this computer (llama.cpp), for the smart features"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# llama.cpp, built from source with CMake (and its headers read by bindgen, so libclang is needed). Without the default
+# features: no OpenMP (one less library to ship) and no llama.cpp "common" library. Metal comes on by itself on Apple
+# silicon (the crate turns it on there); everywhere else it runs on the CPU. CUDA, Vulkan and the rest stay off.
+llama-cpp-2 = { workspace = true }
+thiserror = { workspace = true }
