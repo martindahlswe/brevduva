@@ -26,9 +26,9 @@ const CALENDAR_TYPE: &str = "text/calendar; charset=utf-8";
 /// Objects asked for in one calendar-multiget.
 const BATCH: usize = 50;
 /// A copy younger than this is shown as it is.
-const FRESH_MS: i64 = 60_000;
+pub(crate) const FRESH_MS: i64 = 60_000;
 /// How long the view waits for a copy to be brought up to date (one never made is waited for).
-const VIEW_WAIT: Duration = Duration::from_secs(4);
+pub(crate) const VIEW_WAIT: Duration = Duration::from_secs(4);
 const DAY_MS: i64 = 86_400_000;
 
 /// How long what a server said about invitations is believed.
@@ -124,14 +124,14 @@ pub(crate) fn ical_refused(e: IcalError) -> Error {
 }
 
 /// The server isn't there (as NCMail's unreachable(): could not connect, or the wait for an answer ran out).
-fn dav_unreachable(e: &DavError) -> bool {
+pub(crate) fn dav_unreachable(e: &DavError) -> bool {
     e.unreachable && (e.message.starts_with("Could not reach") || e.message == WAITED)
 }
 
 const WAITED: &str = "The server did not answer in time";
 
 /// Waits for the server only so long (offline changes on); past that it counts as not there.
-async fn within_wait<T>(work: impl std::future::Future<Output = Result<T, DavError>>) -> Result<T, DavError> {
+pub(crate) async fn within_wait<T>(work: impl std::future::Future<Output = Result<T, DavError>>) -> Result<T, DavError> {
     if !offline_changes() {
         return work.await;
     }
@@ -141,7 +141,7 @@ async fn within_wait<T>(work: impl std::future::Future<Output = Result<T, DavErr
     }
 }
 
-fn key(cal_id: &str) -> String {
+pub(crate) fn key(cal_id: &str) -> String {
     format!("dav:{cal_id}")
 }
 
@@ -156,9 +156,12 @@ fn parse_event_id(id: &str) -> Result<(String, String, String), Error> {
     }
 }
 
-fn read_only(cal: &Col) -> Error {
+pub(crate) fn read_only(cal: &Col) -> Error {
     refuse(Refusal::Forbidden, &format!("\"{}\" is read-only.", cal.name))
 }
+
+/// The calendars (on `c`) that hold events: lists of tasks alone are the Tasks view's (tasks.rs).
+pub(crate) const EVENTS: &str = "(c.components = '' or instr(c.components, 'VEVENT') > 0)";
 
 const REPEATS: [&str; 6] = ["none", "daily", "weekly", "monthly", "yearly", "custom"];
 
@@ -197,7 +200,7 @@ struct Target {
 impl Core {
     // ---- the copy of each calendar ----
 
-    async fn store_object(&self, cal_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
+    pub(crate) async fn store_object(&self, cal_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
         // not readable here: kept, and shown in no range
         let (start, end) = events::bounds(data).unwrap_or((None, None));
         let sealed = self.secrets.seal_for("dav", data.as_bytes(), url)?;
@@ -345,7 +348,7 @@ impl Core {
 
     /// Writes an object (None: removes it) now, or, when the server can't be reached, here now and on the server at the
     /// next sync. Whether it waits.
-    async fn write_object(&self, cal_id: &str, c: &Creds, url: &str, data: Option<&str>, create: bool, etag: &str) -> Result<bool, Error> {
+    pub(crate) async fn write_object(&self, cal_id: &str, c: &Creds, url: &str, data: Option<&str>, create: bool, etag: &str) -> Result<bool, Error> {
         let k = key(cal_id);
         let kind = if data.is_none() { "delete" } else if create { "create" } else { "update" };
         if offline_changes() && self.is_down(&k) {
@@ -454,10 +457,10 @@ impl Core {
     pub async fn calendars(&self) -> Result<Value, Error> {
         let rows: Vec<Value> = self
             .read(|db| {
-                db.prepare(
+                db.prepare(&format!(
                     "select c.id, c.name, c.color, c.enabled, c.read_only, a.name from dav_collections c join dav_accounts a on a.id = c.dav_account_id
-                     where c.kind = 'calendar' order by a.created_at, a.rowid, ulower(c.name)",
-                )?
+                     where c.kind = 'calendar' and {EVENTS} order by a.created_at, a.rowid, ulower(c.name)"
+                ))?
                 .query_map([], |r| {
                     Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "color": r.get::<_, String>(2)?, "enabled": r.get::<_, bool>(3)?,
                         "readOnly": r.get::<_, bool>(4)?, "account": r.get::<_, String>(5)? }))
@@ -469,7 +472,8 @@ impl Core {
     }
 
     async fn shown_calendars(&self) -> Result<Vec<Col>, Error> {
-        let ids: Vec<String> = self.read(|db| db.prepare("select id from dav_collections where kind = 'calendar' and enabled order by rowid")?.query_map([], |r| r.get(0))?.collect()).await?;
+        let ids: Vec<String> =
+            self.read(|db| db.prepare(&format!("select id from dav_collections c where kind = 'calendar' and enabled and {EVENTS} order by rowid"))?.query_map([], |r| r.get(0))?.collect()).await?;
         let mut out = Vec::new();
         for id in ids {
             out.push(self.collection(&id, Some("calendar")).await?);
@@ -1014,7 +1018,7 @@ impl Core {
 
     /// Every calendar connected (shown or not).
     async fn all_calendars(&self) -> Result<Vec<Col>, Error> {
-        let ids: Vec<String> = self.read(|db| db.prepare("select id from dav_collections where kind = 'calendar' order by rowid")?.query_map([], |r| r.get(0))?.collect()).await?;
+        let ids: Vec<String> = self.read(|db| db.prepare(&format!("select id from dav_collections c where kind = 'calendar' and {EVENTS} order by rowid"))?.query_map([], |r| r.get(0))?.collect()).await?;
         let mut out = Vec::new();
         for id in ids {
             out.push(self.collection(&id, Some("calendar")).await?);
@@ -1200,7 +1204,7 @@ fn color_ok(c: &str) -> bool {
 }
 
 /// Where a new object with this name goes in a calendar.
-fn object_url(cal: &Col, name: &str) -> Result<String, Error> {
+pub(crate) fn object_url(cal: &Col, name: &str) -> Result<String, Error> {
     let base = url::Url::parse(&if cal.url.ends_with('/') { cal.url.clone() } else { format!("{}/", cal.url) }).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?;
     Ok(base.join(&format!("{name}.ics")).map_err(|_| refuse(Refusal::NotFound, "That calendar was not found."))?.to_string())
 }

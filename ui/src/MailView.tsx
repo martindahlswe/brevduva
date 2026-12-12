@@ -19,7 +19,7 @@ import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
 import { MakeFilter, PickTime, SourceModal } from "./modals.tsx";
-import { acrossAccounts, smartScope } from "./SmartFolders.tsx";
+import { acrossAccounts, smartScope } from "./extras.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
 import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.ts";

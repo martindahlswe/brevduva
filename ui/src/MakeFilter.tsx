@@ -1,23 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, type Addr } from "./api.ts";
+import { api } from "./api.ts";
+import { picksOf, type FilterHints as Hints, type FilterPick as Pick } from "./extras.ts";
 import { IconButton } from "./ui.tsx";
 import { openSettingsWindow } from "./popout.ts";
 import type { FilterDraft } from "./FilterSettings.tsx";
 import type { SettingsPage } from "./Settings.tsx";
-
-interface Hints { accountId: string; from: string; fromName: string; to: Addr[] | null; subject: string; listId: string | null }
-type Pick = { key: string; label: string; field: string; op: string; value: string };
-
-/** What a filter made from this message could test: the sender, the mailing list (or else the first recipient), the subject. */
-export function picksOf(h: Hints): Pick[] {
-  const out: Pick[] = [];
-  if (h.from) out.push({ key: "from", label: "From", field: "from", op: "contains", value: h.from });
-  if (h.listId) out.push({ key: "list", label: "Mailing list", field: "list-id", op: "contains", value: h.listId });
-  else if (h.to?.[0]?.address) out.push({ key: "to", label: "To", field: "to", op: "contains", value: h.to[0].address });
-  const subject = h.subject.replace(/^\s*((re|fwd?|aw|sv|vs|wg)\s*:\s*)+/i, "").trim().slice(0, 200);
-  if (subject) out.push({ key: "subject", label: "Subject", field: "subject", op: "contains", value: subject });
-  return out;
-}
 
 /** Shows the filter editor (Settings > the account > Filters) with a new rule; in a window of its own where the app has those. */
 function openEditor(accountId: string, draft: FilterDraft) {

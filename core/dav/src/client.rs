@@ -454,6 +454,8 @@ pub struct Collection {
     pub name: String,
     pub color: String,
     pub read_only: bool,
+    /// What a calendar may hold ("VEVENT", "VTODO"…, upper case); empty when the server doesn't say.
+    pub components: Vec<String>,
 }
 
 /// Percent-decoding of a path segment (lossy).
@@ -500,8 +502,8 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
             .prop("supported-calendar-component-set")
             .map(|p| p.children.iter().filter(|c| c.name == "comp").map(|c| c.attr_name.to_uppercase()).filter(|n| !n.is_empty()).collect())
             .unwrap_or_default();
-        // task lists and the like
-        if kind == "calendar" && !components.is_empty() && !components.iter().any(|c| c == "VEVENT") {
+        // journals and the like (calendars of events, task lists, or both, are kept)
+        if kind == "calendar" && !components.is_empty() && !components.iter().any(|c| c == "VEVENT" || c == "VTODO") {
             continue;
         }
         let read_only = match x.prop("current-user-privilege-set") {
@@ -516,7 +518,7 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
         let color = if ct.len() >= 7 && ct.starts_with('#') && ct[1..7].bytes().all(|b| b.is_ascii_hexdigit()) { ct[..7].to_lowercase() } else { String::new() };
         let last = url.trim_end_matches('/').rsplit('/').next().map(decode_component).unwrap_or_default();
         let name = [x.text("displayname"), last, if kind == "calendar" { "Calendar".into() } else { "Contacts".into() }].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-        out.push(Collection { url, name, color, read_only });
+        out.push(Collection { url, name, color, read_only, components });
     }
     Ok(out)
 }

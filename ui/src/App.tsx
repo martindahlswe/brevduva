@@ -40,6 +40,7 @@ const Compose = lazy(() => loadCompose().then((m) => ({ default: m.Compose })));
 const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })));
 const CalendarApp = lazy(() => import("./Calendar.tsx").then((m) => ({ default: m.CalendarApp })));
 const ContactsApp = lazy(() => import("./Contacts.tsx").then((m) => ({ default: m.ContactsApp })));
+const TasksApp = lazy(() => import("./Tasks.tsx").then((m) => ({ default: m.TasksApp })));
 const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward']";
 function usePreload() {
   useEffect(() => {
@@ -63,7 +64,7 @@ const sameFolders = (a: Folder[], b: Folder[]) =>
 
 const typing = isTyping;
 
-type Mode = "mail" | "calendar" | "contacts";
+type Mode = "mail" | "calendar" | "contacts" | "tasks";
 /** Brevduva's single user needs no sign-in: the app's own token (a cookie the shell sets) is the session. */
 export function App() {
   return <MailApp />;
@@ -103,7 +104,7 @@ function MailApp() {
   const [compose, setCompose] = useState<ComposeInit | null>(null);
   const [navOpen, setNavOpen] = useState(false);
   // Mail, the calendar or contacts, remembered for next time
-  const [mode, setModeState] = useState<Mode>(() => { const m = localStorage.getItem("ncmail.mode"); return m === "calendar" || m === "contacts" ? m : "mail"; });
+  const [mode, setModeState] = useState<Mode>(() => { const m = localStorage.getItem("ncmail.mode"); return m === "calendar" || m === "contacts" || m === "tasks" ? m : "mail"; });
   const setMode = useCallback((m: Mode) => { setModeState(m); localStorage.setItem("ncmail.mode", m); setNavOpen(false); }, []);
   // Calendar and Contacts are always there next to Mail (in NCMail they were the desktop app's only)
   const views = true;
@@ -188,7 +189,7 @@ function MailApp() {
       // "" is a new message to no one yet (the menu's New Message), an address one from a mailto: link
       if (typeof open?.compose === "string") setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
       // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
-      if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts") setMode(open.view);
+      if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts" || open?.view === "tasks") setMode(open.view);
       if (open?.settings) setView("settings");
       if (open?.message) openMessage(String(open.message));
       // a notification's buttons: Reply to a new message, an event's reminder (opened, or its meeting joined)
@@ -415,6 +416,7 @@ function MailApp() {
     goMail: { ok: shownRef.current !== "mail", run: () => { setMode("mail"); setView("mail"); } },
     goCalendar: { ok: views && shownRef.current !== "calendar", run: () => { setMode("calendar"); setView("mail"); } },
     goContacts: { ok: views && shownRef.current !== "contacts", run: () => { setMode("contacts"); setView("mail"); } },
+    goTasks: { ok: views && shownRef.current !== "tasks", run: () => { setMode("tasks"); setView("mail"); } },
     goSettings: { ok: true, run: () => setView("settings") },
     readingPane: { ok: shownRef.current === "mail", label: getPref("readingPane") === "off" ? "Show the reading pane" : "Hide the reading pane",
       run: () => setPref("readingPane", getPref("readingPane") === "off" ? "right" : "off") },
@@ -493,11 +495,12 @@ function MailApp() {
       {/* the desktop app's own title bar on a Mac: the window is dragged by it (Electron reads the CSS, Tauri this attribute) */}
       <header className="header" data-tauri-drag-region={desktop?.native?.chrome ? "deep" : undefined}>
         <IconButton icon="menu" label="Menu" className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
-        <Brand name={shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : "Mail"} />
-        {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar or contacts">
+        <Brand name={shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : shown === "tasks" ? "Tasks" : "Mail"} />
+        {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar, contacts or tasks">
           <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
           <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> Calendar</button>
           <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
+          <button className={mode === "tasks" ? "on" : ""} aria-pressed={mode === "tasks"} onClick={() => setMode("tasks")}><Icon name="check" size={14} /> Tasks</button>
         </div>}
         {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
         {/* Every view puts its Refresh here, after the search (Calendar and Contacts their search too) */}
@@ -512,6 +515,13 @@ function MailApp() {
           <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
             <CalendarApp tools={viewTools} showDay={calendarDay} ask={calendarAsk} onAsked={clearCalendarAsk} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
+        </div>
+      ) : shown === "tasks" ? (
+        <div className={`layout${navOpen ? " nav-open" : ""}`}>
+          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
+            <TasksApp tools={viewTools} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} onOpenMessage={openMessage} />
+          </Suspense>
+          <div className="scrim" onClick={() => setNavOpen(false)} />
         </div>
       ) : shown === "contacts" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>

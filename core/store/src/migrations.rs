@@ -507,6 +507,10 @@ const MIGRATIONS: &[&str] = &[
     "alter table outbox add column retry text;
      alter table outbox add column attempts integer not null default 0;
      alter table outbox add column failing_since integer;",
+    // 20 (mail extras): which kinds of things each calendar holds (its supported-calendar-component-set, e.g.
+    // "VEVENT,VTODO"; '' when the server doesn't say), so task lists (VTODO) are found for the Tasks view and lists that
+    // hold only tasks stay out of the calendar. Filled in when the collections are next listed.
+    "alter table dav_collections add column components text not null default '';",
 ];
 
 pub(crate) const fn latest() -> i64 {

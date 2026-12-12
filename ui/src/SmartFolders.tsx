@@ -2,23 +2,19 @@ import { useEffect, useMemo, useState } from "react";
 import { api, type Folder } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { usePref } from "./prefs.ts";
+import { smartScope, type SmartScope } from "./extras.ts";
+
+export { acrossAccounts, smartScope } from "./extras.ts";
 
 /**
  * The smart folders: every account's starred mail, and every account's unread mail, each as one list (like All inboxes,
  * through the same listing: `/unified/messages?scope=`). Their folder ids are "unified:starred" and "unified:unread";
  * Settings > Reading can hide each.
  */
-export type SmartScope = "starred" | "unread";
 const SMART: { scope: SmartScope; name: string; icon: IconName; pref: "smartStarred" | "smartUnread" }[] = [
   { scope: "starred", name: "Starred", icon: "star", pref: "smartStarred" },
   { scope: "unread", name: "Unread", icon: "mail", pref: "smartUnread" },
 ];
-
-/** The smart folder a folder id names, or null. */
-export const smartScope = (id: string | null | undefined): SmartScope | null =>
-  id === "unified:starred" ? "starred" : id === "unified:unread" ? "unread" : null;
-/** All inboxes or a smart folder: lists across accounts. */
-export const acrossAccounts = (id: string | null | undefined) => id === "unified" || !!smartScope(id);
 
 type Counts = Record<SmartScope, number>;
 let lastCounts: Counts | null = null;

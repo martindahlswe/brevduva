@@ -121,6 +121,10 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         // .ics files of up to 30 MB
         .route("/api/calendar/import", post(routes::import_events).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
         .route("/api/calendar/settings", get(routes::calendar_settings).patch(routes::set_calendar_settings))
+        .route("/api/tasks/lists", get(routes::task_lists))
+        .route("/api/tasks/lists/{id}", patch(routes::set_task_list))
+        .route("/api/tasks", get(routes::tasks).post(routes::add_task))
+        .route("/api/tasks/{id}", patch(routes::update_task).delete(routes::remove_task))
         .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
         .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
         .route("/api/accounts/{id}/calendar/discover", post(routes::discover_invite_calendars))

@@ -750,6 +750,36 @@ pub(crate) struct EventsQuery {
     refresh: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub(crate) struct TasksQuery {
+    list: Option<String>,
+    refresh: Option<String>,
+}
+
+pub(crate) async fn task_lists(State(app): Shared, Query(q): Query<TasksQuery>) -> Response {
+    answer(app.core.task_lists(q.refresh.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn set_task_list(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_task_list(&id, input).await)
+}
+
+pub(crate) async fn tasks(State(app): Shared, Query(q): Query<TasksQuery>) -> Response {
+    answer(app.core.tasks(q.list.as_deref(), q.refresh.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn add_task(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_task(input).await)
+}
+
+pub(crate) async fn update_task(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_task(&id, input).await)
+}
+
+pub(crate) async fn remove_task(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.remove_task(&id).await)
+}
+
 pub(crate) async fn calendars(State(app): Shared) -> Response {
     answer(app.core.calendars().await)
 }

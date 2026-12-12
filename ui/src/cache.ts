@@ -10,7 +10,7 @@
  * (sender, subject) in this browser; General settings can turn it off, which also clears it.
  */
 import { getPref } from "./prefs.ts";
-import { acrossAccounts, smartScope } from "./SmartFolders.tsx";
+import { acrossAccounts, smartScope } from "./extras.ts";
 
 const PREFIX = "ncmail.cache.";
 const INDEX_KEY = PREFIX + "__keys";

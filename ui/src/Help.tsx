@@ -52,7 +52,7 @@ export function Help({ onClose, views }: { onClose: () => void; views?: boolean 
         <div className="modal-head"><b>Keyboard shortcuts</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
         <p className="hint help-intro"><Keys list={map.palette ?? []} /> finds any command, folder, label or person. Right-click, the menu key or <kbd>Shift</kbd> <kbd>F10</kbd> opens more actions for whatever has the focus. Shortcuts can be changed in {settingsPath("Appearance and keyboard")}.</p>
         <Cols groups={[...groupsOf(MAIL_GROUPS, map), MOUSE]} />
-        {views && <><div className="help-divider" /><Cols groups={groupsOf(["Calendar", "Contacts"], map)} /></>}
+        {views && <><div className="help-divider" /><Cols groups={groupsOf(["Calendar", "Contacts", "Tasks"], map)} /></>}
       </div>
     </div>
   );

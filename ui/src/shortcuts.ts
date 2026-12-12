@@ -10,7 +10,7 @@
  */
 
 /** Where a command's keys work: everywhere in the main window, or only in one view (or the composer). */
-export type Scope = "app" | "mail" | "calendar" | "contacts" | "composer";
+export type Scope = "app" | "mail" | "calendar" | "contacts" | "tasks" | "composer";
 
 export interface CommandDef {
   id: string;
@@ -56,6 +56,7 @@ export const COMMANDS: CommandDef[] = [
   c("goMail", "Go to Mail", GO, "app", [], { native: ["Mod+1"], icon: "mail" }),
   c("goCalendar", "Go to Calendar", GO, "app", [], { native: ["Mod+2"], icon: "calendar", words: "events" }),
   c("goContacts", "Go to Contacts", GO, "app", [], { native: ["Mod+3"], icon: "users", words: "people address book" }),
+  c("goTasks", "Go to Tasks", GO, "app", [], { icon: "check", words: "todo to-do nextcloud tasks lists" }),
   c("goSettings", "Open Settings", GO, "app", [], { native: ["Mod+,"], icon: "settings", words: "preferences options" }),
   c("compose", "Write a new message", ACT, "mail", ["c"], { native: ["Mod+n"], icon: "compose", words: "new message compose" }),
   c("reply", "Reply", ACT, "mail", ["r"], { icon: "reply" }),
@@ -114,6 +115,9 @@ export const COMMANDS: CommandDef[] = [
   c("conNew", "New contact", "Contacts", "contacts", ["c"], { fixed: true, noPalette: true }),
   c("conEdit", "Edit the contact", "Contacts", "contacts", ["e"], { fixed: true, noPalette: true }),
   c("conWrite", "Write to them", "Contacts", "contacts", ["Enter"], { fixed: true, noPalette: true }),
+  c("taskNew", "New task", "Tasks", "tasks", ["c"], { fixed: true, noPalette: true }),
+  c("taskSearch", "Search tasks", "Tasks", "tasks", ["/"], { fixed: true, noPalette: true }),
+  c("taskClose", "Close the open task", "Tasks", "tasks", ["Escape"], { fixed: true, noPalette: true }),
 ];
 export const COMMAND = new Map(COMMANDS.map((d) => [d.id, d]));
 /** The commands whose shortcuts can be changed in Settings. */
