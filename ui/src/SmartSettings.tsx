@@ -52,10 +52,11 @@ export function SmartSettings() {
           {t("A language model on this computer can summarize a conversation, suggest short replies, list what you need to do, and turn a question in plain words into a search. It runs here: your mail never leaves this computer, and nothing is sent to any service. The model is downloaded only when you press Download.")}
         </p>
         <label className="check-row">
-          <input type="checkbox" checked={s.enabled} disabled={busy} onChange={(e) => patch({ enabled: e.target.checked }, e.target.checked ? t("Smart features are on") : t("Smart features are off"))} />
+          <input type="checkbox" checked={s.enabled} disabled={busy || s.supported === false} onChange={(e) => patch({ enabled: e.target.checked }, e.target.checked ? t("Smart features are on") : t("Smart features are off"))} />
           <span><b>{t("Use smart features")}</b>
             <span className="field-hint">{t("Summaries and lists of things to do are kept on this computer, encrypted, so a conversation opens with them at once. Turning this off deletes them.")}</span></span>
         </label>
+        {s.supported === false && <div className="note warning">{t("This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2).")}</div>}
         <div className="note">
           {tNode("{encrypted} is included: it is decrypted on this computer, as when you read it, and given to the model here. What the model writes about it is stored encrypted, like everything else this app keeps.", { encrypted: <b>{t("Encrypted mail")}</b> })}
         </div>

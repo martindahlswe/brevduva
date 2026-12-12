@@ -110,6 +110,9 @@ struct Loaded {
     model: Arc<Model>,
 }
 
+/// The answer on a processor the engine can't run on.
+const UNSUPPORTED: &str = "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2).";
+
 /// The smart features' state (one per core).
 #[derive(Default)]
 pub(crate) struct Smart {
@@ -121,6 +124,8 @@ pub(crate) struct Smart {
     loaded: Mutex<Option<Loaded>>,
     /// Bumped by every use, so an idle timer knows whether it is still the last one.
     uses: AtomicU64,
+    /// Tests: behave as on a processor the engine can't run on (brevduva_llm::cpu_supported).
+    pretend_old_cpu: std::sync::atomic::AtomicBool,
 }
 
 /// The model chosen in Settings, as a file.
@@ -189,8 +194,14 @@ impl Core {
         self.store.path().parent().map(|p| p.join("models")).unwrap_or_else(|| PathBuf::from("models"))
     }
 
+    /// Whether this computer's processor can run the model at all (x86-64 needs AVX2): if not, the features stay off
+    /// and nothing of llama.cpp is touched.
+    fn cpu_ok(&self) -> bool {
+        !self.smart().pretend_old_cpu.load(Ordering::SeqCst) && brevduva_llm::cpu_supported()
+    }
+
     async fn smart_on(&self) -> Result<bool, Error> {
-        Ok(self.setting(ENABLED).await?.as_deref() == Some("1"))
+        Ok(self.cpu_ok() && self.setting(ENABLED).await?.as_deref() == Some("1"))
     }
 
     async fn chosen(&self) -> Result<Chosen, Error> {
@@ -246,6 +257,7 @@ impl Core {
             "folder": dir.to_string_lossy(),
             "freeBytes": free,
             "loaded": loaded,
+            "supported": self.cpu_ok(),
         }))
     }
 
@@ -259,6 +271,9 @@ impl Core {
             i.issue(&["model"], "Unknown model");
         }
         i.done()?;
+        if enabled == Some(true) && !self.cpu_ok() {
+            return Err(refuse(Refusal::Unavailable, UNSUPPORTED));
+        }
         if let Some(m) = model {
             self.set_setting(MODEL, Some(&m)).await?;
             self.unload();
@@ -659,6 +674,7 @@ impl Core {
         let out = out?.map_err(|e| match e {
             brevduva_llm::LlmError::TooLong { .. } => refuse(Refusal::TooLarge, "The conversation is too long for the model."),
             brevduva_llm::LlmError::TooSlow { .. } => refuse(Refusal::Unavailable, TOO_SLOW),
+            brevduva_llm::LlmError::Unsupported => refuse(Refusal::Unavailable, UNSUPPORTED),
             e => refuse(Refusal::Unavailable, &format!("The model stopped: {e}")),
         })?;
         if out.stop == Stop::Cancelled {
@@ -785,6 +801,20 @@ mod tests {
         core.remove_account("a").await.unwrap();
         assert_eq!(kept(&core).await, 1);
         assert!(core.cached("summary:m:3:4:2").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_processor_without_avx2_keeps_the_features_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.set_smart(json!({ "enabled": true })).await.unwrap();
+        assert_eq!(core.smart_status().await.unwrap()["enabled"], json!(true));
+        core.smart().pretend_old_cpu.store(true, Ordering::SeqCst);
+        let s = core.smart_status().await.unwrap();
+        assert_eq!((s["supported"].clone(), s["enabled"].clone()), (json!(false), json!(false)));
+        let e = core.set_smart(json!({ "enabled": true })).await.unwrap_err();
+        assert!(e.to_string().contains("AVX2"), "{e}");
+        assert!(core.start_smart_job(json!({ "kind": "query", "question": "the PDF from Johan" })).await.is_err());
     }
 
     #[tokio::test]

@@ -36,10 +36,43 @@ pub enum LlmError {
     TooSlow { tokens: usize, seconds: u64 },
     #[error("the model stopped working: {0}")]
     Failed(String),
+    /// This computer's processor lacks the instructions the engine was built for ([`cpu_supported`]).
+    #[error("this computer's processor can't run the language model (it needs AVX2)")]
+    Unsupported,
+}
+
+/// Whether this computer's processor can run the engine as it was built. x86-64 builds of llama.cpp use AVX, AVX2, FMA
+/// and F16C (the release builds turn them on, for speed), and the compiler may use them in any of its functions: on a
+/// processor without them the app would stop at the first one. So nothing of llama.cpp runs there, from setting it up
+/// on. Other processors (Apple silicon, ARM) need nothing more. `BREVDUVA_NO_AVX2=1` pretends they are missing, to try
+/// that path on any computer.
+pub fn cpu_supported() -> bool {
+    cpu_supported_unless(std::env::var_os("BREVDUVA_NO_AVX2").is_some_and(|v| v == "1"))
+}
+
+fn cpu_supported_unless(pretend_missing: bool) -> bool {
+    !pretend_missing && cpu_has_what_the_build_uses()
+}
+
+#[cfg(target_arch = "x86_64")]
+fn cpu_has_what_the_build_uses() -> bool {
+    std::arch::is_x86_feature_detected!("avx")
+        && std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("fma")
+        && std::arch::is_x86_feature_detected!("f16c")
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpu_has_what_the_build_uses() -> bool {
+    true
 }
 
 /// llama.cpp is set up once per process (a second `init` is refused), with its own logging silenced.
 fn backend() -> Result<&'static LlamaBackend, LlmError> {
+    // before anything of llama.cpp is touched, its setting up included
+    if !cpu_supported() {
+        return Err(LlmError::Unsupported);
+    }
     static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
@@ -368,6 +401,12 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_processor_without_avx2_never_reaches_llama_cpp() {
+        assert!(!super::cpu_supported_unless(true));
+        #[cfg(not(target_arch = "x86_64"))]
+        assert!(super::cpu_supported_unless(false));
+    }
     use super::*;
 
     #[test]

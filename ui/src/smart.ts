@@ -19,6 +19,8 @@ export interface SmartStatus {
   enabled: boolean; model: string | null; models: CatalogModel[];
   file: { path: string; size: number | null; found: boolean } | null;
   download: DownloadState | null; folder: string; freeBytes: number | null; loaded: boolean;
+  /** Whether this computer's processor can run the model (x86-64 needs AVX2). Absent from older services: yes. */
+  supported?: boolean;
 }
 
 export interface Summary { summary: string; decisions: string[]; questions: string[]; deadlines: string[]; replies: string[] }
@@ -51,7 +53,7 @@ export function setSmartStatus(s: SmartStatus) { status = s; tell(); }
 
 /** Whether the model of this status can be used now. */
 export function modelReady(s: SmartStatus | null): boolean {
-  if (!s?.enabled || !s.model) return false;
+  if (!s?.enabled || !s.model || s.supported === false) return false;
   if (s.model === "file") return !!s.file?.found;
   return !!s.models.find((m) => m.id === s.model)?.downloaded;
 }
