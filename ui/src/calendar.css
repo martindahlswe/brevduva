@@ -157,3 +157,55 @@
 .cal-answer { display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--r); background: var(--c-surface); border: 1px solid var(--c-border); }
 .cal-answer .seg button { height: 28px; padding: 0 12px; }
 .cal-join { justify-self: start; }
+
+/* a calendar in the sidebar: its colour is a picker, its other actions behind "more" (and right-click) */
+.cal-toggle .nav-name { flex: 1; min-width: 0; cursor: pointer; }
+.cal-color { position: relative; width: 12px; height: 12px; cursor: pointer; }
+.cal-color:hover { box-shadow: 0 0 0 2px var(--c-border-strong); }
+.cal-color input { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.cal-color:focus-within { box-shadow: 0 0 0 2px var(--c-focus, var(--c-primary)); }
+.cal-more { height: 22px; width: 22px; margin-right: -6px; opacity: 0; }
+.cal-toggle:hover .cal-more, .cal-more:focus-visible { opacity: 1; }
+@media (hover: none) { .cal-more { opacity: 1; } }
+
+/* year */
+.yv { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 20px 28px; padding: 16px 20px 24px; align-content: start; }
+.yv-month h2 { margin: 0 0 6px 4px; font-size: 13.5px; font-weight: 600; }
+.yv-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; text-align: center; }
+.yv-day { position: relative; height: 28px; border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 12px; cursor: pointer; font-variant-numeric: tabular-nums; padding: 0; }
+.yv-day.out { cursor: default; }
+.yv-day:hover:not(.out) { background: var(--c-hover); }
+.yv-day.busy { background: color-mix(in srgb, var(--c-primary) calc(var(--n, 1) * 7%), transparent); }
+.yv-day.today { color: var(--c-primary); font-weight: 700; box-shadow: inset 0 0 0 1.5px var(--c-primary); }
+.yv-dots { position: absolute; left: 0; right: 0; bottom: 2px; display: flex; justify-content: center; gap: 2px; pointer-events: none; }
+.yv-dots i { width: 4px; height: 4px; border-radius: 50%; }
+
+/* free/busy in the editor: a row for you and each person invited, the event's time across them */
+.fb { display: grid; gap: 3px; margin-top: 6px; font-size: 12px; }
+.fb-row { display: grid; grid-template-columns: minmax(70px, 120px) minmax(0, 1fr); gap: 8px; align-items: center; }
+.fb-who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: color-mix(in srgb, var(--c-text) 85%, var(--c-bg)); }
+.fb-track { position: relative; height: 22px; border-radius: 4px; background: var(--c-surface); border: 1px solid var(--c-border); cursor: pointer; overflow: hidden; }
+.fb-scale .fb-track { height: 14px; background: none; border: 0; cursor: default; overflow: visible; color: var(--c-muted); font-size: 10.5px; }
+.fb-scale .fb-track span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fb-line { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--c-border); pointer-events: none; }
+.fb-busy { position: absolute; top: 3px; bottom: 3px; border-radius: 3px; background: color-mix(in srgb, var(--c-muted) 55%, var(--c-bg)); pointer-events: auto; }
+.fb-busy.maybe { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c-muted) 45%, var(--c-bg)) 0 4px, transparent 4px 7px); }
+.fb-none { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: var(--c-muted); font-style: italic; pointer-events: none; }
+.fb-event { position: absolute; top: 0; bottom: 0; border: 2px solid var(--c-success); border-radius: 4px; background: color-mix(in srgb, var(--c-success) 12%, transparent); pointer-events: none; }
+.fb-event.clash { border-color: var(--c-danger); background: color-mix(in srgb, var(--c-danger) 10%, transparent); }
+.fb-hint { margin-top: 2px; }
+
+/* the custom repeat dialog */
+.repeat-dialog .modal-body { display: grid; gap: 14px; }
+.repeat-every { display: flex; align-items: center; gap: 8px; }
+.repeat-every input { width: 72px; }
+.repeat-days { display: flex; gap: 4px; flex-wrap: wrap; }
+.repeat-day { width: 36px; height: 32px; border: 1px solid var(--c-border); border-radius: 999px; background: var(--c-bg); color: inherit; font: inherit; font-size: 12.5px; cursor: pointer; }
+.repeat-day:hover { background: var(--c-hover); }
+.repeat-day.on { background: var(--c-primary); border-color: var(--c-primary); color: var(--c-primary-text); font-weight: 600; }
+.repeat-on { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.repeat-on legend { padding: 0; margin-bottom: 6px; }
+.repeat-on .check-row { align-items: center; }
+.repeat-nth { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.repeat-nth input[type="number"] { width: 72px; }
+.repeat-words { margin: 0; }
