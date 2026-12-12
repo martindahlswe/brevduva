@@ -1688,6 +1688,8 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the Tauri app");
+    // before the app runs: a Spotlight result that started the app comes in as soon as it has launched
+    spotlight::install();
 
     app.run(|app, event| match event {
         RunEvent::Exit => {

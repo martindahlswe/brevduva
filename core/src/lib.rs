@@ -147,6 +147,9 @@ pub struct Core {
     background: Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the desktop app's Spotlight indexing (spotlight.rs): the switch changed, an account went.
     spotlight_wake: Arc<tokio::sync::Notify>,
+    /// Whether the desktop app keeps the system's search filled (it says so once its indexer runs); without that the
+    /// switch would do nothing, so Settings hides it.
+    spotlight_indexer: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Core {
@@ -156,7 +159,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default(), spotlight_indexer: Arc::default() })
     }
 
     /// The database answers.
