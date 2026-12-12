@@ -1264,3 +1264,45 @@ pub(crate) async fn desktop_reminders(State(app): Shared) -> Response {
 pub(crate) async fn snooze_reminder(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.snooze_reminder(input).await)
 }
+
+// the smart features (brevduva-core smart.rs): the model on this computer, and the jobs it answers in the background
+
+pub(crate) async fn smart(State(app): Shared) -> Response {
+    answer(app.core.smart_status().await)
+}
+
+pub(crate) async fn set_smart(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_smart(input).await)
+}
+
+pub(crate) async fn smart_file(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.use_model_file(input).await)
+}
+
+pub(crate) async fn download_model(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.download_model(&id).await)
+}
+
+pub(crate) async fn pause_download(State(app): Shared) -> Response {
+    answer(app.core.stop_download(false).await)
+}
+
+pub(crate) async fn cancel_download(State(app): Shared) -> Response {
+    answer(app.core.stop_download(true).await)
+}
+
+pub(crate) async fn delete_model(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.delete_model(&id).await)
+}
+
+pub(crate) async fn start_smart_job(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.start_smart_job(input).await)
+}
+
+pub(crate) async fn smart_job(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.smart_job(&id))
+}
+
+pub(crate) async fn cancel_smart_job(State(app): Shared, Path(id): Path<String>) -> Response {
+    gone(app.core.cancel_smart_job(&id))
+}

@@ -233,3 +233,32 @@ async fn the_screener_and_the_split_inbox() {
     let r = app.oneshot(get("/api/unified/messages?category=screener", Some(TOKEN))).await.unwrap();
     assert_eq!(json(r).await, serde_json::json!({ "items": [], "next": null }));
 }
+
+/// The smart features: off at first (a job is refused), turned on, a model chosen; jobs not known are 404.
+#[tokio::test]
+async fn smart_features_have_routes_of_their_own() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let s = json(app.clone().oneshot(get("/api/smart", Some(TOKEN))).await.unwrap()).await;
+    assert_eq!(s["enabled"], false);
+    assert!(s["models"].as_array().unwrap().iter().all(|m| m["licence"] == "Apache-2.0" && m["downloaded"] == false));
+    let r = app.clone().oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "query", "question": "mail from anna" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = app.clone().oneshot(send("PATCH", "/api/smart", serde_json::json!({ "enabled": true, "model": "qwen2.5-1.5b" }))).await.unwrap();
+    assert_eq!(json(r).await["enabled"], true);
+    let r = app.clone().oneshot(send("PATCH", "/api/smart", serde_json::json!({ "model": "other" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    // on, with no model downloaded
+    let r = app.clone().oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "summary", "messageIds": ["1"] }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(app.clone().oneshot(get("/api/smart/jobs/nope", Some(TOKEN))).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.clone().oneshot(send("DELETE", "/api/smart/jobs/nope", serde_json::json!({}))).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.clone().oneshot(send("POST", "/api/smart/models/nope/download", serde_json::json!({}))).await.unwrap().status(), StatusCode::NOT_FOUND);
+    let r = app.clone().oneshot(send("PUT", "/api/smart/file", serde_json::json!({ "path": "/no/such/model.gguf" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.oneshot(send("POST", "/api/smart/download/cancel", serde_json::json!({}))).await.unwrap();
+    assert_eq!(json(r).await["download"], serde_json::Value::Null);
+}
