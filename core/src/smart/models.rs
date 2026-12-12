@@ -188,19 +188,77 @@ fn range_start(header: Option<&str>) -> Option<u64> {
     header?.trim().strip_prefix("bytes ")?.split('-').next()?.trim().parse().ok()
 }
 
+/// Runs `f` off the async threads (the disk: opening, writing, hashing, renaming, deleting).
+async fn off<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())
+}
+
+fn write_failed(e: std::io::Error) -> String {
+    format!("Could not write the model file: {e}")
+}
+
+/// Bytes kept before they're written: the part is written off the async threads, a few MB at a time.
+const WRITE_AT: usize = 4 << 20;
+
+/// The part being written.
+struct PartFile {
+    /// Away while a write is going on (and gone if one never came back).
+    file: Option<std::fs::File>,
+    held: Vec<u8>,
+}
+
+impl PartFile {
+    async fn open(path: PathBuf, append: bool) -> Result<PartFile, String> {
+        let file = off(move || std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&path)).await?.map_err(write_failed)?;
+        Ok(PartFile { file: Some(file), held: Vec::with_capacity(WRITE_AT) })
+    }
+
+    async fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        self.held.extend_from_slice(chunk);
+        if self.held.len() >= WRITE_AT { self.write_out().await } else { Ok(()) }
+    }
+
+    /// Writes what's held to the file, flushed.
+    async fn write_out(&mut self) -> Result<(), String> {
+        let mut f = self.file.take().ok_or_else(|| "Could not write the model file.".to_string())?;
+        let mut held = std::mem::take(&mut self.held);
+        let (f, held, r) = off(move || {
+            let r = f.write_all(&held).and_then(|()| f.flush());
+            held.clear();
+            (f, held, r)
+        })
+        .await?;
+        self.file = Some(f);
+        self.held = held;
+        r.map_err(write_failed)
+    }
+}
+
+/// Deletes the part (off the async threads: a large file can take a moment).
+async fn remove(part: &Path) {
+    let p = part.to_path_buf();
+    let _ = off(move || std::fs::remove_file(p)).await;
+}
+
 /// Downloads `url` to `dest` (through `dest.part`, picking up a part already there), expecting `size` bytes with the
-/// SHA-256 `sha256`. `progress` hears the bytes received so far; `stop` is asked between pieces ([`PAUSE`],
-/// [`CANCEL`]). A damaged download is deleted.
+/// SHA-256 `sha256`. `progress` hears the bytes received so far (`size` when the file is being checked); `stop` is
+/// asked between pieces ([`PAUSE`], [`CANCEL`]). A damaged download is deleted. The disk is used off the async
+/// threads.
 pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &AtomicU8, progress: &(dyn Fn(u64) + Send + Sync)) -> Result<Fetched, String> {
     let part = part_of(dest);
-    if let Some(dir) = dest.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("Could not make the models folder: {e}"))?;
-    }
-    let mut have = len(&part);
-    if have > size {
-        let _ = std::fs::remove_file(&part);
-        have = 0;
-    }
+    let (p, dir) = (part.clone(), dest.parent().map(Path::to_path_buf));
+    let mut have = off(move || {
+        if let Some(dir) = dir {
+            std::fs::create_dir_all(dir).map_err(|e| format!("Could not make the models folder: {e}"))?;
+        }
+        let have = len(&p);
+        if have > size {
+            let _ = std::fs::remove_file(&p);
+            return Ok(0);
+        }
+        Ok::<u64, String>(have)
+    })
+    .await??;
     progress(have);
     if have < size {
         crate::dav::use_ring();
@@ -221,7 +279,7 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
         if resp.status().as_u16() == 206 && range_start(resp.headers().get("content-range").and_then(|v| v.to_str().ok())) != Some(have) {
             // a piece from somewhere else than where the part ends: the part can't be trusted to go on; start over
             drop(resp);
-            let _ = std::fs::remove_file(&part);
+            remove(&part).await;
             have = 0;
             progress(0);
             resp = get(0).await.map_err(|e| format!("Could not reach the download server: {e}"))?;
@@ -231,8 +289,9 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
             206 if have > 0 => true,
             200 => false, // the server sent the whole file: start over
             416 if have > 0 => {
-                // the part may already be whole; the checksum says
+                // nothing more to send from where the part ends: the part may already be whole; the checksum says
                 have = size;
+                progress(have);
                 true
             }
             s => return Err(format!("The download server answered {s}.")),
@@ -241,19 +300,16 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
             if !append {
                 have = 0;
             }
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .append(append)
-                .truncate(!append)
-                .open(&part)
-                .map_err(|e| format!("Could not write the model file: {e}"))?;
+            let mut f = PartFile::open(part.clone(), append).await?;
             loop {
                 match stop.load(Ordering::Relaxed) {
-                    PAUSE => return Ok(Fetched::Paused),
+                    PAUSE => {
+                        f.write_out().await?;
+                        return Ok(Fetched::Paused);
+                    }
                     CANCEL => {
                         drop(f);
-                        let _ = std::fs::remove_file(&part);
+                        remove(&part).await;
                         return Ok(Fetched::Cancelled);
                     }
                     _ => {}
@@ -261,30 +317,37 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
                 let chunk = match resp.chunk().await {
                     Ok(Some(c)) => c,
                     Ok(None) => break,
-                    Err(e) => return Err(format!("The download stopped: {e}. Press Download to go on from where it stopped.")),
+                    Err(e) => {
+                        // what came is kept, for Download to go on from
+                        f.write_out().await?;
+                        return Err(format!("The download stopped: {e}. Press Download to go on from where it stopped."));
+                    }
                 };
                 have += chunk.len() as u64;
                 if have > size {
                     drop(f);
-                    let _ = std::fs::remove_file(&part);
+                    remove(&part).await;
                     return Err("The download server sent more than the model's size; it was deleted.".into());
                 }
-                f.write_all(&chunk).map_err(|e| format!("Could not write the model file: {e}"))?;
+                f.push(&chunk).await?;
                 progress(have);
             }
-            f.flush().map_err(|e| format!("Could not write the model file: {e}"))?;
+            f.write_out().await?;
         }
         if have < size {
             return Err("The download stopped early. Press Download to go on from where it stopped.".into());
         }
     }
-    let p = part.clone();
-    let sum = tokio::task::spawn_blocking(move || sha256_of(&p)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    if !sum.eq_ignore_ascii_case(sha256) {
-        let _ = std::fs::remove_file(&part);
-        return Err("The downloaded file was damaged (its checksum did not match) and was deleted. Try again.".into());
-    }
-    std::fs::rename(&part, dest).map_err(|e| format!("Could not put the model file in place: {e}"))?;
+    let (p, dest, want) = (part, dest.to_path_buf(), sha256.to_string());
+    off(move || {
+        let sum = sha256_of(&p).map_err(|e| e.to_string())?;
+        if !sum.eq_ignore_ascii_case(&want) {
+            let _ = std::fs::remove_file(&p);
+            return Err("The downloaded file was damaged (its checksum did not match) and was deleted. Try again.".to_string());
+        }
+        std::fs::rename(&p, &dest).map_err(|e| format!("Could not put the model file in place: {e}"))
+    })
+    .await??;
     Ok(Fetched::Done)
 }
 
@@ -363,6 +426,18 @@ mod tests {
         assert_eq!(last.load(Ordering::SeqCst), b.len());
     }
 
+    /// A file larger than what's held before writing: written in several goes, in order.
+    #[tokio::test]
+    async fn a_large_file_is_written_in_pieces() {
+        let b: Vec<u8> = (0..(2 * WRITE_AT + 12_345) as u32).map(|i| (i * 13 % 251) as u8).collect();
+        let sum: String = Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect();
+        let (url, _, _) = server(b.clone(), None, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("m.gguf");
+        assert_eq!(fetch(&url, &dest, b.len() as u64, &sum, &AtomicU8::new(GO), &|_| {}).await.unwrap(), Fetched::Done);
+        assert_eq!(std::fs::read(&dest).unwrap(), b);
+    }
+
     #[tokio::test]
     async fn resumes_where_the_connection_dropped() {
         let (b, sum) = body();
@@ -425,6 +500,26 @@ mod tests {
         std::fs::write(part_of(&dest), &b).unwrap();
         assert_eq!(fetch(&url, &dest, b.len() as u64, &sum, &AtomicU8::new(GO), &|_| {}).await.unwrap(), Fetched::Done);
         assert_eq!(count.load(Ordering::SeqCst), 0, "nothing downloaded");
+    }
+
+    /// The server has nothing past where the part ends (416): the part goes to being checked (the page shows
+    /// "verifying"), and a whole one is put in place.
+    #[tokio::test]
+    async fn nothing_more_to_send_means_the_part_is_checked() {
+        let (b, sum) = body();
+        let (url, count, seen) = server(b.clone(), None, true).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("m.gguf");
+        std::fs::write(part_of(&dest), &b).unwrap();
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = heard.clone();
+        // a size a little off (the list's, say), so the part looks short and the rest is asked for
+        let size = b.len() as u64 + 10;
+        let e = fetch(&url, &dest, size, &sum, &AtomicU8::new(GO), &move |n| h.lock().unwrap().push(n)).await;
+        assert_eq!(e, Ok(Fetched::Done));
+        assert_eq!(*heard.lock().unwrap(), vec![b.len() as u64, size], "on to checking");
+        assert_eq!((count.load(Ordering::SeqCst), seen.lock().unwrap().clone()), (1, vec![format!("from {}", b.len())]));
+        assert_eq!(std::fs::read(&dest).unwrap(), b);
     }
 
     #[tokio::test]
