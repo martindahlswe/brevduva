@@ -1065,11 +1065,9 @@ mod tests {
         (core, a.id, dir)
     }
 
-    fn waiting_to(core: &Core) -> impl std::future::Future<Output = Vec<String>> + '_ {
-        async move {
-            let w = serde_json::to_value(core.outbox().await.unwrap()).unwrap();
-            w.as_array().unwrap().iter().map(|m| m["to"].to_string()).collect()
-        }
+    async fn waiting_to(core: &Core) -> Vec<String> {
+        let w = serde_json::to_value(core.outbox().await.unwrap()).unwrap();
+        w.as_array().unwrap().iter().map(|m| m["to"].to_string()).collect()
     }
 
     #[tokio::test]
