@@ -349,6 +349,31 @@ export const EXACT: Record<string, string> = {
   "Expected a number from 0 to 9": "Förväntade ett tal från 0 till 9",
   "Number must be greater than 0": "Talet måste vara större än 0",
   "Number must be greater than or equal to 0": "Talet måste vara större än eller lika med 0",
+  // the smart features (core/src/smart)
+  "Recommended. Good summaries in Swedish and English; quick on most computers.": "Rekommenderas. Bra sammanfattningar på svenska och engelska; snabb på de flesta datorer.",
+  "Better answers, slower. Best with 16 GB of memory or more.": "Bättre svar, men långsammare. Bäst med 16 GB minne eller mer.",
+  "The smallest and fastest; its summaries are rougher.": "Den minsta och snabbaste; sammanfattningarna blir grövre.",
+  "The download stopped early. Press Download to go on from where it stopped.": "Hämtningen avbröts för tidigt. Tryck på Ladda ner för att fortsätta där den slutade.",
+  "The download server sent more than the model's size; it was deleted.": "Hämtningsservern skickade mer än modellens storlek; filen raderades.",
+  "The downloaded file was damaged (its checksum did not match) and was deleted. Try again.": "Den hämtade filen var skadad (kontrollsumman stämde inte) och raderades. Försök igen.",
+  "Choose a model in Settings › Smart features first.": "Välj först en modell i Inställningar › Smarta funktioner.",
+  "The model file chosen in Settings › Smart features is no longer there.": "Modellfilen som valts i Inställningar › Smarta funktioner finns inte längre kvar.",
+  "The model isn't downloaded yet: download it in Settings › Smart features.": "Modellen är inte nedladdad än: ladda ner den i Inställningar › Smarta funktioner.",
+  "Unknown model": "Okänd modell",
+  "That file was not found. Give the whole path of a .gguf file.": "Filen hittades inte. Ange hela sökvägen till en .gguf-fil.",
+  "That file is not a GGUF model file.": "Filen är ingen GGUF-modellfil.",
+  "That model is not on the list.": "Den modellen finns inte i listan.",
+  "That model is already downloaded.": "Den modellen är redan nedladdad.",
+  "Stop the download first.": "Stoppa hämtningen först.",
+  "Expected summary, actions or query": "Förväntade summary, actions eller query",
+  "Smart features are off. Turn them on in Settings › Smart features.": "Smarta funktioner är avstängda. Slå på dem i Inställningar › Smarta funktioner.",
+  "Ask a question of at most 300 characters.": "Ställ en fråga på högst 300 tecken.",
+  "Which messages?": "Vilka meddelanden?",
+  "The model could not answer.": "Modellen kunde inte svara.",
+  "That question is no longer known.": "Den frågan finns inte längre.",
+  "The conversation is too long for the model.": "Konversationen är för lång för modellen.",
+  "The model's answer could not be read. Try again.": "Modellens svar gick inte att läsa. Försök igen.",
+  "That account was not found.": "Kontot hittades inte.",
 };
 
 /** Both servers' names, for the texts that say "The {mail server} …". */
@@ -510,6 +535,17 @@ export const PATTERNS: [RegExp, string][] = [
   [/^(.+) has cancelled this event\.$/, "$1 har ställt in den här händelsen."],
   [/^(.+) has changed this event\.$/, "$1 har ändrat den här händelsen."],
   [/^(.+) invites you to this event\.$/, "$1 bjuder in dig till den här händelsen."],
+  // the smart features: with a size, a server's answer or the system's error in them
+  [/^There is not enough free space on this computer: the model needs (.+) and (.+) is free \(with (.+) kept free\)\.$/, "Det finns inte tillräckligt med ledigt utrymme på datorn: modellen behöver $1 och $2 är ledigt (med $3 som hålls ledigt)."],
+  [/^Could not make the models folder: (.+)$/, "Det gick inte att skapa mappen för modeller: $1"],
+  [/^Could not reach the download server: (.+)$/, "Det gick inte att nå hämtningsservern: $1"],
+  [/^The download server answered (.+)\.$/, "Hämtningsservern svarade $1."],
+  [/^Could not write the model file: (.+)$/, "Det gick inte att skriva modellfilen: $1"],
+  [/^The download stopped: (.+)\. Press Download to go on from where it stopped\.$/, "Hämtningen avbröts: $1. Tryck på Ladda ner för att fortsätta där den slutade."],
+  [/^Could not put the model file in place: (.+)$/, "Det gick inte att flytta modellfilen på plats: $1"],
+  [/^Could not delete the model: (.+)$/, "Det gick inte att radera modellen: $1"],
+  [/^The model could not be loaded: (.+)$/, "Modellen kunde inte läsas in: $1"],
+  [/^The model stopped: (.+)$/, "Modellen avbröt: $1"],
 ];
 
 /** The mail server's own words after a refusal in plain words: "You do not have … (The mail server said: …)". */
