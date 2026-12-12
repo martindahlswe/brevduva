@@ -510,7 +510,12 @@ const MIGRATIONS: &[&str] = &[
     // 20 (1.2): a message sent in parts (encrypted mail with Bcc: the main transaction, then one per Bcc copy) keeps
     // what went: `main_sent` once the main transaction went, and each copy that went leaves `copies`. A try after a
     // failure sends only the rest, never a part twice.
-    "alter table outbox add column main_sent integer not null default 0;",
+    // A Screener decision keeps the newest message id mirrored when it was made (`decided_id`): mail that arrived after
+    // it is told by its id, not by its Date header, which the sender writes (and can backdate). Decisions made before
+    // count from now.
+    "alter table outbox add column main_sent integer not null default 0;
+     alter table screener add column decided_id integer not null default 0;
+     update screener set decided_id = (select coalesce(max(id), 0) from messages);",
 ];
 
 pub(crate) const fn latest() -> i64 {

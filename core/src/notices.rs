@@ -128,7 +128,7 @@ fn notices(c: &mut rusqlite::Connection, now: i64) -> rusqlite::Result<Notices> 
             .prepare(&format!(
                 "select m.id, m.subject, m.from_name, m.from_addr from messages m
                   where m.folder_id = ?1 and m.id > ?2 and not m.seen and m.date > ?3 and not {} {only}
-                    and not exists (select 1 from screener s where s.address = lower(m.from_addr) and s.decision = 'no' and m.date > s.decided_at)
+                    and not exists (select 1 from screener s where s.address = lower(m.from_addr) and s.decision = 'no' and m.id > s.decided_id)
                   order by m.id limit ?4",
                 crate::mute::muted_sql("m")
             ))?

@@ -144,12 +144,12 @@ pub(crate) fn set_categories(c: &mut rusqlite::Connection, fid: i64, found: &[(u
     Ok(ids.len())
 }
 
-/// Of the messages `ids` of the folder `fid`, those from a sender you said No to that came after you did: the ones to
-/// move to Junk. Only for an Inbox.
+/// Of the messages `ids` of the folder `fid`, those from a sender you said No to that came after you did (mirrored
+/// after: told by the id, as the Date header is the sender's to set): the ones to move to Junk. Only for an Inbox.
 pub(crate) fn new_from_refused(c: &rusqlite::Connection, fid: i64, ids: &[i64]) -> rusqlite::Result<Vec<i64>> {
     c.prepare(
         "select m.id from messages m join folders f on f.id = m.folder_id join screener s on s.address = lower(m.from_addr)
-          where m.folder_id = ?1 and f.special_use = '\\Inbox' and s.decision = 'no' and m.date > s.decided_at
+          where m.folder_id = ?1 and f.special_use = '\\Inbox' and s.decision = 'no' and m.id > s.decided_id
             and m.id in (select value from json_each(?2))",
     )?
     .query_map(params![fid, serde_json::to_string(ids).unwrap_or_default()], |r| r.get(0))?
@@ -374,8 +374,8 @@ impl Core {
             .read(move |c| {
                 let tx = c.transaction()?;
                 tx.execute(
-                    "insert into screener (address, decision, decided_at) values (?1, ?2, ?3)
-                     on conflict (address) do update set decision = excluded.decision, decided_at = excluded.decided_at",
+                    "insert into screener (address, decision, decided_at, decided_id) values (?1, ?2, ?3, (select coalesce(max(id), 0) from messages))
+                     on conflict (address) do update set decision = excluded.decision, decided_at = excluded.decided_at, decided_id = excluded.decided_id",
                     params![a, d, now],
                 )?;
                 let accounts: Vec<String> = tx
@@ -718,10 +718,16 @@ mod tests {
     fn new_mail_from_a_refused_sender_goes_to_junk() {
         let c = db();
         let before = add(&c, 1, 1, "<s1@y.test>", "", &[], "spam@y.test", 1_000);
-        c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 2_000), ('ok@y.test', 'yes', 2_000)", []).unwrap();
+        c.execute(
+            "insert into screener (address, decision, decided_at, decided_id) values ('spam@y.test', 'no', 2_000, ?1), ('ok@y.test', 'yes', 2_000, ?1)",
+            [before],
+        )
+        .unwrap();
         let after = add(&c, 1, 2, "<s2@y.test>", "", &[], "Spam@Y.test", 3_000);
         let fine = add(&c, 1, 3, "<s3@y.test>", "", &[], "ok@y.test", 3_000);
-        assert_eq!(new_from_refused(&c, 1, &[before, after, fine]).unwrap(), vec![after]);
+        // arrived after the No, but dated before it: the Date header is the sender's to write
+        let backdated = add(&c, 1, 4, "<s5@y.test>", "", &[], "spam@y.test", 500);
+        assert_eq!(new_from_refused(&c, 1, &[before, after, fine, backdated]).unwrap(), vec![after, backdated]);
         // only the Inbox
         let sent = add(&c, 2, 1, "<s4@y.test>", "", &[], "spam@y.test", 3_000);
         assert!(new_from_refused(&c, 2, &[sent]).unwrap().is_empty());
