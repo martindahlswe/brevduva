@@ -24,6 +24,7 @@ mod pagestore;
 mod proxy;
 mod quick;
 mod service;
+mod smart;
 mod tray;
 mod updater;
 
@@ -1564,7 +1565,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
         // the system-wide New Message shortcut (quick.rs), registered once the service is up
         .plugin(quick::plugin())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, quick::quick_compose])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, quick::quick_compose, smart::pick_model_file])
         // the core's routes, for the page on the app's own scheme (adapters/tauri)
         .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| service::answer(ctx.app_handle(), req, responder))
         .menu(build_menu)

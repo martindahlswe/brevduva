@@ -38,6 +38,7 @@
     "allow-spike-buttons",
     "allow-spike-theme",
     "allow-events",
+    "allow-pick-model-file",
     "allow-page-memory",
     "allow-quick-compose"
   ]
