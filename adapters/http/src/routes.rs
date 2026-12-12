@@ -518,6 +518,22 @@ pub(crate) async fn bulk(State(app): Shared, Body(input): JsonBody) -> Response 
     answer(app.core.bulk(input).await)
 }
 
+pub(crate) async fn mute(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.mute(input).await)
+}
+
+pub(crate) async fn follow_ups(State(app): Shared) -> Response {
+    answer(app.core.follow_ups().await)
+}
+
+pub(crate) async fn add_follow_up(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_follow_up(input).await)
+}
+
+pub(crate) async fn cancel_follow_up(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.cancel_follow_up(&id).await)
+}
+
 pub(crate) async fn labels(State(app): Shared, Path(id): Path<String>) -> Response {
     answer(app.core.labels(&id).await)
 }
@@ -678,8 +694,21 @@ pub(crate) async fn answer_event(State(app): Shared, Query(q): Query<EventQuery>
     answer(app.core.answer_event(q.id.as_deref().unwrap_or_default(), input).await)
 }
 
+/// No content, unless the people invited could not be told (then what went wrong, with 200).
 pub(crate) async fn remove_event(State(app): Shared, Query(q): Query<EventQuery>) -> Response {
-    gone(app.core.remove_event(q.id.as_deref().unwrap_or_default(), q.scope.as_deref()).await)
+    match app.core.remove_event(q.id.as_deref().unwrap_or_default(), q.scope.as_deref()).await {
+        Ok(v) if v.get("invitationError").is_some() => Json(v).into_response(),
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn calendar_settings(State(app): Shared) -> Response {
+    answer(app.core.calendar_settings().await)
+}
+
+pub(crate) async fn set_calendar_settings(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_calendar_settings(input).await)
 }
 
 pub(crate) async fn invite_calendar(State(app): Shared, Path(id): Path<String>) -> Response {
@@ -977,7 +1006,29 @@ pub(crate) async fn nextcloud_add_contact(State(app): Shared, Body(input): JsonB
     answer(app.core.nextcloud_add_contact(input).await)
 }
 
+// ---- the desktop app's notifications ----
+
 /// New mail to announce, and announced mail since read (the desktop app's notifications).
 pub(crate) async fn desktop_notifications(State(app): Shared) -> Response {
     answer(app.core.desktop_notifications().await)
+}
+
+pub(crate) async fn notification_action(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.notification_action(input).await)
+}
+
+pub(crate) async fn notify_settings(State(app): Shared) -> Response {
+    answer(app.core.notify_settings().await)
+}
+
+pub(crate) async fn set_notify_settings(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_notify_settings(input).await)
+}
+
+pub(crate) async fn desktop_reminders(State(app): Shared) -> Response {
+    answer(app.core.desktop_reminders().await)
+}
+
+pub(crate) async fn snooze_reminder(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.snooze_reminder(input).await)
 }

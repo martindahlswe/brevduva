@@ -1296,7 +1296,8 @@ const checks = [
   { path: "/api/messages/{d_oppet}/draft" },
   { path: "/api/messages/{d_smime_utkast}/draft" },
   // a draft's Message-ID is made fresh by each service, and the encrypted draft's size varies by a byte or two
-  { path: "/api/messages/{d_utkast}", compare: (a) => ({ ...a, body: a.body && { ...a.body, messageId: "(new)", size: "(encrypted)" } }) },
+  // (its Date is when each service saved it: a second apart now and then)
+  { path: "/api/messages/{d_utkast}", compare: (a) => ({ ...a, body: a.body && { ...a.body, messageId: "(new)", size: "(encrypted)", date: a.body.date && "(time)" } }) },
   // keys removed: the reader can no longer open the message
   { method: "DELETE", path: "/api/keys/{nope}" },
   { path: "/api/accounts/{k10}/keys", save: (b) => ({ ownPgp: b.identities[0].keys.find((k) => k.kind === "pgp").id }) },
@@ -1416,6 +1417,14 @@ const checks = [
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
+/** Brevduva's answer without what it added after NCMail (1.1.2: an event's time zone and reminder), which NCMail has no
+ * counterpart for. */
+const NEWER_EVENT_FIELDS = ["timeZone", "reminder"];
+const newer = (a) => {
+  const events = a?.body?.events;
+  if (!Array.isArray(events)) return a;
+  return { ...a, body: { ...a.body, events: events.map((e) => (e && typeof e === "object" ? Object.fromEntries(Object.entries(e).filter(([k]) => !NEWER_EVENT_FIELDS.includes(k))) : e)) } };
+};
 let failed = 0;
 const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test", nc: "http://127.0.0.1:18601" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test", nc: "http://127.0.0.1:18602" } }]]);
 try {
@@ -1441,7 +1450,7 @@ try {
       if (mail) a = { ...a, mail: await caught(mail === true ? 1 : mail) };
       // and opened by the judge (NCMail's own code, with every party's keys)
       if (c.inspect) a = { ...a, judged: await judged(c.inspect) };
-      answers.push(compare(strip(a, st.ids)));
+      answers.push(compare(strip(svc === rust ? newer(a) : a, st.ids)));
     }
     const [a, b] = answers;
     const same = isDeepStrictEqual(a, b);

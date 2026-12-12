@@ -195,6 +195,8 @@ pub(crate) struct Prepared {
     /// Encrypted mail with Bcc: one copy per Bcc recipient, encrypted just for them (and you), each sent on its own.
     /// Only `raw` is filed in Sent.
     pub copies: Vec<(String, Vec<u8>)>,
+    /// Its Message-ID, with <> (empty for one read back from the outbox).
+    pub message_id: String,
 }
 
 /// `security` as zod checks it: an object with booleans `sign` (when `with_sign`) and `encrypt`, and a protocol.
@@ -417,13 +419,14 @@ impl Core {
     }
 
     pub(crate) async fn prepare(&self, from: &Sender, m: &Mail, security: Option<crate::protect::SecurityRequest>) -> Result<Prepared, Error> {
-        let raw = self.build_raw(from, m, false, None).await?;
+        let message_id = compose::new_message_id(&from.email);
+        let raw = self.build_raw(from, m, false, Some(message_id.clone())).await?;
         let addrs = |v: &[Recipient]| v.iter().map(|r| r.address.clone()).collect::<Vec<_>>();
         let all: Vec<String> = [addrs(&m.to), addrs(&m.cc), addrs(&m.bcc)].concat();
-        let Some(sec) = security.filter(|s| s.sign || s.encrypt) else { return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new() }) };
+        let Some(sec) = security.filter(|s| s.sign || s.encrypt) else { return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new(), message_id }) };
         if !sec.encrypt || m.bcc.is_empty() {
             let raw = self.protect_message(&raw, &from.email, &all, sec).await?;
-            return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new() });
+            return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new(), message_id });
         }
         // encrypted mail names each recipient's key, so the To/Cc copy is encrypted for To and Cc only (and you), and
         // every Bcc recipient gets a copy encrypted just for them (and you)
@@ -438,7 +441,7 @@ impl Core {
             copies.push((b, c));
         }
         let raw = self.protect_message(&raw, &from.email, &open, sec).await?;
-        Ok(Prepared { raw, from: from.email.clone(), to: open, copies })
+        Ok(Prepared { raw, from: from.email.clone(), to: open, copies, message_id })
     }
 
     /// SMTP delivery, then a copy in Sent (unless the provider files one itself). `delivered` runs as soon as the server
@@ -493,6 +496,12 @@ impl Core {
             i.issue(&["sendAt"], "Invalid datetime");
         }
         let security = security_in(&mut i, true);
+        let follow_up = i.string("followUpAt");
+        let follow_up = follow_up.as_deref().map(|s| chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis()));
+        if let Some(None) = follow_up {
+            i.issue(&["followUpAt"], "Invalid datetime");
+        }
+        let follow_up = follow_up.flatten();
         i.done()?;
         self.account_servers(account_id).await?;
         let from = self.sender(account_id, identity.as_deref()).await?;
@@ -503,14 +512,20 @@ impl Core {
             if at > now + 366 * 86_400_000 {
                 return Err(bad("Send later can be at most a year ahead"));
             }
-            let q = self.queue_outbox(account_id, &prepared, &m.subject, at.max(now), draft_uid).await?;
+            let q = self.queue_outbox(account_id, &prepared, &m.subject, at.max(now), draft_uid, follow_up).await?;
             return Ok(json!({ "ok": true, "queued": true, "outboxId": q.0, "sendAt": q.1, "scheduled": at > now + 120_000 }));
         }
         if delay > 0 {
-            let q = self.queue_outbox(account_id, &prepared, &m.subject, store::now_ms() + delay * 1000, draft_uid).await?;
+            let q = self.queue_outbox(account_id, &prepared, &m.subject, store::now_ms() + delay * 1000, draft_uid, follow_up).await?;
             return Ok(json!({ "ok": true, "queued": true, "outboxId": q.0, "sendAt": q.1 }));
         }
-        self.deliver(account_id, &prepared, async || Ok(())).await?;
+        self.deliver(account_id, &prepared, async || {
+            if let Some(due) = follow_up {
+                self.remember_follow_up(account_id, &prepared.message_id, &m.subject, &prepared.to, store::now_ms(), due).await;
+            }
+            Ok(())
+        })
+        .await?;
         if let Some(uid) = draft_uid
             && let Err(e) = self.delete_draft(account_id, uid).await
         {

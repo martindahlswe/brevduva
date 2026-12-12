@@ -617,20 +617,26 @@ async fn start(app: AppHandle) {
 }
 
 /// A link the app was asked to open (a start argument, a second start, macOS's open-url): a mailto: link becomes a new
-/// message, as in src/main.ts. Anything else is ignored.
-fn open_link(app: &AppHandle, link: &str) {
-    if let Ok(u) = Url::parse(link) {
-        if u.scheme().eq_ignore_ascii_case("mailto") {
-            navigate(app, mailto(&u));
-        } else if u.scheme() == "brevduva" {
-            // a click on a Windows notification (notify.rs): brevduva:message/<id> opens the message, anything else
-            // just shows the window
-            match u.path().strip_prefix("message/") {
-                Some(id) => notify::clicked(app, &percent_decode(id)),
-                None => show(app),
+/// message, as in src/main.ts. Anything else is ignored. Says whether the window should come to the front (not for a
+/// notification's background buttons: Archive, Mark as read, Snooze).
+fn open_link(app: &AppHandle, link: &str) -> bool {
+    let Ok(u) = Url::parse(link) else { return true };
+    if u.scheme().eq_ignore_ascii_case("mailto") {
+        navigate(app, mailto(&u));
+    } else if u.scheme() == "brevduva" {
+        // a Windows notification (notify.rs): brevduva:message/<id> is a click on it, brevduva:<button>/<id> one of its
+        // buttons; anything else just shows the window
+        match u.path().split_once('/') {
+            Some(("message", id)) => notify::clicked(app, &percent_decode(id)),
+            Some((action @ ("archive" | "read" | "snooze"), id)) => {
+                notify::acted(app, &percent_decode(id), action);
+                return false;
             }
+            Some((action @ ("reply" | "join"), id)) => notify::acted(app, &percent_decode(id), action),
+            _ => show(app),
         }
     }
+    true
 }
 
 /// %XX → the byte, for ids in brevduva: links.
@@ -1532,10 +1538,13 @@ fn main() {
     // they check this: BREVDUVA_SPIKE_SINGLE).
     if std::env::var_os("BREVDUVA_SPIKE_DATA").is_none() || std::env::var_os("BREVDUVA_SPIKE_SINGLE").is_some() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            let mut front = argv.len() < 2;
             for a in argv.iter().skip(1) {
-                open_link(app, a);
+                front |= open_link(app, a);
             }
-            show(app);
+            if front {
+                show(app);
+            }
         }));
     }
     let app = builder
@@ -1602,7 +1611,7 @@ fn main() {
             notify::setup(app.handle());
             // started for a mailto: link (Windows, Linux; macOS sends it as an Opened event)
             for a in std::env::args().skip(1) {
-                open_link(app.handle(), &a);
+                let _ = open_link(app.handle(), &a);
             }
             tauri::async_runtime::spawn(start(app.handle().clone()));
             Ok(())
@@ -1623,7 +1632,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
             for u in urls {
-                open_link(app, u.as_str());
+                let _ = open_link(app, u.as_str());
             }
             show(app);
         }

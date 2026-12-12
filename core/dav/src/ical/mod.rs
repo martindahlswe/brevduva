@@ -7,6 +7,7 @@
 
 pub mod recur;
 pub mod time;
+pub mod tzdb;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -556,7 +557,7 @@ impl Zones {
         Zones { root_is_calendar: root.name == "vcalendar", vtimezones: root.subs("vtimezone").cloned().collect(), cache: RefCell::default() }
     }
 
-    fn by_id(&self, tzid: &str) -> R<Option<Rc<Tz>>> {
+    pub(crate) fn by_id(&self, tzid: &str) -> R<Option<Rc<Tz>>> {
         if !self.root_is_calendar {
             return Ok(None);
         }

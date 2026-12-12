@@ -79,6 +79,7 @@ impl Core {
         tokio::spawn(async move {
             loop {
                 core.wake_snoozes().await;
+                core.wake_follow_ups().await;
                 tokio::time::sleep(crate::changes::snooze_tick()).await;
             }
         });

@@ -841,6 +841,7 @@ fn item_of(m: &Msg) -> Item {
         preview: None,
         thread: None,
         thread_id: None,
+        muted: false,
     }
 }
 

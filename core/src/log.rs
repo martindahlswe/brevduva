@@ -47,10 +47,12 @@ mod tests {
         super::to_file(path.clone());
         crate::note!("outbox failed: {}", "no route");
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.ends_with("Z outbox failed: no route\n"), "{text}");
+        // other tests may write lines meanwhile: look for this one
+        assert!(text.contains("Z outbox failed: no route\n"), "{text}");
         std::fs::write(&path, vec![b'x'; (super::MAX + 1) as usize]).unwrap();
         crate::note!("again");
-        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Z again\n") && !text.contains("xxx"), "{}", &text[..text.len().min(200)]);
         assert!(d.path().join("logs").join("service.log.1").exists());
         *super::FILE.lock().unwrap() = None;
     }

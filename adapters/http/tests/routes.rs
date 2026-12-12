@@ -154,3 +154,31 @@ async fn accounts_and_identities_answer_as_ncmail() {
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert_eq!(json(app.oneshot(get("/api/accounts", None)).await.unwrap()).await, json!([]));
 }
+
+#[tokio::test]
+async fn follow_ups_and_muting_have_routes_of_their_own() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let r = app.clone().oneshot(get("/api/follow-ups", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await, serde_json::json!([]));
+    // a message that isn't there, a time that isn't one, a reminder that isn't there
+    let soon = brevduva_core::store::iso(brevduva_core::store::now_ms() + 86_400_000);
+    let r = app.clone().oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": soon }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let r = app.clone().oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": "2099-01-01T08:00:00.000Z" }))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "error": "A reminder can be at most a year ahead" }));
+    let r = app.clone().oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": "tomorrow" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.clone().oneshot(send("DELETE", "/api/follow-ups/1", serde_json::json!({}))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    // muting nothing changes nothing
+    let r = app.clone().oneshot(send("POST", "/api/threads/mute", serde_json::json!({ "messageIds": ["5"], "muted": true }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await, serde_json::json!({ "muted": true, "threads": 0, "archived": 0, "undo": null }));
+    let r = app.oneshot(send("POST", "/api/threads/mute", serde_json::json!({ "threadIds": ["5"] }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+}

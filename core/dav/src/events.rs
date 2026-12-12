@@ -6,8 +6,10 @@ use std::time::{Duration as StdDuration, Instant};
 
 use serde::Serialize;
 
+use std::rc::Rc;
+
 use crate::ical::time::days_from_civil;
-use crate::ical::{self, Comp, Duration, Prop, R, Recur, RecurExpansion, Time, Zone, Zones, err, js_slice, refuse};
+use crate::ical::{self, Comp, Duration, Prop, R, Recur, RecurExpansion, Time, Tz, Zone, Zones, err, js_slice, refuse, tzdb};
 
 pub const PRODID: &str = "-//Brevduva//Brevduva//EN";
 
@@ -36,6 +38,17 @@ pub struct Occurrence {
     pub repeat: String,
     pub organizer: String,
     pub attendees: Vec<Attendee>,
+    /// The time zone the event is written in: an IANA name (or the TZID as written), "UTC", or "" (floating, all-day).
+    pub time_zone: String,
+    /// The first DISPLAY or AUDIO alarm, in minutes before the start (0 at the start, negative after it); None without.
+    pub reminder: Option<i64>,
+}
+
+/// Someone invited, or the one who invites.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Person {
+    pub email: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,6 +60,14 @@ pub struct EventFields {
     pub location: Option<String>,
     pub description: Option<String>,
     pub repeat: Option<String>,
+    /// The people invited, when the list is to be replaced (answers kept for those who stay).
+    pub attendees: Option<Vec<Person>>,
+    /// Who invites them: written as ORGANIZER when there are people invited and the event names nobody yet.
+    pub organizer: Option<Person>,
+    /// The IANA time zone to write the times in (with a VTIMEZONE); the event's own zone, or UTC, when not given.
+    pub time_zone: Option<String>,
+    /// The reminder in minutes before the start, None inside for none; when not sent the alarms stay as they are.
+    pub reminder: Option<Option<i64>>,
 }
 
 /// A daily event over decades; past this a series is not expanded further.
@@ -177,6 +198,41 @@ fn attendees(c: &Comp) -> Vec<Attendee> {
         .collect()
 }
 
+/// The zone a time is written in, as the Occurrence names it.
+fn zone_name(t: &Time) -> String {
+    if t.clone().is_date() {
+        return String::new();
+    }
+    match &t.zone {
+        Zone::Utc => "UTC".into(),
+        z if z.is_floating() => String::new(),
+        z => z.tzid().to_string(),
+    }
+}
+
+fn is_reminder(a: &Comp) -> bool {
+    a.name == "valarm" && matches!(a.text("action").to_uppercase().as_str(), "DISPLAY" | "AUDIO")
+}
+
+/// The first DISPLAY or AUDIO alarm of an event, in minutes before its start (RFC 5545 TRIGGER: before or after the
+/// start or the end, or at a time of its own).
+fn reminder_of(item: &Comp, start: &Time, end: &Time) -> Option<i64> {
+    let (s, e) = (when(start), when(end));
+    for a in item.comps.iter().filter(|a| is_reminder(a)) {
+        let Some(t) = a.first("trigger") else { continue };
+        let at = if t.param("value").is_some_and(|v| v.eq_ignore_ascii_case("date-time")) {
+            let Ok(mut at) = Prop::new("dtstart", t.value.clone()).time(&Zones::of(&Comp::new("valarm")), "valarm") else { continue };
+            at.to_ms()
+        } else {
+            let Ok(d) = t.duration() else { continue };
+            let from_end = t.param("related").is_some_and(|r| r.eq_ignore_ascii_case("end"));
+            (if from_end { e } else { s }) + d.to_seconds() * 1000
+        };
+        return Some((s - at).div_euclid(60_000));
+    }
+    None
+}
+
 fn occurrence(item: &Comp, start: &Time, end: &Time, recurrence_id: String, recurring: bool, master: Option<&Comp>) -> R<Occurrence> {
     let title = item.text("summary");
     Ok(Occurrence {
@@ -193,6 +249,12 @@ fn occurrence(item: &Comp, start: &Time, end: &Time, recurrence_id: String, recu
         repeat: repeat_of(master.unwrap_or(item))?,
         organizer: strip_mailto(&item.first("organizer").map(|p| p.value.clone()).unwrap_or_default()),
         attendees: attendees(item),
+        time_zone: zone_name(start),
+        // an occurrence changed on its own without alarms of its own has the series' reminder
+        reminder: match master {
+            Some(m) if !std::ptr::eq(m, item) && !item.comps.iter().any(|a| a.name == "valarm") => reminder_of(m, start, end),
+            _ => reminder_of(item, start, end),
+        },
     })
 }
 
@@ -488,8 +550,12 @@ fn set_text(c: &mut Comp, name: &str, value: Option<&str>) {
     }
 }
 
-fn set_times(c: &mut Comp, start: &str, end: &str, all_day: bool, z: &Zones) -> R<()> {
-    let like = start_of(c, z)?;
+/// `zone`: the zone to write the times in, instead of the one the event has.
+fn set_times(c: &mut Comp, start: &str, end: &str, all_day: bool, z: &Zones, zone: Option<&Zone>) -> R<()> {
+    let like = match zone {
+        Some(zone) => Some(Time::new(2000, 1, 1, 0, 0, 0, false, zone.clone())),
+        None => start_of(c, z)?,
+    };
     let s = time_in(start, all_day, like.as_ref())?;
     let mut e = time_in(end, all_day, like.as_ref())?;
     if e.compare(&s) <= 0 {
@@ -534,14 +600,139 @@ fn set_repeat(c: &mut Comp, repeat: Option<&str>) -> R<()> {
     Ok(())
 }
 
-fn apply(c: &mut Comp, f: &EventFields, z: &Zones) -> R<()> {
+/// The time zone asked for is not the one the event's times are in (all-day events have none).
+fn zone_changed(c: &Comp, f: &EventFields, z: &Zones, zone: Option<&Zone>) -> R<bool> {
+    let (Some(zone), Some(_), Some(_)) = (zone, &f.start, &f.end) else { return Ok(false) };
+    if f.all_day.unwrap_or(false) {
+        return Ok(false);
+    }
+    Ok(match start_of(c, z)? {
+        Some(s) if !s.clone().is_date() => s.zone.tzid() != zone.tzid() || s.zone.is_floating(),
+        _ => true,
+    })
+}
+
+/// `zone`: the zone asked for (EventFields::time_zone, its VTIMEZONE already in the object).
+fn apply(c: &mut Comp, f: &EventFields, z: &Zones, zone: Option<&Zone>) -> R<()> {
     set_text(c, "summary", f.title.as_deref());
     set_text(c, "location", f.location.as_deref());
     set_text(c, "description", f.description.as_deref());
-    if times_changed(c, f, z)? {
-        set_times(c, f.start.as_deref().unwrap_or_default(), f.end.as_deref().unwrap_or_default(), f.all_day.unwrap_or(false), z)?;
+    let rezone = zone_changed(c, f, z, zone)?;
+    if rezone || times_changed(c, f, z)? {
+        set_times(c, f.start.as_deref().unwrap_or_default(), f.end.as_deref().unwrap_or_default(), f.all_day.unwrap_or(false), z, if rezone { zone } else { None })?;
+    }
+    if let Some(list) = &f.attendees {
+        set_people(c, list, f.organizer.as_ref());
+    }
+    if let Some(r) = f.reminder {
+        set_reminder(c, r);
     }
     Ok(())
+}
+
+fn mailto(email: &str) -> String {
+    format!("mailto:{email}")
+}
+
+/// The people invited become `list`: those who stay keep their line (and answer), new ones are asked to answer (RFC
+/// 5545 ROLE, PARTSTAT, RSVP). The organizer's own line, as some servers write it, stays. With people invited the
+/// event names its organizer; with nobody left, the organizer goes too when it is the one given here.
+fn set_people(c: &mut Comp, list: &[Person], organizer: Option<&Person>) {
+    let org = c.first("organizer").map(|p| strip_mailto(&p.value).to_lowercase()).or_else(|| organizer.map(|o| o.email.to_lowercase()));
+    let old: Vec<Prop> = c.all("attendee").cloned().collect();
+    c.remove_all("attendee");
+    let mut out: Vec<Prop> = old.iter().filter(|p| org.as_deref() == Some(strip_mailto(&p.value).to_lowercase().as_str()) && !list.is_empty()).cloned().collect();
+    for person in list {
+        let email = person.email.to_lowercase();
+        if org.as_deref() == Some(email.as_str()) || out.iter().any(|p| strip_mailto(&p.value).to_lowercase() == email) {
+            continue;
+        }
+        let p = match old.iter().find(|p| strip_mailto(&p.value).to_lowercase() == email) {
+            Some(p) => {
+                let mut p = p.clone();
+                if !person.name.is_empty() {
+                    p.set_param("cn", &person.name);
+                }
+                p
+            }
+            None => {
+                let mut p = Prop::new("attendee", mailto(&person.email));
+                if !person.name.is_empty() {
+                    p.set_param("cn", &person.name);
+                }
+                for (k, v) in [("cutype", "INDIVIDUAL"), ("role", "REQ-PARTICIPANT"), ("partstat", "NEEDS-ACTION"), ("rsvp", "TRUE")] {
+                    p.set_param(k, v);
+                }
+                p
+            }
+        };
+        out.push(p);
+    }
+    if out.is_empty() {
+        if let (Some(o), Some(given)) = (c.first("organizer"), organizer)
+            && strip_mailto(&o.value).eq_ignore_ascii_case(&given.email)
+        {
+            c.remove_all("organizer");
+        }
+        return;
+    }
+    if !c.has("organizer")
+        && let Some(o) = organizer
+    {
+        let mut p = Prop::new("organizer", mailto(&o.email));
+        if !o.name.is_empty() {
+            p.set_param("cn", &o.name);
+        }
+        c.props.push(p);
+    }
+    c.props.extend(out);
+}
+
+/// TRIGGER for a reminder `minutes` before the start: -PT15M, -PT1H, -P1D, PT0S at the start.
+fn trigger(minutes: i64) -> String {
+    let a = minutes.abs();
+    let d = if a == 0 {
+        "PT0S".to_string()
+    } else if a % 1440 == 0 {
+        format!("P{}D", a / 1440)
+    } else if a % 60 == 0 {
+        format!("PT{}H", a / 60)
+    } else {
+        format!("PT{a}M")
+    };
+    if minutes > 0 { format!("-{d}") } else { d }
+}
+
+/// One reminder (a DISPLAY alarm) instead of the DISPLAY and AUDIO alarms there are; other alarms (EMAIL) stay.
+fn set_reminder(c: &mut Comp, minutes: Option<i64>) {
+    c.comps.retain(|a| !is_reminder(a));
+    let Some(m) = minutes else { return };
+    let mut a = Comp::new("valarm");
+    a.props.push(Prop::new("action", "DISPLAY"));
+    a.props.push(Prop::new("trigger", trigger(m)));
+    let title = c.text("summary");
+    a.update_text("description", if title.trim().is_empty() { "Reminder" } else { &title });
+    c.comps.push(a);
+}
+
+/// The zone asked for, its VTIMEZONE added to the object when it has none for it yet (UTC needs none). None for a
+/// zone the time zone database doesn't know: the times are written as before.
+fn zone_for(root: &mut Comp, f: &EventFields, z: &Zones) -> R<Option<Zone>> {
+    let Some(tzid) = f.time_zone.as_deref().map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    if f.all_day.unwrap_or(false) {
+        return Ok(None);
+    }
+    if tzdb::is_utc(tzid) {
+        return Ok(Some(Zone::Utc));
+    }
+    if let Some(tz) = z.by_id(tzid)? {
+        return Ok(Some(Zone::Tz(tz)));
+    }
+    let year = f.start.as_deref().and_then(js_date_parse).and_then(chrono::DateTime::from_timestamp_millis).map(|d| chrono::Datelike::year(&d) as i64).unwrap_or(2026);
+    let Some(vtz) = tzdb::vtimezone(tzid, year) else { return Ok(None) };
+    let at = root.comps.iter().position(|c| c.name != "vtimezone").unwrap_or(root.comps.len());
+    root.comps.insert(at, vtz.clone());
+    Ok(Some(Zone::Tz(Rc::new(Tz::new(tzid, vtz)))))
 }
 
 /// A new calendar object holding one event.
@@ -553,11 +744,12 @@ pub fn new_object(uid: &str, f: &EventFields) -> R<String> {
     root.update_text("prodid", PRODID);
     root.update_text("version", "2.0");
     let z = Zones::of(&root);
+    let zone = zone_for(&mut root, f, &z)?;
     let mut ev = Comp::new("vevent");
     ev.update_text("uid", uid);
     ev.update_time("created", &Time::now_utc());
     let title = f.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("New event").to_string();
-    apply(&mut ev, &EventFields { title: Some(title), ..f.clone() }, &z)?;
+    apply(&mut ev, &EventFields { title: Some(title), ..f.clone() }, &z, zone.as_ref())?;
     set_repeat(&mut ev, f.repeat.as_deref())?;
     stamp(&mut ev, false);
     root.comps.push(ev);
@@ -653,15 +845,21 @@ fn exception_for(root: &Comp, mi: usize, time: &Time, z: &Zones) -> R<Option<usi
 pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_start: Option<&str>) -> R<String> {
     let mut root = ical::parse(data)?;
     let z = Zones::of(&root);
+    let zone = zone_for(&mut root, f, &z)?;
+    let zone = zone.as_ref();
     let Some(mi) = master_of(&root) else {
         let i = lone(&root, rid, &z)?;
-        apply(&mut root.comps[i], f, &z)?;
+        apply(&mut root.comps[i], f, &z, zone)?;
         stamp(&mut root.comps[i], true);
         return Ok(root.to_ics());
     };
     let recurring = repeats(&root.comps[mi])?;
     if rid.is_empty() || !recurring || scope == "series" {
         let times = f.start.is_some() && f.end.is_some();
+        // a series written in another zone: its occurrences keep their wall-clock times, in the new zone
+        let old = root.comps[mi].clone();
+        let old_start = start_of(&old, &z)?;
+        let rezone = recurring && old_start.as_ref().is_some_and(|s| !s.clone().is_date()) && zone_changed(&old, f, &z, zone)?;
         match occurrence_start.filter(|o| !o.is_empty()) {
             Some(occ) if !rid.is_empty() && recurring && times => {
                 // move the series by as much as this occurrence moved, and give it the new length; it keeps its time zone
@@ -669,19 +867,44 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
                 let (start, end) = (f.start.as_deref().unwrap_or_default(), f.end.as_deref().unwrap_or_default());
                 let (Some(s), Some(o), Some(e)) = (ms_of(start, all_day), ms_of(occ, all_day), ms_of(end, all_day)) else { return err("Invalid time value") };
                 let (delta, length) = (s - o, e - s);
-                let Some(ms) = start_of(&root.comps[mi], &z)? else { return no_start() };
-                let s0 = when(&ms) + delta;
+                let Some(ms) = old_start.clone() else { return no_start() };
+                let s0 = match zone {
+                    // as much on the clock: the occurrence's wall-clock time where it was, to the new one in the new zone
+                    Some(zone) if rezone => {
+                        let moved = wall(&in_zone_of(s, Some(&Time::new(2000, 1, 1, 0, 0, 0, false, zone.clone())))) - wall(&in_zone_of(o, Some(&ms)));
+                        at_wall(wall(&ms) + moved, zone).to_ms()
+                    }
+                    _ => when(&ms) + delta,
+                };
                 let out = |ms: i64| if all_day { js_slice(&iso(ms), 0, 10) } else { iso(ms) };
                 let g = EventFields { start: Some(out(s0)), end: Some(out(s0 + length)), ..f.clone() };
-                apply(&mut root.comps[mi], &g, &z)?;
-                if delta != 0 {
+                apply(&mut root.comps[mi], &g, &z, zone)?;
+                if rezone {
+                    rezone_slots(&mut root, mi, &old, &z)?;
+                } else if delta != 0 {
                     shift_slots(&mut root, mi, delta, &z)?;
                 }
             }
-            _ => apply(&mut root.comps[mi], f, &z)?,
+            _ => {
+                apply(&mut root.comps[mi], f, &z, zone)?;
+                if rezone {
+                    rezone_slots(&mut root, mi, &old, &z)?;
+                }
+            }
         }
         set_repeat(&mut root.comps[mi], f.repeat.as_deref())?;
         stamp(&mut root.comps[mi], true);
+        // the people and the reminder of the series are those of its changed occurrences too
+        if f.attendees.is_some() || f.reminder.is_some() {
+            let uid = root.comps[mi].text("uid");
+            let g = EventFields { attendees: f.attendees.clone(), organizer: f.organizer.clone(), reminder: f.reminder, ..Default::default() };
+            for i in vevents(&root) {
+                if i != mi && root.comps[i].text("uid") == uid {
+                    apply(&mut root.comps[i], &g, &z, None)?;
+                    stamp(&mut root.comps[i], true);
+                }
+            }
+        }
         return Ok(root.to_ics());
     }
     let (time, d) = slot(&root, mi, rid, &z)?;
@@ -697,11 +920,12 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
             set_time(&mut x, "dtstart", &d.start);
             set_time(&mut x, "dtend", &d.end);
             x.update_raw("sequence", &sequence(m).to_string());
+            x.comps.extend(m.subs("valarm").cloned()); // the series' reminders
             root.comps.push(x);
             root.comps.len() - 1
         }
     };
-    apply(&mut root.comps[xi], f, &z)?;
+    apply(&mut root.comps[xi], f, &z, zone)?;
     stamp(&mut root.comps[xi], true);
     Ok(root.to_ics())
 }
@@ -733,6 +957,98 @@ fn shift_slots(root: &mut Comp, mi: usize, delta: i64, z: &Zones) -> R<()> {
     for p in m.props.iter_mut().filter(|p| p.name == "exdate") {
         let ts: Vec<Time> = p.times(z, "vevent")?.iter().map(moved).collect();
         p.set_times(&ts);
+    }
+    Ok(())
+}
+
+/// A time's date and time of day on the clock of its own zone, as ms (as if that clock were UTC).
+fn wall(t: &Time) -> i64 {
+    let f = t.clone().fields();
+    Time::new(f.year, f.month, f.day, f.hour, f.minute, f.second, false, Zone::Utc).to_ms()
+}
+
+/// A wall-clock time (as wall() gives it) in a zone.
+fn at_wall(ms: i64, zone: &Zone) -> Time {
+    let f = Time::from_ms(ms, true).fields();
+    Time::new(f.year, f.month, f.day, f.hour, f.minute, f.second, false, zone.clone())
+}
+
+/// The occurrences of a series (its EXDATEs not left out) up to the wall-clock time `until`, by wall-clock time in the
+/// series' zone.
+fn slots_until(m: &Comp, z: &Zones, until: i64) -> R<std::collections::HashSet<i64>> {
+    let mut m = m.clone();
+    m.remove_all("exdate");
+    let Some(start) = start_of(&m, z)? else { return no_start() };
+    let mut it = RecurExpansion::new(&m, z, &start)?;
+    let mut out = std::collections::HashSet::new();
+    let mut budget = Budget::default();
+    while let Some(t) = it.next()? {
+        let w = wall(&t.convert_to_zone(&start.zone));
+        if w > until || out.len() >= MAX_STEPS || !budget.spend() {
+            break;
+        }
+        out.insert(w);
+    }
+    Ok(out)
+}
+
+/// The series is written in another zone now (`old` is it before): the occurrences changed or left out on their own
+/// (RECURRENCE-ID, EXDATE) name their slots by the moments they had, so each is moved to the same slot of the series in
+/// its new zone, the one at the same wall-clock time (moved by as much on the clock as the series' start was). A slot
+/// that is no longer one of the series' (a time the clocks skip in the new zone, an RDATE) refuses the change, as the
+/// changed or left-out occurrence would come apart from it.
+fn rezone_slots(root: &mut Comp, mi: usize, old: &Comp, z: &Zones) -> R<()> {
+    let z2 = Zones::of(root);
+    let (Some(s0), Some(s1)) = (start_of(old, z)?, start_of(&root.comps[mi], &z2)?) else { return no_start() };
+    let moved = wall(&s1) - wall(&s0);
+    let uid = root.comps[mi].text("uid");
+    let exceptions: Vec<usize> = vevents(root).into_iter().filter(|&i| !is_master(&root.comps[i]) && root.comps[i].text("uid") == uid).collect();
+    // every slot named, as its wall-clock time in the old zone
+    let mut named: Vec<(Time, i64)> = Vec::new();
+    for &i in &exceptions {
+        if let Some(t) = rid_of(&root.comps[i], z)? {
+            named.push((t.clone(), wall(&t.convert_to_zone(&s0.zone))));
+        }
+    }
+    for p in old.all("exdate") {
+        for t in p.times(z, "vevent")? {
+            named.push((t.clone(), wall(&t.convert_to_zone(&s0.zone))));
+        }
+    }
+    if named.is_empty() || named.iter().any(|(t, _)| t.clone().is_date()) {
+        return Ok(());
+    }
+    let until = named.iter().map(|n| n.1).max().unwrap_or(0);
+    let before = slots_until(old, z, until)?;
+    let after = slots_until(&root.comps[mi], &z2, until + moved + DAY_MS)?;
+    let to = |t: &Time, w: i64| -> R<Time> {
+        if !before.contains(&w) {
+            return Ok(portable(t)); // named no slot before either: left as it is
+        }
+        if !after.contains(&(w + moved)) {
+            return refuse(400, "This repeating event has occurrences changed or deleted on their own that its new time zone has no matching time for, so its time zone can't be changed. Change the time zone of a copy of it instead.");
+        }
+        Ok(portable(&at_wall(w + moved, &s1.zone)))
+    };
+    let mut k = 0;
+    for &i in &exceptions {
+        if rid_of(&root.comps[i], z)?.is_some() {
+            let t = to(&named[k].0, named[k].1)?;
+            if let Some(p) = root.comps[i].first_mut("recurrence-id") {
+                p.remove_param("tzid"); // written in UTC now
+                p.set_time(&t);
+            }
+            k += 1;
+        }
+    }
+    let mut ex = Vec::new();
+    for (t, w) in &named[k..] {
+        ex.push(to(t, *w)?);
+    }
+    let m = &mut root.comps[mi];
+    m.remove_all("exdate");
+    for t in &ex {
+        m.add_time("exdate", t);
     }
     Ok(())
 }
@@ -789,6 +1105,93 @@ pub fn set_answer(data: &str, mine: &[String], partstat: &str) -> R<String> {
     }
     if !found {
         return refuse(400, "You are not on the guest list of this event, so there is nothing to answer.");
+    }
+    Ok(root.to_ics())
+}
+
+// ---- telling the people invited (RFC 5546 iTIP), for servers that don't (no RFC 6638 scheduling) ----
+
+/// Who organizes the events of an object (its email, "" for nobody) and the people invited to any of them (the
+/// organizer's own line left out), each once.
+pub fn people(data: &str) -> R<(String, Vec<Person>)> {
+    let root = ical::parse(data)?;
+    let mut organizer = String::new();
+    let mut out: Vec<Person> = Vec::new();
+    for i in vevents(&root) {
+        let c = &root.comps[i];
+        if organizer.is_empty()
+            && let Some(o) = c.first("organizer")
+        {
+            organizer = strip_mailto(&o.value);
+        }
+        for a in attendees(c) {
+            if !a.email.eq_ignore_ascii_case(&organizer) && !out.iter().any(|p| p.email.eq_ignore_ascii_case(&a.email)) {
+                out.push(Person { email: a.email, name: a.name });
+            }
+        }
+    }
+    Ok((organizer, out))
+}
+
+fn itip_root(root: &Comp, method: &str) -> Comp {
+    let mut out = Comp::new("vcalendar");
+    out.update_text("prodid", PRODID);
+    out.update_text("version", "2.0");
+    out.update_raw("method", method);
+    out.comps.extend(root.subs("vtimezone").cloned());
+    out
+}
+
+/// The object as an invitation (METHOD:REQUEST): the series and its changed occurrences, without alarms (they are the
+/// organizer's own, RFC 6047), stamped as sent now (DTSTAMP, RFC 5546 3.2.2).
+pub fn request(data: &str) -> R<String> {
+    let root = ical::parse(data)?;
+    let mut out = itip_root(&root, "REQUEST");
+    let now = Time::now_utc();
+    for i in vevents(&root) {
+        let mut c = root.comps[i].clone();
+        c.comps.retain(|a| a.name != "valarm");
+        c.update_time("dtstamp", &now);
+        out.comps.push(c);
+    }
+    Ok(out.to_ics())
+}
+
+/// The event called off (METHOD:CANCEL) for `to` (None: everyone invited): its series, or without one each occurrence.
+pub fn cancel(data: &str, to: Option<&[String]>) -> R<String> {
+    let root = ical::parse(data)?;
+    let mut out = itip_root(&root, "CANCEL");
+    let list = match master_of(&root) {
+        Some(m) => vec![m],
+        None => vevents(&root),
+    };
+    for i in list {
+        let c = &root.comps[i];
+        let mut x = Comp::new("vevent");
+        for name in ["uid", "recurrence-id", "dtstart", "dtend", "duration", "summary", "location", "organizer"] {
+            x.props.extend(c.all(name).cloned());
+        }
+        x.props.extend(c.all("attendee").filter(|p| to.is_none_or(|to| to.iter().any(|t| t.eq_ignore_ascii_case(&strip_mailto(&p.value))))).cloned());
+        x.update_raw("sequence", &(sequence(c) + 1).to_string());
+        x.update_raw("status", "CANCELLED");
+        x.update_time("dtstamp", &Time::now_utc());
+        out.comps.push(x);
+    }
+    Ok(out.to_ics())
+}
+
+/// What the people invited are sent of an event, without what changes with every save (stamps, the sequence) and the
+/// answers: the same for two versions when a change doesn't need sending again (only a reminder, say).
+pub fn invitation_text(data: &str) -> R<String> {
+    let mut root = ical::parse(&request(data)?)?;
+    for c in root.comps.iter_mut().filter(|c| c.name == "vevent") {
+        for name in ["dtstamp", "last-modified", "sequence", "created"] {
+            c.remove_all(name);
+        }
+        for p in c.props.iter_mut().filter(|p| p.name == "attendee") {
+            p.remove_param("partstat");
+            p.remove_param("rsvp");
+        }
     }
     Ok(root.to_ics())
 }
@@ -882,6 +1285,178 @@ mod tests {
         assert_eq!(starts, ["2024-05-01T12:00:00.000Z", "2024-05-02T13:00:00.000Z", "2024-05-04T12:00:00.000Z"]);
         assert!(set_answer(&data, &["me@x".into()], "ACCEPTED").is_err());
     }
+
+    fn local_starts(data: &str, from: &str, days: i64) -> Vec<(String, String)> {
+        let from = js_date_parse(from).unwrap();
+        expand(data, from, from + days * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| (e.start, e.time_zone)).collect()
+    }
+
+    #[test]
+    fn time_zones() {
+        // a weekly meeting at 09:00 in Stockholm (made in winter): 08:00 UTC in winter, 07:00 UTC in summer
+        let f = EventFields {
+            title: Some("Weekly".into()),
+            start: Some("2026-03-19T08:00:00.000Z".into()),
+            end: Some("2026-03-19T09:00:00.000Z".into()),
+            repeat: Some("weekly".into()),
+            time_zone: Some("Europe/Stockholm".into()),
+            ..Default::default()
+        };
+        let data = new_object("tz", &f).unwrap();
+        assert!(data.contains("BEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\n"), "{data}");
+        assert!(data.contains("DTSTART;TZID=Europe/Stockholm:20260319T090000\r\n") && data.contains("DTEND;TZID=Europe/Stockholm:20260319T100000\r\n"), "{data}");
+        let z = |t: &str| (t.to_string(), "Europe/Stockholm".to_string());
+        // over the change to summer time (29 March) and back (25 October)
+        assert_eq!(local_starts(&data, "2026-03-18T00:00:00Z", 16), [z("2026-03-19T08:00:00.000Z"), z("2026-03-26T08:00:00.000Z"), z("2026-04-02T07:00:00.000Z")]);
+        assert_eq!(local_starts(&data, "2026-10-14T00:00:00Z", 16), [z("2026-10-15T07:00:00.000Z"), z("2026-10-22T07:00:00.000Z"), z("2026-10-29T08:00:00.000Z")]);
+        // years on, from the rules
+        assert_eq!(local_starts(&data, "2031-06-30T00:00:00Z", 7), [z("2031-07-03T07:00:00.000Z")]);
+        // moved: it keeps its zone; one occurrence moved on its own is written in it too
+        let moved = EventFields { start: Some("2026-07-02T08:00:00.000Z".into()), end: Some("2026-07-02T09:00:00.000Z".into()), ..Default::default() };
+        let data2 = update(&data, "2026-07-02T09:00:00", "occurrence", &moved, None).unwrap();
+        assert!(data2.contains("DTSTART;TZID=Europe/Stockholm:20260702T100000\r\n"), "{data2}");
+        let all = EventFields { start: Some("2026-07-09T08:00:00.000Z".into()), end: Some("2026-07-09T09:00:00.000Z".into()), ..Default::default() };
+        let data3 = update(&data, "2026-07-09T09:00:00", "series", &all, Some("2026-07-09T07:00:00.000Z")).unwrap();
+        assert!(data3.contains("DTSTART;TZID=Europe/Stockholm:20260319T100000\r\n") && data3.matches("BEGIN:VTIMEZONE").count() == 1, "{data3}");
+        // another zone asked for: the same moments, written in that zone (its VTIMEZONE added)
+        let ny = EventFields { start: f.start.clone(), end: f.end.clone(), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let data4 = update(&data, "", "series", &ny, None).unwrap();
+        assert!(data4.contains("DTSTART;TZID=America/New_York:20260319T040000\r\n") && data4.contains("TZID:America/New_York\r\n"), "{data4}");
+        // UTC, and a zone nobody knows: written in UTC as before
+        for tz in ["UTC", "Mars/Olympus"] {
+            let u = new_object("u", &EventFields { time_zone: Some(tz.into()), ..f.clone() }).unwrap();
+            assert!(u.contains("DTSTART:20260319T080000Z\r\n") && !u.contains("VTIMEZONE"), "{u}");
+        }
+        // an all-day event has no zone
+        let d = new_object("d", &EventFields { all_day: Some(true), start: Some("2026-03-19".into()), end: Some("2026-03-20".into()), ..f.clone() }).unwrap();
+        assert!(d.contains("DTSTART;VALUE=DATE:20260319\r\n") && !d.contains("VTIMEZONE"), "{d}");
+    }
+
+    #[test]
+    fn series_to_another_zone() {
+        // weekly at 09:00 in Stockholm; 2 July moved to 10:00, 9 July left out
+        let f = EventFields {
+            title: Some("Weekly".into()),
+            start: Some("2026-03-19T08:00:00.000Z".into()),
+            end: Some("2026-03-19T09:00:00.000Z".into()),
+            repeat: Some("weekly".into()),
+            time_zone: Some("Europe/Stockholm".into()),
+            ..Default::default()
+        };
+        let data = new_object("tz", &f).unwrap();
+        let moved = EventFields { title: Some("Moved".into()), start: Some("2026-07-02T08:00:00.000Z".into()), end: Some("2026-07-02T09:00:00.000Z".into()), ..Default::default() };
+        let data = update(&data, "2026-07-02T09:00:00", "occurrence", &moved, None).unwrap();
+        let data = remove_occurrence(&data, "2026-07-09T09:00:00").unwrap().unwrap();
+        let july = |d: &str| -> Vec<(String, String)> {
+            let from = js_date_parse("2026-06-29T00:00:00Z").unwrap();
+            expand(d, from, from + 21 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| (e.title, e.start)).collect()
+        };
+        let s = |t: &str, at: &str| (t.to_string(), at.to_string());
+        assert_eq!(july(&data), [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T07:00:00.000Z")]);
+        // the series to 09:00 in New York, from the series itself and from one of its occurrences: the moved occurrence
+        // stays moved, the one left out stays out
+        let want = [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T13:00:00.000Z")];
+        let ny = EventFields { start: Some("2026-03-19T13:00:00.000Z".into()), end: Some("2026-03-19T14:00:00.000Z".into()), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let a = update(&data, "", "series", &ny, None).unwrap();
+        assert!(a.contains("DTSTART;TZID=America/New_York:20260319T090000\r\n"), "{a}");
+        assert_eq!(july(&a), want, "{a}");
+        let ny16 = EventFields { start: Some("2026-07-16T13:00:00.000Z".into()), end: Some("2026-07-16T14:00:00.000Z".into()), ..ny.clone() };
+        let b = update(&data, "2026-07-16T09:00:00", "series", &ny16, Some("2026-07-16T07:00:00.000Z")).unwrap();
+        assert!(b.contains("DTSTART;TZID=America/New_York:20260319T090000\r\n"), "{b}");
+        assert_eq!(july(&b), want, "{b}");
+        // and back, an hour later
+        let back = EventFields { start: Some("2026-07-16T08:00:00.000Z".into()), end: Some("2026-07-16T09:00:00.000Z".into()), time_zone: Some("Europe/Stockholm".into()), ..Default::default() };
+        let c = update(&b, "2026-07-16T13:00:00Z", "series", &back, Some("2026-07-16T13:00:00.000Z")).unwrap();
+        assert_eq!(july(&c), [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T08:00:00.000Z")], "{c}");
+        // 02:30 on the day New York's clocks skip it: left out still
+        let early = new_object("e", &EventFields { start: Some("2026-03-01T02:30:00.000Z".into()), end: Some("2026-03-01T03:00:00.000Z".into()), repeat: Some("daily".into()), time_zone: Some("UTC".into()), ..Default::default() }).unwrap();
+        let early = remove_occurrence(&early, "2026-03-08T02:30:00Z").unwrap().unwrap();
+        let there = EventFields { start: Some("2026-03-01T07:30:00.000Z".into()), end: Some("2026-03-01T08:00:00.000Z".into()), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let early = update(&early, "", "series", &there, None).unwrap();
+        let from = js_date_parse("2026-03-07T00:00:00Z").unwrap();
+        let days: Vec<String> = expand(&early, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| e.start).collect();
+        assert_eq!(days, ["2026-03-07T07:30:00.000Z", "2026-03-09T06:30:00.000Z"], "{early}");
+    }
+
+    fn person(email: &str, name: &str) -> Person {
+        Person { email: email.into(), name: name.into() }
+    }
+
+    #[test]
+    fn people_invited() {
+        let me = person("me@example.org", "Me Myself");
+        let f = EventFields {
+            start: Some("2026-05-01T09:00:00.000Z".into()),
+            end: Some("2026-05-01T10:00:00.000Z".into()),
+            attendees: Some(vec![person("ann@example.org", "Ann, A"), person("bo@example.org", "")]),
+            organizer: Some(me.clone()),
+            ..Default::default()
+        };
+        let data = new_object("p", &f).unwrap().replace("\r\n ", "");
+        assert!(data.contains("ORGANIZER;CN=Me Myself:mailto:me@example.org\r\n"), "{data}");
+        assert!(data.contains("ATTENDEE;CN=\"Ann, A\";CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ann@example.org\r\n"), "{data}");
+        let (org, list) = people(&data).unwrap();
+        assert_eq!((org.as_str(), list.len()), ("me@example.org", 2));
+        // Ann answered; Bo is taken off and Cy added: Ann keeps her answer
+        let data = data.replace("PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ann", "PARTSTAT=ACCEPTED:mailto:ann");
+        let g = EventFields { attendees: Some(vec![person("ANN@example.org", ""), person("cy@example.org", "Cy")]), organizer: Some(me.clone()), ..Default::default() };
+        let data = update(&data, "", "series", &g, None).unwrap().replace("\r\n ", "");
+        assert!(data.contains("PARTSTAT=ACCEPTED:mailto:ann@example.org") && data.contains("mailto:cy@example.org") && !data.contains("bo@example.org"), "{data}");
+        // the list not sent: it stays
+        let title = EventFields { title: Some("Renamed".into()), ..Default::default() };
+        let data = update(&data, "", "series", &title, None).unwrap();
+        assert_eq!(people(&data).unwrap().1.len(), 2);
+        // an answer from one of them still finds their line
+        assert!(set_answer(&data, &["cy@example.org".into()], "DECLINED").unwrap().replace("\r\n ", "").contains("PARTSTAT=DECLINED:mailto:cy@example.org"));
+        // as an invitation, and called off for one of them
+        let req = request(&data).unwrap();
+        assert!(req.contains("METHOD:REQUEST\r\n") && req.contains("SUMMARY:Renamed"), "{req}");
+        // stamped as sent now (RFC 5546 DTSTAMP), not when the event was last saved
+        let old = data.replace(&data[data.find("DTSTAMP:").unwrap()..][..24], "DTSTAMP:20200101T000000Z");
+        let req = request(&old).unwrap();
+        assert!(req.contains("DTSTAMP:") && !req.contains("DTSTAMP:20200101T000000Z"), "{req}");
+        let can = cancel(&data, Some(&["cy@example.org".into()])).unwrap();
+        assert!(can.contains("METHOD:CANCEL\r\n") && can.contains("STATUS:CANCELLED") && can.contains("mailto:cy@example.org") && !can.contains("mailto:ann@"), "{can}");
+        // nobody left: the organizer written here goes too
+        let none = EventFields { attendees: Some(Vec::new()), organizer: Some(me), ..Default::default() };
+        let data = update(&data, "", "series", &none, None).unwrap();
+        assert!(!data.contains("ATTENDEE") && !data.contains("ORGANIZER"), "{data}");
+    }
+
+    #[test]
+    fn reminders() {
+        let f = EventFields { title: Some("Dentist".into()), start: Some("2026-05-01T09:00:00.000Z".into()), end: Some("2026-05-01T10:00:00.000Z".into()), reminder: Some(Some(15)), ..Default::default() };
+        let data = new_object("r", &f).unwrap();
+        assert!(data.contains("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Dentist\r\nEND:VALARM\r\n"), "{data}");
+        let from = js_date_parse("2026-05-01T00:00:00Z").unwrap();
+        let first = |d: &str| expand(d, from, from + DAY_MS, &mut Budget::default()).unwrap()[0].reminder;
+        assert_eq!(first(&data), Some(15));
+        // not sent: the alarms stay, also another app's
+        let other = data.replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\nEND:VEVENT");
+        let kept = update(&other, "", "series", &EventFields { title: Some("x".into()), ..Default::default() }, None).unwrap();
+        assert_eq!(kept.matches("BEGIN:VALARM").count(), 2);
+        // a day before; then none (the EMAIL alarm stays)
+        let day = update(&other, "", "series", &EventFields { reminder: Some(Some(1440)), ..Default::default() }, None).unwrap();
+        assert!(day.contains("TRIGGER:-P1D") && !day.contains("TRIGGER:-PT15M") && day.contains("ACTION:EMAIL"), "{day}");
+        assert_eq!(first(&day), Some(1440));
+        let none = update(&day, "", "series", &EventFields { reminder: Some(None), ..Default::default() }, None).unwrap();
+        assert!(!none.contains("ACTION:DISPLAY") && none.contains("ACTION:EMAIL"));
+        assert_eq!(first(&none), None);
+        // from the end, and at a time of its own
+        let end = data.replace("TRIGGER:-PT15M", "TRIGGER;RELATED=END:-PT30M");
+        assert_eq!(first(&end), Some(-30));
+        let at = data.replace("TRIGGER:-PT15M", "TRIGGER;VALUE=DATE-TIME:20260501T080000Z");
+        assert_eq!(first(&at), Some(60));
+        assert_eq!(trigger(0), "PT0S");
+        assert_eq!(trigger(120), "-PT2H");
+        assert_eq!(trigger(5), "-PT5M");
+        // a changed occurrence keeps the series' reminder
+        let series = new_object("s", &EventFields { repeat: Some("daily".into()), ..f.clone() }).unwrap();
+        let one = EventFields { title: Some("Moved".into()), ..Default::default() };
+        let series = update(&series, "2026-05-02T09:00:00Z", "occurrence", &one, None).unwrap();
+        let ev = expand(&series, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap();
+        assert_eq!(ev.iter().map(|e| (e.title.as_str(), e.reminder)).collect::<Vec<_>>(), [("Dentist", Some(15)), ("Moved", Some(15)), ("Dentist", Some(15))]);
+    }
 }
 
 /// Compares with ical.js: `BREVDUVA_ICAL_CASES` names a file of cases (data, from, to and what NCMail answered) made by a
@@ -953,7 +1528,7 @@ mod writes_as_ical_js {
 
     fn fields(f: &Value) -> EventFields {
         let s = |k: &str| f[k].as_str().map(str::to_string);
-        EventFields { title: s("title"), start: s("start"), end: s("end"), all_day: f["allDay"].as_bool(), location: s("location"), description: s("description"), repeat: s("repeat") }
+        EventFields { title: s("title"), start: s("start"), end: s("end"), all_day: f["allDay"].as_bool(), location: s("location"), description: s("description"), repeat: s("repeat"), ..Default::default() }
     }
 
     fn out<T>(r: R<T>, ok: impl FnOnce(T) -> Value) -> Value {

@@ -102,6 +102,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/calendar/events", get(routes::calendar_events).post(routes::add_event))
         .route("/api/calendar/event", patch(routes::update_event).delete(routes::remove_event))
         .route("/api/calendar/event/answer", post(routes::answer_event))
+        .route("/api/calendar/settings", get(routes::calendar_settings).patch(routes::set_calendar_settings))
         .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
         .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
         .route("/api/accounts/{id}/calendar/discover", post(routes::discover_invite_calendars))
@@ -111,6 +112,9 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/messages/{id}/invite/answer", post(routes::answer_invite))
         .route("/api/messages/bulk", post(routes::bulk))
         .route("/api/undo/{token}", post(routes::undo))
+        .route("/api/threads/mute", post(routes::mute))
+        .route("/api/follow-ups", get(routes::follow_ups).post(routes::add_follow_up))
+        .route("/api/follow-ups/{id}", delete(routes::cancel_follow_up))
         .route("/api/pending", get(routes::pending))
         .route("/api/unified/messages", get(routes::unified))
         .route("/api/accounts/{id}/labels", get(routes::labels).post(routes::add_label))
@@ -161,8 +165,12 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
             "/api/desktop/nextcloud",
             get(routes::nextcloud).put(routes::set_nextcloud).delete(routes::forget_nextcloud),
         )
-        // new mail for the desktop app's notifications (notify.rs)
+        // the desktop app's notifications: new mail, its buttons, event reminders, and their settings
         .route("/api/desktop/notifications", post(routes::desktop_notifications))
+        .route("/api/desktop/notifications/act", post(routes::notification_action))
+        .route("/api/desktop/notify", get(routes::notify_settings).patch(routes::set_notify_settings))
+        .route("/api/desktop/reminders", post(routes::desktop_reminders))
+        .route("/api/desktop/reminders/snooze", post(routes::snooze_reminder))
         .fallback(move |req: Request| async move {
             match web {
                 Some(root) => web::page(root, req).await,

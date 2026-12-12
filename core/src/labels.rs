@@ -172,17 +172,20 @@ impl Core {
         let after = if cur.is_some() { format!("and (m.date, m.id) {op} (?2, ?3)") } else { String::new() };
         let (cv, ci) = cur.unwrap_or((0, 0));
         #[allow(clippy::type_complexity)]
+        let muted = crate::mute::muted_sql("m");
         let rows: Vec<(Item, i64, String, String, String, i64)> = self
             .read(move |c| {
                 let sql = format!(
-                    "select {LIST_COLS}, f.id as fid, f.name as fname, a.id as aid, a.name as aname from messages m
+                    "select {LIST_COLS}, f.id as fid, f.name as fname, a.id as aid, a.name as aname, {muted} as muted from messages m
                      join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
                      where f.special_use = '\\Inbox' {cond} {after} and ?2 = ?2 and ?3 = ?3
                      order by m.date {dir}, m.id {dir} limit ?1"
                 );
                 c.prepare(&sql)?
                     .query_map(params![limit.max(0) + 1, cv, ci], |r| {
-                        Ok((item_of(r)?, r.get("fid")?, r.get("fname")?, r.get("aid")?, r.get("aname")?, r.get("date")?))
+                        let mut item = item_of(r)?;
+                        item.muted = r.get("muted")?;
+                        Ok((item, r.get("fid")?, r.get("fname")?, r.get("aid")?, r.get("aname")?, r.get("date")?))
                     })?
                     .collect()
             })
@@ -209,5 +212,33 @@ impl Core {
             })
             .collect();
         Ok(json!({ "items": items, "next": next }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::followups::tests::add;
+
+    #[tokio::test]
+    async fn the_unified_inbox_tells_muted_conversations() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (muted, other) = core.store.with(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', 'h', 993, 'tls', 'u', 'p', 'h', 465, 'tls', 'u', 'p', 0);
+                 insert into folders (id, account_id, path, name, special_use) values (1, 'a', 'INBOX', 'Inbox', '\\Inbox');",
+            )
+            .unwrap();
+            let muted = add(c, 1, 1, "<bo1@y.test>", "", &[], "bo@y.test", 1_000);
+            let other = add(c, 1, 2, "<eva1@z.test>", "", &[], "eva@z.test", 2_000);
+            c.execute("insert into muted_keys (account_id, msgid, muted_at) select 'a', msgid, 0 from thread_keys k join messages m on m.thread_id = k.thread_id where m.id = ?1", [muted]).unwrap();
+            (muted, other)
+        });
+        let list = core.unified(None, None, None, None).await.unwrap();
+        let flags: Vec<(String, bool)> = list["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["muted"].as_bool().unwrap_or(false))).collect();
+        assert_eq!(flags, vec![(other.to_string(), false), (muted.to_string(), true)]);
     }
 }

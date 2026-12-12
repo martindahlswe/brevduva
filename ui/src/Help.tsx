@@ -13,9 +13,9 @@ const MAIL: Group[] = [
   ] },
   { title: "Act on messages", note: "With messages selected, these act on the selection.", rows: [
     [<K>c</K>, "Write a new message"], [<><K>r</K> <K>a</K></>, "Reply, reply all"], [<K>l</K>, "Reply to the mailing list"], [<K>f</K>, "Forward"],
-    // in the order of the message toolbar: Archive, Delete, Spam | read/unread, Star, Snooze | Move to
+    // in the order of the message toolbar: Archive, Delete, Spam | read/unread, Star, Snooze, Mute | Move to
     [<K>e</K>, "Archive"], [<><K>#</K> <K>Delete</K></>, "Delete"], [<K>!</K>, "Report spam"],
-    [<><K>Shift</K> <K>I</K></>, "Mark as read"], [<K>u</K>, "Mark as unread"], [<K>s</K>, "Star or unstar"], [<K>b</K>, "Snooze"],
+    [<><K>Shift</K> <K>I</K></>, "Mark as read"], [<K>u</K>, "Mark as unread"], [<K>s</K>, "Star or unstar"], [<K>b</K>, "Snooze"], [<K>m</K>, "Mute or unmute the conversation"],
     [<K>v</K>, "Move to"],
     [<K>x</K>, "Select or deselect"], [<><K>Shift</K> <K>↓</K> <K>↑</K></>, "Extend the selection"], [<><K>{MOD}</K> <K>A</K></>, "Select all loaded"], [<K>z</K>, "Undo the last action"],
   ] },

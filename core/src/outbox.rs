@@ -67,8 +67,16 @@ struct Row {
 }
 
 impl Core {
-    /// Puts a finished message in the outbox: (id, when it goes).
-    pub(crate) async fn queue_outbox(&self, account_id: &str, p: &Prepared, subject: &str, send_at: i64, draft_uid: Option<u32>) -> Result<(String, String), Error> {
+    /// Puts a finished message in the outbox: (id, when it goes). `follow_up`: when to remind you if nobody answers.
+    pub(crate) async fn queue_outbox(
+        &self,
+        account_id: &str,
+        p: &Prepared,
+        subject: &str,
+        send_at: i64,
+        draft_uid: Option<u32>,
+        follow_up: Option<i64>,
+    ) -> Result<(String, String), Error> {
         let sealed = self.secrets.seal_for("outbox", &p.raw, account_id)?;
         let mut copies = Vec::new();
         for (to, raw) in &p.copies {
@@ -76,6 +84,7 @@ impl Core {
         }
         let copies = (!copies.is_empty()).then(|| Value::Array(copies).to_string());
         let (a, from, to, subject) = (account_id.to_string(), p.from.clone(), serde_json::to_string(&p.to).unwrap_or_default(), subject.to_string());
+        let mid = (!p.message_id.is_empty()).then(|| p.message_id.clone());
         let max = max_queued();
         let now = store::now_ms();
         let id = self
@@ -87,8 +96,9 @@ impl Core {
                     return Ok(None);
                 }
                 tx.execute(
-                    "insert into outbox (account_id, from_addr, to_addrs, subject, raw, send_at, draft_uid, created_at, copies) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![a, from, to, subject, sealed, send_at, draft_uid, now, copies],
+                    "insert into outbox (account_id, from_addr, to_addrs, subject, raw, send_at, draft_uid, created_at, copies, message_id, follow_up_at)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![a, from, to, subject, sealed, send_at, draft_uid, now, copies, mid, follow_up],
                 )?;
                 let id = tx.last_insert_rowid();
                 tx.commit()?;
@@ -245,12 +255,13 @@ impl Core {
                     Some((to, self.secrets.open_for("outbox", &sealed, &r.account_id).ok()?))
                 })
                 .collect();
-            let p = Prepared { raw: r.raw.clone(), from: r.from.clone(), to: r.to.clone(), copies };
+            let p = Prepared { raw: r.raw.clone(), from: r.from.clone(), to: r.to.clone(), copies, message_id: String::new() };
             let (id, account, draft) = (r.id, r.account_id.clone(), r.draft_uid);
             let flag = delivered.clone();
             self.deliver(&r.account_id, &p, async || {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.read(move |c| c.execute("update outbox set status = 'sent', raw = null, copies = null where id = ?1 and status = 'sending'", [id])).await?;
+                self.follow_up_sent(id).await;
                 if let Some(uid) = draft
                     && let Err(e) = self.delete_draft(&account, uid).await
                 {

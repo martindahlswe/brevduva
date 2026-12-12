@@ -12,6 +12,7 @@ import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
+import { REMINDERS } from "./CalendarSettings.tsx";
 import { fmtDayRange, fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange, fmtWeekday } from "./format.ts";
 
 /**
@@ -25,6 +26,10 @@ export interface CalEvent {
   id: string; calendarId: string; color: string; readOnly: boolean; uid: string; recurrenceId: string;
   title: string; start: string; end: string; allDay: boolean; location: string; description: string; status: string;
   recurring: boolean; repeat: string; organizer: string; attendees: { email: string; name: string; status: string }[];
+  /** the zone its times are written in: an IANA name, "UTC", or "" (all-day, or no zone) */
+  timeZone: string;
+  /** its reminder, in minutes before the start (negative: after); null without one */
+  reminder: number | null;
   /** your answer when you are invited (not the organizer); null otherwise */
   myStatus: string | null;
 }
@@ -43,6 +48,38 @@ const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const parseDay = (s: string) => { const [y, m, d] = s.slice(0, 10).split("-").map(Number); return new Date(y!, m! - 1, d!); };
 const startOf = (e: CalEvent) => (e.allDay ? parseDay(e.start) : new Date(e.start));
 const endOf = (e: CalEvent) => (e.allDay ? parseDay(e.end) : new Date(e.end));
+// ---- time zones (new events are written in yours; an event keeps its own) ----
+const myZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
+const zoneList = (): string[] => { try { return (Intl as unknown as { supportedValuesOf(k: string): string[] }).supportedValuesOf("timeZone"); } catch { return []; } };
+const isZone = (tz: string) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
+/** The date (YYYY-MM-DD) and time (HH:MM) a moment shows on a clock in a time zone. */
+function wallIn(d: Date, tz: string): { date: string; time: string } {
+  if (tz === myZone() || !isZone(tz)) return { date: ymd(d), time: hm(d) };
+  const p: Record<string, string> = {};
+  for (const x of new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d)) p[x.type] = x.value;
+  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
+}
+/** The moment a date and time on a clock in a time zone stand for. */
+function atWall(date: string, time: string, tz: string): Date {
+  if (tz === myZone() || !isZone(tz)) return new Date(`${date}T${time}`);
+  const [y, mo, d] = date.split("-").map(Number), [h, mi] = time.split(":").map(Number);
+  const want = Date.UTC(y!, mo! - 1, d!, h!, mi!);
+  let t = want;
+  for (let i = 0; i < 3; i++) { // the zone's offset at that moment, found by looking (twice is enough but at a change)
+    const w = wallIn(new Date(t), tz), [wy, wmo, wd] = w.date.split("-").map(Number), [wh, wmi] = w.time.split(":").map(Number);
+    const diff = want - Date.UTC(wy!, wmo! - 1, wd!, wh!, wmi!);
+    if (!diff) break;
+    t += diff;
+  }
+  return new Date(t);
+}
+/** "15 minutes before" and the like. */
+function reminderText(m: number): string {
+  const known = REMINDERS.find((r) => r.value === m);
+  if (known) return known.label;
+  const a = Math.abs(m), unit = a % 1440 === 0 ? [a / 1440, "day"] as const : a % 60 === 0 ? [a / 60, "hour"] as const : [a, "minute"] as const;
+  return `${unit[0]} ${unit[1]}${unit[0] === 1 ? "" : "s"} ${m < 0 ? "after the start" : "before"}`;
+}
 const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
 
 function rangeOf(view: View, anchor: Date): [Date, Date] {
@@ -159,9 +196,10 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       dropRoom = c === "delete";
     } else if (!e.recurring && !(await dialog.confirm({ title: `Delete “${e.title}”?`, message: "It is deleted from the calendar on the server, for every app that shows it.", confirmLabel: "Delete", danger: true }))) return;
     try {
-      await api(`/calendar/event?id=${encodeURIComponent(e.id)}&scope=${scope}`, { method: "DELETE" });
+      const r = await api<{ invitationError?: string } | undefined>(`/calendar/event?id=${encodeURIComponent(e.id)}&scope=${scope}`, { method: "DELETE" });
       setSelected(null);
       toast({ kind: "success", message: "Event deleted" });
+      if (r?.invitationError) toast({ kind: "error", ttl: 15000, message: r.invitationError });
       loadEvents();
     } catch (err: any) { toast({ kind: "error", message: err.message }); return; }
     if (dropRoom) await api(`/nextcloud/talk/meeting/${token}`, { method: "DELETE" }).then(() => toast({ kind: "success", message: "Talk conversation deleted" }), (err: any) => toast({ kind: "error", message: err.message }));
@@ -549,7 +587,9 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onAnswer }:
       <div className="cal-panel-body">
         <div className="cal-fact"><Icon name="clock" size={15} /><span>
           {!e.allDay && sameDay(s, en) ? <>{fmtLongDay(s)}<br />{fmtTimeRange(s, en)}</> : whenText(e)}
+          {!e.allDay && e.timeZone && e.timeZone !== "UTC" && e.timeZone !== myZone() && isZone(e.timeZone) && <><br /><span className="hint">{wallIn(s, e.timeZone).time} in {e.timeZone.replace(/_/g, " ")}</span></>}
           {e.recurring && <><br /><span className="hint">{REPEAT_TEXT[e.repeat] ?? "Repeats"}</span></>}</span></div>
+        {e.reminder != null && <div className="cal-fact"><Icon name="bell" size={15} /><span>Reminder {e.reminder === 0 ? "at the start" : reminderText(e.reminder)}</span></div>}
         <div className="cal-fact"><Icon name="calendar" size={15} /><span>{calendar?.name ?? "Calendar"}{calendar && <span className="hint"> · {calendar.account}</span>}</span></div>
         {place && <div className="cal-fact"><Icon name="pin" size={15} /><span>{place}</span></div>}
         {e.status === "CANCELLED" && <div className="note warning">This event was cancelled.</div>}
@@ -613,7 +653,11 @@ function OnlineMeetingSection({ m }: { m: OnlineMeeting }) {
 }
 
 // ---- the editor ----
-interface Draft { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string; repeat: Repeat | "custom"; location: string; description: string; calendarId: string }
+interface Draft { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string; repeat: Repeat | "custom"; location: string; description: string; calendarId: string;
+  /** the zone the times are in: the event's own, or yours (also for an event in UTC or without a zone) */
+  timeZone: string;
+  /** minutes before; null for none; "custom" for one set in another app that isn't in the list */
+  reminder: number | null | "custom" }
 function draftAt(start: Date, allDay: boolean): Partial<Draft> {
   const end = allDay ? start : new Date(start.getTime() + 3_600_000);
   return { allDay, startDate: ymd(start), startTime: hm(start), endDate: ymd(end), endTime: hm(end) };
@@ -622,8 +666,11 @@ function draftAt(start: Date, allDay: boolean): Partial<Draft> {
 function draftOf(e: CalEvent, meeting: string | null): Draft {
   const s = startOf(e), en = endOf(e);
   const lastDay = e.allDay ? addDays(en, -1) : en;
-  return { title: e.title, allDay: e.allDay, startDate: ymd(s), startTime: hm(s), endDate: ymd(lastDay), endTime: hm(en), repeat: (e.repeat as Draft["repeat"]) || "none",
-    location: placeOnly(e.location, meeting), description: notesOnly(e.description, meeting), calendarId: e.calendarId };
+  const timeZone = e.timeZone && e.timeZone !== "UTC" && isZone(e.timeZone) ? e.timeZone : myZone();
+  const ws = e.allDay ? { date: ymd(s), time: hm(s) } : wallIn(s, timeZone), we = e.allDay ? { date: ymd(lastDay), time: hm(en) } : wallIn(en, timeZone);
+  const reminder = e.reminder == null ? null : REMINDERS.some((r) => r.value === e.reminder) ? e.reminder : "custom";
+  return { title: e.title, allDay: e.allDay, startDate: ws.date, startTime: ws.time, endDate: we.date, endTime: we.time, repeat: (e.repeat as Draft["repeat"]) || "none",
+    location: placeOnly(e.location, meeting), description: notesOnly(e.description, meeting), calendarId: e.calendarId, timeZone, reminder };
 }
 function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: CalEvent; init?: Partial<Draft>; calendars: CalInfo[]; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
@@ -633,7 +680,14 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   // the event's Talk meeting: shown as the meeting (Location), its link and password kept out of the fields and written back on Save
   const origMeeting = event ? talkLinkIn(nc.baseUrl, event.location, event.description) : null;
   const knownPassword = origMeeting && event ? passwordIn(event.description) : null;
-  const [d, setD] = useState<Draft>(() => event ? draftOf(event, origMeeting) : { title: "", allDay: false, startDate: ymd(new Date()), startTime: "09:00", endDate: ymd(new Date()), endTime: "10:00", repeat: "none", location: "", description: "", calendarId: calendars[0]?.id ?? "", ...init });
+  const [d, setD] = useState<Draft>(() => event ? draftOf(event, origMeeting) : { title: "", allDay: false, startDate: ymd(new Date()), startTime: "09:00", endDate: ymd(new Date()), endTime: "10:00", repeat: "none", location: "", description: "", calendarId: calendars[0]?.id ?? "", timeZone: myZone(), reminder: null, ...init });
+  const [first] = useState(d); // the zone and reminder as they were: sent only when changed here
+  // a new event starts with the default reminder (Settings > Calendars and contacts), none when it lasts all day, until one is chosen
+  const [defaultReminder, setDefaultReminder] = useState<number | null>(15);
+  const [chose, setChose] = useState(false);
+  useEffect(() => { if (!event) api<{ defaultReminder: number | null }>("/calendar/settings").then((s) => setDefaultReminder(s.defaultReminder)).catch(() => {}); }, [event]);
+  useEffect(() => { if (!event && !chose) setD((x) => ({ ...x, reminder: x.allDay ? null : defaultReminder })); }, [event, chose, defaultReminder, d.allDay]);
+  const zones = useMemo(() => { const l = zoneList(); return l.includes(d.timeZone) ? l : [d.timeZone, ...l]; }, [d.timeZone]);
   // the Nextcloud address can come after the editor opened: the meeting's lines come out of the fields then
   const stripped = useRef(!!origMeeting);
   useEffect(() => {
@@ -676,14 +730,14 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     }
     setRemoved(true);
   };
-  const startAt = d.allDay ? null : new Date(`${d.startDate}T${d.startTime}`);
+  const startAt = d.allDay ? null : atWall(d.startDate, d.startTime, d.timeZone);
   const lobbyAt = startAt && !isNaN(startAt.getTime()) ? fmtTime(startAt) : null;
   const talkChanges = !!plan || !!edit || !!dropRoom;
 
   const save = async () => {
     setErr("");
-    const start = d.allDay ? d.startDate : new Date(`${d.startDate}T${d.startTime}`).toISOString();
-    const end = d.allDay ? ymd(addDays(parseDay(d.endDate < d.startDate ? d.startDate : d.endDate), 1)) : new Date(`${d.endDate}T${d.endTime}`).toISOString();
+    const start = d.allDay ? d.startDate : atWall(d.startDate, d.startTime, d.timeZone).toISOString();
+    const end = d.allDay ? ymd(addDays(parseDay(d.endDate < d.startDate ? d.startDate : d.endDate), 1)) : atWall(d.endDate, d.endTime, d.timeZone).toISOString();
     if (!d.allDay && new Date(end) <= new Date(start)) { setErr("The event ends before it starts."); return; }
     const name = d.title.trim() || "New event";
     const body: Record<string, unknown> = { title: name, allDay: d.allDay, start, end };
@@ -692,6 +746,9 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
     // sent only when changed here, so an event from another app keeps its list as that app wrote it
     if (mine && people !== invitedAt) body.attendees = invited.map((p) => ({ email: p.address, ...(p.label !== p.address ? { name: p.label } : {}) }));
     if (d.repeat !== "custom" && (!event || !event.recurring || scope === "series")) body.repeat = d.repeat;
+    // your zone for a new event; for one there is, only a zone chosen here (it keeps its own otherwise)
+    if (!d.allDay && (!event || d.timeZone !== first.timeZone)) body.timeZone = d.timeZone;
+    if (d.reminder !== "custom" && (!event || d.reminder !== first.reminder)) body.reminder = d.reminder;
     const unix = (iso: string) => Math.floor(new Date(iso).getTime() / 1000);
     const startUnix = d.allDay ? undefined : unix(start), endUnix = d.allDay ? undefined : unix(end);
     setBusy(true);
@@ -724,11 +781,12 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
       const [location, description] = url ? withMeeting(d.location, d.description, url, password) : [d.location.trim(), d.description];
       Object.assign(body, { location, description });
       const r = event
-        ? await api<{ queued?: boolean }>(`/calendar/event?id=${encodeURIComponent(event.id)}`, { method: "PATCH", body: JSON.stringify({ ...body, scope: event.recurring ? scope : "series", occurrenceStart: event.start }) })
-        : await api<{ queued?: boolean }>("/calendar/events", { method: "POST", body: JSON.stringify({ ...body, calendarId: d.calendarId }) });
+        ? await api<{ queued?: boolean; invitationError?: string }>(`/calendar/event?id=${encodeURIComponent(event.id)}`, { method: "PATCH", body: JSON.stringify({ ...body, scope: event.recurring ? scope : "series", occurrenceStart: event.start }) })
+        : await api<{ queued?: boolean; invitationError?: string }>("/calendar/events", { method: "POST", body: JSON.stringify({ ...body, calendarId: d.calendarId }) });
       made = null;
       if (dropRoom) await api(`/nextcloud/talk/meeting/${dropRoom}`, { method: "DELETE" }).catch((e: any) => toast({ kind: "error", message: `The Talk conversation is still there: ${e.message}` }));
       toast({ kind: "success", message: r.queued ? "Saved here; it goes to the calendar server when it can be reached" : event ? "Event saved" : "Event added" });
+      if (r.invitationError) toast({ kind: "error", ttl: 15000, message: r.invitationError });
       onSaved();
     } catch (e: any) {
       // the event was not saved: the meeting made for it goes again
@@ -758,6 +816,17 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
                 <option value="none">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option><option value="yearly">Every year</option>
                 {d.repeat === "custom" && <option value="custom">As set in another app</option>}
               </select></label>
+            <label className="field"><span className="field-label">Reminder</span>
+              <select value={String(d.reminder)} onChange={(e) => { setChose(true); set({ reminder: e.target.value === "null" ? null : Number(e.target.value) }); }}>
+                {REMINDERS.map((r) => <option key={String(r.value)} value={String(r.value)}>{r.label}</option>)}
+                {d.reminder === "custom" && <option value="custom" disabled>{event?.reminder != null ? `Custom: ${reminderText(event.reminder)}` : "Custom"}</option>}
+              </select></label>
+            {!d.allDay && (
+              <label className="field"><span className="field-label">Time zone</span>
+                <select value={d.timeZone} onChange={(e) => set({ timeZone: e.target.value })}>
+                  {zones.map((z) => <option key={z} value={z}>{z.replace(/_/g, " ")}</option>)}
+                </select></label>
+            )}
             {!event && (
               <label className="field"><span className="field-label">Calendar</span>
                 <select value={d.calendarId} onChange={(e) => set({ calendarId: e.target.value })}>
@@ -790,8 +859,8 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
             <div className="field cal-people">
               <span className="field-label">People</span>
               <RecipientInput label="People" value={people} onChange={setPeople} />
-              {people.trim() && <span className="hint">Your calendar server emails them the invitation when you save, and later any changes.</span>}
-              {removedSome && <span className="hint">The people you take off may not be told: let them know yourself.</span>}
+              {people.trim() && <span className="hint">They are emailed the invitation when you save, and later any changes.</span>}
+              {removedSome && <span className="hint">The people you take off are told the event is cancelled for them.</span>}
             </div>
           )}
           <div className="field">

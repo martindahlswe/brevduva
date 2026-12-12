@@ -6,6 +6,42 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-12
+
+### Added
+
+- **Remind me if no reply.** When you send a message, choose a time under the composer's bell (Tomorrow, In 3 days,
+  Next week or a date). If nobody has answered by then, the message comes back to the top of your Inbox, unread.
+  Sent mail you're waiting on is listed under Waiting for reply in the sidebar, and you can add or cancel a reminder
+  there, in the message list and in the reader.
+- **Mute a conversation** from the right-click menu, the reader's More menu, the selection toolbar or with `m`. It is
+  archived, and new replies to it skip the Inbox and don't notify you. Muted conversations show a crossed-out bell.
+- **Event reminders.** Choose a reminder for each event in the editor, and a default for new events in Settings >
+  Calendars and contacts (15 minutes unless you change it). Brevduva shows the reminder as a notification, with Join
+  for an online meeting and Snooze 5 min; a click opens the event. Reminders missed while the app was closed are
+  shown when it starts, if the event isn't over.
+- **Buttons on new-mail notifications:** Reply, Archive and Mark as read, which work offline too.
+- **Notification settings** in Settings > Notifications and privacy: new mail per account, and event reminders on
+  or off.
+- **A time zone for each event.** New events are saved in your time zone, and you can pick another one in the
+  editor.
+
+### Fixed
+
+- **Invitations are sent again.** Since 1.0, people you added to an event were dropped when you saved it. They are
+  now kept and invited: by the calendar server when it sends invitations itself (as Nextcloud does), otherwise by
+  mail from your account. Changes and cancellations reach them the same way. If people can't be told, for example
+  while you are offline, the event is still saved and Brevduva says so.
+- **Repeating events keep their time across daylight saving time.** Since 1.0, new events were saved in UTC, so a
+  weekly 09:00 meeting moved by an hour when the clocks changed.
+- The README and a few settings texts described the old Node.js and PostgreSQL service; they now describe the app as
+  it is.
+
+### Tested
+
+- Invitations, changes and cancellations against Radicale (sent by mail) and Nextcloud (sent by the server, once):
+  the guest's mail, the event's time zone and a repeating event across the change to summer time.
+
 ## [1.1.0] - 2026-12-12
 
 ### Added
@@ -398,7 +434,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.1.2
 [1.1.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.1.0
 [1.0.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.0.0
 [0.12.4]: https://github.com/martindahlswe/brevduva/releases/tag/v0.12.4

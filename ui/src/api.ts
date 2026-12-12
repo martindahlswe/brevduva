@@ -41,6 +41,8 @@ export interface MessageItem {
   threadId?: string | null; count?: number; unseenCount?: number; names?: string[];
   /** Search results only */
   folderId?: string; folderName?: string;
+  /** Its conversation is muted: new mail in it skips the Inbox (only sent when true) */
+  muted?: boolean;
 }
 export type SignatureStatus = "valid" | "untrusted" | "mismatch" | "expired" | "invalid" | "unknown-key";
 export interface SecurityInfo {
@@ -154,6 +156,9 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
 export type BulkAction = "read" | "unread" | "star" | "unstar" | "move" | "copy" | "delete" | "spam" | "notspam" | "snooze" | "label" | "unlabel";
 export const bulk = (body: Record<string, unknown>) =>
   api<{ affected: number; undo: string | null }>("/messages/bulk", { method: "POST", body: JSON.stringify(body) });
+/** Mute (or unmute) the conversations of these messages; muting archives them. `undo` moves them back (with undoMove). */
+export const muteThreads = (messageIds: string[], muted: boolean) =>
+  api<{ muted: boolean; threads: number; archived: number; undo: string | null }>("/threads/mute", { method: "POST", body: JSON.stringify({ messageIds, muted }) });
 export const undoMove = (token: string) => api<{ restored: number }>(`/undo/${token}`, { method: "POST" });
 
 export const isEmail = (s: string) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(s);
