@@ -1,6 +1,6 @@
 [package]
 name = "brevduva"
-version = "1.1.2"
+version = "1.2.0"
 description = "Brevduva on Tauri: the webview spike (docs/rust-tauri-plan.md, Phase 0 step 3)"
 authors = ["Martin Dahl"]
 license = "Apache-2.0"
