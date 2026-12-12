@@ -455,13 +455,30 @@ impl Core {
     /// SMTP delivery, then a copy in Sent (unless the provider files one itself). `delivered` runs as soon as the server
     /// has taken the message, before the copy is saved.
     pub(crate) async fn deliver(&self, account_id: &str, p: &Prepared, delivered: impl AsyncFnOnce() -> Result<(), Error>) -> Result<(), Error> {
+        self.deliver_parts(account_id, p, false, |_| std::future::ready(()), delivered).await
+    }
+
+    /// [`Core::deliver`] in parts: the main transaction (skipped when `main_sent`: an earlier try sent it), then each
+    /// Bcc copy, `sent` told of each that went, so that a try after a failure sends only what didn't go.
+    pub(crate) async fn deliver_parts<F: Future<Output = ()>>(
+        &self,
+        account_id: &str,
+        p: &Prepared,
+        main_sent: bool,
+        sent: impl Fn(Part) -> F,
+        delivered: impl AsyncFnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let (imap, smtp_server) = self.account_servers(account_id).await?;
-        if !p.to.is_empty() {
-            smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await.map_err(smtp_refused)?;
+        if !p.to.is_empty() && !main_sent {
+            let r = smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await;
+            went(r, &imap.host).await?;
+            sent(Part::Main).await;
         }
         // Bcc copies encrypted one by one go in transactions of their own
         for (to, raw) in &p.copies {
-            smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await.map_err(smtp_refused)?;
+            let r = smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await;
+            went(r, &imap.host).await?;
+            sent(Part::Copy(to.clone())).await;
         }
         delivered().await?;
         if auto_saves_sent(&smtp_server.host) {
@@ -844,6 +861,34 @@ impl Core {
     }
 }
 
+/// A part of a delivery that went: the main transaction (To and Cc, or everyone), or the copy for one Bcc recipient.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Part {
+    Main,
+    Copy(String),
+}
+
+/// A send's result as the core's error. The outgoing server not reached with no network is waited for; but when the
+/// incoming server's name (`imap_host`) can be looked up, the network is there, and the outgoing server's name may be
+/// wrong (a typo would otherwise be waited for forever): then it is a failure that may pass, tried for a day.
+async fn went(r: Result<(), smtp::SmtpError>, imap_host: &str) -> Result<(), Error> {
+    match r {
+        Ok(()) => Ok(()),
+        Err(e) => Err(smtp_refused(offline_or_not(e, imap_host).await)),
+    }
+}
+
+/// See [`went`]: an `Offline` failure is only that when `imap_host` can't be looked up either.
+pub(crate) async fn offline_or_not(e: smtp::SmtpError, imap_host: &str) -> smtp::SmtpError {
+    if e.1 != smtp::Failure::Offline {
+        return e;
+    }
+    let found = tokio::time::timeout(std::time::Duration::from_secs(5), tokio::net::lookup_host((imap_host, 0)))
+        .await
+        .is_ok_and(|r| r.is_ok_and(|mut a| a.next().is_some()));
+    if found { smtp::SmtpError(e.0, smtp::Failure::Temporary) } else { e }
+}
+
 /// An SMTP failure as the core's error: what may work later is `Lost`, no network `Offline` (the outbox tells them
 /// apart from a refusal, which stops).
 pub(crate) fn smtp_refused(e: smtp::SmtpError) -> Error {
@@ -932,5 +977,17 @@ mod tests {
         assert!(back.contains("font-size:18px") || back.contains("font-size: 18px"), "{back}");
         assert!(back.contains("<u>du</u>"), "{back}");
     }
-}
 
+    #[tokio::test]
+    async fn an_outgoing_server_not_found_with_the_network_there_is_not_waited_for_forever() {
+        let not_found = || smtp::SmtpError("The outgoing mail server address \"smtp.exmaple.test\" could not be found.".into(), smtp::Failure::Offline);
+        // the incoming server's name can be looked up: the network is there, the outgoing server's name may be wrong
+        let e = offline_or_not(not_found(), "localhost").await;
+        assert_eq!(e.1, smtp::Failure::Temporary);
+        assert!(matches!(smtp_refused(e), Error::Refused(Refusal::Lost, _)));
+        // neither can: no network, wait for it
+        assert_eq!(offline_or_not(not_found(), "imap.nowhere.invalid").await.1, smtp::Failure::Offline);
+        // anything else is left as it is
+        assert_eq!(offline_or_not(smtp::SmtpError("x".into(), smtp::Failure::Permanent), "localhost").await.1, smtp::Failure::Permanent);
+    }
+}

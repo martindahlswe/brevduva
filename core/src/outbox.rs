@@ -6,7 +6,10 @@
 //!    and is never sent again by itself: it is marked failed, with a word to check Sent first
 //!  - what failed stays listed until it's removed, so a failure is never silent
 //!  - a failure that may pass (the connection, a busy server) before the message itself went is tried again by itself after 1, 2, 5, 10 and 30
-//!    minutes, then every 30 minutes for a day; with no network at all it waits for the connection without counting.
+//!    minutes, then every 30 minutes for a day; with no network at all it waits for the connection without counting
+//!    (the outgoing server's name not found while the incoming server's is counts as a failure that may pass).
+//!  - encrypted mail with Bcc goes in parts (the main transaction, one per Bcc copy): what went is kept, and a try
+//!    after a failure sends only the rest
 //!    A refusal (no such address, the sign-in, too large) stops at once, with what to do, and so does a failure once
 //!    the message itself went (the server may have taken it). "Send now" tries at once.
 
@@ -19,7 +22,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::compose::Prepared;
+use crate::compose::{Part, Prepared};
 use crate::store::rusqlite::params;
 use crate::{Core, Error, Event, Refusal, store};
 
@@ -96,8 +99,8 @@ pub(crate) fn iso(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
-/// A claimed row: id, account, from, to (JSON), sealed raw, copies, draft uid.
-type Claimed = (i64, String, String, String, Option<Vec<u8>>, Option<String>, Option<i64>);
+/// A claimed row: id, account, from, to (JSON), sealed raw, copies, draft uid, whether the main transaction went.
+type Claimed = (i64, String, String, String, Option<Vec<u8>>, Option<String>, Option<i64>, bool);
 
 struct Row {
     id: i64,
@@ -107,6 +110,7 @@ struct Row {
     raw: Vec<u8>,
     copies: Option<String>,
     draft_uid: Option<u32>,
+    main_sent: bool,
 }
 
 impl Core {
@@ -277,19 +281,19 @@ impl Core {
                     for id in picked {
                         out.push(tx.query_row(
                             "update outbox set status = 'sending', claimed_at = ?2 where id = ?1 and status = 'pending'
-                             returning id, account_id, from_addr, to_addrs, raw, copies, draft_uid",
+                             returning id, account_id, from_addr, to_addrs, raw, copies, draft_uid, main_sent",
                             params![id, now],
-                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
                         )?);
                     }
                     tx.commit()?;
                     Ok(out)
                 })
                 .await?;
-            for (id, account_id, from, to, raw, copies, draft_uid) in rows {
+            for (id, account_id, from, to, raw, copies, draft_uid, main_sent) in rows {
                 self.outbox.in_flight.lock().unwrap_or_else(|p| p.into_inner()).insert(account_id.clone());
                 let raw = raw.and_then(|r| self.secrets.open_for("outbox", &r, &account_id).ok()).unwrap_or_default();
-                let row = Row { id, account_id, from, to: serde_json::from_str(&to).unwrap_or_default(), raw, copies, draft_uid: draft_uid.map(|u| u as u32) };
+                let row = Row { id, account_id, from, to: serde_json::from_str(&to).unwrap_or_default(), raw, copies, draft_uid: draft_uid.map(|u| u as u32), main_sent };
                 let core = self.clone();
                 tokio::spawn(async move { core.deliver_row(row).await });
             }
@@ -320,7 +324,29 @@ impl Core {
             let p = Prepared { raw: r.raw.clone(), from: r.from.clone(), to: r.to.clone(), copies, message_id: String::new() };
             let (id, account, draft) = (r.id, r.account_id.clone(), r.draft_uid);
             let flag = delivered.clone();
-            self.deliver(&r.account_id, &p, async || {
+            // what an earlier try sent is kept, so that this one sends only the rest
+            let part_sent = |part: Part| {
+                let core = self.clone();
+                async move {
+                    let r = match part {
+                        Part::Main => core.read(move |c| c.execute("update outbox set main_sent = 1 where id = ?1", [id])).await,
+                        Part::Copy(to) => {
+                            core.read(move |c| {
+                                c.execute(
+                                    "update outbox set copies = (select json_group_array(json(value)) from json_each(copies) where json_extract(value, '$.to') is not ?2)
+                                     where id = ?1 and copies is not null",
+                                    params![id, to],
+                                )
+                            })
+                            .await
+                        }
+                    };
+                    if let Err(e) = r {
+                        crate::note!("could not keep what of queued message {id} went: {e}");
+                    }
+                }
+            };
+            self.deliver_parts(&r.account_id, &p, r.main_sent, part_sent, async || {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
                 self.read(move |c| c.execute("update outbox set status = 'sent', raw = null, copies = null where id = ?1 and status = 'sending'", [id])).await?;
                 self.follow_up_sent(id).await;
@@ -475,5 +501,103 @@ mod tests {
         // lost once the message itself went: it may have been delivered, so it is never sent again by itself
         let maybe = crate::mail::smtp::SmtpError(format!("The connection was lost. {MAYBE_SENT}"), crate::mail::smtp::Failure::MaybeSent);
         assert_eq!(after_failure(&crate::compose::smtp_refused(maybe)), AfterFailure::Stop);
+    }
+
+    /// A test SMTP server: the recipients of each message it took, in order; a recipient in `refuse_once` is answered
+    /// 451 (busy) the first time.
+    async fn fake_smtp(refuse_once: &'static str) -> (u16, std::sync::Arc<Mutex<Vec<Vec<String>>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let took = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let (t, refused) = (took.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { return };
+                let (t, refused) = (t.clone(), refused.clone());
+                tokio::spawn(async move {
+                    let (r, mut w) = s.into_split();
+                    let mut r = BufReader::new(r);
+                    let _ = w.write_all(b"220 test ESMTP\r\n").await;
+                    let (mut rcpts, mut in_data, mut line) = (Vec::new(), false, String::new());
+                    while {
+                        line.clear();
+                        r.read_line(&mut line).await.unwrap_or(0) > 0
+                    } {
+                        if in_data {
+                            if line == ".\r\n" {
+                                in_data = false;
+                                t.lock().unwrap().push(std::mem::take(&mut rcpts));
+                                let _ = w.write_all(b"250 queued\r\n").await;
+                            }
+                            continue;
+                        }
+                        let upper = line.to_uppercase();
+                        let reply: &[u8] = if upper.starts_with("EHLO") {
+                            b"250-test\r\n250 8BITMIME\r\n"
+                        } else if upper.starts_with("RCPT") {
+                            let a = line.split(['<', '>']).nth(1).unwrap_or("").to_string();
+                            if a == refuse_once && !refused.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                b"451 4.3.0 busy\r\n"
+                            } else {
+                                rcpts.push(a);
+                                b"250 ok\r\n"
+                            }
+                        } else if upper.starts_with("DATA") {
+                            in_data = true;
+                            b"354 go on\r\n"
+                        } else if upper.starts_with("QUIT") {
+                            b"221 bye\r\n"
+                        } else {
+                            b"250 ok\r\n"
+                        };
+                        let _ = w.write_all(reply).await;
+                    }
+                });
+            }
+        });
+        (port, took)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_try_after_a_failure_sends_only_what_did_not_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (port, took) = fake_smtp("dy@x.test").await;
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', 993, 'tls', 'u', ?1, '127.0.0.1', ?2, 'none', 'u', ?1, 0)",
+                params![pw, port],
+            )
+        })
+        .await
+        .unwrap();
+        let raw = b"From: me@x.test\r\nTo: bo@x.test\r\nSubject: Hi\r\n\r\nHello\r\n".to_vec();
+        let p = Prepared { raw: raw.clone(), from: "me@x.test".into(), to: vec!["bo@x.test".into()], copies: vec![("cy@x.test".into(), raw.clone()), ("dy@x.test".into(), raw)], message_id: String::new() };
+        core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
+        let settled = async || {
+            for _ in 0..200 {
+                let w = core.outbox().await.unwrap();
+                if w.iter().all(|w| w.status != "sending") {
+                    return w;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            panic!("still sending");
+        };
+        core.outbox_tick().await;
+        // the main transaction and the first Bcc copy went, the second copy found the server busy: tried again later
+        let w = settled().await;
+        assert_eq!((w[0].status.as_str(), w[0].retry.as_deref()), ("pending", Some("later")), "{:?}", w[0].error);
+        let one = |a: &str| vec![a.to_string()];
+        assert_eq!(*took.lock().unwrap(), [one("bo@x.test"), one("cy@x.test")]);
+        core.read(|c| c.execute("update outbox set send_at = 0", [])).await.unwrap();
+        core.outbox_tick().await;
+        // the next try sends only the copy that didn't go
+        assert!(settled().await.is_empty());
+        assert_eq!(*took.lock().unwrap(), [one("bo@x.test"), one("cy@x.test"), one("dy@x.test")]);
     }
 }

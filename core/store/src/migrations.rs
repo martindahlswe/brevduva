@@ -507,6 +507,10 @@ const MIGRATIONS: &[&str] = &[
     "alter table outbox add column retry text;
      alter table outbox add column attempts integer not null default 0;
      alter table outbox add column failing_since integer;",
+    // 20 (1.2): a message sent in parts (encrypted mail with Bcc: the main transaction, then one per Bcc copy) keeps
+    // what went: `main_sent` once the main transaction went, and each copy that went leaves `copies`. A try after a
+    // failure sends only the rest, never a part twice.
+    "alter table outbox add column main_sent integer not null default 0;",
 ];
 
 pub(crate) const fn latest() -> i64 {
