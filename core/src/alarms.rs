@@ -47,6 +47,20 @@ const KEEP_FIRED: i64 = 3 * DAY;
 
 const FIRED: &str = "reminders_fired";
 const CHECKED: &str = "reminders_checked_at";
+/// How much expanding one calendar object may do for its reminders: steps through its series, and time. A daily
+/// series 50 years old is about 18 000 steps.
+const PER_OBJECT_STEPS: i64 = 40_000;
+const PER_OBJECT_MS: u64 = 500;
+
+/// Notes that the reminders of the event at `url` can't be worked out, once per event while the app runs (they are
+/// looked at every minute).
+fn skipped(url: &str, why: &str) {
+    static NOTED: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
+    let mut noted = NOTED.lock().unwrap_or_else(|e| e.into_inner());
+    if noted.get_or_insert_with(HashSet::new).insert(url.to_string()) {
+        crate::note!("reminders of {url} skipped: {why}");
+    }
+}
 const SNOOZES: &str = "reminder_snoozes";
 
 /// One alarm of one occurrence.
@@ -464,13 +478,19 @@ impl Core {
         .await?
         .map_err(sql)?;
         let me: HashSet<String> = self.my_addresses(Vec::new()).await?.into_iter().collect();
-        let mut budget = Budget::new(50_000, 1500);
         let mut out = Vec::new();
         for (cal, cal_url, url, sealed) in rows {
             let Ok(bytes) = self.secrets.open_for("dav", &sealed, &url) else { continue };
             let data = String::from_utf8_lossy(&bytes);
-            // one object the engine can't read doesn't hide the rest
-            let Ok(found) = alarms_in(&data, from, to, &mut budget, &me) else { continue };
+            // each object its own budget (a series is expanded from its start, so a few old daily ones mustn't use up
+            // everyone's); one the engine can't read, or that is too much to expand, doesn't hide the rest
+            let found = match alarms_in(&data, from, to, &mut Budget::new(PER_OBJECT_STEPS, PER_OBJECT_MS), &me) {
+                Ok(found) => found,
+                Err(e) => {
+                    skipped(&url, &e.to_string());
+                    continue;
+                }
+            };
             out.extend(found.into_iter().map(|a| (a, (cal.clone(), cal_url.clone(), url.clone()))));
         }
         out.sort_by_key(|(a, _)| a.trigger);

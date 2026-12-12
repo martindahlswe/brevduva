@@ -1,12 +1,14 @@
 //! Follow-up reminders ("Remind me if no reply"): a message you sent is remembered with a time. A reply in its
 //! conversation from someone else cancels the reminder by itself; when the time comes without one, a copy of the sent
-//! message is put in the Inbox, unread, so you see it again (on every device: the copy is on the mail server). The
+//! message is put at the top of the Inbox, unread, so you see it again (on every device: the copy is on the mail server). The
 //! original stays in Sent, so archiving or deleting the copy is all it takes to put it away again.
 //!  - a reply is a message of the conversation (by its thread keys, threads.rs), not from one of your own addresses and
 //!    not in Junk, that names the sent message in In-Reply-To or References, or is dated after it; never a copy of the
 //!    sent message itself (its Message-ID), as a mailing list sends it back with its From rewritten (DMARC)
+//!  - the copy is added with today's Date, so it is at the top of the Inbox and announced as new mail
 //!  - due reminders are looked at with the snoozes (every 20 seconds); one whose sent message can't be found or copied
-//!    yet is tried again in 10 minutes, and given up after a day of tries
+//!    yet is tried again in 10 minutes, and given up after a day of such tries; while the mail server can't be
+//!    reached (offline) it is tried again without counting
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -261,6 +263,12 @@ impl Core {
                     let _ = self.read(move |c| c.execute("delete from follow_ups where id = ?1", [id])).await;
                     self.publish(Event::Outbox { account_id: account.clone() });
                 }
+                Err(Missed::Later(e)) => {
+                    // offline or the like: no try used up, however long it takes
+                    crate::note!("follow-up reminder not brought back yet (not counted); trying again later: {e}");
+                    let later = store::now_ms() + RETRY_MS;
+                    let _ = self.read(move |c| c.execute("update follow_ups set due = ?2 where id = ?1", params![id, later])).await;
+                }
                 Err(e) if attempts + 1 >= MAX_ATTEMPTS => {
                     crate::note!("gave up a follow-up reminder: {e}");
                     let _ = self.read(move |c| c.execute("delete from follow_ups where id = ?1", [id])).await;
@@ -275,45 +283,79 @@ impl Core {
         }
     }
 
-    /// Puts the sent message `key` in the account's Inbox, unread: the copy already there is marked unread, otherwise
-    /// the one in Sent is copied.
-    async fn bring_back(&self, account_id: &str, key: &str) -> Result<(), Error> {
+    /// Puts the sent message `key` back at the top of the account's Inbox, unread: a copy of it is added to the Inbox
+    /// with today's Date (and so today's arrival time), so it sorts as new mail and is announced as such. A copy that
+    /// was in the Inbox already (sent to yourself) is replaced by the new one.
+    async fn bring_back(&self, account_id: &str, key: &str) -> Result<(), Missed> {
         let (a, k) = (account_id.to_string(), key.to_string());
-        let found = self.read(move |c| copy_of(c, &a, &k)).await?;
-        let Some((fid, path, uid, in_inbox)) = found else { return Err(Error::Refused(Refusal::NotFound, "The sent message is not here (yet)".into())) };
-        let inbox = self.inbox(account_id).await?.ok_or_else(|| Error::Refused(Refusal::NotFound, "INBOX not found".into()))?;
-        let (imap, _) = self.account_servers(account_id).await?;
-        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let found = self.read(move |c| copy_of(c, &a, &k)).await.map_err(Missed::Later)?;
+        let Some((fid, path, uid, in_inbox)) = found else {
+            return Err(Missed::Counted(Error::Refused(Refusal::NotFound, "The sent message is not here (yet)".into())));
+        };
+        let inbox = self.inbox(account_id).await.map_err(Missed::Later)?.ok_or_else(|| Missed::Counted(Error::Refused(Refusal::NotFound, "INBOX not found".into())))?;
+        let (imap, _) = self.account_servers(account_id).await.map_err(Missed::Counted)?;
+        // not reachable (offline, the server down): tried again without counting
+        let mut s = Session::open(&imap).await.map_err(|e| Missed::Later(crate::sync::refused(e)))?;
         let r = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             s.select(&path).await?;
+            let Some(raw) = s.fetch_raw(uid as u32).await? else { return Ok(false) };
+            s.append(&inbox.1, &[], &dated(&raw, &chrono::Local::now().to_rfc2822())).await?;
             if in_inbox {
-                return s.store_flags_many(&[uid as u32], &[], &["\\Seen"]).await;
+                s.delete_many(&[uid as u32]).await?;
             }
-            let landed = s.copy_many(&[uid as u32], &inbox.1).await?;
-            s.select(&inbox.1).await?;
-            let mut uids: Vec<u32> = landed.iter().map(|p| p.1).collect();
-            if uids.is_empty() {
-                // a server without UIDPLUS: found by its Message-ID (the newest copy)
-                uids = s.uids_with_message_id(key).await?.into_iter().max().into_iter().collect();
-            }
-            if !uids.is_empty() {
-                s.store_flags_many(&uids, &[], &["\\Seen"]).await?;
-            }
-            Ok(())
+            Ok(true)
         })
         .await;
         s.logout().await;
         match r {
-            Ok(r) => r.map_err(crate::sync::refused)?,
-            Err(_) => return Err(Error::Refused(Refusal::Unavailable, "Bringing back the message took too long".into())),
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => return Err(Missed::Counted(Error::Refused(Refusal::NotFound, "The sent message is no longer on the mail server".into()))),
+            Ok(Err(e @ crate::mail::imap::ImapError::Lost(_))) => return Err(Missed::Later(crate::sync::refused(e))),
+            Ok(Err(e)) => return Err(Missed::Counted(crate::sync::refused(e))),
+            Err(_) => return Err(Missed::Later(Error::Refused(Refusal::Unavailable, "Bringing back the message took too long".into()))),
         }
         self.sync_soon(inbox.0);
-        if in_inbox {
+        if !in_inbox {
             self.sync_soon(fid);
         }
         self.publish(Event::Sync { account_id: account_id.to_string(), folder_id: None });
         Ok(())
     }
+}
+
+/// Why a reminder's message wasn't brought back: a try that counts toward giving up (the message isn't there, the
+/// server refused the copy), or one that is just tried again later (offline, the connection lost, the database busy).
+#[derive(Debug)]
+enum Missed {
+    Counted(Error),
+    Later(Error),
+}
+
+impl std::fmt::Display for Missed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Missed::Counted(e) | Missed::Later(e) => e.fmt(f),
+        }
+    }
+}
+
+/// The message `raw` with its Date header(s) replaced by `date` (put first), the rest as it was.
+fn dated(raw: &[u8], date: &str) -> Vec<u8> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 2).or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|i| i + 1)).unwrap_or(raw.len());
+    let (head, body) = raw.split_at(end);
+    let mut out = format!("Date: {date}\r\n").into_bytes();
+    let mut skipping = false;
+    for line in head.split_inclusive(|b| *b == b'\n') {
+        let folded = matches!(line.first(), Some(b' ' | b'\t'));
+        if !folded {
+            skipping = line.len() >= 5 && line[..5].eq_ignore_ascii_case(b"date:");
+        }
+        if !skipping {
+            out.extend_from_slice(line);
+        }
+    }
+    out.extend_from_slice(body);
+    out
 }
 
 #[cfg(test)]
@@ -412,6 +454,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_copy_brought_back_is_dated_now() {
+        let raw = b"Message-ID: <me1@x.test>\r\nDATE: Mon, 7 Dec 2026 09:00:00 +0100\r\n (folded on)\r\nSubject: Offert\r\n\r\nDate: in the body stays\r\n";
+        let out = String::from_utf8(dated(raw, "Sat, 12 Dec 2026 10:00:00 +0100")).unwrap();
+        assert_eq!(
+            out,
+            "Date: Sat, 12 Dec 2026 10:00:00 +0100\r\nMessage-ID: <me1@x.test>\r\nSubject: Offert\r\n\r\nDate: in the body stays\r\n"
+        );
+        // bare newlines, and a message with no Date at all
+        assert_eq!(String::from_utf8(dated(b"Subject: a\nDate: x\n\nbody", "D")).unwrap(), "Date: D\r\nSubject: a\n\nbody");
+        assert_eq!(String::from_utf8(dated(b"Subject: a\r\n\r\n", "D")).unwrap(), "Date: D\r\nSubject: a\r\n\r\n");
+        // the new Date is what the list sorts by and what new-mail notifications look at
+        let raw = dated(b"Date: Mon, 7 Dec 2026 09:00:00 +0100\r\nSubject: a\r\n\r\nx", "Sat, 12 Dec 2026 10:00:00 +0100");
+        let f = crate::mail::headers::Fetched { uid: 1, flags: vec![], size: 1, has_attachments: false, invite: false, internal_date: Some(0), header_block: &raw };
+        assert_eq!(crate::mail::headers::to_row(f).date, chrono::DateTime::parse_from_rfc2822("Sat, 12 Dec 2026 10:00:00 +0100").unwrap().timestamp_millis());
+    }
+
+    #[test]
     fn the_sent_copy_is_found_inbox_first() {
         let c = db();
         add(&c, 2, 7, "<me1@x.test>", "", &[], "me@x.test", 10_000);
@@ -449,6 +508,30 @@ pub(crate) mod tests {
         let (due, attempts): (i64, i64) =
             core.read(|c| c.query_row("select due, attempts from follow_ups where msgid = '<me1@x.test>'", [], |r| Ok((r.get(0)?, r.get(1)?)))).await.unwrap();
         assert!(due >= now + RETRY_MS - 1000 && attempts == 1, "{due} {attempts}");
+        // its sent message is here now, but the mail server can't be reached (offline): tried again, no try used up
+        let sealed = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute("update accounts set imap_password_enc = ?1, smtp_password_enc = ?1 where id = 'a'", [sealed])?;
+            c.execute_batch(
+                "update accounts set imap_host = '127.0.0.1', imap_port = 1, imap_security = 'none' where id = 'a';
+                 insert into folders (id, account_id, path, name, special_use) values (1, 'a', 'INBOX', 'Inbox', '\\Inbox');
+                 insert into folders (id, account_id, path, name, special_use) values (2, 'a', 'Sent', 'Sent', '\\Sent');
+                 update follow_ups set due = 0 where msgid = '<me1@x.test>';",
+            )?;
+            c.execute(
+                "insert into messages (folder_id, uid, message_id, subject, from_name, from_addr, to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text)
+                 values (2, 5, '<Me1@x.test>', 'Offert', '', 'me@x.test', '[]', '[]', 1, '[]', 1, 0, 1, 0, '')",
+                [],
+            )?;
+            let id = c.last_insert_rowid();
+            crate::threads::assign(c, "a", &[id])
+        })
+        .await
+        .unwrap();
+        core.wake_follow_ups().await;
+        let (due, attempts): (i64, i64) =
+            core.read(|c| c.query_row("select due, attempts from follow_ups where msgid = '<me1@x.test>'", [], |r| Ok((r.get(0)?, r.get(1)?)))).await.unwrap();
+        assert!(due >= now + RETRY_MS - 1000 && attempts == 1, "offline counted: {due} {attempts}");
         // the one not due is left alone; cancelling removes it
         let later = core.follow_ups().await.unwrap().into_iter().find(|f| f.subject == "Later").unwrap();
         core.cancel_follow_up(&later.id).await.unwrap();
