@@ -156,6 +156,30 @@ pub(crate) fn new_from_refused(c: &rusqlite::Connection, fid: i64, ids: &[i64]) 
     .collect()
 }
 
+/// What a change of the Screener's filters is for.
+enum Follow {
+    /// A decision: a No (`refuse`) or not.
+    Decided { refuse: bool },
+    /// The decision was forgotten; these accounts had its rule.
+    Forgotten(Vec<String>),
+}
+
+/// A change to one account's filters: add a sender's rule (filing into the Junk folder given), or take it out.
+#[derive(Debug, Clone)]
+enum Edit {
+    Add(String, String),
+    Remove(String),
+}
+
+impl Edit {
+    fn apply(self, cfg: &mut Config) -> bool {
+        match self {
+            Edit::Add(address, junk) => add_refusal(cfg, &address, &junk),
+            Edit::Remove(address) => remove_refusal(cfg, &address),
+        }
+    }
+}
+
 /// The filter rule's id for a sender you said No to (at most 40 characters, as the filters allow).
 fn rule_id(address: &str) -> String {
     // FNV-1a: the same address gives the same id on every computer
@@ -402,48 +426,95 @@ impl Core {
     /// `DELETE /api/screener/{address}`: forgets the decision about a sender (and a No's filters). Their mail moved to
     /// Junk stays there (the decision's Undo moves it back).
     pub async fn undecide(&self, address: &str) -> Result<Value, Error> {
+        let me = self.clone();
+        self.undecide_with(address, move |acc, edit| {
+            let me = me.clone();
+            async move { me.change_filters(&acc, move |cfg| edit.apply(cfg)).await }
+        })
+        .await
+    }
+
+    /// [`Core::undecide`], the filters changed by `change`.
+    async fn undecide_with<F, Fut>(&self, address: &str, change: F) -> Result<Value, Error>
+    where
+        F: Fn(String, Edit) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<bool, Error>> + Send,
+    {
         let Some(a) = address_of(address) else { return Err(Error::Refused(Refusal::NotFound, "Not found".into())) };
         let key = a.clone();
-        let removed = self.read(move |c| c.execute("delete from screener where address = ?1", [key])).await?;
-        self.filters_follow(a.clone(), Vec::new(), false).await;
+        // the accounts that have the No's rule go with the row: read in the same step, so their rules can go too
+        let removed: Option<String> = self.read(move |c| c.query_row("delete from screener where address = ?1 returning sieve_accounts", [key], |r| r.get(0)).optional()).await?;
+        let had: Vec<String> = removed.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+        if !had.is_empty() {
+            self.filters_follow_with(a.clone(), Vec::new(), Follow::Forgotten(had), change).await;
+        }
         let accounts: Vec<String> = self.read(|c| c.prepare("select id from accounts")?.query_map([], |r| r.get(0))?.collect()).await?;
         for acc in accounts {
             self.publish(Event::Sync { account_id: acc, folder_id: None });
         }
-        Ok(json!({ "address": a, "removed": removed > 0 }))
+        Ok(json!({ "address": a, "removed": removed.is_some() }))
     }
 
-    /// Brings the filters in line with a decision: for a No, a rule filing the sender's mail into Junk on each of
-    /// `targets` (account, its Junk folder's path); otherwise the rules made for an earlier No go. Waits at most
-    /// [`FILTER_WAIT`]; the rest goes on in the background. "added", "none" or "pending".
+    /// Brings the filters in line with a decision: for a No (`refuse`), a rule filing the sender's mail into Junk on
+    /// each of `targets` (account, its Junk folder's path); otherwise the rules made for an earlier No go. Waits at
+    /// most [`FILTER_WAIT`]; the rest goes on in the background. "added", "none" or "pending".
     async fn filters_follow(&self, address: String, targets: Vec<(String, String)>, refuse: bool) -> &'static str {
         let me = self.clone();
+        let change = move |acc: String, edit: Edit| {
+            let me = me.clone();
+            async move { me.change_filters(&acc, move |cfg| edit.apply(cfg)).await }
+        };
+        self.filters_follow_with(address, targets, Follow::Decided { refuse }, change).await
+    }
+
+    /// [`Core::filters_follow`], the filters changed by `change`. One sender's filters change one at a time, and each
+    /// change follows the decision as it is when its turn comes: a No still adding its rule when a Yes comes leaves
+    /// the Yes to take it out again, and a change for a decision made since is left to that decision's own.
+    async fn filters_follow_with<F, Fut>(&self, address: String, targets: Vec<(String, String)>, follow: Follow, change: F) -> &'static str
+    where
+        F: Fn(String, Edit) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<bool, Error>> + Send,
+    {
+        let me = self.clone();
         let task = tokio::spawn(async move {
+            let _turn = me.locks.hold(format!("screener:{address}")).await;
             let a = address.clone();
-            let before: Vec<String> = me
+            let now: Option<(String, Vec<String>)> = me
                 .read(move |c| {
-                    Ok(c.query_row("select sieve_accounts from screener where address = ?1", [a], |r| r.get::<_, String>(0))
-                        .optional()?
-                        .and_then(|s| serde_json::from_str(&s).ok())
-                        .unwrap_or_default())
+                    c.query_row("select decision, sieve_accounts from screener where address = ?1", [a], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                        .optional()
                 })
                 .await
-                .unwrap_or_default();
+                .unwrap_or_default()
+                .map(|(d, s)| (d, serde_json::from_str(&s).unwrap_or_default()));
+            let (refuse, before) = match (follow, now) {
+                // forgotten: the rules it had go, but not one a No made since holds
+                (Follow::Forgotten(had), now) => {
+                    let held = now.filter(|(d, _)| d == "no").map(|(_, s)| s).unwrap_or_default();
+                    for acc in had.iter().filter(|a| !held.contains(a)) {
+                        if change(acc.clone(), Edit::Remove(address.clone())).await.is_err() {
+                            crate::note!("could not remove the Screener's filter rule for {address} on {acc}");
+                        }
+                    }
+                    return "none";
+                }
+                (Follow::Decided { refuse }, Some((d, before))) if (d == "no") == refuse => (refuse, before),
+                // decided otherwise since, or forgotten: that change follows it
+                (Follow::Decided { .. }, _) => return "none",
+            };
             let mut have: Vec<String> = Vec::new();
             if refuse {
                 for (acc, junk) in &targets {
-                    let (addr, junk) = (address.clone(), junk.clone());
-                    if before.contains(acc) || matches!(me.change_filters(acc, move |cfg| add_refusal(cfg, &addr, &junk)).await, Ok(true)) {
+                    if before.contains(acc) || matches!(change(acc.clone(), Edit::Add(address.clone(), junk.clone())).await, Ok(true)) {
                         have.push(acc.clone());
                     }
                 }
                 let rest: Vec<String> = before.iter().filter(|b| !have.contains(b)).cloned().collect();
                 have.extend(rest);
             } else {
-                // the decision changed or went: every rule made for it goes (one that can't be reached now stays)
+                // the decision changed: every rule made for it goes (one that can't be reached now stays)
                 for acc in &before {
-                    let addr = address.clone();
-                    if me.change_filters(acc, move |cfg| remove_refusal(cfg, &addr)).await.is_err() {
+                    if change(acc.clone(), Edit::Remove(address.clone())).await.is_err() {
                         have.push(acc.clone());
                     }
                 }
@@ -697,5 +768,60 @@ mod tests {
         assert_eq!(n, "no");
         assert_eq!(core.undecide("ann@b.test").await.unwrap()["removed"], true);
         assert_eq!(core.undecide("ann@b.test").await.unwrap()["removed"], false);
+    }
+
+    /// Filters kept in memory, one account's at a time; adding a rule takes `slow`.
+    #[allow(clippy::type_complexity)]
+    fn fake_filters(
+        slow: std::time::Duration,
+    ) -> (std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Config>>>, impl Fn(String, Edit) -> std::pin::Pin<Box<dyn Future<Output = Result<bool, Error>> + Send>> + Send + Sync + Clone + 'static) {
+        let all = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::<String, Config>::new()));
+        let held = all.clone();
+        let change = move |acc: String, edit: Edit| {
+            let all = held.clone();
+            Box::pin(async move {
+                if matches!(edit, Edit::Add(..)) {
+                    tokio::time::sleep(slow).await;
+                }
+                Ok(edit.apply(all.lock().unwrap().entry(acc).or_default()))
+            }) as std::pin::Pin<Box<dyn Future<Output = Result<bool, Error>> + Send>>
+        };
+        (all, change)
+    }
+
+    async fn sieve_accounts(core: &Core, address: &'static str) -> Option<String> {
+        core.read(move |c| c.query_row("select sieve_accounts from screener where address = ?1", [address], |r| r.get(0)).optional()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_no_takes_its_filter_rule_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (filters, change) = fake_filters(std::time::Duration::ZERO);
+        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        let targets = vec![("a".to_string(), "Junk".to_string())];
+        assert_eq!(core.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, change.clone()).await, "added");
+        assert_eq!(filters.lock().unwrap()["a"].rules.len(), 1);
+        assert_eq!(core.undecide_with("spam@y.test", change).await.unwrap()["removed"], true);
+        assert!(filters.lock().unwrap()["a"].rules.is_empty());
+        assert_eq!(sieve_accounts(&core, "spam@y.test").await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_yes_right_after_a_slow_no_leaves_no_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (filters, change) = fake_filters(std::time::Duration::from_millis(300));
+        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        let targets = vec![("a".to_string(), "Junk".to_string())];
+        let (c2, ch2) = (core.clone(), change.clone());
+        let no = tokio::spawn(async move { c2.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, ch2).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Yes while the No is still adding its rule
+        core.read(|c| c.execute("update screener set decision = 'yes' where address = 'spam@y.test'", [])).await.unwrap();
+        core.filters_follow_with("spam@y.test".into(), Vec::new(), Follow::Decided { refuse: false }, change).await;
+        no.await.unwrap();
+        assert!(filters.lock().unwrap()["a"].rules.is_empty());
+        assert_eq!(sieve_accounts(&core, "spam@y.test").await.as_deref(), Some("[]"));
     }
 }
