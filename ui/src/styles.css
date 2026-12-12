@@ -524,6 +524,18 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 .tb-sep { width: 1px; height: 18px; margin: 0 6px; background: var(--c-border-strong); opacity: .6; }
 .link-row { display: flex; gap: 6px; padding: 6px; border-bottom: 1px solid var(--c-border); }
 .link-row input { flex: 1; height: 30px; } .link-row .btn { height: 30px; flex: 0 0 auto; }
+.tb-select { height: 28px; max-width: 120px; padding: 0 4px; border: 0; border-radius: var(--r-sm); background: none; color: var(--c-text); font-size: 13px; cursor: pointer; }
+.tb-select:hover { background: var(--c-press); }
+.tb-color { display: inline-flex; flex-direction: column; align-items: center; line-height: 1; font-weight: 600; }
+.tb-color-bar { display: block; width: 14px; height: 3px; margin-top: 2px; border-radius: 1px; }
+.color-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border-bottom: 1px solid var(--c-border); }
+.swatch { width: 22px; height: 22px; padding: 0; border: 2px solid transparent; border-radius: 50%; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+.swatch.on { border-color: var(--c-text); }
+.swatch-custom { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.swatch-custom input[type="color"] { width: 28px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+.plain-bar { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border-bottom: 1px solid var(--c-border); background: var(--c-surface); font-size: 12.5px; }
+.plain-body { display: block; width: 100%; min-height: 260px; max-height: 46vh; padding: 12px 14px; border: 0; border-radius: 0; outline: none; resize: none; background: var(--c-bg); color: var(--c-text); font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plain-body:focus { box-shadow: none; }
 .editor-body { min-height: 260px; max-height: 46vh; overflow-y: auto; padding: 12px 14px; outline: none; line-height: 1.55; }
 .editor-body p { margin: 0 0 .6em; }
 .editor-body blockquote { margin: 0 0 .6em; padding-left: 12px; border-left: 3px solid var(--c-border-strong); color: var(--c-muted); }
@@ -854,7 +866,7 @@ html.native-chrome .compose-solo .modal-head :is(button, a, input, select, label
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor { flex: 1 1 0; display: flex; flex-direction: column; min-height: 150px; }
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor > :last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-:is(.float-frame.placed > .compose-win, .compose-solo) .editor-body { flex: 1; min-height: 90px; max-height: none; }
+:is(.float-frame.placed > .compose-win, .compose-solo) :is(.editor-body, .plain-body) { flex: 1; min-height: 90px; max-height: none; }
 
 /* ---- the desktop app on a Mac: the header is the window's title bar in every theme ----
    The window has an inset title bar: its traffic lights (at about 20, 19) sit at the start of the header, then the app's

@@ -18,6 +18,8 @@ import { MESSAGE_PICTURES } from "./pictures.ts";
 import { fmtTime } from "./format.ts";
 import { FloatWindow, useNarrow } from "./FloatWindow.tsx";
 import { openWindow } from "./popout.ts";
+import { signaturePlain } from "./htmlSignature.ts";
+import { findPlainSignature, hasFormatting, htmlToPlainText, plainToHtml, replacePlainSignature, writtenPlain } from "./plainText.ts";
 
 export interface ComposeInit {
   accountId?: string; identityId?: string; to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
@@ -25,6 +27,11 @@ export interface ComposeInit {
   note?: string;
   /** Initial rich-text body (takes precedence over `body`). */
   html?: string;
+  /** Written as plain text (the text is `body`): carried over from another composer. When not given: a reopened draft
+   * without an HTML part is plain text, a reply follows the original's format (if so set), anything else the setting. */
+  plain?: boolean;
+  /** The message replied to has no HTML part (replies.ts). */
+  originalPlain?: boolean;
   inReplyTo?: string; references?: string[]; attachments?: UploadedFile[];
   /** UID of an existing draft in the Drafts folder being edited. */
   draftUid?: number;
@@ -67,6 +74,13 @@ let attSeq = 0;
 const signatureOf = (i?: Identity) => (i?.signatureHtml?.trim() ? i.signatureHtml : i?.signatureText?.trim() ? textToHtml(i.signatureText) : "");
 /** The signature was entered as HTML and is kept as it is in the message (see htmlSignature.ts). */
 const sigAsHtml = (i?: Identity) => !!(i?.signatureIsHtml && i.signatureHtml?.trim());
+/** An address's signature as plain text: the text one, or the rich one's text. */
+const plainSignatureOf = (i?: Identity) => (i?.signatureText?.trim() ? i.signatureText.trim() : i?.signatureHtml?.trim() ? signaturePlain(i.signatureHtml) : "");
+/** Plain text without the signature (for a template). */
+const withoutPlainSignature = (text: string, known: string) => {
+  const f = findPlainSignature(text, known);
+  return f ? text.slice(0, f.start) + text.slice(f.end) : text;
+};
 const refresh = (delay = 1500) => setTimeout(() => window.dispatchEvent(new Event("brevduva:refresh")), delay);
 const addrs = (s: string) => parseRecipients(s).map((r) => r.raw);
 
@@ -103,12 +117,29 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     : baseHtml.startsWith("<p></p>")
       ? "<p></p>" + sigHtml + baseHtml.slice("<p></p>".length)
       : baseHtml + sigHtml;
+  // Plain text or rich text: see ComposeInit.plain
+  const [plain, setPlain] = useState(() => init.plain ?? (
+    init.draftUid ? init.html === undefined
+      : init.originalPlain !== undefined && getPref("replyInOriginalFormat") ? init.originalPlain
+        : getPref("composeFormat") === "plain"));
+  const plainRef = useRef<HTMLTextAreaElement>(null);
+  // what each editor starts with when it appears (at the start, or after switching)
+  const [richStart, setRichStart] = useState(initialHtml);
+  const [plainStart, setPlainStart] = useState(() => {
+    if (!plain) return "";
+    if (init.html === undefined && (init.draftUid || init.signatureIn || init.plain)) return init.body ?? "";
+    // the sender's plain signature where the rich one would be; a line to write on above a reply or forward
+    const t = htmlToPlainText(initialHtml, init.draftUid || init.signatureIn ? undefined : plainSignatureOf(initial?.identity) || undefined);
+    return initialHtml.startsWith("<p></p>") ? `\n\n${t}` : t;
+  });
+  const switched = useRef(false);
+  const warnedPlain = useRef(false);
   // The body is not React state: serialising the whole document on every keystroke (and redrawing the composer) made typing slow.
   // It is read from the editor when something needs it (flushBody), and at the latest a moment after typing stops.
   const body = useRef<EditorValue>(null!);
-  body.current ??= { html: initialHtml, text: init.html ? htmlToPlain(init.html) : init.body ?? "" };
-  const templateable = (h: string) => !!htmlToPlain(withoutSignature(h)).trim();
-  const [canTemplate, setCanTemplate] = useState(() => templateable(initialHtml));
+  body.current ??= plain ? { html: "", text: plainStart } : { html: initialHtml, text: init.html ? htmlToPlain(init.html) : init.body ?? "" };
+  const templateable = (v: EditorValue) => (plainRef.current || (!v.html && v.text) ? !!withoutPlainSignature(v.text, plainSignatureOf(sender?.identity)).trim() : !!htmlToPlain(withoutSignature(v.html)).trim());
+  const [canTemplate, setCanTemplate] = useState(() => templateable(body.current));
   const [atts, setAtts] = useState<Att[]>(() => (init.attachments ?? []).map((a) => ({ key: `a${++attSeq}`, id: a.id, filename: a.filename, size: a.size, progress: 1 })));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -135,17 +166,17 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const chain = useRef<Promise<void>>(Promise.resolve());
-  const latest = useRef({ identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, atts, sender, sec, readReceipt });
-  latest.current = { identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, atts, sender, sec, readReceipt };
+  const latest = useRef({ identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, plain, atts, sender, sec, readReceipt });
+  latest.current = { identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, plain, atts, sender, sec, readReceipt };
   /** Read the editor's text now, into `body` and `latest` (a new object: a kept version holds the old one). */
   const flushBody = () => {
-    const v = editorRef.current?.getValue();
+    const v = plainRef.current ? { html: "", text: plainRef.current.value } : editorRef.current?.getValue();
     if (!v || (v.html === body.current.html && v.text === body.current.text)) return body.current;
     body.current = v; latest.current = { ...latest.current, html: v.html, text: v.text };
     return v;
   };
   const bodyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const edit = () => { touch(); clearTimeout(bodyTimer.current); bodyTimer.current = setTimeout(() => setCanTemplate(templateable(flushBody().html)), 300); };
+  const edit = () => { touch(); clearTimeout(bodyTimer.current); bodyTimer.current = setTimeout(() => setCanTemplate(templateable(flushBody())), 300); };
   useEffect(() => () => clearTimeout(bodyTimer.current), []);
   const attRefs = (list: Att[]) => list.filter((a) => a.id).map((a) => attachmentRef({ id: a.id!, filename: a.filename }));
   const hasContent = () => { flushBody(); const l = latest.current; return !!(l.to || l.cc || l.bcc || l.subject || l.text.trim() || l.atts.length || /<img\b/i.test(l.html)); };
@@ -156,7 +187,9 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const asking = useRef(false); // a question is open (closing or deleting): Esc and the buttons do not ask twice
   const kept = useRef<Kept | null>(init.draftUid && initial && (init.carried?.kept ?? true) ? { uid: init.draftUid, account: initial.account.id, l: latest.current } : null);
   const draftBody = (l: typeof latest.current, replacesUid?: number) => JSON.stringify({
-    identityId: l.identityId, to: addrs(l.to), cc: addrs(l.cc), bcc: addrs(l.bcc), subject: l.subject, text: l.text, html: l.html,
+    identityId: l.identityId, to: addrs(l.to), cc: addrs(l.cc), bcc: addrs(l.bcc), subject: l.subject, text: l.text,
+    // plain text: no HTML part at all, so the draft reopens as plain text
+    html: l.plain ? undefined : l.html,
     inReplyTo: init.inReplyTo, references: init.references ?? [], attachments: attRefs(l.atts), replacesUid, readReceipt: l.readReceipt,
     security: l.sec.encrypt ? { encrypt: true, protocol: l.sec.protocol } : undefined,
   });
@@ -216,7 +249,11 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     const next = senders.find((s) => s.identity.id === id);
     if (next && draftAccount.current && next.account.id !== draftAccount.current) await deleteServerDraft(); // draft follows the account
     // Swap the signature: replace/remove the current block; if there is none, add the new one only when the previous sender had none either (otherwise the user deleted it on purpose).
-    editorRef.current?.setSignature(signatureOf(next?.identity), !signatureOf(sender?.identity), sigAsHtml(next?.identity));
+    if (plainRef.current) {
+      const prev = plainSignatureOf(sender?.identity);
+      plainRef.current.value = replacePlainSignature(plainRef.current.value, prev, plainSignatureOf(next?.identity), !prev);
+      flushBody();
+    } else editorRef.current?.setSignature(signatureOf(next?.identity), !signatureOf(sender?.identity), sigAsHtml(next?.identity));
     setIdentityId(id); touch();
   };
 
@@ -306,12 +343,15 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const loadTemplates = () => api<Template[]>("/templates").then(setTemplates).catch(() => setTemplates([]));
   useEffect(() => { loadTemplates(); }, []);
   const applyTemplate = (t: Template) => {
-    editorRef.current?.insertHtml(t.html || "<p></p>");
+    const ta = plainRef.current;
+    if (ta) { ta.setRangeText(htmlToPlainText(t.html), ta.selectionStart, ta.selectionEnd, "end"); ta.focus(); flushBody(); }
+    else editorRef.current?.insertHtml(t.html || "<p></p>");
     if (t.subject && !subject.trim()) setSubject(t.subject);
     touch();
   };
   const saveTemplate = async () => {
-    const tpl = withoutSignature(flushBody().html);
+    const v = flushBody();
+    const tpl = plainRef.current ? plainToHtml(withoutPlainSignature(v.text, plainSignatureOf(sender?.identity))) : withoutSignature(v.html);
     if (tpl.length > 200_000) { setErr("This message is too big to keep as a template. Pictures take a lot of room; remove them and try again."); return; }
     const name = await dialog.prompt({ title: "Save as a template", label: "Name", initial: subject.trim() || "Template", confirmLabel: "Save template" });
     if (!name) return;
@@ -359,7 +399,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       if (!ok) return;
     }
     const { html, text } = flushBody();
-    if (!atts.some((a) => a.id) && mentionsAttachment(writtenText(html))) {
+    if (!atts.some((a) => a.id) && mentionsAttachment(plain ? writtenPlain(text) : writtenText(html))) {
       const ok = await dialog.confirm({ title: "Send without an attachment?", message: "You mention an attachment, but nothing is attached.", confirmLabel: "Send anyway", cancelLabel: "Go back" });
       if (!ok) return;
     }
@@ -370,7 +410,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       const r = await api<{ queued?: boolean; outboxId?: string }>(`/accounts/${sender!.account.id}/send`, {
         method: "POST",
         body: JSON.stringify({
-          identityId, to: addrs(to), cc: addrs(cc), bcc: addrs(bcc), subject, text, html,
+          identityId, to: addrs(to), cc: addrs(cc), bcc: addrs(bcc), subject, text, html: plain ? undefined : html,
           inReplyTo: init.inReplyTo, references: init.references ?? [], attachments: attRefs(atts), draftUid: draft, ...(sendAt ? { sendAt: sendAt.toISOString() } : { delaySeconds: undoSeconds }),
           security: wants ? sec : undefined, readReceipt,
           ...(followUp ? { followUpAt: followUpDue(followUp, sendAt).toISOString() } : {}),
@@ -379,13 +419,55 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       dirty.current = false; onChanged(); refresh();
       onSent({
         outboxId: r.queued ? r.outboxId : undefined, delay: sendAt ? 0 : undoSeconds, scheduledFor: sendAt && +sendAt - Date.now() > 120_000 ? whenLabel(sendAt) : undefined,
-        snapshot: { accountId: sender!.account.id, identityId, to, cc, bcc, subject, html, inReplyTo: init.inReplyTo, references: init.references,
+        snapshot: { accountId: sender!.account.id, identityId, to, cc, bcc, subject, ...(plain ? { plain, body: text } : { html }), inReplyTo: init.inReplyTo, references: init.references,
           attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })), draftUid: draft, security: wants ? sec : undefined, readReceipt, followUp: followUp ?? undefined },
       });
       onClose();
     } catch (e: any) { setErr(e.message?.includes("Invalid input") ? "Check the recipients: at least one valid address is required." : e.message); }
     setBusy(false);
   };
+
+  // ---- plain text or rich text, switched for this message ----
+  const switchFormat = async (toPlain: boolean) => {
+    if (toPlain === plain || asking.current) return;
+    const cur = flushBody();
+    const id = sender?.identity;
+    if (toPlain) {
+      // asked once per message, and only when something of what was written would be lost
+      if (!warnedPlain.current && hasFormatting(withoutSignature(cur.html))) { // the signature has a plain version of its own
+        asking.current = true;
+        const ok = await dialog.confirm({ title: "Write as plain text?", message: "Fonts, colours, links, lists and pictures in the text are taken out. The words stay, and quoted mail becomes lines starting with “>”.", confirmLabel: "Use plain text" })
+          .finally(() => { asking.current = false; });
+        if (!ok) return;
+      }
+      warnedPlain.current = true;
+      const t = htmlToPlainText(cur.html, plainSignatureOf(id) || undefined);
+      const text = cur.html.startsWith("<p></p>") ? `\n\n${t}` : t;
+      body.current = { html: "", text };
+      setPlainStart(text);
+    } else {
+      // the text kept as typed; the signature and quoted lines become a signature block and a quote again
+      const known = plainSignatureOf(id);
+      const f = findPlainSignature(cur.text, known);
+      let html = plainToHtml(cur.text);
+      if (f) {
+        const sig = f.signature === known && signatureOf(id) ? sigBlock(signatureOf(id), sigAsHtml(id)) : sigBlock(plainToHtml(f.signature));
+        const after = cur.text.slice(f.end);
+        html = plainToHtml(cur.text.slice(0, f.start)) + sig + (after.trim() ? plainToHtml(after) : "");
+      }
+      body.current = { html, text: cur.text };
+      setRichStart(html);
+    }
+    switched.current = true;
+    latest.current = { ...latest.current, html: body.current.html, text: body.current.text, plain: toPlain };
+    setPlain(toPlain);
+    touch();
+  };
+  useEffect(() => {
+    const ta = plainRef.current;
+    if (!ta || !(switched.current || init.to)) return;
+    ta.focus(); ta.setSelectionRange(0, 0); ta.scrollTop = 0;
+  }, [plain]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- "Open in a new window": the draft is saved, and the window goes on with it (popout.ts) ----
   const narrow = useNarrow();
@@ -403,7 +485,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     const l = latest.current;
     const shown = win.show({
       accountId: draftAccount.current ?? l.sender?.account.id, identityId: l.identityId, to: l.to, cc: l.cc, bcc: l.bcc, subject: l.subject,
-      html: l.html, signatureIn: true, inReplyTo: init.inReplyTo, references: init.references, note: init.note,
+      ...(l.plain ? { plain: true, body: l.text } : { html: l.html }), signatureIn: true, inReplyTo: init.inReplyTo, references: init.references, note: init.note,
       attachments: l.atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })),
       draftUid: draftUid.current, security: l.sec, readReceipt: l.readReceipt, followUp: followUp ?? undefined,
       carried: { kept: !!kept.current, edited: edited.current },
@@ -491,8 +573,19 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             </>
           )}
           <div className="rcpt-row"><span className="hint">Subject</span><input aria-label="Subject" value={subject} onChange={(e) => { setSubject(e.target.value); touch(); }} /></div>
-          <RichEditor ref={editorRef} initialHtml={initialHtml} autofocus={init.to ? "start" : false} pictures={MESSAGE_PICTURES} onError={setErr}
-            onEdit={edit} />
+          {plain ? (
+            <div className="editor plain">
+              <div className="plain-bar">
+                <span className="hint">Plain text: sent as you type it, without fonts, colours or pictures.</span>
+                <span className="tb-grow" />
+                <button type="button" className="btn sm ghost" onClick={() => switchFormat(false)}>Use rich text</button>
+              </div>
+              <textarea ref={plainRef} className="plain-body" aria-label="Message" defaultValue={plainStart} spellCheck onInput={edit} />
+            </div>
+          ) : (
+            <RichEditor ref={editorRef} initialHtml={richStart} autofocus={init.to || switched.current ? "start" : false} pictures={MESSAGE_PICTURES} onError={setErr}
+              onEdit={edit} />
+          )}
           {atts.length > 0 && (
             <div className="att-list">
               {atts.map((a) => (
@@ -563,6 +656,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               { label: followUp && !FOLLOW_UP_LABELS[followUp] ? `Pick a date… (${whenLabel(new Date(followUp))})` : "Pick a date…", icon: "calendar" as const, checked: !!followUp && !FOLLOW_UP_LABELS[followUp], onClick: () => setPickFollowUp(true) },
             ]} />
             <Menu icon="more" iconOnly label="More" align="right" items={[
+              { label: "Plain text", checked: plain, onClick: () => switchFormat(!plain) },
               { label: "Ask for a read receipt", checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
             ]} />
           </div>

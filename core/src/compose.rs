@@ -851,4 +851,64 @@ mod tests {
         assert_eq!(m.to.len(), 1);
         assert_eq!(i.issues.len(), 1);
     }
+
+    fn me() -> Sender {
+        Sender { name: "Anna".into(), email: "anna@example.test".into(), signature_text: "Anna".into(), ..Default::default() }
+    }
+
+    /// A message written as plain text (no `html`) is sent as one text/plain part, its lines as typed.
+    #[tokio::test]
+    async fn plain_text_is_sent_as_text_plain_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let text = "Hej Bo,\n\nA line that is rather long, longer than the seventy-two characters mail used to wrap at, kept whole.\n\n-- \nAnna\n\nOn Monday, Bo wrote:\n> Hej";
+        let v = json!({ "to": ["Bo <bo@example.test>"], "subject": "Plain", "text": text });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, false);
+        i.done().unwrap();
+        assert!(m.html.is_none());
+        let raw = core.build_raw(&me(), &m, false, None).await.unwrap();
+        let s = String::from_utf8(raw.clone()).unwrap();
+        assert!(s.contains("Content-Type: text/plain; charset=utf-8\r\n"), "{s}");
+        assert!(!s.contains("multipart") && !s.contains("text/html"), "{s}");
+        let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(p.body_text(0).unwrap().replace("\r\n", "\n").trim_end(), text);
+        assert!(p.body_html(0).is_none_or(|h| !h.contains("<p>")));
+
+        // the same with html: both parts, as before
+        let v = json!({ "to": ["bo@example.test"], "text": "Hej", "html": "<p>Hej</p>" });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, false);
+        let s = String::from_utf8(core.build_raw(&me(), &m, false, None).await.unwrap()).unwrap();
+        assert!(s.contains("multipart/alternative") && s.contains("text/html"), "{s}");
+    }
+
+    /// A plain-text draft has no HTML part, so it comes back (load_draft) with `html` null and opens as plain text;
+    /// a rich one comes back with its HTML, its styles kept.
+    #[tokio::test]
+    async fn drafts_keep_their_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let v = json!({ "to": ["bo@example.test"], "subject": "Utkast", "text": "Hej\n> citat\n\n-- \nAnna" });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, true);
+        let raw = core.build_raw(&me(), &m, true, None).await.unwrap();
+        let b = body::parse(&raw);
+        assert!(b.html.is_none());
+        assert_eq!(b.text.trim_end(), "Hej\n> citat\n\n-- \nAnna");
+        assert_eq!(compose::draft_fields(&raw).subject, "Utkast");
+
+        let html = r#"<p style="text-align: center"><span style="font-family: Georgia, serif; font-size: 18px; color: #c0392b">Hej</span> <u>du</u></p>"#;
+        let v = json!({ "to": ["bo@example.test"], "text": "Hej du", "html": html });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, true);
+        let raw = core.build_raw(&me(), &m, true, None).await.unwrap();
+        let b = body::parse(&raw);
+        let back = sanitize::sanitize(&b.html.unwrap(), true).html;
+        assert!(back.contains("text-align:center") || back.contains("text-align: center"), "{back}");
+        assert!(back.contains("font-family:Georgia, serif") || back.contains("font-family: Georgia, serif"), "{back}");
+        assert!(back.contains("color:#c0392b") || back.contains("color: #c0392b"), "{back}");
+        assert!(back.contains("font-size:18px") || back.contains("font-size: 18px"), "{back}");
+        assert!(back.contains("<u>du</u>"), "{back}");
+    }
 }
