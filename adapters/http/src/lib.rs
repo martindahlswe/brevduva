@@ -204,6 +204,8 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/desktop/notify", get(routes::notify_settings).patch(routes::set_notify_settings))
         .route("/api/desktop/reminders", post(routes::desktop_reminders))
         .route("/api/desktop/reminders/snooze", post(routes::snooze_reminder))
+        // the desktop app's system-wide New Message shortcut
+        .route("/api/desktop/quick-compose", get(routes::quick_compose).patch(routes::set_quick_compose))
         .fallback(move |req: Request| async move {
             match web {
                 Some(root) => web::page(root, req).await,

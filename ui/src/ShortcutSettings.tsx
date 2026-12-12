@@ -1,10 +1,13 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { customShortcuts, resetAllShortcuts, setShortcuts, useKeyMap } from "./commands.ts";
-import { CUSTOMIZABLE, comboFromEvent, conflictsOf, describeConflict, allConflicts, COMMAND } from "./shortcuts.ts";
+import { CUSTOMIZABLE, comboFromEvent, conflictsOf, describeConflict, allConflicts, COMMAND, COMMANDS, RESERVED, formatShortcut, isMac } from "./shortcuts.ts";
 import { Keys } from "./Help.tsx";
 import { useDialog } from "./ui.tsx";
-import { useSaved } from "./settingsKit.tsx";
+import { useRun, useSaved } from "./settingsKit.tsx";
 import { usePref } from "./prefs.ts";
+import { api } from "./api.ts";
+import { desktop } from "./embed.ts";
+import { QUICK_DEFAULT, globalFromEvent, globalKeys, inAppForm } from "./globalShortcut.ts";
 
 const GROUPS = ["Move around", "Go to", "Act on messages", "Views and windows"];
 /** How long to wait for the second key of a sequence ("g", then "i"). */
@@ -97,5 +100,89 @@ export function ShortcutSettings() {
       <p className="hint">Shortcuts in the app's menu (such as <Keys list={COMMAND.get("goSettings")?.native ?? []} />) and the composer's own keys (<Keys list={COMMAND.get("link")?.keys ?? []} /> there inserts a link) stay as they are, as do Calendar's and Contacts'. {(map.help?.length ?? 0) > 0 && <><Keys list={map.help!.slice(0, 1)} /> shows them all.</>}</p>
       <div><button type="button" className="btn" disabled={!Object.keys(custom).length} onClick={resetAll}>Reset all shortcuts</button></div>
     </div>
+  );
+}
+
+type QuickCompose = { enabled: boolean; shortcut: string };
+const WAIT_HINT = { modifier: "", "needs-modifier": "Hold Ctrl, Alt or ⌘ (or the Windows key) with it.", unknown: "That key can't be used. Try a letter, a digit or F1–F12." } as const;
+
+/**
+ * Desktop app, Settings › Appearance and keyboard: the system-wide shortcut that opens a new message from anywhere
+ * (quick.rs), on or off, and its keys, recorded as the app's own shortcuts are. Kept by the service
+ * (/api/desktop/quick-compose); the app registers it with the system after each change and says when the system refuses.
+ */
+export function QuickComposeSetting() {
+  const [s, setS] = useState<QuickCompose | null>(null);
+  const [status, setStatus] = useState<{ error: string | null; wayland: boolean } | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [hint, setHint] = useState("");
+  const { run, note, setErr } = useRun();
+  const map = useKeyMap();
+  const platform = desktop?.native?.platform ?? (isMac ? "darwin" : "");
+  const register = async (pause = false) => { try { setStatus((await desktop?.quickCompose?.(pause)) ?? null); } catch { /* an older app */ } };
+
+  useEffect(() => {
+    api<QuickCompose>("/desktop/quick-compose").then((q) => { setS(q); register(); }).catch((e) => setErr(e.message));
+  }, [setErr]);
+
+  const save = async (patch: Partial<QuickCompose> | { shortcut: null }) => {
+    let next: QuickCompose | null = null;
+    if (await run(async () => { next = await api<QuickCompose>("/desktop/quick-compose", { method: "PATCH", body: JSON.stringify(patch) }); }, "Saved")) setS(next);
+    await register();
+  };
+  const stop = () => { setRecording(false); setHint(""); };
+  const cancel = () => { stop(); register(); };
+
+  useEffect(() => {
+    if (!recording) return;
+    const h = (e: KeyboardEvent) => {
+      if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) { cancel(); return; } // (the focus moves on)
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) { cancel(); return; }
+      const got = globalFromEvent(e);
+      if ("wait" in got) { setHint(WAIT_HINT[got.wait]); return; }
+      stop();
+      save({ shortcut: got.combo });
+    };
+    window.addEventListener("keydown", h, true);
+    return () => window.removeEventListener("keydown", h, true);
+  }, [recording]);
+
+  if (!s) return note;
+  const shown = (keys: string) => globalKeys(keys, platform).map((k, i) => <Fragment key={i}>{i > 0 && " "}<kbd>{k}</kbd></Fragment>);
+  // the same keys in the app's own windows: the system-wide shortcut takes them first
+  const local = s.enabled ? inAppForm(s.shortcut, platform === "darwin") : null;
+  const clash = local && (COMMANDS.find((d) => [...(map[d.id] ?? []), ...(d.native ?? [])].includes(local))?.label ?? RESERVED[local]);
+  return (
+    <section className="card">
+      <h3>New message from anywhere</h3>
+      <label className="check-row">
+        <input type="checkbox" checked={s.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
+        <span><b>Open a new message with a shortcut, from any app</b>
+          <span className="field-hint">Works while Brevduva is in the background{platform === "darwin" ? " or only in the menu bar" : ""}.</span></span>
+      </label>
+      {s.enabled && (
+        <ul className="sc-list">
+          <li className={`sc-row${recording ? " recording" : ""}`}>
+            <span className="sc-label">Shortcut{s.shortcut !== QUICK_DEFAULT && <span className="hint"> (changed)</span>}</span>
+            <span className="sc-keys" aria-live={recording ? "polite" : undefined}>
+              {recording ? <span className="hint">{hint || "Press the new shortcut… (Esc to cancel)"}</span> : shown(s.shortcut)}
+            </span>
+            <span className="sc-actions">
+              {recording
+                ? <button type="button" className="btn sm ghost" onClick={cancel}>Cancel</button>
+                : <>
+                  <button type="button" className="btn sm" aria-label="Change the shortcut for a new message from anywhere" onClick={() => { setHint(""); setRecording(true); register(true); }}>Change</button>
+                  {s.shortcut !== QUICK_DEFAULT && <button type="button" className="btn sm ghost" aria-label="Reset the shortcut for a new message from anywhere" onClick={() => save({ shortcut: null })}>Reset</button>}
+                </>}
+            </span>
+            {!recording && clash && <span className="sc-clash" role="note">{formatShortcut(local!)} is also “{clash}” in Brevduva: this shortcut takes it first.</span>}
+          </li>
+        </ul>
+      )}
+      {s.enabled && !recording && status?.error && <div className="note error" role="alert">{status.error}</div>}
+      {status?.wayland && <p className="hint">On Wayland, shortcuts for the whole desktop may not work: some desktops only pass them to apps through their own settings. If it doesn't work, add a shortcut in your desktop's keyboard settings that runs Brevduva with a <code>mailto:</code> link.</p>}
+      {note}
+    </section>
   );
 }

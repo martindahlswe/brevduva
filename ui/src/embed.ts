@@ -41,6 +41,12 @@ type DesktopBridge = {
   focusWindow?: () => void;
   /** the Mac app prints a message's print page in a window of its own (its webview ignores print()); rejects where the page prints itself */
   printDocument?: (html: string, title: string) => Promise<void>;
+  /**
+   * The system-wide New Message shortcut (/api/desktop/quick-compose): the app registers what is saved now (after a
+   * change), or lets go of it while new keys are recorded (pause). `error`: the system refused it; `wayland`: it may not
+   * work in this Linux session.
+   */
+  quickCompose?: (pause?: boolean) => Promise<{ error: string | null; wayland: boolean }>;
 };
 export const desktop: DesktopBridge | undefined = (window as any).brevduvaDesktop;
 desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "brevduva:navigate", open })));
