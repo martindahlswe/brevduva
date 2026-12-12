@@ -1065,12 +1065,12 @@ mod tests {
         assert_eq!((a.title.as_str(), a.start, a.trigger), ("Weekly", events::js_date_parse("2026-05-11T09:00:00Z").unwrap(), at));
         assert_eq!(a.recurrence_id, "2026-05-11T09:00:00Z");
 
-        // old daily series that can't be skipped through (a COUNT) are expanded from their start; each has its own
-        // budget, so none hides the others' reminders
+        // old daily series that can't be skipped through (a COUNT) are expanded from their start (about 9 600 steps each,
+        // more than a shared budget of 50 000 for all eight); each has its own budget, so none hides the others' reminders
         for n in 0..8 {
-            let daily = events::new_object(&format!("d{n}"), &EventFields { title: Some(format!("Daily {n}")), start: Some("1990-01-01T09:00:00.000Z".into()), end: Some("1990-01-01T09:15:00.000Z".into()), repeat: Some("daily".into()), reminder: Some(Some(15)), ..Default::default() }).unwrap();
+            let daily = events::new_object(&format!("d{n}"), &EventFields { title: Some(format!("Daily {n}")), start: Some("2000-01-01T09:00:00.000Z".into()), end: Some("2000-01-01T09:15:00.000Z".into()), repeat: Some("daily".into()), reminder: Some(Some(15)), ..Default::default() }).unwrap();
             assert!(daily.contains("RRULE:FREQ=DAILY\r\n"), "{daily}");
-            let daily = daily.replace("RRULE:FREQ=DAILY\r\n", "RRULE:FREQ=DAILY;COUNT=15000\r\n");
+            let daily = daily.replace("RRULE:FREQ=DAILY\r\n", "RRULE:FREQ=DAILY;COUNT=10000\r\n");
             core.store_object(&cal, &format!("https://dav.test/cal/d{n}.ics"), "e", &daily).await.unwrap();
         }
         let due = core.alarms_between(at - 60_000, at + 60_000).await.unwrap();
