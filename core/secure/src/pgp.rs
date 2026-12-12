@@ -669,12 +669,13 @@ pub fn autocrypt_keydata(public_armored: &str, addr: &str) -> Result<Vec<u8>, St
     small.to_bytes().map_err(err_text)
 }
 
-/// The public key in `data` (armored or binary, maybe several) that is for `addr` and can encrypt: what a Web Key
-/// Directory or an Autocrypt header gives. Only `addr` is kept as its address.
-pub fn public_key_for(data: &[u8], addr: &str) -> Option<ParsedKey> {
+/// The public key in `data` (armored or binary, maybe several) that can encrypt and, with `named`, has a user ID for
+/// `addr`: what a Web Key Directory (named) or an Autocrypt header (the header says whose it is) gives. Only `addr` is
+/// kept as its address.
+pub fn public_key_for(data: &[u8], addr: &str, named: bool) -> Option<ParsedKey> {
     let addr = addr.trim().to_lowercase();
     let r = parse_pgp(data, None);
-    let mut k = r.keys.into_iter().find(|k| !k.has_private && k.can_encrypt && k.emails.contains(&addr))?;
+    let mut k = r.keys.into_iter().find(|k| !k.has_private && k.can_encrypt && (!named || k.emails.contains(&addr)))?;
     k.emails = vec![addr];
     Some(k)
 }
@@ -723,11 +724,12 @@ mod tests {
     fn autocrypt_key_is_small_and_works() {
         let g = pgp_generate("Bo", &["bo@example.org".into(), "bo@other.example".into()], "a long passphrase").unwrap();
         let data = autocrypt_keydata(&g.key.public_data, "bo@other.example").unwrap();
-        let k = public_key_for(&data, "bo@other.example").unwrap();
+        let k = public_key_for(&data, "bo@other.example", true).unwrap();
         assert_eq!(k.fingerprint, g.key.fingerprint);
         assert_eq!(k.emails, vec!["bo@other.example"]);
         assert_eq!(k.info["userIds"].as_array().map(Vec::len), Some(1), "only the user ID for that address");
-        assert!(public_key_for(&data, "bo@example.org").is_none(), "the other address was left out");
+        assert!(public_key_for(&data, "bo@example.org", true).is_none(), "the other address was left out");
+        assert_eq!(public_key_for(&data, "Bo@Example.org", false).unwrap().emails, vec!["bo@example.org"], "an Autocrypt header names it");
         // what was found encrypts
         let sealed = pgp_encrypt(b"x", &[k.stored("y")]).unwrap();
         assert_eq!(pgp_decrypt(&sealed, &[g.key.stored("z")], &[], "").data.as_deref(), Some(&b"x"[..]));

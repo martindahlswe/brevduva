@@ -5,6 +5,7 @@
 use serde_json::{Value, json};
 
 use crate::compose::In;
+use crate::encryption::{Reach, suggestion};
 use crate::secure::smime::{self, SmimeFile};
 use crate::secure::types::{ParsedKey, Protocol, StoredKey, addr_of};
 use crate::secure::pgp;
@@ -68,10 +69,13 @@ fn view(k: &KeyRow, now: i64) -> Value {
     } else {
         "valid"
     };
+    // the sealed backup of a key made here stays here; the page learns there is one
+    let mut info = k.info.clone();
+    let has_backup = info.as_object_mut().is_some_and(|o| o.remove("backupEnc").is_some());
     json!({
         "id": s.id, "kind": s.kind.as_str(), "hasPrivate": s.has_private, "name": s.name, "emails": s.emails,
         "fingerprint": s.fingerprint, "notBefore": s.not_before.map(iso), "notAfter": s.not_after.map(iso),
-        "canSign": s.can_sign, "canEncrypt": s.can_encrypt, "status": status, "info": k.info,
+        "canSign": s.can_sign, "canEncrypt": s.can_encrypt, "status": status, "info": info, "hasBackup": has_backup,
     })
 }
 
@@ -202,12 +206,14 @@ impl Core {
     }
 
     /// A key to encrypt to this address: someone's public key, or your own. One kept from a received message never
-    /// outranks an imported one.
+    /// outranks an imported one, and one found by itself (a provider's directory, then Autocrypt) neither.
     pub(crate) async fn encryption_key(&self, email: &str, kind: Protocol) -> Result<Option<StoredKey>, Error> {
+        // the origin's rank is encryption.rs ORIGIN_RANK
         let rows = self
             .key_rows(
                 "k.kind = ?1 and k.can_encrypt and exists (select 1 from json_each(k.emails) where value = ?2)
-                 order by k.has_private desc, k.from_message, k.created_at desc, k.rowid desc",
+                 order by k.has_private desc, k.from_message, case json_extract(k.info, '$.origin') when 'wkd' then 1 when 'autocrypt' then 2 else 0 end,
+                   k.created_at desc, k.rowid desc",
                 vec![kind.as_str().into(), email.to_lowercase()],
             )
             .await?;
@@ -352,14 +358,35 @@ impl Core {
                 recipients.push(r);
             }
         }
+        // OpenPGP keys nobody has yet are looked for in the background (when the account looks keys up): the composer
+        // asks again while `looking`, and this never waits for the network
+        let mut missing: Vec<String> = Vec::new();
+        let mut found = Vec::new();
+        for r in &recipients {
+            let (reach, origin) = self.pgp_reach(r).await?;
+            let smime = self.encryption_key(r, Protocol::Smime).await?.is_some();
+            if reach == Reach::None {
+                missing.push(r.clone());
+            }
+            found.push((reach, origin, smime));
+        }
+        self.find_keys(account_id, &missing).await;
+        let pgp_reach: Vec<Reach> = found.iter().map(|f| f.0).collect();
+        let smime_reach: Vec<Reach> = found.iter().map(|f| if f.2 { Reach::Key } else { Reach::None }).collect();
+        let mut looking_any = false;
         let mut rcpt = Vec::new();
-        for r in recipients {
+        for (r, (reach, origin, smime)) in recipients.iter().zip(found) {
+            let looking = reach == Reach::None && crate::encryption::looking(r);
+            looking_any |= looking;
             rcpt.push(json!({
-                "email": r,
-                "pgp": self.encryption_key(&r, Protocol::Pgp).await?.is_some(),
-                "smime": self.encryption_key(&r, Protocol::Smime).await?.is_some(),
+                "email": r, "pgp": reach != Reach::None, "smime": smime, "pgpFrom": origin, "pgpStale": reach == Reach::Stale, "looking": looking,
             }));
         }
-        Ok(json!({ "from": from, "sign": sign, "drafts": drafts, "recipients": rcpt }))
+        let settings = self.encryption_settings(account_id).await?;
+        Ok(json!({
+            "from": from, "sign": sign, "drafts": drafts, "recipients": rcpt,
+            // every recipient can get encrypted mail of this kind (OpenPGP first)
+            "suggest": suggestion(&pgp_reach, &smime_reach).map(Protocol::as_str), "autoEncrypt": settings.auto_encrypt, "looking": looking_any,
+        }))
     }
 }
