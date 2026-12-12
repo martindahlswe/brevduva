@@ -6,6 +6,65 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Split inbox and the Screener.** Turn on the split inbox and your Inbox gets tabs: Important (people you know),
+  Newsletters, Notifications and the Screener. The Screener holds mail from people writing to you for the first
+  time: Yes lets them into Important, Newsletter sends them to that tab, and No sends their mail to Junk from now on,
+  with Undo. Newsletters get a one-click Unsubscribe.
+- **Smart features on this computer (off by default).** A language model running on your own computer summarizes a
+  conversation (decisions, open questions, deadlines and suggested replies), lists what you need to do, and turns a
+  question in plain words into a search. Your mail never leaves the computer. Turn them on in Settings > Smart
+  features and download a model there (Qwen2.5 1.5B is recommended), or choose a GGUF file of your own. Summaries
+  are kept, encrypted, so a conversation opens with its summary at once. On Intel and AMD computers they need a
+  processor with AVX2 (from about 2013 or later); on older ones Settings says so and they stay off.
+- **Swedish.** The whole app can be in Swedish: Settings > Appearance and keyboard > Language (Automatic follows the
+  system).
+- **A command palette** (⌘K or Ctrl+K) for every command, and **keyboard shortcuts you can change** in Settings >
+  Appearance and keyboard. Tooltips and menus show the keys as they are now, and `[` and `]` work on Nordic and
+  German keyboards.
+- **A system-wide shortcut for a new message**, Ctrl+Alt+N (⌃⌥N on a Mac), even when Brevduva is in the background.
+- **A richer composer:** fonts, sizes, colours, alignment, and plain text.
+- **Open a message in a window of its own.**
+- **Tasks:** a Tasks view next to Mail, Calendar and Contacts, for Nextcloud Tasks and other CalDAV task lists. You
+  can make a task from a message, and it links back to it.
+- **Calendar:** a year view, repeat rules of your own, "this and following events", free/busy when you invite
+  people, .ics import and export, and your own calendar colours, saved on the server.
+- **Contacts:** edit photos, find and merge duplicates, import and export .vcf.
+- **Encryption made easier:** create your own OpenPGP key, find other people's keys by themselves (WKD and
+  Autocrypt), send yours, publish it to your provider's key directory (WKS), and get a suggestion to encrypt when
+  everyone can receive encrypted mail. Recipient chips show a lock. S/MIME can sign with ECDSA keys.
+- **VIPs:** add people to VIPs from a message or a contact; a VIP smart folder lists their mail, and you can choose
+  to be notified only for them.
+- **Notifications:** choose per folder, set quiet hours, and reply straight from the notification (macOS and
+  Windows).
+- **Filters on any header or the text**, a filter made from a message, and Starred, Unread and VIP smart folders.
+- **Account setup from your address alone:** Brevduva finds the servers (autodiscover, autoconfig and DNS).
+  Unencrypted servers found that way are never offered.
+- **Crash reports, on your terms.** When something goes wrong, a report is kept on this computer, with addresses,
+  names and secrets taken out, and offered at the next start for you to read and send if you like.
+- **Spotlight on macOS (off by default):** find your mail from the system's search; a result opens its message.
+
+### Changed
+
+- **New mail arrives faster on servers with NOTIFY:** every folder is watched over one connection. Other servers get
+  extra IDLE connections for the folders you follow, and QRESYNC makes catching up on big folders quicker.
+- **Sending recovers by itself.** A message that couldn't go because of a passing problem is tried again; if the
+  server refuses it, Brevduva says why. A retry sends only the parts that didn't go (for example the copy to
+  Sent), and a message that did go is never sent twice.
+
+### Fixed
+
+- Message previews no longer show the quoted text of Swedish replies and forwards.
+- Two calendars' colours changed close together are both saved.
+- Gmail's All Mail and Starred copies are no longer counted twice in smart folders.
+
+### Tested
+
+- All checks and the comparison with NCMail (743 answers, all the same, with the fields new in 1.2 left out).
+- The split inbox, the Screener, summaries and the Swedish interface in the app, against a test mail server, with a
+  small model.
+
 ## [1.1.2] - 2026-12-12
 
 ### Added
