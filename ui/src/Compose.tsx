@@ -6,6 +6,7 @@ import { api, attachmentRef, htmlToPlain, parseRecipients, textToHtml, uploadFil
 import { RichEditor, sigBlock, type EditorHandle, type EditorValue } from "./RichEditor.tsx";
 import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.tsx";
 import { EncryptSuggestion, useSecurityCaps } from "./encryptionHints.tsx";
+import { unverifiedOf } from "./keyTrust.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
 import { settingsPath } from "./wording.ts";
@@ -617,6 +618,9 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
                 <div className="hint compose-note">
                   {sec.sign && <>{t("Signed as {address} ({type}).", { address: caps.from, type: PNAME[sec.protocol] })} </>}{sec.encrypt && <>{t("Encrypted for {addresses} and you.", { addresses: caps.recipients.map((r) => r.email).join(", ") })} {caps.drafts?.[sec.protocol] ? t("Drafts are saved encrypted to your own key.") : t("Drafts are saved on your mail server without encryption.")}</>}
                 </div>
+              )}
+              {wants && !secProblem && caps && sec.encrypt && sec.protocol === "pgp" && unverifiedOf(caps.recipients).length > 0 && (
+                <div className="note warning">{t("Unverified keys for {addresses}: they came with their mail, and nobody has confirmed they are theirs.", { addresses: unverifiedOf(caps.recipients).join(", ") })}</div>
               )}
             </div>
           )}

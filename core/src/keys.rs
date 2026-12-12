@@ -379,7 +379,9 @@ impl Core {
             let looking = reach == Reach::None && crate::encryption::looking(r);
             looking_any |= looking;
             rcpt.push(json!({
-                "email": r, "pgp": reach != Reach::None, "smime": smime, "pgpFrom": origin, "pgpStale": reach == Reach::Stale, "looking": looking,
+                "email": r, "pgp": reach != Reach::None, "smime": smime, "pgpFrom": origin, "pgpStale": reach == Reach::Stale,
+                // only a key that came with their mail: shown as unverified, never suggested
+                "pgpUnverified": matches!(reach, Reach::Unverified | Reach::Stale), "looking": looking,
             }));
         }
         let settings = self.encryption_settings(account_id).await?;

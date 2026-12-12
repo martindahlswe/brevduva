@@ -6,7 +6,7 @@ import { useRun } from "./settingsKit.tsx";
 import { t } from "./i18n.ts";
 import "./encryption.css";
 
-interface EncryptionSettings { lookUpKeys: boolean; sendAutocrypt: boolean; autoEncrypt: boolean }
+interface EncryptionSettings { lookUpKeys: boolean; keepAutocryptKeys: boolean; sendAutocrypt: boolean; autoEncrypt: boolean }
 interface EncryptionState { settings: EncryptionSettings; hasPgpKey: boolean }
 interface Publishable { email: string; keyId: string; fingerprint: string; submissionAddress: string; state: "sent" | "confirmed" | null }
 
@@ -31,7 +31,7 @@ export function EncryptionSetup({ account, addresses, onChanged }: { account: Ac
   // asks the provider, so it comes after the rest; nothing is shown when it offers no publishing
   const loadPublish = useCallback(() => api<{ addresses: Publishable[] }>(`/accounts/${account.id}/encryption/publish`).then((r) => setPublish(r.addresses)).catch(() => setPublish([])), [account.id]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { if (state?.hasPgpKey && state.settings.lookUpKeys) loadPublish(); else setPublish([]); }, [state?.hasPgpKey, state?.settings.lookUpKeys, loadPublish]);
+  useEffect(() => { if (state?.hasPgpKey) loadPublish(); else setPublish([]); }, [state?.hasPgpKey, loadPublish]);
 
   const set = (patch: Partial<EncryptionSettings>) => save.run(async () => setState(await api<EncryptionState>(`/accounts/${account.id}/encryption`, { method: "PATCH", body: JSON.stringify(patch) })), t("Saved"));
   const tooShort = pass.length > 0 && pass.length < 8;
@@ -88,8 +88,12 @@ export function EncryptionSetup({ account, addresses, onChanged }: { account: Ac
       <section className="card">
         <h3>{t("Finding and sharing keys")}</h3>
         <label className="check-row">
+          <input type="checkbox" checked={s.keepAutocryptKeys} disabled={save.busy} onChange={(e) => set({ keepAutocryptKeys: e.target.checked })} />
+          <span><b>{t("Keep keys that come with mail")}</b><br /><span className="hint">{t("Keeps the key that comes with someone's mail (Autocrypt). Nobody has confirmed such a key, so it is marked unverified and encrypting to it is never suggested.")}</span></span>
+        </label>
+        <label className="check-row">
           <input type="checkbox" checked={s.lookUpKeys} disabled={save.busy} onChange={(e) => set({ lookUpKeys: e.target.checked })} />
-          <span><b>{t("Look up people's keys")}</b><br /><span className="hint">{t("Keeps the key that comes with someone's mail (Autocrypt), and asks their mail provider for it when you write to them (Web Key Directory). Their provider sees that their address was looked up.")}</span></span>
+          <span><b>{t("Look up keys at mail providers")}</b><br /><span className="hint">{t("Looks up keys at each recipient's mail provider when you write to them, which tells that provider whom you're writing to.")}</span></span>
         </label>
         <label className="check-row">
           <input type="checkbox" checked={s.sendAutocrypt} disabled={save.busy} onChange={(e) => set({ sendAutocrypt: e.target.checked })} />
