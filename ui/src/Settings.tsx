@@ -22,6 +22,7 @@ import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.t
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { ShortcutSettings } from "./ShortcutSettings.tsx";
+import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
 import { useKeyMap } from "./commands.ts";
 
@@ -32,7 +33,7 @@ export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, rich or plain text, read receipts you ask for, templates and signatures." },
-  { id: "privacy", label: "Notifications and privacy", blurb: "Notifications for new mail and calendar events, what is kept on this computer, and whose images load by themselves." },
+  { id: "privacy", label: "Notifications and privacy", blurb: "Notifications for new mail and calendar events, quiet hours, VIPs, what is kept on this computer, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
 ];
 
@@ -44,64 +45,6 @@ const TABS: { id: AccountTab; label: string; blurb: string }[] = [
   { id: "encryption", label: "Encryption", blurb: "PGP keys and S/MIME certificates for signing and encrypting mail." },
   { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
 ];
-
-type NotifySettings = { mutedAccounts: string[]; eventReminders: boolean };
-
-/** New mail (for each account) and calendar events' reminders as the computer's own notifications. */
-function Notifications({ accounts }: { accounts: AccountSummary[] }) {
-  const [on, setOn] = useState<boolean | null>(null);
-  const [more, setMore] = useState<NotifySettings | null>(null);
-  const { run, note, setErr } = useRun();
-  useEffect(() => {
-    api<{ notifyNewMail: boolean }>("/prefs").then((p) => setOn(p.notifyNewMail)).catch((e) => setErr(e.message));
-    // (only the desktop app shows notifications; an older service has no such settings)
-    if (desktop) api<NotifySettings>("/desktop/notify").then(setMore).catch(() => {});
-  }, [setErr]);
-  if (on === null) return null;
-  const change = async (v: boolean) => {
-    setOn(v);
-    if (!(await run(() => api("/prefs", { method: "PATCH", body: JSON.stringify({ notifyNewMail: v }) }), "Saved"))) setOn(!v);
-  };
-  const changeMore = async (patch: Partial<NotifySettings>) => {
-    if (!more) return;
-    const before = more;
-    setMore({ ...more, ...patch });
-    if (!(await run(() => api("/desktop/notify", { method: "PATCH", body: JSON.stringify(patch) }), "Saved"))) setMore(before);
-  };
-  const muted = new Set(more?.mutedAccounts ?? []);
-  return (
-    <section className="card">
-      <h3>Notifications</h3>
-      <label className="check-row">
-        <input type="checkbox" checked={on} onChange={(e) => change(e.target.checked)} />
-        <span><b>Show a notification for new mail</b>
-          <span className="field-hint">New unread mail in your inboxes appears in your computer's notifications, with the sender and subject, and buttons to reply, archive or mark it as read. It goes away once you read the message.</span></span>
-      </label>
-      {on && more && accounts.length > 1 && (
-        <div className="check-sub" role="group" aria-label="New mail from these accounts">
-          {accounts.map((a) => (
-            <label key={a.id} className="check-row">
-              <input type="checkbox" checked={!muted.has(a.id)} onChange={(e) => {
-                const next = new Set(muted);
-                if (e.target.checked) next.delete(a.id); else next.add(a.id);
-                changeMore({ mutedAccounts: [...next] });
-              }} />
-              <span>{a.name}<span className="field-hint">{a.email}</span></span>
-            </label>
-          ))}
-        </div>
-      )}
-      {more && (
-        <label className="check-row">
-          <input type="checkbox" checked={more.eventReminders} onChange={(e) => changeMore({ eventReminders: e.target.checked })} />
-          <span><b>Remind me of calendar events</b>
-            <span className="field-hint">Events with a reminder set appear in your computer's notifications when it is due, with a button to join an online meeting or snooze the reminder for 5 minutes. Reminders missed while the computer was asleep come as one notification.</span></span>
-        </label>
-      )}
-      {note}
-    </section>
-  );
-}
 
 /** Templates: made from the composer ("Save this message as a template"), renamed or removed here. */
 function Templates() {

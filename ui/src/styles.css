@@ -185,6 +185,13 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .check-row input { margin-top: 2px; }
 /* choices under a check-row that only count when it is on (new mail per account) */
 .check-sub { display: grid; gap: 8px; margin: 10px 0 12px 28px; }
+/* new mail of one account: all or only VIPs, and which folders (NotifySettings.tsx) */
+.notify-account-more { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; margin: 4px 0 0 28px; }
+.notify-folders summary { list-style: none; cursor: pointer; }
+.notify-folders summary::-webkit-details-marker { display: none; }
+.notify-folders[open] { flex-basis: 100%; }
+.notify-folders .check-sub { margin-left: 0; }
+.notify-quiet .seg { margin: 4px 0; }
 
 /* menus & toasts */
 .menu { position: relative; display: inline-flex; }

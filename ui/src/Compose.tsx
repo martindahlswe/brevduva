@@ -46,6 +46,8 @@ export interface ComposeInit {
   followUp?: FollowUpChoice;
   /** The body already ends with the sender's signature (carried over from another composer): none is added. */
   signatureIn?: boolean;
+  /** Text written already, above the signature and the quote (a reply typed into a notification that could not be sent). */
+  lead?: string;
   /** Carried over from the composer in the app to a window of its own (popout.ts): whether the saved draft is one the
    * person chose to keep (else closing with "Discard" deletes it, as before), and whether closing should ask. */
   carried?: { kept: boolean; edited: boolean };
@@ -112,10 +114,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const baseHtml = init.html ?? textToHtml(init.body ?? "");
   const sig = signatureOf(initial?.identity);
   const sigHtml = sigBlock(sig, sigAsHtml(initial?.identity));
+  // a reply starts with an empty line to write on (replies.ts): what was typed already goes there
+  const top = init.lead && baseHtml.startsWith("<p></p>") ? textToHtml(init.lead) : "<p></p>";
   const initialHtml = init.draftUid || init.signatureIn || !sig
-    ? baseHtml
+    ? (baseHtml.startsWith("<p></p>") ? top + baseHtml.slice("<p></p>".length) : baseHtml)
     : baseHtml.startsWith("<p></p>")
-      ? "<p></p>" + sigHtml + baseHtml.slice("<p></p>".length)
+      ? top + sigHtml + baseHtml.slice("<p></p>".length)
       : baseHtml + sigHtml;
   // Plain text or rich text: see ComposeInit.plain
   const [plain, setPlain] = useState(() => init.plain ?? (

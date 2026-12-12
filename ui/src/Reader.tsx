@@ -27,6 +27,7 @@ import { fmtDateTime } from "./format.ts";
 import { usePref } from "./prefs.ts";
 import { unsubscribeFrom } from "./unsubscribe.ts";
 import { canPopOut, openMessageWindow } from "./popout.ts";
+import { isVip, useVips, vipMenuItem } from "./vips.tsx";
 
 /** This page is one message in a window of its own (MessageWindow.tsx): no "Open in new window" in it. */
 const soloMessage = new URLSearchParams(location.search).has("message");
@@ -137,6 +138,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const [seen, setSeen] = useState(item.seen);
   const [details, setDetails] = useState(false);
   const nc = useNc();
+  const vips = useVips();
   // other Nextcloud apps (Tasks, Calendar, Talk), offered only when the Nextcloud has them
   const integrations = useIntegrations(nc.connected);
   const ctxMenu = useContextMenu();
@@ -271,6 +273,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       { label: `Find messages from ${who}`, icon: "search", onClick: () => find(`from:${p.address}`) },
       { label: `Find messages to ${who}`, icon: "search", onClick: () => find(`to:${p.address}`) },
       ...(sender && nc.connected && known === false ? [{ label: "Add to contacts", icon: "user" as const, onClick: addContact }] : []),
+      vipMenuItem(vips, p, (message, error) => toast({ message, kind: error ? "error" : "success" })),
     ];
   };
   const people = (list: { name: string; address: string }[]) => list.map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{fmtAddr(a)}</span></Fragment>);
@@ -404,7 +407,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
           <div className="sender">
             {!inThread && <Avatar name={m.fromName} address={m.fromAddr} />}
             <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
-              <div><span className="sender-name">{m.fromName || m.fromAddr}</span> <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
+              <div><span className="sender-name">{m.fromName || m.fromAddr}</span>{isVip(vips, m.fromAddr) && <> <Icon name="star" size={12} filled className="star-on" title="VIP" /></>} <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
               <div className="sender-meta">
                 {fullDate(m.date)} · to {m.to.slice(0, 2).map((a, i) => <Fragment key={i}>{i > 0 && ", "}<span className="person" onContextMenu={(e) => ctxMenu(e, personMenu(a))}>{a.name || a.address}</span></Fragment>)}{m.to.length > 2 ? ` +${m.to.length - 2}` : ""}{m.cc.length ? ` · cc ${m.cc.length}` : ""}
                 {" "}<button className="btn link" onClick={(e) => { e.stopPropagation(); setDetails(!details); }}>{details ? "Hide details" : "Details"}</button>

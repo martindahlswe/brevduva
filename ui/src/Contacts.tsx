@@ -10,6 +10,7 @@ import { fmtLongDate } from "./format.ts";
 import { PhotoCrop } from "./PhotoCrop.tsx";
 import { contactPhotoUrl, refreshContactPhotos } from "./contactPhotos.ts";
 import { DuplicateList, MergePanel, dupKey, type DupSet } from "./ContactMerge.tsx";
+import { addVips, isVip, removeVips, useVips } from "./vips.tsx";
 
 /**
  * Contacts: the people in the address books connected under Settings > Calendars and contacts (Nextcloud or any CardDAV
@@ -73,6 +74,7 @@ const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : /^[\w.-]+\.[a-z]{2
 export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; onCompose: (to: string, note?: string) => void; tools?: HTMLElement | null }) {
   const toast = useToast();
   const dialog = useDialog();
+  const vips = useVips();
   const [books, setBooks] = useState<Book[] | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(false);
@@ -585,7 +587,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
                     {g.rows.map((r) => (
                       <button key={r.id} data-id={r.id} role="option" aria-selected={many ? selected.has(r.id) : r.id === selectedId} className={`con-row${(many ? selected.has(r.id) : r.id === selectedId) ? " active" : ""}`} onClick={(e) => clickRow(e, r)} onContextMenu={(e) => ctx(e, rowMenu(r))}>
                         <RowAvatar r={r} />
-                        <span className="con-row-text"><span className="con-row-name">{r.name || r.emails[0] || r.phones[0] || "No name"}</span>
+                        <span className="con-row-text"><span className="con-row-name">{r.name || r.emails[0] || r.phones[0] || "No name"}{r.emails.some((e) => isVip(vips, e)) && <> <Icon name="star" size={11} filled className="star-on" title="VIP" /></>}</span>
                           <span className="con-row-sub">{r.org || (r.name ? r.emails[0] : "") || r.phones[0] || ""}</span></span>
                       </button>
                     ))}
@@ -663,6 +665,7 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
       </header>
       <div className="con-actions">
         {card.emails[0] && <button className="btn primary con-write" title="Write to them (Enter)" onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>Write to {card.name || card.emails[0].value}</span></button>}
+        <VipStar card={card} />
         {!card.readOnly && <button className="btn" title="Edit (e)" onClick={onEdit}><Icon name="edit" size={15} /> Edit</button>}
         <button className="btn" title="Download this contact as a .vcf file" onClick={onExport}><Icon name="download" size={15} /> Export</button>
         {!card.readOnly && <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> Delete…</button>}
@@ -679,6 +682,34 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
     </div>
   );
 }
+/**
+ * The star that makes a contact a VIP: each of their addresses, kept by the app (not in the address book), so their mail
+ * is in VIPs and can get through quiet hours (vips.tsx).
+ */
+function VipStar({ card }: { card: Card }) {
+  const vips = useVips();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const addresses = card.emails.map((e) => e.value.trim()).filter(Boolean);
+  if (!addresses.length) return null;
+  const on = addresses.some((a) => isVip(vips, a));
+  const who = card.name || addresses[0]!;
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      if (on) { await removeVips(addresses); toast({ message: `${who} is no longer a VIP` }); }
+      else { await addVips(addresses, card.name); toast({ kind: "success", message: `${who} is a VIP: their mail is in VIPs` }); }
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
+    finally { setBusy(false); }
+  };
+  return (
+    <button className="btn" aria-pressed={on} disabled={busy} onClick={toggle}
+      title={on ? "Their mail is in VIPs. Click to remove them from your VIPs." : "Put their mail in VIPs, and let it through quiet hours if you choose"}>
+      <Icon name="star" size={15} filled={on} className={on ? "star-on" : undefined} /> {on ? "VIP" : "Add to VIPs"}
+    </button>
+  );
+}
+
 function Field({ icon, label, children }: { icon: string; label: string; children: React.ReactNode }) {
   return <div className="con-field"><Icon name={icon} size={15} /><dt>{label}</dt><dd>{children}</dd></div>;
 }
