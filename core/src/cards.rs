@@ -185,7 +185,12 @@ impl Core {
                 book = Some(self.book(&book_id, true).await?);
             }
             let b = book.as_ref().expect("set above");
-            urls.push(inside(&b.url, &name, "That contact was not found.")?);
+            let url = inside(&b.url, &name, "That contact was not found.")?;
+            // two ids for one card ("a.vcf", "./a.vcf"): merging would delete the card it keeps
+            if urls.contains(&url) {
+                return Err(refuse(Refusal::BadInput, "The same contact was chosen twice."));
+            }
+            urls.push(url);
         }
         let b = book.expect("two or more");
         let c = self.dav_creds(&b.account).await?;
@@ -385,6 +390,24 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn one_card_chosen_twice_is_not_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.read(|c| {
+            c.execute_batch(
+                "insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', 'https://d.test', 0);
+                 insert into dav_collections (id, dav_account_id, url, kind, name, enabled) values ('00000000-0000-4000-8000-000000000001', 'd', 'https://d.test/b/', 'addressbook', 'B', 1);",
+            )
+        })
+        .await
+        .unwrap();
+        let id = |name: &str| crate::contacts::b64(&json!(["00000000-0000-4000-8000-000000000001", name]));
+        let (a, same) = (id("a.vcf"), id("./a.vcf"));
+        let r = core.merge_cards(json!({ "ids": [a, same], "keep": a })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m == "The same contact was chosen twice."), "{r:?}");
+    }
 
     #[test]
     fn names() {
