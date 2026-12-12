@@ -516,6 +516,9 @@ const MIGRATIONS: &[&str] = &[
     "alter table outbox add column main_sent integer not null default 0;
      alter table screener add column decided_id integer not null default 0;
      update screener set decided_id = (select coalesce(max(id), 0) from messages);",
+    // 21 (VIPs): mail by its sender, for the VIP smart folder and its count (vips.rs), found without going through
+    // every message
+    "create index messages_from on messages (lower(from_addr), date desc, id desc);",
 ];
 
 pub(crate) const fn latest() -> i64 {

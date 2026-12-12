@@ -588,6 +588,22 @@ pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -
     answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref(), q.category.as_deref()).await)
 }
 
+pub(crate) async fn vips(State(app): Shared) -> Response {
+    answer(app.core.vips().await)
+}
+
+pub(crate) async fn add_vips(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.add_vips(input).await)
+}
+
+pub(crate) async fn remove_vip(State(app): Shared, Path(address): Path<String>) -> Response {
+    answer(app.core.remove_vip(&address).await)
+}
+
+pub(crate) async fn vip_messages(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
+    answer(app.core.vip_messages(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScreenerQuery {
@@ -1176,6 +1192,10 @@ pub(crate) async fn desktop_notifications(State(app): Shared) -> Response {
 
 pub(crate) async fn notification_action(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.notification_action(input).await)
+}
+
+pub(crate) async fn quick_reply(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.quick_reply(input).await)
 }
 
 pub(crate) async fn notify_settings(State(app): Shared) -> Response {

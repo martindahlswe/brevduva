@@ -32,6 +32,7 @@ import { mailActs, menuAt } from "./mailActs.ts";
 import { secondClick, type RowClick } from "./listInput.ts";
 import { openMessageWindow, ownWindows } from "./popout.ts";
 import { listWaitsForSplit } from "./splitStore.ts";
+import { useVips, vipMenuItem, VIP_FOLDER } from "./vips.tsx";
 
 const PAGE = 50;
 const LATER_PAGE = 150;
@@ -270,7 +271,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const ctxMenu = useContextMenu();
   const [ctxKey, setCtxKey] = useState<string | null>(null);
   const [sourceId, setSourceId] = useState<string | null>(null);
-  const isUnified = folder.id === "unified"; // every account's inbox in one list
+  const vips = useVips();
+  const isUnified = folder.id === "unified" || folder.id === VIP_FOLDER; // every account's inbox (or VIPs' mail, vips.tsx) in one list
   // the split inbox: an Inbox (or All inboxes) shown as tabs by the kind of mail, with the Screener (screener.ts)
   const [split, setSplit, splitKnown] = useSplitInbox();
   const isInbox = folder.specialUse === "\\Inbox" && !isShared(folder);
@@ -343,7 +345,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       return `/accounts/${folder.accountId}/search?q=${encodeURIComponent(search.q)}&scope=${search.scope}&folderId=${folder.id}${search.text ? "&text=1" : ""}&limit=${limit}` +
         (cursor ? `&beforeDate=${encodeURIComponent(cursor.date)}&beforeId=${cursor.id}` : "");
     }
-    return `${isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}${category ? `&category=${category}` : ""}` +
+    return `${folder.id === VIP_FOLDER ? "/vips" : isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}${category ? `&category=${category}` : ""}` +
       (cursor ? `&cursor=${encodeURIComponent(JSON.stringify({ v: cursor.v ?? cursor.date, id: cursor.id }))}` : "");
   };
 
@@ -804,7 +806,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
       if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
     }
-    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${one.fromAddr}` })) });
+    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${one.fromAddr}` })) },
+      vipMenuItem(vips, { name: one.fromName, address: one.fromAddr }, (message, error) => toast({ message, kind: error ? "error" : "success" })));
     if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
     return items;
   };

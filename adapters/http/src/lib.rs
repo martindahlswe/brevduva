@@ -136,6 +136,10 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/follow-ups/{id}", delete(routes::cancel_follow_up))
         .route("/api/pending", get(routes::pending))
         .route("/api/unified/messages", get(routes::unified))
+        // VIPs, and their smart folder
+        .route("/api/vips", get(routes::vips).post(routes::add_vips))
+        .route("/api/vips/messages", get(routes::vip_messages))
+        .route("/api/vips/{address}", delete(routes::remove_vip))
         // the split inbox: its tabs' counts, the senders in the Screener, and what you decide about them
         .route("/api/screener", get(routes::screener).post(routes::decide).patch(routes::set_split_inbox))
         .route("/api/screener/{address}", delete(routes::undecide))
@@ -190,6 +194,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         // the desktop app's notifications: new mail, its buttons, event reminders, and their settings
         .route("/api/desktop/notifications", post(routes::desktop_notifications))
         .route("/api/desktop/notifications/act", post(routes::notification_action))
+        .route("/api/desktop/notifications/reply", post(routes::quick_reply))
         .route("/api/desktop/notify", get(routes::notify_settings).patch(routes::set_notify_settings))
         .route("/api/desktop/reminders", post(routes::desktop_reminders))
         .route("/api/desktop/reminders/snooze", post(routes::snooze_reminder))

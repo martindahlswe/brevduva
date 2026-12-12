@@ -184,6 +184,30 @@ async fn follow_ups_and_muting_have_routes_of_their_own() {
 }
 
 #[tokio::test]
+async fn vips_and_their_smart_folder() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let r = app.clone().oneshot(get("/api/vips", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "vips": [], "total": 0, "unseen": 0 }));
+    let r = app.clone().oneshot(send("POST", "/api/vips", serde_json::json!({ "addresses": ["Ann@Y.test"], "name": "Ann" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await["vips"], serde_json::json!([{ "address": "ann@y.test", "name": "Ann" }]));
+    let r = app.clone().oneshot(send("POST", "/api/vips", serde_json::json!({ "addresses": ["ann"] }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.clone().oneshot(get("/api/vips/messages?filter=unread", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "items": [], "next": null }));
+    let r = app.clone().oneshot(send("DELETE", "/api/vips/ann@y.test", serde_json::json!({}))).await.unwrap();
+    assert_eq!(json(r).await["vips"], serde_json::json!([]));
+    let r = app.clone().oneshot(send("POST", "/api/desktop/notifications/reply", serde_json::json!({ "id": "1", "text": "" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.oneshot(send("PATCH", "/api/desktop/notify", serde_json::json!({ "quiet": { "on": true } }))).await.unwrap();
+    assert_eq!(json(r).await["quiet"]["on"], true);
+}
+
+#[tokio::test]
 async fn the_screener_and_the_split_inbox() {
     let (core, _dir) = core().await;
     let app = router(core, Some(TOKEN.into()));

@@ -8,6 +8,7 @@ import { MailView } from "./MailView.tsx";
 import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import { canPopOut, openSettingsWindow, openWindow, ownWindows, sentToast, useComposeWindows, useSettingsWindow } from "./popout.ts";
 import { FolderTree } from "./FolderTree.tsx";
+import { reloadVips, useVips, vipFolder, VIP_FOLDER } from "./vips.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon, folderIcon } from "./icons.tsx";
 import type { PaletteFolder } from "./Palette.tsx";
@@ -84,13 +85,15 @@ function MailApp() {
     const accs = peek<AccountSummary[]>("/accounts");
     const aid = accs?.some((a) => a.id === l.accountId) ? l.accountId! : accs?.[0]?.id ?? null;
     const fl = (aid ? peek<Folder[]>(`/accounts/${aid}/folders`) : undefined) ?? [];
-    const fid = l.folderId === "unified" || fl.some((f) => f.id === l.folderId) ? l.folderId! : fl.find((f) => f.specialUse === "\\Inbox")?.id ?? null;
+    const fid = l.folderId === "unified" || l.folderId === VIP_FOLDER || fl.some((f) => f.id === l.folderId) ? l.folderId! : fl.find((f) => f.specialUse === "\\Inbox")?.id ?? null;
     return { accs: accs ?? [], aid, fl, fid, known: !!accs };
   });
   const toast = useToast();
   const dialog = useDialog();
   const ctxMenu = useContextMenu();
   const [undoSend] = usePref("undoSend");
+  // a reply typed into a notification waits as long as one from the composer (the desktop app sends it: notices.rs)
+  useEffect(() => { if (desktop) api("/desktop/notify", { method: "PATCH", body: JSON.stringify({ replyDelay: Math.max(0, Math.min(60, Math.round(undoSend))) }) }).catch(() => {}); }, [undoSend]);
   usePref("dateStyle"); // re-render the views when the date format changes
   const [accounts, setAccounts] = useState<AccountSummary[]>(boot.accs);
   const [loaded, setLoaded] = useState(boot.known);
@@ -156,7 +159,7 @@ function MailApp() {
     setFolders((prev) => (sameFolders(prev, f) ? prev : f));
     const want = wantFolder.current && f.some((x) => x.id === wantFolder.current) ? wantFolder.current : null;
     if (want) wantFolder.current = null;
-    setFolderId((cur) => want ?? (cur === "unified" || (cur && f.some((x) => x.id === cur)) ? cur : f.find((x) => x.specialUse === "\\Inbox")?.id ?? f[0]?.id ?? null));
+    setFolderId((cur) => want ?? (cur === "unified" || cur === VIP_FOLDER || (cur && f.some((x) => x.id === cur)) ? cur : f.find((x) => x.specialUse === "\\Inbox")?.id ?? f[0]?.id ?? null));
   }, [accountId]);
   const firstRun = useRef(true);
   useEffect(() => {
@@ -195,7 +198,8 @@ function MailApp() {
         const m = await api<any>(`/messages/${encodeURIComponent(open.reply)}`).catch(() => null);
         if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
         const { replyInit } = await import("./replies.ts");
-        setCompose(replyInit(m, accountsRef.current, String(m.accountId), false));
+        // (with what was typed into the notification, when that reply could not be sent)
+        setCompose({ ...replyInit(m, accountsRef.current, String(m.accountId), false), lead: typeof open.text === "string" ? open.text : undefined });
       }
       if (typeof open?.event === "string") openEvent.current(open.event, String(open.start ?? ""), open.join === true);
     });
@@ -232,6 +236,7 @@ function MailApp() {
 
   // ---- live updates: the server pushes an event whenever a sync finished (IMAP IDLE, polling, actions) ----
   const sseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const vipTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const loadAll = useCallback(async () => {
     if (accounts.length < 2) { setAllFolders([]); return; }
     const lists = await Promise.all(accounts.map((a) => cload<Folder[]>(`/accounts/${a.id}/folders`).catch(() => [] as Folder[])));
@@ -253,7 +258,8 @@ function MailApp() {
         window.dispatchEvent(new CustomEvent("brevduva:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("brevduva:search-done", { detail: e })); return; } // the open results may grow
-        if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
+        clearTimeout(vipTimer.current); vipTimer.current = setTimeout(() => { reloadVips().catch(() => {}); }, 500); // (the VIP folder's count)
+        if (cur.folderId === "unified" || cur.folderId === VIP_FOLDER) { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
         if (e.accountId === cur.accountId) {
           clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => live.current.loadFolders(), 300); // counts / folder list (bursts coalesce)
           if (!e.folderId || e.folderId === cur.folderId) refreshSoon(); // the open list (bursts coalesce too)
@@ -283,7 +289,7 @@ function MailApp() {
     try {
       reconnectEvents.current();
       await api(`/accounts/${acct}/sync`, { method: "POST" }).catch(() => {});
-      if (fid && fid !== "unified") {
+      if (fid && fid !== "unified" && fid !== VIP_FOLDER) {
         await api(`/folders/${fid}/sync`, { method: "POST" }).catch(() => {});
         const until = Date.now() + 20_000; // wait for that sync to finish (or give up waiting) before showing its outcome
         while (Date.now() < until) {
@@ -324,7 +330,12 @@ function MailApp() {
     total: unifiedTotal, unseen: unifiedUnseen }), [unifiedAccount, unifiedTotal, unifiedUnseen]);
   const unifiedOn = folderId === "unified" && accounts.length > 1;
   useEffect(() => { if (folderId === "unified" && loaded && accounts.length < 2) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null); }, [folderId, accounts.length, loaded, folders]);
-  const folder = unifiedOn ? unifiedFolder : folders.find((f) => f.id === folderId);
+  // the VIP smart folder: every account's mail from VIPs, listed as All inboxes is (vips.tsx)
+  const vips = useVips();
+  const vipOn = folderId === VIP_FOLDER;
+  const vipView = useMemo(() => vipFolder(unifiedAccount, vips), [unifiedAccount, vips?.total, vips?.unseen]);
+  useEffect(() => { if (vipOn && loaded && vips && !vips.vips.length) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null); }, [vipOn, vips, loaded, folders]);
+  const folder = unifiedOn ? unifiedFolder : vipOn ? vipView : folders.find((f) => f.id === folderId);
   const account = accounts.find((a) => a.id === accountId);
 
   // "Find messages from this sender" and similar ask the search box to run a query
@@ -561,7 +572,7 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><Skeleton label={loaded ? "Loading folders" : "Loading"} lines={4} /></div></main>
         ) : (
-          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={(unifiedOn || vipOn) && allFolders.length ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
         )}
       </div>
       )}

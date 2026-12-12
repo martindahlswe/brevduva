@@ -59,10 +59,14 @@ pub fn kind_sql(m: &str) -> String {
     format!("(case when {a} in (select address from screener where decision = 'newsletter') then 'newsletter' else coalesce({m}.category, 'people') end)")
 }
 
-/// SQL that is true when the message `m` waits in the Screener: from a person, unknown, not decided about.
+/// SQL that is true when the message `m` waits in the Screener: from a person, unknown, not decided about, not a VIP.
 pub fn screened_sql(m: &str) -> String {
     let a = sender(m);
-    format!("(coalesce({m}.category, '') = 'people' and instr({m}.from_addr, '@') > 0 and {a} not in (select address from screener) and not {})", known_sql(&a))
+    format!(
+        "(coalesce({m}.category, '') = 'people' and instr({m}.from_addr, '@') > 0 and {a} not in (select address from screener) and not {} and not {})",
+        known_sql(&a),
+        crate::vips::vip_sql(&a)
+    )
 }
 
 /// One of the split inbox's tabs.
@@ -87,12 +91,13 @@ impl Tab {
     }
 }
 
-/// SQL that is true when the message `m` is in the tab.
+/// SQL that is true when the message `m` is in the tab. A VIP's mail is always Important (vips.rs).
 pub fn tab_sql(m: &str, tab: Tab) -> String {
+    let vip = crate::vips::from_vip_sql(m);
     match tab {
-        Tab::Important => format!("({} = 'people' and not {})", kind_sql(m), screened_sql(m)),
-        Tab::Newsletters => format!("({} = 'newsletter')", kind_sql(m)),
-        Tab::Notifications => format!("({} = 'notification')", kind_sql(m)),
+        Tab::Important => format!("({vip} or ({} = 'people' and not {}))", kind_sql(m), screened_sql(m)),
+        Tab::Newsletters => format!("({} = 'newsletter' and not {vip})", kind_sql(m)),
+        Tab::Notifications => format!("({} = 'notification' and not {vip})", kind_sql(m)),
         Tab::Screener => screened_sql(m),
     }
 }
@@ -282,13 +287,14 @@ fn scope(account: Option<&str>) -> (String, String) {
 
 fn counts(c: &rusqlite::Connection, account: Option<&str>) -> rusqlite::Result<Counts> {
     let (scope, a) = scope(account);
-    let kind = kind_sql("m");
     c.query_row(
         &format!(
-            "select coalesce(sum(not m.seen and {}), 0), coalesce(sum(not m.seen and {kind} = 'newsletter'), 0),
-                    coalesce(sum(not m.seen and {kind} = 'notification'), 0), count(distinct case when {} then lower(m.from_addr) end)
+            "select coalesce(sum(not m.seen and {}), 0), coalesce(sum(not m.seen and {}), 0),
+                    coalesce(sum(not m.seen and {}), 0), count(distinct case when {} then lower(m.from_addr) end)
                from messages m join folders f on f.id = m.folder_id where {scope}",
             tab_sql("m", Tab::Important),
+            tab_sql("m", Tab::Newsletters),
+            tab_sql("m", Tab::Notifications),
             screened_sql("m"),
         ),
         [a],
@@ -329,7 +335,7 @@ pub(crate) fn split_on(c: &rusqlite::Connection) -> rusqlite::Result<bool> {
 }
 
 /// A decision's address as kept: trimmed, lower case; None when it isn't an address.
-fn address_of(s: &str) -> Option<String> {
+pub(crate) fn address_of(s: &str) -> Option<String> {
     let a = s.trim().to_lowercase();
     let ok = a.len() <= 320 && a.split_once('@').is_some_and(|(l, d)| !l.is_empty() && !d.is_empty() && !d.contains('@')) && !a.chars().any(char::is_whitespace);
     ok.then_some(a)
@@ -676,6 +682,29 @@ mod tests {
         assert_eq!(counts(&c, None).unwrap().screener, 1);
         let w = waiting(&c, None).unwrap();
         assert_eq!((w.len(), w[0].address.as_str(), w[0].subject.as_str(), w[0].count, w[0].unread), (1, "bo@y.test", "Again", 2, 2));
+    }
+
+    #[test]
+    fn a_vips_mail_is_always_important() {
+        let c = db();
+        let person = add(&c, 1, 1, "<p@y.test>", "", &[], "Bo@y.test", 1_000); // unknown: would wait in the Screener
+        let news = add(&c, 1, 2, "<n@y.test>", "", &[], "bo@y.test", 1_000);
+        let note = add(&c, 1, 3, "<o@y.test>", "", &[], "bo@y.test", 1_000);
+        kind(&c, person, "people");
+        kind(&c, news, "newsletter");
+        kind(&c, note, "notification");
+        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", []).unwrap();
+        assert_eq!(ids_where(&c, &tab_sql("m", Tab::Newsletters)), vec![person, news, note]);
+        c.execute("delete from screener", []).unwrap();
+        c.execute("insert into settings (key, value) values ('vips', '[{\"address\":\"bo@y.test\",\"name\":\"Bo\"}]')", []).unwrap();
+        assert_eq!(ids_where(&c, &tab_sql("m", Tab::Important)), vec![person, news, note]);
+        for tab in [Tab::Screener, Tab::Newsletters, Tab::Notifications] {
+            assert!(ids_where(&c, &tab_sql("m", tab)).is_empty(), "{tab:?}");
+        }
+        // a Newsletter decision doesn't take it out either
+        c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'newsletter', 0)", []).unwrap();
+        assert_eq!(ids_where(&c, &tab_sql("m", Tab::Important)), vec![person, news, note]);
+        assert_eq!(counts(&c, Some("a")).unwrap(), Counts { important: 3, newsletters: 0, notifications: 0, screener: 0 });
     }
 
     #[test]
