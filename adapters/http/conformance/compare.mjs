@@ -1416,14 +1416,17 @@ const checks = [
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
-/** Brevduva's answer without what it added after NCMail (1.1.2: an event's time zone and reminder), which NCMail has no
- * counterpart for. */
-const NEWER_EVENT_FIELDS = ["timeZone", "reminder"];
-const newer = (a) => {
-  const events = a?.body?.events;
-  if (!Array.isArray(events)) return a;
-  return { ...a, body: { ...a.body, events: events.map((e) => (e && typeof e === "object" ? Object.fromEntries(Object.entries(e).filter(([k]) => !NEWER_EVENT_FIELDS.includes(k))) : e)) } };
-};
+/** Brevduva's answer without what it added after NCMail, which NCMail has no counterpart for: 1.1.2, an event's time zone
+ * and reminder; 1.2, an event's repeat rule and free/busy transparency, a contact's photo, the outbox's retries, and
+ * the encryption hints (a key's backup, where a recipient's key came from, the composer's suggestion). Only taken out of
+ * Brevduva's side: if NCMail ever has one of these, the answers still differ. */
+const NEWER_FIELDS = new Set([
+  "timeZone", "reminder", "rrule", "transparent", "photo", "retry", "attempts",
+  "hasBackup", "pgpFrom", "pgpStale", "looking", "suggest", "autoEncrypt",
+]);
+const newer = (v) => Array.isArray(v) ? v.map(newer)
+  : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => !NEWER_FIELDS.has(k)).map(([k, x]) => [k, newer(x)]))
+  : v;
 let failed = 0;
 const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test", nc: "http://127.0.0.1:18601" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test", nc: "http://127.0.0.1:18602" } }]]);
 try {
