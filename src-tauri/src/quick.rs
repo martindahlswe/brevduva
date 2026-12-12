@@ -132,7 +132,7 @@ fn apply(app: &AppHandle, keys: Option<String>) -> Option<String> {
         }
         Err(e) => {
             log(&format!("the system did not take the New Message shortcut {keys}: {e}"));
-            st.error = Some("The system did not accept this shortcut. Another app may be using it: choose another.".into());
+            st.error = Some(crate::lang::tr("The system did not accept this shortcut. Another app may be using it: choose another.").into());
         }
     }
     st.error.clone()

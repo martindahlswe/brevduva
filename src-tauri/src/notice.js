@@ -51,7 +51,9 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
     ready: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
     updated: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z"/>'
   };
+  var swedish = () => typeof document !== "undefined" && document.documentElement.lang === "sv";
   function noticeContent(n) {
+    if (swedish()) return noticeSv(n);
     if (n.kind === "available") return {
       pill: `Update to ${n.version}`,
       title: `Brevduva ${n.version} is available.`,
@@ -71,6 +73,29 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
       title: `Updated to ${n.version}`,
       list: n.highlights,
       buttons: [{ action: "changes", label: "All changes" }],
+      dismiss: "close"
+    };
+  }
+  function noticeSv(n) {
+    if (n.kind === "available") return {
+      pill: `Uppdatera till ${n.version}`,
+      title: `Brevduva ${n.version} finns.`,
+      text: `Du har ${n.current}.`,
+      buttons: [{ action: "download", label: "Ladda ner", primary: true }, { action: "notes", label: "Versionsinformation" }, { action: "later", label: "Senare" }],
+      dismiss: "later"
+    };
+    if (n.kind === "ready") return {
+      pill: "Starta om och uppdatera",
+      title: `Brevduva ${n.version} \xE4r klar.`,
+      text: "Starta om f\xF6r att uppdatera, annars installeras den n\xE4r du avslutar.",
+      buttons: [{ action: "restart", label: "Starta om nu", primary: true }, { action: "later", label: "Senare" }],
+      dismiss: "later"
+    };
+    return {
+      pill: `Nytt i ${n.version}`,
+      title: `Uppdaterad till ${n.version}`,
+      list: n.highlights,
+      buttons: [{ action: "changes", label: "Alla \xE4ndringar" }],
       dismiss: "close"
     };
   }
@@ -119,7 +144,7 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
     card.className = slot ? "card drop" : "card";
     card.id = "brevduva-notice-card";
     card.setAttribute("role", "region");
-    card.setAttribute("aria-label", "Brevduva update");
+    card.setAttribute("aria-label", swedish() ? "Uppdatering av Brevduva" : "Brevduva update");
     const head = doc.createElement("div");
     head.className = "head";
     const h = doc.createElement("h2");
@@ -128,8 +153,8 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
     const close = doc.createElement("button");
     close.className = "close";
     close.type = "button";
-    close.setAttribute("aria-label", "Close");
-    close.title = "Close";
+    close.setAttribute("aria-label", swedish() ? "St\xE4ng" : "Close");
+    close.title = swedish() ? "St\xE4ng" : "Close";
     close.textContent = "\xD7";
     close.addEventListener("click", () => act(c.dismiss));
     head.append(h, close);

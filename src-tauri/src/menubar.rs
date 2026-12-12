@@ -3,6 +3,7 @@
 //! each Inbox's unread count and the meetings from now to the end of tomorrow, and the countdown is worked out here every
 //! minute, so the page needs no timer. Nothing here uses Tauri; main.rs draws it.
 
+use crate::lang::{tr, trf as tr2};
 use chrono::{DateTime, Duration, Local, TimeZone};
 use serde::Serialize;
 use serde_json::Value;
@@ -182,21 +183,21 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
         let on_today = same_day(s, now);
         let span = format!("{}–{}", clock(s), clock(e));
         let when = if going {
-            format!("Now · until {}", clock(e))
+            tr2("Now · until {0}", &[&clock(e)])
         } else if mins <= 60 {
-            format!("In {mins} min · {span}")
+            tr2("In {0} min · {1}", &[&mins.to_string(), &span])
         } else if on_today {
-            format!("Today · {span}")
+            tr2("Today · {0}", &[&span])
         } else {
-            format!("Tomorrow · {span}")
+            tr2("Tomorrow · {0}", &[&span])
         };
         if on_today || going {
             soon = if going {
-                format!("{} now", short(&next.title, 22))
+                tr2("{0} now", &[&short(&next.title, 22)])
             } else if mins <= 60 {
-                format!("{} in {mins} min", short(&next.title, 22))
+                tr2("{0} in {1} min", &[&short(&next.title, 22), &mins.to_string()])
             } else {
-                format!("{} at {}", short(&next.title, 22), clock(s))
+                tr2("{0} at {1}", &[&short(&next.title, 22), &clock(s)])
             };
         }
         lines.push(item(when, None));
@@ -205,7 +206,7 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
             lines.push(item(place.clone(), None));
         }
         if next.joinable {
-            lines.push(Line::Item { label: "Join Meeting".into(), action: Some(Action::Join { id: next.id.clone() }), bold: true });
+            lines.push(Line::Item { label: tr("Join Meeting").into(), action: Some(Action::Join { id: next.id.clone() }), bold: true });
         }
         // the countdown moves each minute in the last hour; otherwise the view changes when the meeting starts or ends
         if going {
@@ -219,7 +220,7 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
         let rest: Vec<_> = events[1..].iter().filter(|(_, rs, _)| same_day(*rs, day)).take(5).collect();
         if !rest.is_empty() {
             lines.push(Line::Separator);
-            lines.push(item(if on_today || going { "Later Today" } else { "Later Tomorrow" }.into(), None));
+            lines.push(item(tr(if on_today || going { "Later Today" } else { "Later Tomorrow" }).into(), None));
             for (re, rs, _) in rest {
                 lines.push(item(format!("{}   {}", clock(*rs), re.title), Some(Action::Event { id: re.id.clone() })));
             }
@@ -228,7 +229,7 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
             later(rs - 60 * MIN);
         }
     } else {
-        lines.push(item("No more meetings today".into(), None));
+        lines.push(item(tr("No more meetings today").into(), None));
     }
     // at midnight "today" and "tomorrow" move on
     let midnight = (local(now).date_naive() + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap();
@@ -237,16 +238,16 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
     }
 
     lines.push(Line::Separator);
-    lines.push(item("Mail".into(), None));
+    lines.push(item(tr("Mail").into(), None));
     for m in state.map(|s| s.mail.as_slice()).unwrap_or(&[]) {
-        let label = if m.unread > 0 { format!("{} — {} unread", m.name, m.unread) } else { m.name.clone() };
+        let label = if m.unread > 0 { tr2("{0} — {1} unread", &[&m.name, &m.unread.to_string()]) } else { m.name.clone() };
         lines.push(item(label, Some(Action::Inbox { account_id: m.account_id.clone() })));
     }
-    lines.push(item("New Message".into(), Some(Action::Compose)));
-    lines.push(item("New Event".into(), Some(Action::NewEvent)));
+    lines.push(item(tr("New Message").into(), Some(Action::Compose)));
+    lines.push(item(tr("New Event").into(), Some(Action::NewEvent)));
 
     let count = if unread > 0 { unread.to_string() } else { String::new() };
-    let unread_text = if unread > 0 { format!("{unread} unread") } else { String::new() };
+    let unread_text = if unread > 0 { tr2("{0} unread", &[&unread.to_string()]) } else { String::new() };
     let join = |parts: &[&str]| parts.iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" · ");
     View {
         title: join(&[&count, &soon]),

@@ -26,6 +26,7 @@
 //! still holds the toast. They go under the app's ID, which the installer's Start menu shortcut registers, tagged with
 //! the notification's id so they can be withdrawn.
 
+use crate::lang::{tr, trf};
 use std::{
     collections::HashMap,
     sync::{
@@ -64,10 +65,10 @@ pub struct Note<'a> {
 pub fn buttons(kind: Kind) -> Vec<(&'static str, &'static str)> {
     match kind {
         Kind::Plain => vec![],
-        Kind::Mail { archive: true } => vec![("reply", "Reply"), ("archive", "Archive"), ("read", "Mark as Read")],
-        Kind::Mail { archive: false } => vec![("reply", "Reply"), ("read", "Mark as Read")],
-        Kind::Reminder { join: true } => vec![("join", "Join"), ("snooze", "Snooze 5 min")],
-        Kind::Reminder { join: false } => vec![("snooze", "Snooze 5 min")],
+        Kind::Mail { archive: true } => vec![("reply", tr("Reply")), ("archive", tr("Archive")), ("read", tr("Mark as Read"))],
+        Kind::Mail { archive: false } => vec![("reply", tr("Reply")), ("read", tr("Mark as Read"))],
+        Kind::Reminder { join: true } => vec![("join", tr("Join")), ("snooze", tr("Snooze 5 min"))],
+        Kind::Reminder { join: false } => vec![("snooze", tr("Snooze 5 min"))],
     }
 }
 
@@ -105,18 +106,18 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::t
         };
         show_note(&Note {
             id: &id,
-            title: if from.is_empty() { "New mail" } else { &from },
+            title: if from.is_empty() { tr("New mail") } else { &from },
             subtitle: &subtitle,
-            body: if subject.is_empty() { "(no subject)" } else { &subject },
+            body: if subject.is_empty() { tr("(no subject)") } else { &subject },
             kind: Kind::Mail { archive: m["canArchive"].as_bool().unwrap_or(false) },
             quiet: m["quiet"].as_bool().unwrap_or(false),
         });
     }
     if fresh.len() > 5 {
         let id = format!("more-{}", chrono::Utc::now().timestamp_millis());
-        let body = format!("{} more new messages", fresh.len() - 5);
+        let body = trf("{0} more new messages", &[&(fresh.len() - 5).to_string()]);
         let quiet = fresh[5..].iter().all(|m| m["quiet"].as_bool().unwrap_or(false));
-        show_note(&Note { id: &id, title: "New mail", subtitle: "", body: &body, kind: Kind::Plain, quiet });
+        show_note(&Note { id: &id, title: tr("New mail"), subtitle: "", body: &body, kind: Kind::Plain, quiet });
     }
     let _ = app;
 }
@@ -139,12 +140,12 @@ pub async fn remind(app: AppHandle, client: reqwest::Client) {
         }
         match missed.len() {
             0 => {}
-            1 => show_reminder(missed[0].clone(), "Missed: "),
+            1 => show_reminder(missed[0].clone(), tr("Missed: ")),
             n => {
                 let titles: Vec<&str> = missed.iter().filter_map(|m| m["title"].as_str()).take(2).collect();
-                let body = if n > 2 { format!("{} and {} more", titles.join(", "), n - 2) } else { titles.join(" and ") };
+                let body = if n > 2 { trf("{0} and {1} more", &[&titles.join(", "), &(n - 2).to_string()]) } else { trf("{0} and {1}", &[titles.first().copied().unwrap_or(""), titles.get(1).copied().unwrap_or("")]) };
                 let id = format!("missed-{}", chrono::Utc::now().timestamp_millis());
-                show(&id, "Missed reminders", "", &body);
+                show(&id, tr("Missed reminders"), "", &body);
             }
         }
     }
@@ -152,8 +153,8 @@ pub async fn remind(app: AppHandle, client: reqwest::Client) {
 
 fn show_reminder(r: Value, prefix: &str) {
     let id = format!("r-{}-{}", *LAUNCH, NEXT.fetch_add(1, Ordering::SeqCst));
-    let title = format!("{prefix}{}", r["title"].as_str().unwrap_or("Event"));
-    let body = r["body"].as_str().unwrap_or("").to_string();
+    let title = format!("{prefix}{}", r["title"].as_str().unwrap_or(tr("Event")));
+    let body = crate::lang::reminder_line(r["body"].as_str().unwrap_or(""));
     let join = r["joinable"].as_bool().unwrap_or(false);
     REMINDERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.clone(), r);
     show_note(&Note { id: &id, title: &title, subtitle: "", body: &body, kind: Kind::Reminder { join }, quiet: false });
@@ -251,7 +252,7 @@ pub(crate) fn replied(app: &AppHandle, id: &str, text: &str) {
         eprintln!("[spike] the reply to {id} was not sent");
         let note = format!("unsent-{}-{}", *LAUNCH, NEXT.fetch_add(1, Ordering::SeqCst));
         UNSENT.lock().unwrap().get_or_insert_with(HashMap::new).insert(note.clone(), (id, text));
-        show(&note, "Your reply was not sent", "", "Click to finish it in Brevduva.");
+        show(&note, tr("Your reply was not sent"), "", tr("Click to finish it in Brevduva."));
     });
 }
 
@@ -273,6 +274,12 @@ pub use linux::{delivered, setup, show_note, withdraw};
 #[cfg(windows)]
 pub use win::{delivered, setup, show_note, withdraw};
 
+/// The language changed (lang.rs): the buttons the system keeps (macOS registers them once) take the new words.
+pub fn relabel() {
+    #[cfg(target_os = "macos")]
+    mac::relabel();
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::{ptr::NonNull, sync::OnceLock};
@@ -289,7 +296,7 @@ mod mac {
     };
     use tauri::AppHandle;
 
-    use super::{buttons, Kind, Note};
+    use super::{buttons, tr, Kind, Note};
 
     /// The category of a kind of notification (its buttons), or None for none.
     fn category(kind: Kind) -> Option<&'static str> {
@@ -317,8 +324,8 @@ mod mac {
                                 &NSString::from_str(id),
                                 &NSString::from_str(label),
                                 UNNotificationActionOptions::empty(),
-                                &NSString::from_str("Send"),
-                                &NSString::from_str("Reply"),
+                                &NSString::from_str(tr("Send")),
+                                &NSString::from_str(tr("Reply")),
                             );
                             return Retained::into_super(field);
                         }
@@ -403,6 +410,13 @@ mod mac {
     fn center() -> Option<Retained<UNUserNotificationCenter>> {
         NSBundle::mainBundle().bundleIdentifier()?;
         Some(UNUserNotificationCenter::currentNotificationCenter())
+    }
+
+    /// The buttons again, in the language now.
+    pub fn relabel() {
+        if let Some(center) = center() {
+            center.setNotificationCategories(&categories());
+        }
     }
 
     /// The delegate must live as long as the app (the center holds it weakly).
@@ -503,7 +517,7 @@ mod linux {
 
     use tauri::AppHandle;
 
-    use super::{buttons, Kind, Note};
+    use super::{buttons, tr, Kind, Note};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// What is on screen: the message's id → the notification service's id for it.
@@ -532,7 +546,7 @@ mod linux {
                 .summary(&title)
                 .body(&body)
                 .hint(notify_rust::Hint::DesktopEntry("Brevduva".into()))
-                .action("default", "Open");
+                .action("default", tr("Open"));
             match kind {
                 Kind::Reminder { .. } => note.icon("appointment-soon").hint(notify_rust::Hint::Category("x-brevduva.reminder".into())),
                 _ => note.icon("mail-unread").hint(notify_rust::Hint::Category("email.arrived".into())),
@@ -595,7 +609,7 @@ mod win {
         UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager},
     };
 
-    use super::{buttons, Kind, Note};
+    use super::{buttons, tr, Kind, Note};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// What was shown, for checks.
@@ -651,7 +665,9 @@ mod win {
         let mail = matches!(n.kind, Kind::Mail { .. });
         let field = if mail {
             format!(
-                r#"<input id="{FIELD}" type="text" placeHolderContent="Reply"/><action content="Send" hint-inputId="{FIELD}" activationType="foreground" arguments="{}"/>"#,
+                r#"<input id="{FIELD}" type="text" placeHolderContent="{}"/><action content="{}" hint-inputId="{FIELD}" activationType="foreground" arguments="{}"/>"#,
+                xml(tr("Reply")),
+                xml(tr("Send")),
                 xml(&link("send", id))
             )
         } else {
