@@ -351,8 +351,8 @@ impl Core {
 
     /// `POST /api/smart/jobs`: asks the model something, in the background. `kind` "summary" or "actions" with
     /// `messageIds` (a conversation, oldest first), or "query" with `question` and `accountId`. A summary or list of
-    /// actions given before for the same messages comes back at once (`refresh` asks again). Answers `{ job }` (see
-    /// [`Core::smart_job`]).
+    /// actions given before for the same messages comes back at once (`refresh` asks again; `cachedOnly` only looks,
+    /// answering `{ job: null }` when there is none). Answers `{ job }` (see [`Core::smart_job`]).
     pub async fn start_smart_job(&self, input: Value) -> Result<Value, Error> {
         let mut i = In::new(&input);
         let kind = match i.string("kind").as_deref() {
@@ -368,6 +368,7 @@ impl Core {
         let question = i.string("question").unwrap_or_default();
         let account = i.string("accountId").unwrap_or_default();
         let refresh = i.bool("refresh").unwrap_or(false);
+        let cached_only = i.bool("cachedOnly").unwrap_or(false);
         i.done()?;
         let Some(kind) = kind else { unreachable!("refused above") };
         if !self.smart_on().await? {
@@ -393,6 +394,9 @@ impl Core {
             if let Some(v) = self.cached(&key).await? {
                 return Ok(json!({ "job": JobView { status: "done", result: Some(v), ..view } }));
             }
+        }
+        if cached_only {
+            return Ok(json!({ "job": null }));
         }
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -645,6 +649,7 @@ mod tests {
         let s = core.set_smart(json!({ "enabled": true, "model": "qwen2.5-1.5b" })).await.unwrap();
         assert_eq!((s["enabled"].clone(), s["model"].clone()), (json!(true), json!("qwen2.5-1.5b")));
         // on, but the model isn't downloaded
+        assert!(core.start_smart_job(json!({ "kind": "summary", "messageIds": ["1"], "cachedOnly": true })).await.is_err());
         let e = core.start_smart_job(json!({ "kind": "summary", "messageIds": ["1"] })).await.unwrap_err();
         assert!(e.to_string().contains("isn't downloaded"), "{e}");
         assert!(core.set_smart(json!({ "model": "gpt-9" })).await.is_err());

@@ -260,8 +260,9 @@ pub fn query_prompt(lang: Lang, today: &str, question: &str) -> (String, String)
                     \"vad skickade jag till Lisa i november\" (today 2026-12-12) -> {\"query\": \"in:sent to:lisa after:2026-11-01 before:2026-12-01\"}";
     let system = format!(
         "You turn a question about the user's mail into a search query for their mail app. Use only these operators: {ops}. \
-         Dates are always YYYY-MM-DD. Keep names as they are written in the question, lower case. Never answer the question \
-         and never invent mail: write only the query.\nExamples:\n{examples}\nAnswer with JSON: {{\"query\": \"...\"}}."
+         Use an operator only for what the question asks: no is:unread unless it asks for unread mail, no dates unless it names \
+         a time. from: and to: take one word (a first name, a surname or an address). Dates are always YYYY-MM-DD. Keep names \
+         as they are written in the question, lower case. Never answer the question and never invent mail: write only the query.\nExamples:\n{examples}\nAnswer with JSON: {{\"query\": \"...\"}}."
     );
     let user = match lang {
         Lang::Sv => format!("I dag är det {today}. Frågan: {question}"),
