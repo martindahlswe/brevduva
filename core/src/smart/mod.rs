@@ -716,7 +716,9 @@ mod tests {
             MailText { from: "Anna Lind <anna@example.com>".into(), to: "me@example.com".into(), date: "2026-12-09 08:03".into(), subject: "Re: Budget 2027".into(),
                 text: "Great. One more thing: who books the room for the board meeting? Can you check with Bo?\n\nAnna".into() },
         ];
+        let t = Instant::now();
         let model = Model::load(&path).unwrap();
+        eprintln!("--- loaded {} in {:.1} s", path.display(), t.elapsed().as_secs_f32());
         let text = prompts::conversation(&mails, BUDGET);
         let cancel = AtomicBool::new(false);
         let ask = |kind: Kind, system: String, user: String, grammar: String| {
@@ -735,6 +737,18 @@ mod tests {
         let (s, u) = prompts::actions_prompt(lang, "Me <me@example.com>", "2026-12-12 (Saturday)", &text);
         let actions = parse::actions(&ask(Kind::Actions, s, u, prompts::actions_grammar())).expect("actions");
         eprintln!("parsed: {actions:#?}");
+        // and one in Swedish: the instructions and the answer in Swedish
+        let sv = vec![
+            MailText { from: "Bo Ek <bo@example.se>".into(), to: "me@example.com".into(), date: "2026-12-10 10:00".into(), subject: "Julfesten".into(),
+                text: "Hej!\n\nKan du boka lokalen till julfesten den 19 december? Vi blir ungefär 30 personer. Säg till senast på måndag om det går.\n\nMvh Bo".into() },
+            MailText { from: "Me <me@example.com>".into(), to: "bo@example.se".into(), date: "2026-12-10 13:20".into(), subject: "Sv: Julfesten".into(),
+                text: "Hej Bo, jag frågar Lisa om källaren och återkommer i morgon.".into() },
+        ];
+        let text = prompts::conversation(&sv, BUDGET);
+        let lang = prompts::language(&text);
+        assert_eq!(lang, Lang::Sv);
+        let (s, u) = prompts::summary_prompt(lang, "Me <me@example.com>", &text);
+        eprintln!("parsed: {:#?}", parse::summary(&ask(Kind::Summary, s, u, prompts::summary_grammar())));
         let q = "the PDF Johan sent before Christmas";
         let (s, u) = prompts::query_prompt(prompts::language(q), "2026-12-12 (Saturday)", q);
         let made = parse::query(&ask(Kind::Query, s, u, prompts::query_grammar())).unwrap_or_default();
