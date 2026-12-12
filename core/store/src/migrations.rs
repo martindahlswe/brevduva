@@ -482,6 +482,20 @@ const MIGRATIONS: &[&str] = &[
     // 16 (1.1.2): each Inbox's newest message for the new-mail notices (notices.rs, every check), found at once rather
     // than by going through every message of the folder: no other index has the id right after the folder
     "create index messages_folder_id on messages (folder_id, id);",
+    // 17-22: kept for the other 1.2 branches' migrations (merging puts theirs here); empty until then
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    // 23 (1.2): sending that recovers by itself. A message whose sending failed for a while (the connection, a busy
+    // server) waits again ('pending', error = why) until `send_at`: `retry` says how ('later', or 'offline': waiting
+    // for the connection, which isn't counted), `attempts` how many tries failed, `failing_since` (milliseconds) when
+    // the first one did, so it stops after a day.
+    "alter table outbox add column retry text;
+     alter table outbox add column attempts integer not null default 0;
+     alter table outbox add column failing_since integer;",
 ];
 
 pub(crate) const fn latest() -> i64 {
