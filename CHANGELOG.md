@@ -6,13 +6,19 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
-## [1.1.0] - 2026-12-11
+## [1.1.0] - 2026-12-12
 
 ### Added
 
 - **Fedora:** a package of its own (`Brevduva-1.1.0-x86_64.rpm`), which updates itself as the .deb does.
 - **NixOS and Nix:** `nix run github:martindahlswe/brevduva`, or the flake's package in your configuration. Nix
   keeps it up to date, not the app.
+
+### Changed
+
+- Secure connections to Nextcloud, calendars and contacts, and the update server now use the same TLS as the mail
+  connections (rustls, checked against your system's certificates). On Linux the app no longer needs the system's
+  OpenSSL, so it starts on systems with a newer OpenSSL, such as the latest Fedora.
 
 ### Fixed
 
