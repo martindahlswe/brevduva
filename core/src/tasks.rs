@@ -221,12 +221,22 @@ impl Core {
     /// `POST /api/tasks`: a new task in a list.
     pub async fn add_task(&self, input: Value) -> Result<Value, Error> {
         let mut i = In::new(&input);
-        let f = fields_in(&mut i);
+        let mut f = fields_in(&mut i);
         let list = i.string("listId");
         if list.is_none() && input.is_object() {
             i.issue(&["listId"], "Required");
         }
+        // made from a message (the smart features' "What do I need to do?"): it says where from, and links back
+        let message = i.string("messageId");
+        if message.as_deref().is_some_and(|m| m.is_empty() || !m.chars().all(|c| c.is_ascii_digit())) {
+            i.issue(&["messageId"], "Invalid");
+        }
         i.done()?;
+        if let Some(m) = message {
+            let (note, url) = self.task_from_message(&m, f.note.as_deref().unwrap_or("")).await?;
+            f.note = Some(note);
+            f.url = url;
+        }
         let cal = self.task_list(&list.unwrap_or_default()).await?;
         if cal.read_only {
             return Err(read_only(&cal));
@@ -374,5 +384,23 @@ mod tests {
         assert_eq!(shown["tasks"].as_array().unwrap().len(), 0);
         // made and removed while offline: nothing for the server
         assert_eq!(shown["pending"], 0);
+
+        // made from a message: it says which (without Nextcloud there is no link back)
+        core.read(|db| {
+            db.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0);
+                 insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
+                 insert into messages (id, folder_id, uid, date, subject, from_name, from_addr) values (7, 1, 1, 0, 'Budget 2027', 'Anna', 'anna@x.test');",
+            )
+        })
+        .await
+        .unwrap();
+        assert!(core.add_task(json!({ "listId": list, "title": "x", "messageId": "7; drop" })).await.is_err());
+        assert!(core.add_task(json!({ "listId": list, "title": "x", "messageId": "99" })).await.is_err());
+        core.add_task(json!({ "listId": list, "title": "Send the budget", "note": "From the summary", "messageId": "7" })).await.unwrap();
+        let t = &core.tasks(None, false).await.unwrap()["tasks"][0];
+        let note = t["note"].as_str().unwrap();
+        assert!(note.starts_with("From the summary\nFrom: Anna <anna@x.test>") && note.contains("Subject: Budget 2027") && !note.contains("Open in Mail"), "{note}");
     }
 }
