@@ -703,6 +703,42 @@ pub(crate) async fn remove_event(State(app): Shared, Query(q): Query<EventQuery>
     }
 }
 
+pub(crate) async fn free_busy(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.free_busy(input).await)
+}
+
+pub(crate) async fn update_calendar(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_calendar_color(&id, input).await)
+}
+
+pub(crate) async fn import_events(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.import_events(input).await)
+}
+
+/// An .ics file to save.
+fn ics_file(r: Result<(String, Vec<u8>), Error>) -> Response {
+    match r {
+        Ok((name, data)) => file(
+            StatusCode::OK,
+            vec![
+                ("content-type", "text/calendar; charset=utf-8".into()),
+                ("content-disposition", content_disposition("attachment", &name)),
+                ("x-content-type-options", "nosniff".into()),
+            ],
+            data,
+        ),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn export_calendar(State(app): Shared, Path(id): Path<String>) -> Response {
+    ics_file(app.core.export_calendar(&id).await)
+}
+
+pub(crate) async fn export_event(State(app): Shared, Query(q): Query<EventQuery>) -> Response {
+    ics_file(app.core.export_event(q.id.as_deref().unwrap_or_default()).await)
+}
+
 pub(crate) async fn calendar_settings(State(app): Shared) -> Response {
     answer(app.core.calendar_settings().await)
 }
