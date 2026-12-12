@@ -11,6 +11,8 @@ const DEFAULTS = {
   readingPane: "right" as "right" | "below" | "off",
   /** The Inbox's offer to switch the split inbox on was answered or put away. */
   splitHintDone: false,
+  /** The split inbox was on when last asked (the server keeps the switch; this is what every window last heard, screener.ts). */
+  splitInbox: false,
   /** New messages are written as rich text or plain text (each message can switch). */
   composeFormat: "rich" as "rich" | "plain",
   /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */

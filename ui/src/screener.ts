@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
+import { getPref, onPrefChange, setPref } from "./prefs.ts";
+import { splitStore } from "./splitStore.ts";
 
 /**
  * The split inbox: an Inbox (and All inboxes) shown as tabs by the kind of mail, and the Screener, where a person who
  * writes to you for the first time waits until you let them in. The switch is kept by the app (new-mail notifications
- * and the dock's count follow it), so it is read from the server, once, and shared here.
+ * and the dock's count follow it), so it is read from the server, once, and shared here. Every answer is also remembered
+ * in a setting, so a change made in the Settings window reaches the main window at once (splitStore.ts).
  */
 export type InboxTab = "important" | "newsletters" | "notifications" | "screener";
 export const INBOX_TABS: { id: InboxTab; label: string; hint: string }[] = [
@@ -23,26 +26,28 @@ export interface Waiting {
 export interface ScreenerView { splitInbox: boolean; counts: ScreenerCounts; senders: Waiting[] }
 export interface Decided { address: string; decision: Decision; moved: number; undo: string[]; filter?: "added" | "none" | "pending" }
 
-let splitOn: boolean | null = null;
-const subs = new Set<(on: boolean) => void>();
-const tell = (on: boolean) => { splitOn = on; subs.forEach((f) => f(on)); };
+const split = splitStore({ get: () => getPref("splitInbox"), set: (on) => setPref("splitInbox", on) });
+onPrefChange(() => split.stored());
+/** Whether the split inbox was on when last known (in any window): the Inbox waits for the tabs then, instead of showing all mail first. */
+export const splitLastKnown = () => split.lastKnown();
 
 /** The Screener and the tabs' counts for one account's Inbox, or every Inbox (no account). */
 export async function loadScreener(accountId?: string): Promise<ScreenerView> {
   const v = await api<ScreenerView>(`/screener${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ""}`);
-  if (v.splitInbox !== splitOn) tell(v.splitInbox);
+  if (v.splitInbox !== split.get()) split.tell(v.splitInbox);
   return v;
 }
 
 /** Whether the split inbox is on (false until known), a way to switch it, and whether it is known yet. */
 export function useSplitInbox(): [boolean, (on: boolean) => Promise<void>, boolean] {
-  const [on, setOn] = useState<boolean | null>(splitOn);
+  const [on, setOn] = useState<boolean | null>(split.get());
   useEffect(() => {
-    subs.add(setOn);
-    if (splitOn == null) loadScreener().catch(() => {}); else setOn(splitOn);
-    return () => { subs.delete(setOn); };
+    const off = split.subscribe(setOn);
+    const now = split.get();
+    if (now == null) loadScreener().catch(() => {}); else setOn(now);
+    return off;
   }, []);
-  const set = async (v: boolean) => { const r = await api<ScreenerView>("/screener", { method: "PATCH", body: JSON.stringify({ splitInbox: v }) }); tell(r.splitInbox); };
+  const set = async (v: boolean) => { const r = await api<ScreenerView>("/screener", { method: "PATCH", body: JSON.stringify({ splitInbox: v }) }); split.tell(r.splitInbox); };
   return [on ?? false, set, on != null];
 }
 

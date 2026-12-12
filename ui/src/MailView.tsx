@@ -25,11 +25,13 @@ import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.t
 import { noLabelsYet, settingsPath, withMod } from "./wording.ts";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
-import { INBOX_TABS, decide, decidedText, loadScreener, undecide, useSplitInbox, type Decision, type InboxTab, type ScreenerView, type Waiting } from "./screener.ts";
+import { INBOX_TABS, decide, decidedText, loadScreener, splitLastKnown, undecide, useSplitInbox, type Decision, type InboxTab, type ScreenerView, type Waiting } from "./screener.ts";
 import { unsubscribeRow } from "./unsubscribe.ts";
 import { useActions } from "./commands.ts";
 import { mailActs, menuAt } from "./mailActs.ts";
+import { secondClick, type RowClick } from "./listInput.ts";
 import { openMessageWindow, ownWindows } from "./popout.ts";
+import { listWaitsForSplit } from "./splitStore.ts";
 
 const PAGE = 50;
 const LATER_PAGE = 150;
@@ -143,8 +145,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
           onClick={(e) => { e.stopPropagation(); fns.toggle(index, e.shiftKey); }} />
       </label>
       <button draggable onMouseEnter={() => fns.hover(m)} onMouseLeave={fns.leave} onDragStart={(e) => fns.drag(e, m, rowKey)}
-        className={`msg${m.seen ? "" : " unseen"}${active ? " active" : ""}${many ? " thread" : ""}`} onClick={(e) => fns.open(e, index)}
-        onDoubleClick={() => { if (ownWindows) openMessageWindow(m.id); }}>
+        className={`msg${m.seen ? "" : " unseen"}${active ? " active" : ""}${many ? " thread" : ""}`} onClick={(e) => fns.open(e, index)}>
         {table ? <>
           <span className="tc-icon">{m.flagged && <Icon name="star" size={12} filled className="star-on" title="Starred" />}</span>
           <span className="tc-icon">{m.hasAttachments && <Icon name="paperclip" size={12} title="Has attachments" />}</span>
@@ -277,6 +278,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [tab, setTabState] = useState<InboxTab>(lastTab);
   const setTab = (t: InboxTab) => { lastTab = t; setTabState(t); };
   const category = tabbed ? tab : undefined;
+  // not known yet whether the Inbox is split, and it was last time: wait for the tabs instead of showing all mail for a moment
+  const waitSplit = listWaitsForSplit(splitKnown, splitLastKnown(), isInbox, !!search);
+  // no message list to load: waiting for the tabs, or the Screener (its own list of senders)
+  const noList = waitSplit || category === "screener";
   const [screener, setScreener] = useState<ScreenerView | null>(null);
   const screenerGen = useRef(0);
   const reloadScreener = useStableFn(() => {
@@ -388,6 +393,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     if (keep) setNext(null); // (no "load more" of the old query meanwhile)
     else { setItems(cached?.items ?? []); setNext(cached?.next ?? null); setMeta(null); setReady(!!cached); }
     setSelection(null); setChecked(new Set()); setWholeFolder(false); anchor.current = null;
+    if (noList) {
+      setItems([]); setNext(null); setReady(!waitSplit); setSyncing(false);
+      if (!waitSplit && !isUnified) api(`/folders/${folder.id}/sync?ifStale=1`, { method: "POST" }).catch(() => {});
+      return;
+    }
     if (search) {
       setSyncing(false);
       runSearch.current();
@@ -402,7 +412,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       if (kept && p.next) setItems((cur) => mergeHead(cur, p, keyOf, true)); else { setItems((cur) => reconcile(cur, p.items)); setNext(p.next); }
       setReady(true);
     }).catch(() => g === gen.current && setReady(true));
-  }, [folder.id, filter, sort, threadMode, searchKey, reloadTick, category]);
+  }, [folder.id, filter, sort, threadMode, searchKey, reloadTick, category, noList]);
 
   // Refresh the head of the list. Also reconciles server-side removals (moved/deleted/replaced drafts):
   // everything newer than the oldest refreshed item must be in the refreshed page, otherwise it is gone.
@@ -410,6 +420,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   refreshRef.current = async () => {
     if (search) return; // results are a snapshot of the query
     reloadScreener();
+    if (noList) return;
     const g = gen.current;
     const [f, p] = await Promise.all([isUnified ? Promise.resolve({ syncing: false } as Folder) : api<Folder>(`/folders/${folder.id}`), cload<ListPage>(firstPath)]).catch(() => [null, null] as const);
     if (!f || !p || g !== gen.current) return;
@@ -542,7 +553,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   // Diagnostics: performance.getEntriesByType("mark") shows when the first list was painted.
   useEffect(() => { if (items.length && !performance.getEntriesByName("brevduva:first-list").length) performance.mark("brevduva:first-list"); }, [items.length]);
 
-  const anyChecked = checked.size > 0 || wholeFolder;
+  // (the Screener shows no message rows: nothing there can be checked)
+  const anyChecked = !noList && (checked.size > 0 || wholeFolder);
   const selectedItems = useMemo(() => items.filter((i) => checked.has(keyOf(i))), [items, checked, keyOf]);
   const canWhole = !search && !isUnified && !category && (filter === "all" || filter === "unread");
   const wholeCount = filter === "unread" ? folder.unseen : folder.total;
@@ -852,8 +864,9 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   };
   const curIndex = selection ? items.findIndex((i) => keyOf(i) === selection.key) : -1;
   // what the keys and the command palette can do here (shortcuts.ts names them, commands.ts runs them)
+  // (the Screener's rows are senders, not this list: the list's keys have nothing to act on there)
   useActions("mail", () => mailActs({
-    items, curIndex, selection: selection && { threadId: selection.threadId, messageId: selection.messageId }, anyChecked, selectedItems, search,
+    items: noList ? [] : items, curIndex: noList ? -1 : curIndex, selection: selection && { threadId: selection.threadId, messageId: selection.messageId }, anyChecked, selectedItems, search,
     may: { remove: mayRemove, flag: mayFlag, seen: maySeen, mute: mayMute, junk: hasJunk, archive: mayRemove && (isUnified || (!!archive && folder.id !== archive.id)), fileAway: !isUnified },
     inJunk, inTrash, threadPref, scroller: scroller.current,
     do: {
@@ -898,14 +911,36 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
 
   // the rows' handlers: always the latest closures, behind one object that never changes
   const rowLive = useRef<RowFns>(null!);
+  /** The last plain click that opened a row: a second click there soon after is a double-click (desktop app: a window of its own). */
+  const rowClick = useRef<RowClick | null>(null);
+  /**
+   * The second click of a double-click on a row: the message in a window of its own. The reader the first click opened stays
+   * beside the list; over the list (no reading pane, a narrow window) the second click lands on it instead, and it goes.
+   */
+  const doubleClicked = (e: React.MouseEvent, onReader = false) => {
+    if (!ownWindows || !secondClick(rowClick.current, e)) return false;
+    const id = rowClick.current!.id;
+    rowClick.current = null;
+    e.preventDefault(); e.stopPropagation();
+    openMessageWindow(id);
+    if (onReader) closeReader();
+    return true;
+  };
   rowLive.current = {
     open: (e, index) => {
       // Ctrl/⌘-click adds or removes this message from the selection, Shift-click selects the range from the last one
       if (e.metaKey || e.ctrlKey || e.shiftKey) {
         e.preventDefault();
+        rowClick.current = null;
+        if (e.detail >= 2) return; // (a quick second click is not a second toggle, nor a window)
         if (checked.size === 0 && selection) setChecked(new Set([selection.key])); // the message that is open counts as the first one
         toggleRow(index, e.shiftKey && !(e.metaKey || e.ctrlKey));
-      } else openRow(index);
+        return;
+      }
+      if (doubleClicked(e)) return;
+      const m = items[index];
+      rowClick.current = m && e.detail === 1 ? { id: m.id, t: e.timeStamp, x: e.clientX, y: e.clientY } : null;
+      openRow(index);
     },
     toggle: toggleRow, context: onRowContext, hover: prefetchSoon, leave: () => clearTimeout(hoverTimer.current),
     drag: (e, m, key) => { const d = dragPayload(m, key); e.dataTransfer.setData(d.type, d.data); e.dataTransfer.effectAllowed = "move"; },
@@ -1102,7 +1137,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       {pane === "below"
         ? <Resizer key="y" axis="y" cssVar="--list-h" storageKey="ncmail.h.list" min={120} max={1200} label="Resize message list" />
         : <Resizer key="x" cssVar="--list-w" storageKey="ncmail.w.list" min={280} max={720} label="Resize message list" />}
-      <section className="reader-pane" aria-label="Message">
+      {/* (no reading pane: a row's double-click ends on the reader its first click put over the list) */}
+      <section className="reader-pane" aria-label="Message"
+        onMouseDownCapture={(e) => { if (ownWindows && secondClick(rowClick.current, e)) { e.preventDefault(); e.stopPropagation(); } }}
+        onClickCapture={(e) => { doubleClicked(e, true); }}>
         {selection
           ? <Reader key={selection.threadId ?? selection.messageId} selection={selection} folder={folders.find((f) => f.id === selection.item.folderId) ?? folder} folders={folders} accounts={accounts}
               onChanged={patchLocal} onUnseen={unseenLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty}

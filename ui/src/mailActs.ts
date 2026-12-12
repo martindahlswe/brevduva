@@ -1,6 +1,7 @@
 import type { BulkAction, Folder, MessageItem, SearchState } from "./api.ts";
 import type { Acts } from "./commands.ts";
 import type { MenuItem } from "./ui.tsx";
+import { onControl } from "./listInput.ts";
 
 /**
  * What the message list's commands do (shortcuts.ts names them): from a key and from the command palette alike. They act on
@@ -58,7 +59,7 @@ export function mailActs(s: MailState): Acts {
   return {
     next: { ok: items.length > 0, run: () => d.open(Math.min(items.length - 1, curIndex + 1)), keyOk: notArrowInReader },
     prev: { ok: items.length > 0, run: () => d.open(Math.max(0, curIndex - 1)), keyOk: notArrowInReader },
-    open: { ok: !selection && items.length > 0, run: () => d.open(0), passKey: true },
+    open: { ok: !selection && items.length > 0, run: () => d.open(0), keyOk: (e) => !onControl(e) },
     close: { ok: anyChecked || !!selection || !!s.search, run: () => { if (anyChecked) d.clear(); else if (selection) d.close(); else s.search?.onClear(); } },
     select: { ok: !!row, run: () => d.toggle(curIndex) },
     extendDown: { ok: items.length > 0, run: () => d.extend(1), keyOk: (e) => !inReader(e) },
@@ -93,3 +94,4 @@ export function mailActs(s: MailState): Acts {
     nextTab: { ok: !!s.tabs, run: () => s.tabs?.(1) },
   };
 }
+
