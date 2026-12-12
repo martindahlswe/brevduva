@@ -608,6 +608,37 @@ pre.source.card { overflow: auto; }
 .help-intro { margin: 14px 22px 0; }
 .help-note { margin: 8px 0 0; font-size: 12.5px; }
 .help-divider { border-top: 1px solid var(--c-border); margin: 0 22px; }
+
+/* the command palette (Palette.tsx): near the top, like a search, so the list grows downwards */
+.modal-backdrop.palette-layer { align-items: flex-start; padding-top: min(14vh, 120px); }
+.modal.palette { width: min(640px, 100%); max-height: min(560px, calc(100vh - 32px)); overflow: hidden; }
+.palette-field { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--c-border); color: var(--c-muted); }
+.palette-field input:hover, .palette-field input:focus { border: 0; box-shadow: none; }
+.palette-field input { flex: 1; min-width: 0; height: 52px; border: 0; outline: 0; background: none; color: var(--c-text); font-size: 16px; padding: 0; box-shadow: none; }
+.palette-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; min-height: 0; }
+.palette-item { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 10px; border-radius: var(--r-sm); cursor: pointer; color: var(--c-text); }
+.palette-item > .icon { color: var(--c-muted); flex: none; }
+.palette-item.on { background: var(--c-accent-soft); box-shadow: inset 0 0 0 1px var(--c-accent-border); }
+.palette-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-title mark { background: none; color: var(--c-primary); font-weight: 700; }
+.palette-keys { display: flex; gap: 3px; align-items: center; flex: none; }
+.palette-keys .hint { font-size: 11.5px; margin: 0 2px; }
+.palette-kind { flex: none; min-width: 64px; text-align: right; font-size: 11.5px; color: var(--c-muted); }
+.palette-empty { padding: 14px 10px; }
+.palette-foot { display: flex; gap: 16px; flex-wrap: wrap; padding: 8px 14px; border-top: 1px solid var(--c-border); font-size: 12px; }
+@media (max-width: 560px) { .palette-kind, .palette-foot span:last-child { display: none; } }
+
+/* Settings › Appearance and keyboard: the shortcuts (ShortcutSettings.tsx) */
+.shortcut-settings { display: grid; gap: 14px; }
+.sc-group h4 { margin: 0 0 4px; color: var(--c-muted); font-size: 11.5px; letter-spacing: .05em; text-transform: uppercase; }
+.sc-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.sc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; padding: 6px 8px; border-radius: var(--r-sm); }
+.sc-row:nth-child(odd) { background: var(--c-surface); }
+.sc-row.recording { box-shadow: inset 0 0 0 2px var(--c-focus); }
+.sc-keys { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; justify-content: flex-end; }
+.sc-actions { display: flex; gap: 6px; justify-content: flex-end; min-width: 150px; }
+.sc-clash { grid-column: 1 / -1; color: var(--c-warning); font-size: 12.5px; }
+@media (max-width: 640px) { .sc-row { grid-template-columns: 1fr auto; } .sc-actions { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; } }
 .help-cols + .help-divider + .help-cols { padding-top: 16px; }
 .person { border-radius: 3px; } .person:hover { text-decoration: underline dotted; }
 

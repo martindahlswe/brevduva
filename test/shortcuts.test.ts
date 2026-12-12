@@ -1,0 +1,120 @@
+// The keyboard's one list of commands (ui/src/shortcuts.ts): writing keys down, reading them from key presses, what
+// Settings keeps, and the clashes it shows.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  COMMANDS, CUSTOMIZABLE, allConflicts, comboFromEvent, conflictsOf, effectiveMap, formatShortcut, lookup, normalizeCombo, parseCustom, parseShortcut, worksInFields,
+} from "../ui/src/shortcuts.ts";
+
+test("keys are written one way: modifiers in order, letters lower case, Shift only where it says something", () => {
+  assert.equal(normalizeCombo("e"), "e");
+  assert.equal(normalizeCombo("I"), "Shift+i");
+  assert.equal(normalizeCombo("shift+I"), "Shift+i");
+  assert.equal(normalizeCombo("Shift+Ctrl+K"), "Mod+Shift+k");
+  assert.equal(normalizeCombo("cmd+k"), "Mod+k");
+  assert.equal(normalizeCombo("Shift+#"), "#"); // whatever a keyboard needs to type "#"
+  assert.equal(normalizeCombo("Mod+Shift+7"), "Mod+Shift+7");
+  assert.equal(normalizeCombo("esc"), "Escape");
+  assert.equal(normalizeCombo("shift+down"), "Shift+ArrowDown");
+  assert.equal(normalizeCombo("Mod++"), "Mod+Plus");
+  assert.equal(normalizeCombo("f5"), "F5");
+  assert.equal(normalizeCombo("Hyper+k"), null);
+  assert.equal(normalizeCombo("Mod+"), null);
+  assert.equal(normalizeCombo("Banana"), null);
+});
+
+test("a shortcut can be a sequence; anything that is not a key is refused", () => {
+  assert.equal(parseShortcut("g  i"), "g i");
+  assert.equal(parseShortcut("g Shift+I"), "g Shift+i");
+  assert.equal(parseShortcut("g nope"), null);
+  assert.equal(parseShortcut(""), null);
+  assert.equal(parseShortcut("a b c d"), null);
+});
+
+test("a key press reads as the same key it is written as", () => {
+  assert.equal(comboFromEvent({ key: "e" }), "e");
+  assert.equal(comboFromEvent({ key: "I", shiftKey: true }), "Shift+i");
+  assert.equal(comboFromEvent({ key: "#", shiftKey: true }), "#");
+  assert.equal(comboFromEvent({ key: "?", shiftKey: true }), "?");
+  assert.equal(comboFromEvent({ key: "k", metaKey: true }, true), "Mod+k");
+  assert.equal(comboFromEvent({ key: "k", ctrlKey: true }, false), "Mod+k");
+  assert.equal(comboFromEvent({ key: "K", ctrlKey: true, shiftKey: true }, false), "Mod+Shift+k");
+  assert.equal(comboFromEvent({ key: "k", ctrlKey: true }, true), null); // a Mac's Ctrl K is the text field's
+  assert.equal(comboFromEvent({ key: "e" }, true), "e");
+  assert.equal(comboFromEvent({ key: "ArrowDown", shiftKey: true }), "Shift+ArrowDown");
+  assert.equal(comboFromEvent({ key: " " }), "Space");
+  assert.equal(comboFromEvent({ key: "Shift", shiftKey: true }), null);
+  assert.equal(comboFromEvent({ key: "Dead" }), null);
+  // every default is something a key press can give
+  for (const d of COMMANDS) for (const k of [...d.keys, ...(d.native ?? [])]) assert.equal(parseShortcut(k), k, `${d.id}: ${k}`);
+});
+
+test("shortcuts are shown as the keyboard help writes them", () => {
+  assert.equal(formatShortcut("Mod+k", true), "⌘ K");
+  assert.equal(formatShortcut("Mod+k", false), "Ctrl K");
+  assert.equal(formatShortcut("Shift+i", false), "Shift I");
+  assert.equal(formatShortcut("g i", false), "g then i");
+  assert.equal(formatShortcut("Escape", false), "Esc");
+  assert.equal(formatShortcut("Shift+ArrowDown", false), "Shift ↓");
+});
+
+test("only Mod or Alt keys (and function keys) work while typing in a field", () => {
+  assert.ok(worksInFields("Mod+k"));
+  assert.ok(worksInFields("Alt+p"));
+  assert.ok(worksInFields("F2"));
+  assert.ok(!worksInFields("p"));
+  assert.ok(!worksInFields("Shift+p"));
+  assert.ok(!worksInFields("Escape"));
+});
+
+test("the defaults do not clash", () => {
+  assert.deepEqual(allConflicts(effectiveMap()), []);
+  // and every command has a distinct id
+  assert.equal(new Set(COMMANDS.map((d) => d.id)).size, COMMANDS.length);
+});
+
+test("what Settings keeps is read safely: unknown commands, fixed ones and keys that are not keys are dropped", () => {
+  assert.deepEqual(parseCustom(JSON.stringify({ archive: ["y", "nope nope nope nope"], send: ["Mod+j"], gone: ["x"], delete: [], star: "s" })), { archive: ["y"], delete: [] });
+  assert.deepEqual(parseCustom("not json"), {});
+  assert.deepEqual(parseCustom("[1]"), {});
+  assert.deepEqual(parseCustom(""), {});
+  const map = effectiveMap({ archive: ["y"], delete: [] });
+  assert.deepEqual(map.archive, ["y"]);
+  assert.deepEqual(map.delete, []);
+  assert.deepEqual(map.reply, ["r"]);
+  assert.deepEqual(map.send, ["Mod+Enter"]); // the composer's keys stay
+});
+
+test("clashes: the same keys where both work, one sequence starting another, and keys the system takes", () => {
+  // the same key in the list as Reply
+  const same = conflictsOf("archive", effectiveMap({ archive: ["r"] }));
+  assert.deepEqual(same.map((c) => [c.other, c.reason]), [["reply", "same"]]);
+  // "g" alone would make every "g …" unreachable
+  const prefix = conflictsOf("archive", effectiveMap({ archive: ["g"] }));
+  assert.ok(prefix.length >= 6 && prefix.every((c) => c.reason === "prefix" && c.other.startsWith("go")));
+  // an app-wide key clashes with Calendar's own, a list key does not (they are never on screen together)
+  assert.deepEqual(conflictsOf("undo", effectiveMap({ undo: ["t"] })).map((c) => c.other), ["calToday"]);
+  assert.deepEqual(conflictsOf("archive", effectiveMap({ archive: ["t"] })), []);
+  // the composer's ⌘K (a link) is not the palette's: the composer keeps it
+  assert.deepEqual(conflictsOf("palette", effectiveMap()), []);
+  // the system's and the menu's
+  assert.deepEqual(conflictsOf("archive", effectiveMap({ archive: ["Mod+c"] })).map((c) => c.reason), ["reserved"]);
+  assert.deepEqual(conflictsOf("archive", effectiveMap({ archive: ["Mod+,"] })).map((c) => c.reason), ["reserved", "same"]);
+  // a pair is reported once
+  assert.equal(allConflicts(effectiveMap({ archive: ["r"] })).length, 1);
+});
+
+test("a key pressed means a command, or the start of a sequence", () => {
+  const map = effectiveMap();
+  const ids = CUSTOMIZABLE.map((d) => d.id);
+  assert.deepEqual(lookup(map, ids, ["e"]), { exact: ["archive"], prefix: false });
+  assert.deepEqual(lookup(map, ids, ["g"]), { exact: [], prefix: true });
+  assert.deepEqual(lookup(map, ids, ["g", "a"]), { exact: ["goArchive"], prefix: false });
+  assert.deepEqual(lookup(map, ids, ["Mod+k"]), { exact: ["palette"], prefix: false });
+  // only among the commands that can run here
+  assert.deepEqual(lookup(map, ["reply"], ["e"]), { exact: [], prefix: false });
+  // changed keys count, the old ones no longer do
+  const custom = effectiveMap({ archive: ["y"] });
+  assert.deepEqual(lookup(custom, ids, ["y"]).exact, ["archive"]);
+  assert.deepEqual(lookup(custom, ids, ["e"]).exact, []);
+});

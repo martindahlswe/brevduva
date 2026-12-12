@@ -1,5 +1,4 @@
 import { createPortal } from "react-dom";
-import { inFloat } from "./FloatWindow.tsx";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@brevduva/shared";
@@ -11,7 +10,7 @@ import {
 import { Avatar } from "./ThreadBits.tsx";
 import { Reader } from "./Reader.tsx";
 import { Icon, folderIcon, type IconName } from "./icons.tsx";
-import { EmptyState, IconButton, isTyping, Menu, useDialog, useToast, type MenuItem } from "./ui.tsx";
+import { EmptyState, IconButton, Menu, useDialog, useToast, type MenuItem } from "./ui.tsx";
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
 import { usePref, setPref, type ListLayout } from "./prefs.ts";
 import { LIST_LAYOUTS } from "./listLayout.tsx";
@@ -26,6 +25,8 @@ import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.t
 import { noLabelsYet, settingsPath, withMod } from "./wording.ts";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
+import { useActions } from "./commands.ts";
+import { mailActs, menuAt } from "./mailActs.ts";
 
 const PAGE = 50;
 const LATER_PAGE = 150;
@@ -56,7 +57,6 @@ function TriCheck({ state, onChange }: { state: "none" | "some" | "all"; onChang
 }
 
 interface Selection { key: string; messageId: string; threadId: string | null; item: MessageItem }
-const typing = isTyping;
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 /** A function that keeps one identity but always runs the latest `fn` (props for memoized children). */
 function useStableFn<A extends unknown[], R>(fn: (...a: A) => R) { const r = useRef(fn); r.current = fn; return useCallback((...a: A) => r.current(...a), []); }
@@ -788,56 +788,20 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     scrollToRow.current?.(to);
   };
   const curIndex = selection ? items.findIndex((i) => keyOf(i) === selection.key) : -1;
-  const kb = useRef<(e: KeyboardEvent) => void>(() => {});
-  kb.current = (e) => {
-    if (typing(e.target) || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return; // not while a dialog or a menu has the keys
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && !(e.target as HTMLElement).closest?.(".reader-frame")) {
-      if (document.activeElement === document.body || scroller.current?.contains(document.activeElement)) { e.preventDefault(); selectAllLoaded(); }
-      return;
-    }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.shiftKey && (e.key === "ArrowDown" || e.key === "ArrowUp") && !(e.target as HTMLElement).closest?.(".reader")) { e.preventDefault(); extendSelection(e.key === "ArrowDown" ? 1 : -1); return; }
-    const row = selection ? items[curIndex] : undefined;
-    // checked messages come first, as in the bulk bar and the right-click menu; otherwise the open one
-    const sel = anyChecked ? selectedItems : row ? [row] : [];
-    const one = !anyChecked && row ? row : null;
-    /** Where a menu opened from the keyboard appears: under the open (or first checked) row, else at the top of the list. */
-    const at = () => {
-      const el = scroller.current?.querySelector<HTMLElement>(".msg-row.checked, button.msg.active") ?? scroller.current;
-      const r = el?.getBoundingClientRect();
-      return { clientX: (r?.left ?? 0) + 24, clientY: (r?.top ?? 0) + Math.min(r?.height ?? 0, 40), preventDefault() {} };
-    };
-    const canArchive = mayRemove && (isUnified || (archive && folder.id !== archive.id));
-    const cmd = (name: string) => window.dispatchEvent(new CustomEvent("brevduva:cmd", { detail: name }));
-    switch (e.key) {
-      case "j": case "ArrowDown": if (!(e.key === "ArrowDown" && (e.target as HTMLElement).closest?.(".reader"))) { e.preventDefault(); openRowByKey(Math.min(items.length - 1, curIndex + 1)); } break;
-      case "k": case "ArrowUp": if (!(e.key === "ArrowUp" && (e.target as HTMLElement).closest?.(".reader"))) { e.preventDefault(); openRowByKey(Math.max(0, curIndex - 1)); } break;
-      case "Enter": if (!selection && items.length) openRowByKey(0); break;
-      case "Escape": if (anyChecked) clearSel(); else if (selection) setSelection(null); else if (search) search.onClear(); break;
-      case "x": if (row) { e.preventDefault(); toggleRow(curIndex, false); } break;
-      case "e": if (sel.length && canArchive) { e.preventDefault(); runBulk("move", undefined, sel, { __archive: true }); } break;
-      // "#", the Delete key, and the Mac's delete key (Backspace)
-      case "#": case "Delete": case "Backspace": if (sel.length && mayRemove) {
-        e.preventDefault();
-        if (anyChecked) askDelete();
-        else if (inTrash) confirmDelete(sel);
-        else runBulk("delete", undefined, sel);
-      } break;
-      case "!": if (sel.length && hasJunk && mayRemove) { e.preventDefault(); runBulk(inJunk ? "notspam" : "spam", undefined, sel); } break;
-      // the open message (not a conversation) is changed by the reader itself, so its buttons follow; it stays open, as with the buttons
-      case "s": if (sel.length && mayFlag) { e.preventDefault(); if (one && !selection!.threadId) cmd("star"); else runBulk(sel.every((r) => r.flagged) ? "unstar" : "star", undefined, sel); } break;
-      case "u": if (sel.length && maySeen) { e.preventDefault(); if (one && !selection!.threadId) cmd("unread"); else runBulk("unread", undefined, sel); } break;
-      case "I": if (sel.length && maySeen) { e.preventDefault(); if (one && !selection!.threadId) cmd("read"); else runBulk("read", undefined, sel); } break;
-      case "v": if (sel.length && mayRemove && !isUnified) { e.preventDefault(); ctxMenu(at(), folderItems((f) => runBulk("move", f, sel), true), undefined, { filterable: true }); } break;
-      case "m": if (sel.length && mayRemove && mayMute) { e.preventDefault(); muteToggle(sel); } break;
-      case "b": if (sel.length && mayRemove) { e.preventDefault(); ctxMenu(at(), timeMenu((d) => runBulk("snooze", undefined, sel, { until: d.toISOString() }), () => setPickRows(sel))); } break;
-      case "r": cmd("reply"); break;
-      case "a": cmd("replyAll"); break;
-      case "l": cmd("replyList"); break;
-      case "f": cmd("forward"); break;
-    }
-  };
-  useEffect(() => { const h = (e: KeyboardEvent) => kb.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
+  // what the keys and the command palette can do here (shortcuts.ts names them, commands.ts runs them)
+  useActions("mail", () => mailActs({
+    items, curIndex, selection: selection && { threadId: selection.threadId, messageId: selection.messageId }, anyChecked, selectedItems, search,
+    may: { remove: mayRemove, flag: mayFlag, seen: maySeen, mute: mayMute, junk: hasJunk, archive: mayRemove && (isUnified || (!!archive && folder.id !== archive.id)), fileAway: !isUnified },
+    inJunk, inTrash, threadPref, scroller: scroller.current,
+    do: {
+      open: openRowByKey, toggle: (i) => toggleRow(i, false), extend: extendSelection, selectAll: selectAllLoaded, clear: clearSel, close: () => setSelection(null),
+      bulk: (action, rows, extra) => runBulk(action, undefined, rows, extra), askDelete, confirmDelete, mute: muteToggle,
+      menu: (items, filterable) => ctxMenu(menuAt(scroller.current), items, undefined, filterable ? { filterable: true } : undefined),
+      folders: (fn) => folderItems(fn, false), moveTargets: (fn) => folderItems(fn, true), move: (f, rows) => runBulk("move", f, rows), copy: (f, rows) => runBulk("copy", f, rows),
+      labels: labelItems, snoozeMenu: (rows) => timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)),
+      refresh: refreshNow, threads: () => setThreadPref(!threadPref), saveSearch, source: setSourceId,
+    },
+  }));
 
   const sortItems: MenuItem[] = (Object.keys(SORT_LABELS) as SortKey[]).filter((k) => !isUnified || k.startsWith("date")).map((k) => ({ label: SORT_LABELS[k], checked: sort === k, onClick: () => setSort(k) }));
   const folderItems = (fn: (f: Folder) => void, skipCurrent: boolean): MenuItem[] =>

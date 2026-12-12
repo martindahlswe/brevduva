@@ -20,6 +20,9 @@ import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
+import { ShortcutSettings } from "./ShortcutSettings.tsx";
+import { Keys } from "./Help.tsx";
+import { useKeyMap } from "./commands.ts";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
 type PrefPage = "reading" | "writing" | "privacy" | "look";
@@ -315,6 +318,7 @@ function MessageListSettings() {
 
 function Look() {
   const [themeId] = usePref("theme");
+  const keys = useKeyMap();
   return (
     <div className="stack">
       <section className="card">
@@ -332,14 +336,8 @@ function Look() {
       <MessageListSettings />
       <section className="card">
         <h3>Keyboard</h3>
-        <p className="hint">Press <kbd>?</kbd> anywhere to see every shortcut. The essentials:</p>
-        <dl className="shortcuts">
-          <dt><kbd>c</kbd></dt><dd>Write a message</dd>
-          <dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next / previous message</dd>
-          <dt><kbd>e</kbd> <kbd>#</kbd> <kbd>!</kbd></dt><dd>Archive, delete, report spam</dd>
-          <dt><kbd>z</kbd></dt><dd>Undo</dd>
-          <dt><kbd>/</kbd></dt><dd>Search</dd>
-        </dl>
+        <p className="hint"><Keys list={keys.palette ?? []} /> opens the command palette: type what you want to do, a folder, a label or a person. <Keys list={keys.help ?? []} /> lists every shortcut. Change one by clicking Change and pressing the new keys; for a sequence, press them one after the other.</p>
+        <ShortcutSettings />
       </section>
     </div>
   );

@@ -9,7 +9,9 @@ const DEFAULTS = {
   listLayout: "comfortable" as ListLayout, listPictures: true, listGroupDates: false, listPreviewLines: 2 as 1 | 2,
   /** Where an opened message is shown: beside the list, under it, or over it (Back returns to the list). */
   readingPane: "right" as "right" | "below" | "off",
-  undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
+  undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
+  /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */
+  shortcuts: "" };
 export type Prefs = typeof DEFAULTS;
 
 const KEY = (k: string) => `ncmail.pref.${k}`;
