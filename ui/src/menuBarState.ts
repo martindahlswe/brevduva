@@ -1,6 +1,7 @@
 import type { MenuBarState } from "./embed.ts";
 import { meetingIn } from "./meetingLink.ts";
 import { talkLinkIn } from "./talkLink.ts";
+import { t } from "./i18n.ts";
 
 /**
  * What a desktop app's menu-bar (tray) icon shows: each account's Inbox unread count and the timed events from now to the end
@@ -55,8 +56,8 @@ export function menuBarState(accounts: BarAccount[], inboxes: BarFolder[], event
     .map(({ e, s, en }) => {
       const j = joinable(e, ncBase);
       const place = e.location.replace(/\s+/g, " ").trim();
-      const where = j ? ("talk" in j ? "Nextcloud Talk" : j.name) : place;
-      return { id: e.id, title: e.title.trim() || "(no title)", start: isoLocal(s), end: isoLocal(en), ...(where ? { where } : {}), joinable: !!j };
+      const where = j ? ("talk" in j ? "Nextcloud Talk" : t(j.name)) : place;
+      return { id: e.id, title: e.title.trim() || t("(no title)"), start: isoLocal(s), end: isoLocal(en), ...(where ? { where } : {}), joinable: !!j };
     });
   return { mail, events: list };
 }

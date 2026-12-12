@@ -21,7 +21,7 @@ import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
-import { intlLocale, systemLang, t } from "./i18n.ts";
+import { N_, intlLocale, systemLang, t, tn, tNode, useLang } from "./i18n.ts";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
 import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
@@ -32,19 +32,19 @@ type PrefPage = "reading" | "writing" | "privacy" | "look";
 export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
-  { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
-  { id: "writing", label: "Writing", blurb: "Sending, rich or plain text, read receipts you ask for, templates and signatures." },
-  { id: "privacy", label: "Notifications and privacy", blurb: "Notifications for new mail and calendar events, quiet hours, VIPs, what is kept on this computer, and whose images load by themselves." },
-  { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
+  { id: "reading", label: N_("Reading"), blurb: N_("How messages are listed, the split inbox, and what happens when a sender asks for a read receipt.") },
+  { id: "writing", label: N_("Writing"), blurb: N_("Sending, rich or plain text, read receipts you ask for, templates and signatures.") },
+  { id: "privacy", label: N_("Notifications and privacy"), blurb: N_("Notifications for new mail and calendar events, quiet hours, VIPs, what is kept on this computer, and whose images load by themselves.") },
+  { id: "look", label: N_("Appearance and keyboard"), blurb: N_("Theme, message list, language, dates and times, and keyboard shortcuts.") },
 ];
 
 const TABS: { id: AccountTab; label: string; blurb: string }[] = [
-  { id: "account", label: "Account and servers", blurb: "How this account is labelled, its main address, and where mail is read from and sent through." },
-  { id: "senders", label: "Sender addresses", blurb: "The names and addresses you send from, and their signatures." },
-  { id: "filters", label: "Filters and vacation", blurb: "Rules that sort incoming mail, and an automatic out-of-office reply. They run on your mail server." },
-  { id: "labels", label: "Labels and saved searches", blurb: "Tags for your messages, and searches you want to keep." },
-  { id: "encryption", label: "Encryption", blurb: "PGP keys and S/MIME certificates for signing and encrypting mail." },
-  { id: "search", label: "Sync and search", blurb: "How much mail is kept in sync, and searching inside message text." },
+  { id: "account", label: N_("Account and servers"), blurb: N_("How this account is labelled, its main address, and where mail is read from and sent through.") },
+  { id: "senders", label: N_("Sender addresses"), blurb: N_("The names and addresses you send from, and their signatures.") },
+  { id: "filters", label: N_("Filters and vacation"), blurb: N_("Rules that sort incoming mail, and an automatic out-of-office reply. They run on your mail server.") },
+  { id: "labels", label: N_("Labels and saved searches"), blurb: N_("Tags for your messages, and searches you want to keep.") },
+  { id: "encryption", label: N_("Encryption"), blurb: N_("PGP keys and S/MIME certificates for signing and encrypting mail.") },
+  { id: "search", label: N_("Sync and search"), blurb: N_("How much mail is kept in sync, and searching inside message text.") },
 ];
 
 /** Templates: made from the composer ("Save this message as a template"), renamed or removed here. */
@@ -54,28 +54,28 @@ function Templates() {
   const { run, busy, note, setErr } = useRun();
   const load = () => api<{ id: string; name: string; subject: string }[]>("/templates").then(setList).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const rename = async (t: { id: string; name: string }) => {
-    const name = await dialog.prompt({ title: "Rename template", label: "Name", initial: t.name, confirmLabel: "Rename" });
-    if (name && name !== t.name) await run(async () => { await api(`/templates/${t.id}`, { method: "PATCH", body: JSON.stringify({ name }) }); await load(); }, "Template renamed");
+  const rename = async (tpl: { id: string; name: string }) => {
+    const name = await dialog.prompt({ title: t("Rename template"), label: t("Name"), initial: tpl.name, confirmLabel: t("Rename") });
+    if (name && name !== tpl.name) await run(async () => { await api(`/templates/${tpl.id}`, { method: "PATCH", body: JSON.stringify({ name }) }); await load(); }, t("Template renamed"));
   };
-  const remove = async (t: { id: string; name: string }) => {
-    if (await dialog.confirm({ title: `Remove the template “${t.name}”?`, message: "Messages you already sent with it are not changed.", confirmLabel: "Remove", danger: true }))
-      await run(async () => { await api(`/templates/${t.id}`, { method: "DELETE" }); await load(); }, "Template removed");
+  const remove = async (tpl: { id: string; name: string }) => {
+    if (await dialog.confirm({ title: t("Remove the template “{name}”?", { name: tpl.name }), message: t("Messages you already sent with it are not changed."), confirmLabel: t("Remove"), danger: true }))
+      await run(async () => { await api(`/templates/${tpl.id}`, { method: "DELETE" }); await load(); }, t("Template removed"));
   };
   return (
     <section className="card">
-      <h3>Templates</h3>
-      <p className="hint">Messages you send often. Insert one with <b>Templates</b> in the composer, where you can also save the message you are writing as a new one.</p>
-      {list && list.length === 0 && <EmptyState small icon="file" title="No templates yet" text="Write a message, then save it as a template from the composer." />}
+      <h3>{t("Templates")}</h3>
+      <p className="hint">{tNode("Messages you send often. Insert one with {templates} in the composer, where you can also save the message you are writing as a new one.", { templates: <b>{t("Templates")}</b> })}</p>
+      {list && list.length === 0 && <EmptyState small icon="file" title={t("No templates yet")} text={t("Write a message, then save it as a template from the composer.")} />}
       {list && list.length > 0 && (
         <div className="list">
-          {list.map((t) => (
-            <div key={t.id} className="list-row">
+          {list.map((tpl) => (
+            <div key={tpl.id} className="list-row">
               <div className="list-row-main">
-                <div className="list-row-title"><b>{t.name}</b>{t.subject && <span className="hint"> {t.subject}</span>}</div>
+                <div className="list-row-title"><b>{tpl.name}</b>{tpl.subject && <span className="hint"> {tpl.subject}</span>}</div>
                 <div className="row list-row-actions">
-                  <button className="btn sm" disabled={busy} onClick={() => rename(t)}>Rename…</button>
-                  <button className="btn sm danger" disabled={busy} onClick={() => remove(t)}>Remove…</button>
+                  <button className="btn sm" disabled={busy} onClick={() => rename(tpl)}>{t("Rename…")}</button>
+                  <button className="btn sm danger" disabled={busy} onClick={() => remove(tpl)}>{t("Remove…")}</button>
                 </div>
               </div>
             </div>
@@ -94,10 +94,10 @@ function ReadReceipts() {
   if (!readReceipts) return null;
   return (
     <>
-      <Field label="Read receipts" hint="Some senders ask to be told when you have read their message. Mail never tells them without asking you first.">
-        <select className="w-narrow" value={readReceipts} onChange={(e) => run(() => setReadReceipts(e.target.value as "ask" | "never"), "Saved")}>
-          <option value="ask">Ask each time</option>
-          <option value="never">Never send</option>
+      <Field label={t("Read receipts")} hint={t("Some senders ask to be told when you have read their message. Mail never tells them without asking you first.")}>
+        <select className="w-narrow" value={readReceipts} onChange={(e) => run(() => setReadReceipts(e.target.value as "ask" | "never"), t("Saved"))}>
+          <option value="ask">{t("Ask each time")}</option>
+          <option value="never">{t("Never send")}</option>
         </select>
       </Field>
       {note}
@@ -111,17 +111,17 @@ function ImageSenders() {
   const { run, busy, note } = useRun();
   if (!imageSenders) return null;
   return (
-    <Field group label="Images that load automatically" hint="Never in Junk, and never for a message that failed the sender checks.">
+    <Field group label={t("Images that load automatically")} hint={t("Never in Junk, and never for a message that failed the sender checks.")}>
       {imageSenders.length === 0
-        ? <EmptyState small icon="image" title="No senders yet" text={<>Under a message with blocked images, choose <b>Always from …</b> to load them for that sender every time.</>} />
+        ? <EmptyState small icon="image" title={t("No senders yet")} text={tNode("Under a message with blocked images, choose {always} to load them for that sender every time.", { always: <b>{t("Always from …")}</b> })} />
         : (
           <div className="list">
             {imageSenders.map((s) => (
               <div key={s} className="list-row">
                 <div className="list-row-main">
-                  <div className="list-row-title">{s.startsWith("@") ? <>Everyone at <b>{s.slice(1)}</b></> : <b>{s}</b>}</div>
+                  <div className="list-row-title">{s.startsWith("@") ? tNode("Everyone at {domain}", { domain: <b>{s.slice(1)}</b> }) : <b>{s}</b>}</div>
                   <div className="row list-row-actions">
-                    <button className="btn sm" disabled={busy} onClick={() => run(() => stopImagesFrom(s), "Saved")}>Remove</button>
+                    <button className="btn sm" disabled={busy} onClick={() => run(() => stopImagesFrom(s), t("Saved"))}>{t("Remove")}</button>
                   </div>
                 </div>
               </div>
@@ -140,9 +140,9 @@ function SplitInboxSetting() {
   return (
     <>
       <label className="check-row">
-        <input type="checkbox" checked={split} disabled={busy} onChange={(e) => { const on = e.target.checked; run(() => setSplit(on), "Saved"); }} />
-        <span><b>Split inbox: Important, Newsletters, Notifications, Screener</b>
-          <span className="field-hint">The Inbox shows tabs by the kind of mail. People writing to you for the first time wait in the Screener until you let them in. New-mail notifications and the unread count are only for Important mail.</span></span>
+        <input type="checkbox" checked={split} disabled={busy} onChange={(e) => { const on = e.target.checked; run(() => setSplit(on), t("Saved")); }} />
+        <span><b>{t("Split inbox: Important, Newsletters, Notifications, Screener")}</b>
+          <span className="field-hint">{t("The Inbox shows tabs by the kind of mail. People writing to you for the first time wait in the Screener until you let them in. New-mail notifications and the unread count are only for Important mail.")}</span></span>
       </label>
       {note}
     </>
@@ -154,10 +154,10 @@ function Reading() {
   return (
     <div className="stack">
       <section className="card">
-        <h3>Messages</h3>
+        <h3>{t("Messages")}</h3>
         <label className="check-row">
           <input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} />
-          <span><b>Group messages into conversations</b><span className="field-hint">Replies are shown together as one row. You can switch this from the list header too.</span></span>
+          <span><b>{t("Group messages into conversations")}</b><span className="field-hint">{t("Replies are shown together as one row. You can switch this from the list header too.")}</span></span>
         </label>
         <SplitInboxSetting />
         <ReadReceipts />
@@ -172,15 +172,15 @@ function SmartFolderSettings() {
   const [unread, setUnread] = useSavedPref("smartUnread");
   return (
     <section className="card">
-      <h3>Smart folders</h3>
-      <p className="hint">Lists in the sidebar that gather mail from all your accounts and folders.</p>
+      <h3>{t("Smart folders")}</h3>
+      <p className="hint">{t("Lists in the sidebar that gather mail from all your accounts and folders.")}</p>
       <label className="check-row">
         <input type="checkbox" checked={starred} onChange={(e) => setStarred(e.target.checked)} />
-        <span><b>Starred</b><span className="field-hint">Every starred message, wherever it is filed (not in Junk or Trash).</span></span>
+        <span><b>{t("Starred")}</b><span className="field-hint">{t("Every starred message, wherever it is filed (not in Junk or Trash).")}</span></span>
       </label>
       <label className="check-row">
         <input type="checkbox" checked={unread} onChange={(e) => setUnread(e.target.checked)} />
-        <span><b>Unread</b><span className="field-hint">Every unread message, wherever it is filed (not in Junk, Trash, Sent or Drafts).</span></span>
+        <span><b>{t("Unread")}</b><span className="field-hint">{t("Every unread message, wherever it is filed (not in Junk, Trash, Sent or Drafts).")}</span></span>
       </label>
     </section>
   );
@@ -194,38 +194,38 @@ function Writing({ accounts, onPage }: { accounts: AccountSummary[]; onPage: (p:
   return (
     <div className="stack">
       <section className="card">
-        <h3>Sending</h3>
-        <Field label="Undo send" hint="After you press Send the message waits this long, so you can still take it back. It is kept safely on the server, so closing the tab does not lose it.">
+        <h3>{t("Sending")}</h3>
+        <Field label={t("Undo send")} hint={t("After you press Send the message waits this long, so you can still take it back. It is kept safely on the server, so closing the tab does not lose it.")}>
           <select className="w-narrow" value={undoSend} onChange={(e) => setUndoSend(Number(e.target.value))}>
-            <option value={0}>Off: send immediately</option>
-            <option value={5}>5 seconds</option><option value={10}>10 seconds</option><option value={20}>20 seconds</option><option value={30}>30 seconds</option>
+            <option value={0}>{t("Off: send immediately")}</option>
+            {[5, 10, 20, 30].map((s) => <option key={s} value={s}>{tn("{count} second", "{count} seconds", s)}</option>)}
           </select>
         </Field>
         <label className="check-row">
           <input type="checkbox" checked={readReceipt} onChange={(e) => setReadReceipt(e.target.checked)} />
-          <span><b>Ask for a read receipt by default</b><span className="field-hint">New messages ask the recipient's mail program to confirm when the message is opened. You can change it per message under More in the composer. Many people and programs never send one.</span></span>
+          <span><b>{t("Ask for a read receipt by default")}</b><span className="field-hint">{t("New messages ask the recipient's mail program to confirm when the message is opened. You can change it per message under More in the composer. Many people and programs never send one.")}</span></span>
         </label>
       </section>
       <section className="card">
-        <h3>Format</h3>
-        <Field label="Write new messages as" hint="Plain text has no fonts, colours or pictures in the text, and looks the same in every mail program. You can switch for each message under More in the composer.">
+        <h3>{t("Format")}</h3>
+        <Field label={t("Write new messages as")} hint={t("Plain text has no fonts, colours or pictures in the text, and looks the same in every mail program. You can switch for each message under More in the composer.")}>
           <select className="w-narrow" value={format} onChange={(e) => setFormat(e.target.value as "rich" | "plain")}>
-            <option value="rich">Rich text</option>
-            <option value="plain">Plain text</option>
+            <option value="rich">{t("Rich text")}</option>
+            <option value="plain">{t("Plain text")}</option>
           </select>
         </Field>
         <label className="check-row">
           <input type="checkbox" checked={replyFormat} onChange={(e) => setReplyFormat(e.target.checked)} />
-          <span><b>Reply in the format of the original</b><span className="field-hint">A reply to a plain-text message is written as plain text, and a reply to a rich one as rich text. When off, replies are written like new messages.</span></span>
+          <span><b>{t("Reply in the format of the original")}</b><span className="field-hint">{t("A reply to a plain-text message is written as plain text, and a reply to a rich one as rich text. When off, replies are written like new messages.")}</span></span>
         </label>
       </section>
       <Templates />
       {accounts.length > 0 && (
         <section className="card">
-          <h3>Signatures</h3>
-          <p className="hint">Each sender address has its own signature, set under the account's <b>Sender addresses</b>.</p>
+          <h3>{t("Signatures")}</h3>
+          <p className="hint">{tNode("Each sender address has its own signature, set under the account's {senders}.", { senders: <b>{t("Sender addresses")}</b> })}</p>
           <div className="row">
-            {accounts.map((a) => <button key={a.id} className="btn sm" onClick={() => onPage({ kind: "account", id: a.id, tab: "senders" })}>{a.name}: Sender addresses</button>)}
+            {accounts.map((a) => <button key={a.id} className="btn sm" onClick={() => onPage({ kind: "account", id: a.id, tab: "senders" })}>{t("{account}: Sender addresses", { account: a.name })}</button>)}
           </div>
         </section>
       )}
@@ -239,14 +239,14 @@ function Privacy({ accounts }: { accounts: AccountSummary[] }) {
     <div className="stack">
       <Notifications accounts={accounts} />
       <section className="card">
-        <h3>Privacy</h3>
+        <h3>{t("Privacy")}</h3>
         <label className="check-row">
           <input type="checkbox" checked={remember} onChange={(e) => {
             if (!e.target.checked) { clearPersisted(); localStorage.removeItem("ncmail.last"); }
             setRemember(e.target.checked);
           }} />
-          <span><b>Remember my last view so the app starts instantly</b>
-            <span className="field-hint">Keeps the senders and subjects of recently viewed lists on this computer. Turn it off on a shared computer; this also clears what was stored.</span></span>
+          <span><b>{t("Remember my last view so the app starts instantly")}</b>
+            <span className="field-hint">{t("Keeps the senders and subjects of recently viewed lists on this computer. Turn it off on a shared computer; this also clears what was stored.")}</span></span>
         </label>
         <ImageSenders />
       </section>
@@ -272,11 +272,11 @@ function DateStyleField() {
   const sample = new Date(2026, 11, 7, 14, 30);
   const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(intlLocale() ?? (v === "24h" ? "en-GB" : v === "12h" ? "en-US" : []), { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
   return (
-    <Field label="Dates and times" hint="Used everywhere: the message list, the reader, the calendar and contacts.">
+    <Field label={t("Dates and times")} hint={t("Used everywhere: the message list, the reader, the calendar and contacts.")}>
       <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
-        <option value="auto">As your system shows them ({example("auto")})</option>
-        <option value="24h">24-hour clock, day first ({example("24h")})</option>
-        <option value="12h">12-hour clock, month first ({example("12h")})</option>
+        <option value="auto">{t("As your system shows them ({example})", { example: example("auto") })}</option>
+        <option value="24h">{t("24-hour clock, day first ({example})", { example: example("24h") })}</option>
+        <option value="12h">{t("12-hour clock, month first ({example})", { example: example("12h") })}</option>
       </select>
     </Field>
   );
@@ -290,37 +290,37 @@ function MessageListSettings() {
   const [pane, setPane] = useSavedPref("readingPane");
   return (
     <section className="card">
-      <h3>Message list</h3>
-      <Field group label="Layout">
+      <h3>{t("Message list")}</h3>
+      <Field group label={t("Layout")}>
         <div className="layout-pick">
           {LIST_LAYOUTS.map((l) => (
             <button key={l.id} className={layout === l.id ? "on" : ""} aria-pressed={layout === l.id}
               onClick={() => { setLayout(l.id); if (l.id === "table" && pane === "right") setPane("below"); }}>
-              <LayoutIcon layout={l.id} /><b>{l.label}</b><span className="field-hint">{l.hint}</span>
+              <LayoutIcon layout={l.id} /><b>{t(l.label)}</b><span className="field-hint">{t(l.hint)}</span>
             </button>
           ))}
         </div>
       </Field>
       {layout === "preview" && (
-        <Field group label="Preview text" hint={<>Taken from the account's text index (<b>Sync and search</b> in the account's settings). Without it the rows show no preview.</>}>
+        <Field group label={t("Preview text")} hint={tNode("Taken from the account's text index ({sync} in the account's settings). Without it the rows show no preview.", { sync: <b>{t("Sync and search")}</b> })}>
           <div className="seg w-auto">
-            <button className={lines === 1 ? "on" : ""} aria-pressed={lines === 1} onClick={() => setLines(1)}>1 line</button>
-            <button className={lines === 2 ? "on" : ""} aria-pressed={lines === 2} onClick={() => setLines(2)}>2 lines</button>
+            <button className={lines === 1 ? "on" : ""} aria-pressed={lines === 1} onClick={() => setLines(1)}>{tn("{count} line", "{count} lines", 1)}</button>
+            <button className={lines === 2 ? "on" : ""} aria-pressed={lines === 2} onClick={() => setLines(2)}>{tn("{count} line", "{count} lines", 2)}</button>
           </div>
         </Field>
       )}
-      <Field group label="Reading pane" hint="Off opens a message over the list; Back or Esc returns to it.">
+      <Field group label={t("Reading pane")} hint={t("Off opens a message over the list; Back or Esc returns to it.")}>
         <div className="seg w-auto">
-          {(["right", "below", "off"] as const).map((p) => <button key={p} className={pane === p ? "on" : ""} aria-pressed={pane === p} onClick={() => setPane(p)}>{p === "right" ? "Right" : p === "below" ? "Below" : "Off"}</button>)}
+          {(["right", "below", "off"] as const).map((p) => <button key={p} className={pane === p ? "on" : ""} aria-pressed={pane === p} onClick={() => setPane(p)}>{p === "right" ? t("Right") : p === "below" ? t("Below") : t("Off")}</button>)}
         </div>
       </Field>
       <label className="check-row">
         <input type="checkbox" checked={pictures} disabled={layout === "compact" || layout === "table"} onChange={(e) => setPictures(e.target.checked)} />
-        <span><b>Sender pictures</b><span className="field-hint">Contact photo, or initials on a colour. The Compact and Table layouts have none.</span></span>
+        <span><b>{t("Sender pictures")}</b><span className="field-hint">{t("Contact photo, or initials on a colour. The Compact and Table layouts have none.")}</span></span>
       </label>
       <label className="check-row">
         <input type="checkbox" checked={groups} onChange={(e) => setGroups(e.target.checked)} />
-        <span><b>Group by date</b><span className="field-hint">Headings for Today, Yesterday, earlier this week and so on, when the list is sorted by date.</span></span>
+        <span><b>{t("Group by date")}</b><span className="field-hint">{t("Headings for Today, Yesterday, earlier this week and so on, when the list is sorted by date.")}</span></span>
       </label>
     </section>
   );
@@ -332,22 +332,22 @@ function Look() {
   return (
     <div className="stack">
       <section className="card">
-        <h3>Theme</h3>
+        <h3>{t("Theme")}</h3>
         <ThemePicker />
         <p className="hint">
           {themeId !== "auto"
-            ? <>The theme is kept on this computer. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.</>
+            ? t("The theme is kept on this computer. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.")
             : theme.enabled
-            ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
-            : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
+            ? (theme.name ? tNode("Automatic: accent colour, logo and dark mode follow your Nextcloud instance ({name}).", { name: <b>{theme.name}</b> }) : t("Automatic: accent colour, logo and dark mode follow your Nextcloud instance."))
+            : t("Automatic: a built-in blue accent, light or dark as your system is set.")}
         </p>
         <LanguageField />
         <DateStyleField />
       </section>
       <MessageListSettings />
       <section className="card">
-        <h3>Keyboard</h3>
-        <p className="hint"><Keys list={keys.palette ?? []} /> opens the command palette: type what you want to do, a folder, a label or a person. <Keys list={keys.help ?? []} /> lists every shortcut. Change one by clicking Change and pressing the new keys; for a sequence, press them one after the other.</p>
+        <h3>{t("Keyboard")}</h3>
+        <p className="hint">{tNode("{palette} opens the command palette: type what you want to do, a folder, a label or a person. {help} lists every shortcut. Change one by clicking Change and pressing the new keys; for a sequence, press them one after the other.", { palette: <Keys list={keys.palette ?? []} />, help: <Keys list={keys.help ?? []} /> })}</p>
         <ShortcutSettings />
       </section>
       {desktop?.quickCompose && <QuickComposeSetting />}
@@ -360,17 +360,17 @@ function RemoveAccount({ account, onRemoved }: { account: AccountSummary; onRemo
   const { run, busy, note } = useRun();
   const remove = async () => {
     if (!(await dialog.confirm({
-      title: `Remove “${account.name}”?`,
-      message: "Its sender addresses and its local mail index are removed from this app. Mail on the server is not touched, and you can add the account again.",
-      confirmLabel: "Remove account", danger: true,
+      title: t("Remove “{name}”?", { name: account.name }),
+      message: t("Its sender addresses and its local mail index are removed from this app. Mail on the server is not touched, and you can add the account again."),
+      confirmLabel: t("Remove account"), danger: true,
     }))) return;
-    if (await run(() => api(`/accounts/${account.id}`, { method: "DELETE" }), `Removed ${account.name}`)) onRemoved();
+    if (await run(() => api(`/accounts/${account.id}`, { method: "DELETE" }), t("Removed {name}", { name: account.name }))) onRemoved();
   };
   return (
     <section className="card danger-zone">
-      <h3>Remove account</h3>
-      <p className="hint">Removes this account, its sender addresses and its local mail index from this app. Mail on the server is not touched.</p>
-      <div><button className="btn danger" disabled={busy} onClick={remove}>{busy ? "Removing…" : "Remove account…"}</button></div>
+      <h3>{t("Remove account")}</h3>
+      <p className="hint">{t("Removes this account, its sender addresses and its local mail index from this app. Mail on the server is not touched.")}</p>
+      <div><button className="btn danger" disabled={busy} onClick={remove}>{busy ? t("Removing…") : t("Remove account…")}</button></div>
       {note}
     </section>
   );
@@ -384,6 +384,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
 }) {
   const ncState = useNc();
   const dialog = useDialog();
+  useLang();
   // another page: unsaved edits on this one are asked about first
   const onPage = async (p: SettingsPage) => { if (!samePage(p, page) && (await confirmDiscard(dialog))) setPage(p); };
   const account = page.kind === "account" ? accounts.find((a) => a.id === page.id) : undefined;
@@ -403,17 +404,17 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   const pref = PREFS.find((p) => p.id === page.kind);
   let title = "", blurb = "", panel: React.ReactNode = null;
   if (pref) {
-    title = pref.label; blurb = pref.blurb;
+    title = t(pref.label); blurb = t(pref.blurb);
     panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : <Look />;
   }
-  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
-  if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }
+  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = t("Your connection to Nextcloud, and what Mail uses it for."); panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
+  if (page.kind === "dav") { title = t("Calendars and contacts"); blurb = t("Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."); panel = <DavSettings accounts={accounts} />; }
   if (page.kind === "add") {
-    title = "Add an account"; blurb = "Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.";
+    title = t("Add an account"); blurb = t("Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.");
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
   } else if (page.kind === "account" && account) {
-    const tab = TABS.find((t) => t.id === page.tab) ?? TABS[0]!;
-    title = `${account.name} · ${tab.label}`; blurb = tab.blurb;
+    const tab = TABS.find((x) => x.id === page.tab) ?? TABS[0]!;
+    title = `${account.name} · ${t(tab.label)}`; blurb = t(tab.blurb);
     panel = tab.id === "account" ? (
       <div className="stack">
         <AccountForm key={`d-${account.id}`} mode="details" account={account} onDone={() => onChanged()} />
@@ -427,29 +428,29 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;
   }
 
-  const section = pref ? "Preferences" : page.kind === "nextcloud" || page.kind === "dav" ? "Connections" : "Accounts";
-  const ncSub = !ncState.available ? "Not set up" : !ncState.connected ? "Not connected" : ncState.valid === false ? "Needs reconnecting" : `Connected as ${ncState.user}`;
+  const section = pref ? t("Preferences") : page.kind === "nextcloud" || page.kind === "dav" ? t("Connections") : t("Accounts");
+  const ncSub = !ncState.available ? t("Not set up") : !ncState.connected ? t("Not connected") : ncState.valid === false ? t("Needs reconnecting") : t("Connected as {user}", { user: ncState.user });
   return (
     <div className="settings">
-      <nav className="settings-nav" aria-label="Settings">
-        <h2>Settings</h2>
-        {group("settings", "Preferences", PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), p.label)}</div>))}
-        {group("cloud", "Connections", <>
+      <nav className="settings-nav" aria-label={t("Settings")}>
+        <h2>{t("Settings")}</h2>
+        {group("settings", t("Preferences"), PREFS.map((p) => <div key={p.id}>{nav(page.kind === p.id, () => onPage({ kind: p.id }), t(p.label))}</div>))}
+        {group("cloud", t("Connections"), <>
           {(ncState.available || desktop) && nav(page.kind === "nextcloud", () => onPage({ kind: "nextcloud" }), "Nextcloud", ncSub)}
-          {nav(page.kind === "dav", () => onPage({ kind: "dav" }), "Calendars and contacts")}
+          {nav(page.kind === "dav", () => onPage({ kind: "dav" }), t("Calendars and contacts"))}
         </>)}
-        {group("users", "Accounts", <>
+        {group("users", t("Accounts"), <>
           {accounts.map((a) => {
             const open = page.kind === "account" && page.id === a.id;
             return (
               <div key={a.id}>
                 {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }),
                   <span className="snav-account"><span className="snav-initial" aria-hidden="true">{(a.name || a.email).trim().charAt(0).toUpperCase()}</span>{a.name}</span>, a.email, open)}
-                {open && <div className="snav-tabs">{TABS.map((t) => <div key={t.id}>{nav(page.kind === "account" && page.tab === t.id, () => onPage({ kind: "account", id: a.id, tab: t.id }), t.label)}</div>)}</div>}
+                {open && <div className="snav-tabs">{TABS.map((x) => <div key={x.id}>{nav(page.kind === "account" && page.tab === x.id, () => onPage({ kind: "account", id: a.id, tab: x.id }), t(x.label))}</div>)}</div>}
               </div>
             );
           })}
-          {nav(page.kind === "add", () => onPage({ kind: "add" }), <span className="icon-label"><Icon name="plus" size={14} /> Add account</span>)}
+          {nav(page.kind === "add", () => onPage({ kind: "add" }), <span className="icon-label"><Icon name="plus" size={14} /> {t("Add account")}</span>)}
         </>)}
       </nav>
       <section className="settings-panel">
@@ -463,9 +464,9 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
 /** The colour themes (themes.ts), each drawn as a small picture of the window: header, folder sidebar, list and accent. */
 // the themes in three kinds, so eleven tiles read as a choice of kind first
 const THEME_GROUPS: { label: string; ids: string[] }[] = [
-  { label: "Basic", ids: ["auto", "light", "dark"] },
-  { label: "Match your desktop", ids: ["macos", "kde", "gnome"] },
-  { label: "Colour", ids: ["denim", "sapphire", "quartz", "indigo", "onyx"] },
+  { label: N_("Basic"), ids: ["auto", "light", "dark"] },
+  { label: N_("Match your desktop"), ids: ["macos", "kde", "gnome"] },
+  { label: N_("Colour"), ids: ["denim", "sapphire", "quartz", "indigo", "onyx"] },
 ];
 // the dark look of the themes that follow the system's light or dark mode (themes/, styles.css), for the dark half of their tile
 const DARK_SWATCH: Record<string, ThemeOption["swatch"]> = {
@@ -492,12 +493,12 @@ function ThemePicker() {
   const [current, setTheme] = useSavedPref("theme");
   const grouped = new Set(THEME_GROUPS.flatMap((g) => g.ids));
   const sections = [
-    ...THEME_GROUPS.map((g) => ({ label: g.label, items: THEMES.filter((t) => g.ids.includes(t.id)) })),
-    { label: "", items: THEMES.filter((t) => !grouped.has(t.id)) },
+    ...THEME_GROUPS.map((g) => ({ label: t(g.label), items: THEMES.filter((x) => g.ids.includes(x.id)) })),
+    { label: "", items: THEMES.filter((x) => !grouped.has(x.id)) },
   ].filter((s) => s.items.length);
   // one radio group: Tab reaches the chosen tile, the arrow keys move along all of them (and choose, as radios do)
   const order = sections.flatMap((s) => s.items);
-  const focusable = order.some((t) => t.id === current) ? current : order[0]?.id;
+  const focusable = order.some((x) => x.id === current) ? current : order[0]?.id;
   const tiles = useRef(new Map<string, HTMLButtonElement>());
   const onKey = (e: React.KeyboardEvent, i: number) => {
     const to = e.key === "ArrowRight" || e.key === "ArrowDown" ? (i + 1) % order.length
@@ -505,27 +506,27 @@ function ThemePicker() {
       : e.key === "Home" ? 0 : e.key === "End" ? order.length - 1 : -1;
     if (to < 0) return;
     e.preventDefault();
-    const t = order[to]!;
-    setTheme(t.id);
-    tiles.current.get(t.id)?.focus();
+    const next = order[to]!;
+    setTheme(next.id);
+    tiles.current.get(next.id)?.focus();
   };
-  const tile = (t: ThemeOption) => {
-    const split = t.followsSystem && DARK_SWATCH[t.id];
+  const tile = (th: ThemeOption) => {
+    const split = th.followsSystem && DARK_SWATCH[th.id];
     return (
-      <button key={t.id} ref={(el) => { if (el) tiles.current.set(t.id, el); else tiles.current.delete(t.id); }}
-        role="radio" aria-checked={current === t.id} tabIndex={t.id === focusable ? 0 : -1}
-        className={`theme-option${current === t.id ? " on" : ""}`} onClick={() => setTheme(t.id)} onKeyDown={(e) => onKey(e, order.indexOf(t))}
-        title={split ? `${t.label}: light or dark as your system is set` : undefined}>
+      <button key={th.id} ref={(el) => { if (el) tiles.current.set(th.id, el); else tiles.current.delete(th.id); }}
+        role="radio" aria-checked={current === th.id} tabIndex={th.id === focusable ? 0 : -1}
+        className={`theme-option${current === th.id ? " on" : ""}`} onClick={() => setTheme(th.id)} onKeyDown={(e) => onKey(e, order.indexOf(th))}
+        title={split ? t("{theme}: light or dark as your system is set", { theme: t(th.label) }) : undefined}>
         <span className="theme-preview" aria-hidden="true">
-          <Preview swatch={t.swatch} dark={t.dark} />
+          <Preview swatch={th.swatch} dark={th.dark} />
           {split && <Preview swatch={split} dark className="tp-dark" />}
         </span>
-        <span className="theme-name">{t.label}</span>
+        <span className="theme-name">{t(th.label)}</span>
       </button>
     );
   };
   return (
-    <div className="theme-groups" role="radiogroup" aria-label="Theme">
+    <div className="theme-groups" role="radiogroup" aria-label={t("Theme")}>
       {sections.map((s) => (
         <div key={s.label} className="theme-group">
           {s.label && <h4 className="settings-subhead">{s.label}</h4>}
@@ -542,24 +543,24 @@ function TalkAppSetting() {
   const { run, note, setErr } = useRun();
   useEffect(() => { desktop?.talkApps?.().then(setS).catch((e) => setErr(e.message)); }, [setErr]);
   if (!s) return note;
-  const pick = (v: string) => run(async () => { const c = v === "ask" ? null : (v as "hubbub" | "talk" | "web"); await desktop?.setTalkApp?.(c); setS({ ...s, choice: c }); }, "Saved");
+  const pick = (v: string) => run(async () => { const c = v === "ask" ? null : (v as "hubbub" | "talk" | "web"); await desktop?.setTalkApp?.(c); setS({ ...s, choice: c }); }, t("Saved"));
   const both = s.hubbub && s.talk;
-  const found = [s.hubbub && "Hubbub", s.talk && "Nextcloud Talk"].filter(Boolean).join(" or ");
+  const found = [s.hubbub && "Hubbub", s.talk && "Nextcloud Talk"].filter(Boolean).join(t(" or "));
   return (
     <section className="card">
       <h3>Nextcloud Talk</h3>
       <p className="hint">
-        Meetings (Join meeting) and chats a mail was shared to open {found ? <>in {found}, found on this computer</> : <>in Talk on the web: neither Hubbub nor Nextcloud Talk was found on this computer</>}.
-        {s.talk && <> Nextcloud Talk cannot be opened at a conversation by other apps: it starts, and the conversation's link is copied.</>}
+        {found ? t("Meetings (Join meeting) and chats a mail was shared to open in {apps}, found on this computer.", { apps: found }) : t("Meetings (Join meeting) and chats a mail was shared to open in Talk on the web: neither Hubbub nor Nextcloud Talk was found on this computer.")}
+        {s.talk && <> {t("Nextcloud Talk cannot be opened at a conversation by other apps: it starts, and the conversation's link is copied.")}</>}
       </p>
       {(both || s.choice) && (
-        <Field label="Open conversations in">
+        <Field label={t("Open conversations in")}>
           <select className="w-narrow" value={s.choice ?? "ask"} onChange={(e) => pick(e.target.value)}>
-            {both && <option value="ask">Ask each time</option>}
-            {!both && <option value="ask">Automatically</option>}
+            {both && <option value="ask">{t("Ask each time")}</option>}
+            {!both && <option value="ask">{t("Automatically")}</option>}
             {s.hubbub && <option value="hubbub">Hubbub</option>}
             {s.talk && <option value="talk">Nextcloud Talk</option>}
-            <option value="web">Web browser</option>
+            <option value="web">{t("Web browser")}</option>
           </select>
         </Field>
       )}

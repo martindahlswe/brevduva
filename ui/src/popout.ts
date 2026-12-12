@@ -4,6 +4,7 @@ import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import type { useToast } from "./ui.tsx";
 import type { SettingsPage } from "./Settings.tsx";
 import { desktop } from "./embed.ts";
+import { t } from "./i18n.ts";
 
 /**
  * The composer in a window of its own ("Open in a new window"). The app saves the draft, puts what is being written in
@@ -116,13 +117,13 @@ export function openMessageWindow(id: string): boolean {
 
 /** "Sending…" with Undo (or "Message sent"), the same in the app and in a composer window. Undo opens the message again. */
 export function sentToast(toast: ReturnType<typeof useToast>, s: SentInfo, reopen: (init: ComposeInit) => void) {
-  if (!s.outboxId) { toast({ message: "Message sent", kind: "success", ttl: 3500 }); return 3500; }
+  if (!s.outboxId) { toast({ message: t("Message sent"), kind: "success", ttl: 3500 }); return 3500; }
   const ttl = s.scheduledFor ? 8000 : Math.max(3, s.delay) * 1000;
   toast({
-    message: s.scheduledFor ? `Scheduled for ${s.scheduledFor}` : "Sending…", kind: "success", ttl,
-    action: { label: "Undo", run: async () => {
-      try { await api(`/outbox/${s.outboxId}/cancel`, { method: "POST" }); reopen(s.snapshot); toast({ message: "Sending cancelled. Your message is open again.", ttl: 4000 }); }
-      catch { toast({ message: "Too late: the message was already sent.", kind: "error" }); }
+    message: s.scheduledFor ? t("Scheduled for {when}", { when: s.scheduledFor }) : t("Sending…"), kind: "success", ttl,
+    action: { label: t("Undo"), run: async () => {
+      try { await api(`/outbox/${s.outboxId}/cancel`, { method: "POST" }); reopen(s.snapshot); toast({ message: t("Sending cancelled. Your message is open again."), ttl: 4000 }); }
+      catch { toast({ message: t("Too late: the message was already sent."), kind: "error" }); }
     } },
   });
   return ttl;

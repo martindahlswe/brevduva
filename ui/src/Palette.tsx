@@ -3,8 +3,10 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { currentActs, useKeyMap } from "./commands.ts";
 import { COMMANDS, COMMAND, shortcutKeys } from "./shortcuts.ts";
+import { settingsPath } from "./wording.ts";
 import { rank, remember, type Rankable } from "./fuzzy.ts";
 import type { Label, Saved } from "./labels.ts";
+import { N_, t, tNode, tn, useLang } from "./i18n.ts";
 
 /**
  * The command palette (⌘K, Ctrl+K): one box that finds what can be done now (the same commands as the keys, on the open
@@ -41,6 +43,7 @@ function Highlight({ text, at }: { text: string; at: number[] }) {
 export function Palette({ onClose, folders, labels, saved, accountId, onFolder, onSearch, onWrite }: PaletteProps) {
   const id = useId();
   const map = useKeyMap();
+  const lang = useLang();
   const [q, setQ] = useState("");
   const [hi, setHi] = useState(0);
   const [recent, setRecent] = useState(readRecent);
@@ -51,11 +54,11 @@ export function Palette({ onClose, folders, labels, saved, accountId, onFolder, 
 
   // people, from the addresses the app knows (as the composer suggests them)
   useEffect(() => {
-    const t = q.trim();
-    if (t.length < 2) { setPeople([]); return; }
+    const typed = q.trim();
+    if (typed.length < 2) { setPeople([]); return; }
     let live = true;
     const h = setTimeout(() => {
-      api<{ email: string; name: string }[]>(`/contacts?q=${encodeURIComponent(t)}${accountId ? `&accountId=${accountId}` : ""}`)
+      api<{ email: string; name: string }[]>(`/contacts?q=${encodeURIComponent(typed)}${accountId ? `&accountId=${accountId}` : ""}`)
         .then((r) => { if (live) setPeople(r.slice(0, 6)); }).catch(() => {});
     }, 120);
     return () => { live = false; clearTimeout(h); };
@@ -66,18 +69,19 @@ export function Palette({ onClose, folders, labels, saved, accountId, onFolder, 
     for (const d of BY_GROUP) {
       const a = acts.get(d.id);
       if (d.noPalette || !a || !a.ok || a.hide) continue;
-      out.push({ key: `cmd:${d.id}`, kind: "Action", title: a.label ?? d.label, words: `${d.label} ${d.words ?? ""}`, icon: d.icon ?? "chevronRight", command: d.id, run: a.run });
+      const title = t(a.label ?? d.label);
+      out.push({ key: `cmd:${d.id}`, kind: N_("Action"), title, words: `${title === d.label ? "" : `${d.label} `}${d.words ?? ""}`, icon: d.icon ?? "chevronRight", command: d.id, run: a.run });
     }
-    for (const f of folders) out.push({ key: `folder:${f.id}`, kind: "Folder", title: f.path, words: `folder ${f.account ?? ""}`, detail: f.account, icon: f.icon, run: () => onFolder(f) });
-    for (const l of labels) out.push({ key: `label:${accountId}:${l.slug}`, kind: "Label", title: l.name, words: "label tag", icon: "tag", color: l.color, run: () => onSearch(`label:${l.slug}`) });
-    for (const s of saved) out.push({ key: `saved:${s.id}`, kind: "Saved search", title: s.name, words: `saved search ${s.query}`, detail: s.query, icon: "search", run: () => onSearch(s.query) });
+    for (const f of folders) out.push({ key: `folder:${f.id}`, kind: N_("Folder"), title: f.path, words: `folder ${t("folder")} ${f.account ?? ""}`, detail: f.account, icon: f.icon, run: () => onFolder(f) });
+    for (const l of labels) out.push({ key: `label:${accountId}:${l.slug}`, kind: N_("Label"), title: l.name, words: `label tag ${t("label")}`, icon: "tag", color: l.color, run: () => onSearch(`label:${l.slug}`) });
+    for (const s of saved) out.push({ key: `saved:${s.id}`, kind: N_("Saved search"), title: s.name, words: `saved search ${t("saved search")} ${s.query}`, detail: s.query, icon: "search", run: () => onSearch(s.query) });
     for (const p of people) {
       const who = p.name || p.email;
-      out.push({ key: `write:${p.email}`, kind: "Person", title: `Write to ${who}`, words: `${p.name} ${p.email} new message`, detail: p.name ? p.email : undefined, icon: "compose", run: () => onWrite(p.name, p.email) });
-      out.push({ key: `from:${p.email}`, kind: "Person", title: `Search mail from ${who}`, words: `${p.name} ${p.email} find`, detail: p.name ? p.email : undefined, icon: "search", run: () => onSearch(`from:${p.email}`) });
+      out.push({ key: `write:${p.email}`, kind: N_("Person"), title: t("Write to {who}", { who }), words: `${p.name} ${p.email} new message ${t("new message")}`, detail: p.name ? p.email : undefined, icon: "compose", run: () => onWrite(p.name, p.email) });
+      out.push({ key: `from:${p.email}`, kind: N_("Person"), title: t("Search mail from {who}", { who }), words: `${p.name} ${p.email} find ${t("find")}`, detail: p.name ? p.email : undefined, icon: "search", run: () => onSearch(`from:${p.email}`) });
     }
     return out;
-  }, [acts, folders, labels, saved, people, accountId, onFolder, onSearch, onWrite]);
+  }, [acts, folders, labels, saved, people, accountId, onFolder, onSearch, onWrite, lang]);
 
   const query = q.trim();
   const shown = useMemo(() => {
@@ -86,9 +90,9 @@ export function Palette({ onClose, folders, labels, saved, accountId, onFolder, 
     const got = new Set(ranked.map((r) => r.item.key));
     const extra = query ? items.filter((i) => i.kind === "Person" && !got.has(i.key)).map((item) => ({ item, score: -1, indices: [] as number[] })) : [];
     const all = [...ranked, ...extra].slice(0, MAX_SHOWN);
-    if (query) all.push({ item: { key: "", kind: "Search", title: `Search all mail for “${query}”`, icon: "search", run: () => onSearch(query) }, score: -2, indices: [] });
+    if (query) all.push({ item: { key: "", kind: N_("Search"), title: t("Search all mail for “{query}”", { query }), icon: "search", run: () => onSearch(query) }, score: -2, indices: [] });
     return all;
-  }, [items, query, recent, onSearch]);
+  }, [items, query, recent, onSearch, lang]);
 
   useEffect(() => { setHi(0); }, [query]);
   const active = Math.min(hi, shown.length - 1);
@@ -116,36 +120,36 @@ export function Palette({ onClose, folders, labels, saved, accountId, onFolder, 
     if (!it.command) return null;
     const k = map[it.command]?.[0] ?? COMMAND.get(it.command)?.native?.[0];
     if (!k) return null;
-    return <span className="palette-keys" aria-label={`Shortcut ${shortcutKeys(k).map((s) => s.join(" ")).join(" then ")}`}>
-      {shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && <span className="hint">then</span>}{step.map((x, j) => <kbd key={j}>{x}</kbd>)}</Fragment>)}
+    return <span className="palette-keys" aria-label={t("Shortcut {keys}", { keys: shortcutKeys(k).map((s) => s.join(" ")).join(` ${t("then")} `) })}>
+      {shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && <span className="hint">{t("then")}</span>}{step.map((x, j) => <kbd key={j}>{x}</kbd>)}</Fragment>)}
     </span>;
   };
 
   const optId = (i: number) => `${id}-o${i}`;
   return (
     <div className="modal-backdrop palette-layer" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal palette" role="dialog" aria-label="Command palette">
+      <div className="modal palette" role="dialog" aria-label={t("Command palette")}>
         <div className="palette-field">
           <Icon name="search" size={17} />
-          <input autoFocus role="combobox" aria-expanded="true" aria-controls={`${id}-list`} aria-autocomplete="list" aria-label="Type a command, a folder, a label or a person"
-            aria-activedescendant={shown.length ? optId(active) : undefined} placeholder="Type a command, a folder, a label or a person…" spellCheck={false}
+          <input autoFocus role="combobox" aria-expanded="true" aria-controls={`${id}-list`} aria-autocomplete="list" aria-label={t("Type a command, a folder, a label or a person")}
+            aria-activedescendant={shown.length ? optId(active) : undefined} placeholder={t("Type a command, a folder, a label or a person…")} spellCheck={false}
             value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} />
           <kbd>Esc</kbd>
         </div>
-        <ul className="palette-list" role="listbox" id={`${id}-list`} aria-label="Results" ref={list}>
+        <ul className="palette-list" role="listbox" id={`${id}-list`} aria-label={t("Results")} ref={list}>
           {shown.map(({ item: it, indices }, i) => (
             <li key={it.key || "search"} id={optId(i)} data-i={i} role="option" aria-selected={i === active} className={`palette-item${i === active ? " on" : ""}`}
               onMouseMove={() => i !== active && setHi(i)} onMouseDown={(e) => e.preventDefault()} onClick={() => choose(i)}>
               {it.color ? <span className="dot" style={{ background: it.color }} /> : <Icon name={it.icon} size={16} />}
               <span className="palette-title"><Highlight text={it.title} at={indices} />{it.detail && <span className="hint"> · {it.detail}</span>}</span>
               {keysOf(it)}
-              <span className="palette-kind">{recent.includes(it.key) && !query ? "Recent" : it.kind}</span>
+              <span className="palette-kind">{recent.includes(it.key) && !query ? t("Recent") : t(it.kind)}</span>
             </li>
           ))}
-          {!shown.length && <li className="palette-empty hint" role="presentation">Nothing to do here yet. Open a message to act on it.</li>}
+          {!shown.length && <li className="palette-empty hint" role="presentation">{t("Nothing to do here yet. Open a message to act on it.")}</li>}
         </ul>
-        <div className="sr-only" aria-live="polite">{shown.length} {shown.length === 1 ? "result" : "results"}</div>
-        <div className="palette-foot hint"><span><kbd>↑</kbd> <kbd>↓</kbd> to move</span><span><kbd>Enter</kbd> to choose</span><span>Shortcuts can be changed in Settings › Appearance and keyboard</span></div>
+        <div className="sr-only" aria-live="polite">{tn("{count} result", "{count} results", shown.length)}</div>
+        <div className="palette-foot hint"><span>{tNode("{keys} to move", { keys: <><kbd>↑</kbd> <kbd>↓</kbd></> })}</span><span>{tNode("{key} to choose", { key: <kbd>Enter</kbd> })}</span><span>{t("Shortcuts can be changed in {where}", { where: settingsPath(t("Appearance and keyboard")) })}</span></div>
       </div>
     </div>
   );

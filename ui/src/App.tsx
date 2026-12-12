@@ -28,6 +28,7 @@ import { refreshLabels, useLabels, type Saved } from "./labels.ts";
 import { useMenuBar, useMenuBarActions } from "./menuBar.ts";
 import { joinable } from "./menuBarState.ts";
 import { openTalk } from "./talk.ts";
+import { fmtNumber, serverText, t, useLang } from "./i18n.ts";
 import { openMeeting } from "./meetingLink.ts";
 import type { CalEvent } from "./Calendar.tsx";
 import { SmartFolders, acrossAccounts, useSmartCounts, useSmartFolder } from "./SmartFolders.tsx";
@@ -42,7 +43,7 @@ const Settings = lazy(() => loadSettings().then((m) => ({ default: m.Settings })
 const CalendarApp = lazy(() => import("./Calendar.tsx").then((m) => ({ default: m.CalendarApp })));
 const ContactsApp = lazy(() => import("./Contacts.tsx").then((m) => ({ default: m.ContactsApp })));
 const TasksApp = lazy(() => import("./Tasks.tsx").then((m) => ({ default: m.TasksApp })));
-const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward']";
+const COMPOSE_INTENT = "[data-compose], .reader-toolbar [aria-label^='Reply'], .reader-toolbar [aria-label='Forward'], .reader-toolbar [aria-label^='Svara'], .reader-toolbar [aria-label='Vidarebefordra']";
 function usePreload() {
   useEffect(() => {
     let compose = false, settings = false;
@@ -97,6 +98,7 @@ function MailApp() {
   // a reply typed into a notification waits as long as one from the composer (the desktop app sends it: notices.rs)
   useEffect(() => { if (desktop) api("/desktop/notify", { method: "PATCH", body: JSON.stringify({ replyDelay: Math.max(0, Math.min(60, Math.round(undoSend))) }) }).catch(() => {}); }, [undoSend]);
   usePref("dateStyle"); // re-render the views when the date format changes
+  const lang = useLang(); // and the language
   const [accounts, setAccounts] = useState<AccountSummary[]>(boot.accs);
   const [loaded, setLoaded] = useState(boot.known);
   const [accountId, setAccountId] = useState<string | null>(boot.aid);
@@ -116,7 +118,7 @@ function MailApp() {
   const shownRef = useRef(shown); shownRef.current = shown;
   // changes made offline that the server would not take: said once
   const onPendingFailed = useCallback((list: { action: string; error: string }[]) => {
-    for (const f of list) toast({ kind: "error", ttl: 15000, message: `A change made offline could not be made on the mail server (${f.action}): ${f.error}` });
+    for (const f of list) toast({ kind: "error", ttl: 15000, message: t("A change made offline could not be made on the mail server ({action}): {error}", { action: f.action, error: serverText(f.error) }) });
   }, [toast]);
   usePendingChanges(onPendingFailed);
   // "Show in calendar" on an invitation: the calendar, at that day
@@ -181,7 +183,7 @@ function MailApp() {
   /** Shows a message by its id: its folder, with it open. */
   const openMessage = useCallback(async (id: string) => {
     const m = await api<any>(`/messages/${encodeURIComponent(id)}`).catch(() => null);
-    if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
+    if (!m) { toast({ kind: "error", message: t("That message could not be found.") }); return; }
     wantFolder.current = String(m.folderId);
     setAccountId(m.accountId); setFolderId(String(m.folderId)); setView("mail"); setMode("mail"); setFocus(m);
   }, [toast, setMode]);
@@ -198,7 +200,7 @@ function MailApp() {
       // a notification's buttons: Reply to a new message, an event's reminder (opened, or its meeting joined)
       if (typeof open?.reply === "string") {
         const m = await api<any>(`/messages/${encodeURIComponent(open.reply)}`).catch(() => null);
-        if (!m) { toast({ kind: "error", message: "That message could not be found." }); return; }
+        if (!m) { toast({ kind: "error", message: t("That message could not be found.") }); return; }
         const { replyInit } = await import("./replies.ts");
         // (with what was typed into the notification, when that reply could not be sent)
         setCompose({ ...replyInit(m, accountsRef.current, String(m.accountId), false), lead: typeof open.text === "string" ? open.text : undefined });
@@ -219,18 +221,18 @@ function MailApp() {
       // the first time sending failed for a reason that may pass: said once, then it's in the outbox until it goes
       if (o.status === "pending" && o.retry && !reported.current.has(`retry:${o.id}`)) {
         reported.current.add(`retry:${o.id}`);
-        toast({ ttl: 12000, message: `"${o.subject || "(no subject)"}" is not sent yet: ${o.error ?? "The server could not be reached."} ${retryLabel(o)}.`,
-          action: { label: "Outbox", run: () => { setMode("mail"); setSchedOpen(true); } } });
+        toast({ ttl: 12000, message: t("“{subject}” is not sent yet: {error} {retry}.", { subject: o.subject || t("(no subject)"), error: o.error ? serverText(o.error) : t("The server could not be reached."), retry: retryLabel(o) }),
+          action: { label: t("Outbox"), run: () => { setMode("mail"); setSchedOpen(true); } } });
       }
       if (o.status !== "failed" || reported.current.has(o.id)) continue;
       reported.current.add(o.id);
       // (the toast's X only hides the toast; this deletes the message, so it asks first)
-      toast({ kind: "error", ttl: 20000, message: `"${o.subject || "(no subject)"}" to ${o.to[0] ?? "?"} could not be sent: ${o.error ?? "unknown error"}`,
-        action: { label: "Discard…", run: async () => {
-          const ok = await dialog.confirm({ title: "Discard this message?", message: `“${o.subject || "(no subject)"}” is deleted without being sent. This cannot be undone.`, confirmLabel: "Discard message", danger: true });
+      toast({ kind: "error", ttl: 20000, message: t("“{subject}” to {to} could not be sent: {error}", { subject: o.subject || t("(no subject)"), to: o.to[0] ?? "?", error: o.error ? serverText(o.error) : t("unknown error") }),
+        action: { label: t("Discard…"), run: async () => {
+          const ok = await dialog.confirm({ title: t("Discard this message?"), message: t("“{subject}” is deleted without being sent. This cannot be undone.", { subject: o.subject || t("(no subject)") }), confirmLabel: t("Discard message"), danger: true });
           if (!ok) return;
-          try { await api(`/outbox/${o.id}`, { method: "DELETE" }); toast({ message: "Message discarded" }); }
-          catch (e: any) { toast({ kind: "error", message: `Not discarded: ${e.message}` }); }
+          try { await api(`/outbox/${o.id}`, { method: "DELETE" }); toast({ message: t("Message discarded") }); }
+          catch (e: any) { toast({ kind: "error", message: t("Not discarded: {error}", { error: e.message }) }); }
         } } });
     }
   }, [toast, dialog, setMode]);
@@ -328,8 +330,8 @@ function MailApp() {
   const inboxes = allFolders.filter((f) => f.specialUse === "\\Inbox");
   const unifiedAccount = accountId ?? accounts[0]?.id ?? "", unifiedTotal = inboxes.reduce((n, f) => n + f.total, 0), unifiedUnseen = inboxes.reduce((n, f) => n + f.unseen, 0);
   // the same object while nothing in it changed, so the message list (memo) does not re-render for nothing
-  const unifiedFolder = useMemo<Folder>(() => ({ id: "unified", accountId: unifiedAccount, path: "", delimiter: null, name: "All inboxes", specialUse: "\\Inbox", selectable: true, syncing: false, syncError: null,
-    total: unifiedTotal, unseen: unifiedUnseen }), [unifiedAccount, unifiedTotal, unifiedUnseen]);
+  const unifiedFolder = useMemo<Folder>(() => ({ id: "unified", accountId: unifiedAccount, path: "", delimiter: null, name: t("All inboxes"), specialUse: "\\Inbox", selectable: true, syncing: false, syncError: null,
+    total: unifiedTotal, unseen: unifiedUnseen }), [unifiedAccount, unifiedTotal, unifiedUnseen, lang]);
   const unifiedOn = folderId === "unified" && accounts.length > 1;
   useEffect(() => { if (folderId === "unified" && loaded && accounts.length < 2) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null); }, [folderId, accounts.length, loaded, folders]);
   // the VIP smart folder: every account's mail from VIPs, listed as All inboxes is (vips.tsx)
@@ -360,11 +362,11 @@ function MailApp() {
   const deleteSaved = async (s: Saved) => {
     const acct = accountId; if (!acct) return;
     try { await api(`/accounts/${acct}/saved-searches/${s.id}`, { method: "DELETE" }); }
-    catch (e: any) { toast({ kind: "error", message: `“${s.name}” was not deleted: ${e.message}` }); return; }
+    catch (e: any) { toast({ kind: "error", message: t("“{name}” was not deleted: {error}", { name: s.name, error: e.message }) }); return; }
     await refreshLabels(acct);
-    toast({ message: `Deleted saved search “${s.name}”`, action: { label: "Undo", run: async () => {
+    toast({ message: t("Deleted saved search “{name}”", { name: s.name }), action: { label: t("Undo"), run: async () => {
       try { await api(`/accounts/${acct}/saved-searches`, { method: "POST", body: JSON.stringify({ name: s.name, query: s.query }) }); await refreshLabels(acct); }
-      catch (e: any) { toast({ kind: "error", message: `“${s.name}” could not be restored: ${e.message}` }); }
+      catch (e: any) { toast({ kind: "error", message: t("“{name}” could not be restored: {error}", { name: s.name, error: e.message }) }); }
     } } });
   };
   const clearSearch = useCallback(() => runSearch(""), [runSearch]);
@@ -379,7 +381,7 @@ function MailApp() {
   // the composer in a window of its own: sent from there, Undo is here (and opens the message here again)
   useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); },
     // a message window archived or deleted its message: said here, with Undo
-    (message, undo) => toast({ message, action: undo ? { label: "Undo", run: () => undoMove(undo).then(() => { loadFolders(); refreshSoon(); }).catch((e) => toast({ kind: "error", message: e.message })) } : undefined }));
+    (message, undo) => toast({ message, action: undo ? { label: t("Undo"), run: () => undoMove(undo).then(() => { loadFolders(); refreshSoon(); }).catch((e) => toast({ kind: "error", message: e.message })) } : undefined }));
 
   // ---- the desktop app: the composer and Settings open as windows of their own (popout.ts). Whatever opens them sets
   // compose or view as before; here that becomes a window. Only if no window opens are they shown in this one. ----
@@ -429,7 +431,7 @@ function MailApp() {
     goContacts: { ok: views && shownRef.current !== "contacts", run: () => { setMode("contacts"); setView("mail"); } },
     goTasks: { ok: views && shownRef.current !== "tasks", run: () => { setMode("tasks"); setView("mail"); } },
     goSettings: { ok: true, run: () => setView("settings") },
-    readingPane: { ok: shownRef.current === "mail", label: getPref("readingPane") === "off" ? "Show the reading pane" : "Hide the reading pane",
+    readingPane: { ok: shownRef.current === "mail", label: getPref("readingPane") === "off" ? t("Show the reading pane") : t("Hide the reading pane"),
       run: () => setPref("readingPane", getPref("readingPane") === "off" ? "right" : "off") },
   }));
   // ---- a desktop app's menu-bar icon: what it shows, and what is picked there ----
@@ -447,10 +449,10 @@ function MailApp() {
       const r = await api<{ events: CalEvent[] }>(`/calendar/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`).catch(() => null);
       e = r?.events.find((x) => x.id === id) ?? null;
     }
-    if (!e) { toast({ kind: "error", message: "That event could not be found. It may have been moved or deleted." }); return; }
+    if (!e) { toast({ kind: "error", message: t("That event could not be found. It may have been moved or deleted.") }); return; }
     if (join) {
       const j = joinable(e, ncBaseUrl());
-      if (!j) toast({ kind: "error", message: `“${e.title}” has no meeting link.` });
+      if (!j) toast({ kind: "error", message: t("“{title}” has no meeting link.", { title: e.title }) });
       else if ("talk" in j) openTalk(j.talk, toast, e.title);
       else openMeeting(j.url);
       return;
@@ -461,7 +463,7 @@ function MailApp() {
   };
   useMenuBarActions(async (a) => {
     if (a.kind === "compose") {
-      if (accountsRef.current.length) setCompose({ accountId: live.current.accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." });
+      if (accountsRef.current.length) setCompose({ accountId: live.current.accountId ?? undefined }); else toast({ kind: "error", message: t("Add a mail account first.") });
     } else if (a.kind === "inbox") {
       if (!accountsRef.current.some((x) => x.id === a.accountId)) return;
       const inbox = menuBar.inbox(a.accountId);
@@ -480,7 +482,7 @@ function MailApp() {
     const list = accounts.length > 1 && allFolders.length ? allFolders : folders;
     const name = (id: string) => { const a = accounts.find((x) => x.id === id); return accounts.length > 1 ? a?.name || a?.email : undefined; };
     return sortFolders(list.filter((f) => f.selectable)).map((f) => ({ id: f.id, accountId: f.accountId, path: folderPath(f), account: name(f.accountId), icon: folderIcon(f.specialUse) }));
-  }, [accounts, allFolders, folders]);
+  }, [accounts, allFolders, folders, lang]);
   const closePalette = useCallback(() => setPalette(false), []);
   const paletteFolder = useCallback((f: PaletteFolder) => {
     setMode("mail");
@@ -489,7 +491,7 @@ function MailApp() {
   }, [openFolder, setMode, runSearch]);
   const paletteSearch = useCallback((query: string) => { setScope("all"); runSearch(query); setView("mail"); setMode("mail"); }, [runSearch, setMode]);
   const paletteWrite = useCallback((name: string, email: string) => {
-    if (!accountsRef.current.length) { toast({ kind: "error", message: "Add a mail account first." }); return; }
+    if (!accountsRef.current.length) { toast({ kind: "error", message: t("Add a mail account first.") }); return; }
     setCompose({ to: name ? `"${name.replace(/"/g, "")}" <${email}>` : email, accountId: live.current.accountId ?? undefined });
   }, [toast]);
   const foldersRef = useRef(folders); foldersRef.current = folders;
@@ -500,77 +502,77 @@ function MailApp() {
     <div className="app">
       {/* first in the tab order, shown when focused: past the search tips and the folders, straight to the list */}
       <button type="button" className="skip-link" onClick={() => {
-        const list = document.querySelector<HTMLElement>('[aria-label="Messages"]');
+        const list = document.querySelector<HTMLElement>(`[aria-label="${t("Messages")}"]`);
         (list?.querySelector<HTMLElement>("button.msg.active") ?? list?.querySelector<HTMLElement>("button.msg"))?.focus();
-      }}>Skip to messages</button>
+      }}>{t("Skip to messages")}</button>
       {/* the desktop app's own title bar on a Mac: the window is dragged by it (Electron reads the CSS, Tauri this attribute) */}
       <header className="header" data-tauri-drag-region={desktop?.native?.chrome ? "deep" : undefined}>
-        <IconButton icon="menu" label="Menu" className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
-        <Brand name={shown === "calendar" ? "Calendar" : shown === "contacts" ? "Contacts" : shown === "tasks" ? "Tasks" : "Mail"} />
-        {views && <div className="seg mode-switch" role="group" aria-label="Mail, calendar, contacts or tasks">
-          <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> Mail</button>
-          <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> Calendar</button>
-          <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> Contacts</button>
-          <button className={mode === "tasks" ? "on" : ""} aria-pressed={mode === "tasks"} onClick={() => setMode("tasks")}><Icon name="check" size={14} /> Tasks</button>
+        <IconButton icon="menu" label={t("Menu")} className="menu-btn" onClick={() => setNavOpen((o) => !o)} />
+        <Brand name={shown === "calendar" ? t("Calendar") : shown === "contacts" ? t("Contacts") : shown === "tasks" ? t("Tasks") : t("Mail")} />
+        {views && <div className="seg mode-switch" role="group" aria-label={t("Mail, calendar, contacts or tasks")}>
+          <button className={mode === "mail" ? "on" : ""} aria-pressed={mode === "mail"} onClick={() => setMode("mail")}><Icon name="mail" size={14} /> {t("Mail")}</button>
+          <button className={mode === "calendar" ? "on" : ""} aria-pressed={mode === "calendar"} onClick={() => setMode("calendar")}><Icon name="calendar" size={14} /> {t("Calendar")}</button>
+          <button className={mode === "contacts" ? "on" : ""} aria-pressed={mode === "contacts"} onClick={() => setMode("contacts")}><Icon name="users" size={14} /> {t("Contacts")}</button>
+          <button className={mode === "tasks" ? "on" : ""} aria-pressed={mode === "tasks"} onClick={() => setMode("tasks")}><Icon name="check" size={14} /> {t("Tasks")}</button>
         </div>}
         {shown === "mail" && accounts.length > 0 && <SearchBox ref={searchBox} onQuery={setQ} onEdit={toMail} />}
         {/* Every view puts its Refresh here, after the search (Calendar and Contacts their search too) */}
         <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />
         <div className="header-actions">
           {desktop && <DesktopSlot name="header-end" />}
-          <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
+          <IconButton icon="help" label={t("Keyboard shortcuts")} hint="?" onClick={() => setHelp(true)} size={17} />
         </div>
       </header>
       {shown === "calendar" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
-          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
-            <CalendarApp tools={viewTools} showDay={calendarDay} ask={calendarAsk} onAsked={clearCalendarAsk} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
+          <Suspense fallback={<main className="content"><p className="hint">{t("Loading…")}</p></main>}>
+            <CalendarApp tools={viewTools} showDay={calendarDay} ask={calendarAsk} onAsked={clearCalendarAsk} onCompose={(to, subject) => { if (accounts.length) setCompose({ to, subject, accountId: accountId ?? undefined }); else toast({ kind: "error", message: t("Add a mail account first.") }); }} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} />
           </Suspense>
         </div>
       ) : shown === "tasks" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
-          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
+          <Suspense fallback={<main className="content"><p className="hint">{t("Loading…")}</p></main>}>
             <TasksApp tools={viewTools} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }} onOpenMessage={openMessage} />
           </Suspense>
           <div className="scrim" onClick={() => setNavOpen(false)} />
         </div>
       ) : shown === "contacts" ? (
         <div className={`layout${navOpen ? " nav-open" : ""}`}>
-          <Suspense fallback={<main className="content"><p className="hint">Loading…</p></main>}>
+          <Suspense fallback={<main className="content"><p className="hint">{t("Loading…")}</p></main>}>
             <ContactsApp tools={viewTools} navOpen={navOpen} onCloseNav={() => setNavOpen(false)} onManage={() => { setSettingsPage({ kind: "dav" }); setView("settings"); setNavOpen(false); }}
-              onCompose={(to, note) => { if (accounts.length) setCompose({ to, note, accountId: accountId ?? undefined }); else toast({ kind: "error", message: "Add a mail account first." }); }} />
+              onCompose={(to, note) => { if (accounts.length) setCompose({ to, note, accountId: accountId ?? undefined }); else toast({ kind: "error", message: t("Add a mail account first.") }); }} />
           </Suspense>
           <div className="scrim" onClick={() => setNavOpen(false)} />
         </div>
       ) : (
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
-        <nav className="nav" aria-label="Folders">
+        <nav className="nav" aria-label={t("Folders")}>
           <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
             <Icon name="compose" size={16} /> New message
           </button>
           {(accounts.length > 1 || scheduled.length > 0 || followUps.length > 0) && (
-            <div className="nav-views" aria-label="Across all accounts">
-              {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">All inboxes</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{unifiedFolder.unseen.toLocaleString()}</span>}</button>}
-              {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name={scheduled.some((o) => o.status === "failed" || o.retry) ? "alert" : "clock"} size={16} /><span className="nav-name">{scheduled.some((o) => o.status === "failed" || o.retry) ? "Outbox" : "Scheduled"}</span><span className="nav-count">{scheduled.length}</span></button>}
-              {followUps.length > 0 && <button className="nav-item" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">Waiting for reply</span><span className="nav-count">{followUps.length}</span></button>}
+            <div className="nav-views" aria-label={t("Across all accounts")}>
+              {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">{t("All inboxes")}</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{fmtNumber(unifiedFolder.unseen)}</span>}</button>}
+              {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name={scheduled.some((o) => o.status === "failed" || o.retry) ? "alert" : "clock"} size={16} /><span className="nav-name">{scheduled.some((o) => o.status === "failed" || o.retry) ? t("Outbox") : t("Scheduled")}</span><span className="nav-count">{fmtNumber(scheduled.length)}</span></button>}
+              {followUps.length > 0 && <button className="nav-item" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">{t("Waiting for reply")}</span><span className="nav-count">{fmtNumber(followUps.length)}</span></button>}
             </div>
           )}
           <SmartFolders activeId={folderId} counts={smartCounts} onOpen={(id) => { openFolder(id); setNavOpen(false); }} />
           {accounts.length > 1 && (
-            <select aria-label="Account" value={accountId ?? ""} onChange={(e) => { setAccountId(e.target.value); setView("mail"); }}>
+            <select aria-label={t("Account")} value={accountId ?? ""} onChange={(e) => { setAccountId(e.target.value); setView("mail"); }}>
               {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select>
           )}
           <div className="nav-scroll">
             {accountId && <FolderTree folders={folders} accountId={accountId} activeId={folderId} onSelect={openFolder} onMoved={loadFolders} canShare={accounts.find((x) => x.id === accountId)?.supportsAcl}
               heading={account ? account.name || account.email : undefined} headingTitle={account?.email} onAccountSettings={openAccountSettings} />}
-            {labels.length > 0 && <div className="nav-heading">Labels</div>}
-            {labels.map((l) => <button key={l.slug} className={`nav-item${q === `label:${l.slug}` ? " active" : ""}`} aria-current={q === `label:${l.slug}` ? "true" : undefined} onContextMenu={(e) => ctxMenu(e, [{ label: "Show messages", icon: "search", onClick: () => { runSearch(`label:${l.slug}`); setView("mail"); } }, { label: "Edit labels…", icon: "tag", onClick: () => { setSettingsPage({ kind: "account", id: accountId!, tab: "labels" }); setView("settings"); } }])} onClick={() => { runSearch(`label:${l.slug}`); setView("mail"); setNavOpen(false); }}><span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span></button>)}
-            {saved.length > 0 && <div className="nav-heading">Saved searches</div>}
+            {labels.length > 0 && <div className="nav-heading">{t("Labels")}</div>}
+            {labels.map((l) => <button key={l.slug} className={`nav-item${q === `label:${l.slug}` ? " active" : ""}`} aria-current={q === `label:${l.slug}` ? "true" : undefined} onContextMenu={(e) => ctxMenu(e, [{ label: t("Show messages"), icon: "search", onClick: () => { runSearch(`label:${l.slug}`); setView("mail"); } }, { label: t("Edit labels…"), icon: "tag", onClick: () => { setSettingsPage({ kind: "account", id: accountId!, tab: "labels" }); setView("settings"); } }])} onClick={() => { runSearch(`label:${l.slug}`); setView("mail"); setNavOpen(false); }}><span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span></button>)}
+            {saved.length > 0 && <div className="nav-heading">{t("Saved searches")}</div>}
             {saved.map((s) => (
-              <div key={s.id} className="nav-row" onContextMenu={(e) => ctxMenu(e, [{ label: "Run this search", icon: "search", onClick: () => { runSearch(s.query); setView("mail"); } }, { label: "Delete saved search", icon: "trash", danger: true, onClick: () => deleteSaved(s) }])}>
+              <div key={s.id} className="nav-row" onContextMenu={(e) => ctxMenu(e, [{ label: t("Run this search"), icon: "search", onClick: () => { runSearch(s.query); setView("mail"); } }, { label: t("Delete saved search"), icon: "trash", danger: true, onClick: () => deleteSaved(s) }])}>
                 <button className={`nav-item${q === s.query.trim() ? " active" : ""}`} aria-current={q === s.query.trim() ? "true" : undefined} onClick={() => { runSearch(s.query); setView("mail"); setNavOpen(false); }}><Icon name="search" size={16} /><span className="nav-name">{s.name}</span></button>
-                <button className="nav-x" aria-label={`Delete saved search ${s.name}`} title="Delete saved search" onClick={() => deleteSaved(s)}><Icon name="x" size={13} /></button>
+                <button className="nav-x" aria-label={t("Delete saved search {name}", { name: s.name })} title={t("Delete saved search")} onClick={() => deleteSaved(s)}><Icon name="x" size={13} /></button>
               </div>
             ))}
           </div>
@@ -579,13 +581,13 @@ function MailApp() {
               setView("settings"); setNavOpen(false);
               // open on the account being used, so "its settings" is one click away
               if (settingsPage.kind === "reading" && accountId) setSettingsPage({ kind: "account", id: accountId, tab: "account" });
-            }}><Icon name="settings" size={16} /><span className="nav-name">Account &amp; settings</span></button>
+            }}><Icon name="settings" size={16} /><span className="nav-name">{t("Account & settings")}</span></button>
           </div>
         </nav>
-        <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label="Resize folder column" />
+        <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize folder column")} />
         <div className="scrim" onClick={() => setNavOpen(false)} />
         {!folder ? (
-          <main className="content"><div className="content-inner"><Skeleton label={loaded ? "Loading folders" : "Loading"} lines={4} /></div></main>
+          <main className="content"><div className="content-inner"><Skeleton label={loaded ? t("Loading folders") : t("Loading")} lines={4} /></div></main>
         ) : (
           <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn || vipOn || (smartFolder && allFolders.length) ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
         )}
@@ -593,9 +595,9 @@ function MailApp() {
       )}
       {settingsShown && (
         <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeSettings()}>
-          <div className="modal settings-modal" role="dialog" aria-label="Settings">
-            <IconButton icon="x" label="Close settings" hint="Esc" size={18} className="settings-close" onClick={closeSettings} />
-            <Suspense fallback={<div className="settings"><p className="hint" style={{ padding: 24 }}>Loading…</p></div>}>
+          <div className="modal settings-modal" role="dialog" aria-label={t("Settings")}>
+            <IconButton icon="x" label={t("Close settings")} hint="Esc" size={18} className="settings-close" onClick={closeSettings} />
+            <Suspense fallback={<div className="settings"><p className="hint" style={{ padding: 24 }}>{t("Loading…")}</p></div>}>
               <Settings accounts={accounts} page={settingsPage} onPage={setSettingsPage} onChanged={loadAccounts}
                 onAdded={(a) => { setAccountId(a.id); setView("mail"); loadAccounts(); }}
                 onRemoved={() => { setSettingsPage({ kind: "reading" }); loadAccounts(); }} />

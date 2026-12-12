@@ -8,8 +8,10 @@ import { usePref } from "./prefs.ts";
 import { api } from "./api.ts";
 import { desktop } from "./embed.ts";
 import { QUICK_DEFAULT, globalFromEvent, globalKeys, inAppForm } from "./globalShortcut.ts";
+import { N_, serverText, t, tNode, tn } from "./i18n.ts";
 
-const GROUPS = ["Move around", "Go to", "Act on messages", "Views and windows"];
+/** The groups of shortcuts.ts, in this order (shown with t()). */
+const GROUPS = [N_("Move around"), N_("Go to"), N_("Act on messages"), N_("Views and windows")];
 /** How long to wait for the second key of a sequence ("g", then "i"). */
 const NEXT_KEY = 900;
 
@@ -33,7 +35,7 @@ export function ShortcutSettings() {
     clearTimeout(timer.current);
     setRecording(null); setPressed([]);
     setShortcuts(id, keys);
-    saved(keys === null ? "Shortcut reset" : "Saved");
+    saved(keys === null ? t("Shortcut reset") : t("Saved"));
   };
 
   useEffect(() => {
@@ -57,16 +59,16 @@ export function ShortcutSettings() {
   }, [recording]);
 
   const resetAll = async () => {
-    const ok = await dialog.confirm({ title: "Reset every shortcut?", message: "All commands get their original shortcuts back.", confirmLabel: "Reset all" });
-    if (ok) { resetAllShortcuts(); saved("Shortcuts reset"); }
+    const ok = await dialog.confirm({ title: t("Reset every shortcut?"), message: t("All commands get their original shortcuts back."), confirmLabel: t("Reset all") });
+    if (ok) { resetAllShortcuts(); saved(t("Shortcuts reset")); }
   };
 
   return (
     <div className="shortcut-settings">
-      {all.length > 0 && <div className="note warning" role="status">{all.length === 1 ? "One shortcut clashes" : `${all.length} shortcuts clash`} with another: only one of them can work. Change one of them.</div>}
+      {all.length > 0 && <div className="note warning" role="status">{tn("One shortcut clashes with another: only one of them can work. Change one of them.", "{count} shortcuts clash with another: only one of them can work. Change one of them.", all.length)}</div>}
       {GROUPS.map((g) => (
-        <div key={g} className="sc-group" role="group" aria-label={g}>
-          <h4>{g}</h4>
+        <div key={g} className="sc-group" role="group" aria-label={t(g)}>
+          <h4>{t(g)}</h4>
           <ul className="sc-list">
             {CUSTOMIZABLE.filter((d) => d.group === g).map((d) => {
               const keys = map[d.id] ?? [];
@@ -74,18 +76,18 @@ export function ShortcutSettings() {
               const clashes = conflictsOf(d.id, map);
               return (
                 <li key={d.id} className={`sc-row${rec ? " recording" : ""}`}>
-                  <span className="sc-label">{d.label}{custom[d.id] && <span className="hint"> (changed)</span>}</span>
+                  <span className="sc-label">{t(d.label)}{custom[d.id] && <span className="hint"> {t("(changed)")}</span>}</span>
                   <span className="sc-keys" aria-live={rec ? "polite" : undefined}>
-                    {rec ? (pressed.length ? <Keys list={[pressed.join(" ")]} /> : <span className="hint">Press the new shortcut… (Esc to cancel)</span>)
-                      : keys.length || d.native?.length ? <Keys list={[...keys, ...(d.native ?? [])]} /> : <span className="hint">None</span>}
+                    {rec ? (pressed.length ? <Keys list={[pressed.join(" ")]} /> : <span className="hint">{t("Press the new shortcut… (Esc to cancel)")}</span>)
+                      : keys.length || d.native?.length ? <Keys list={[...keys, ...(d.native ?? [])]} /> : <span className="hint">{t("No shortcut")}</span>}
                   </span>
                   <span className="sc-actions">
                     {rec ? <>
-                      <button type="button" className="btn sm" onClick={() => finish(d.id, [])}>No shortcut</button>
-                      <button type="button" className="btn sm ghost" onClick={() => { setRecording(null); setPressed([]); }}>Cancel</button>
+                      <button type="button" className="btn sm" onClick={() => finish(d.id, [])}>{t("No shortcut")}</button>
+                      <button type="button" className="btn sm ghost" onClick={() => { setRecording(null); setPressed([]); }}>{t("Cancel")}</button>
                     </> : <>
-                      <button type="button" className="btn sm" aria-label={`Change the shortcut for ${d.label}`} onClick={() => { setPressed([]); setRecording(d.id); }}>Change</button>
-                      {custom[d.id] && <button type="button" className="btn sm ghost" aria-label={`Reset the shortcut for ${d.label}`} onClick={() => finish(d.id, null)}>Reset</button>}
+                      <button type="button" className="btn sm" aria-label={t("Change the shortcut for {command}", { command: t(d.label) })} onClick={() => { setPressed([]); setRecording(d.id); }}>{t("Change")}</button>
+                      {custom[d.id] && <button type="button" className="btn sm ghost" aria-label={t("Reset the shortcut for {command}", { command: t(d.label) })} onClick={() => finish(d.id, null)}>{t("Reset")}</button>}
                     </>}
                   </span>
                   {clashes.length > 0 && !rec && (
@@ -97,14 +99,15 @@ export function ShortcutSettings() {
           </ul>
         </div>
       ))}
-      <p className="hint">Shortcuts in the app's menu (such as <Keys list={COMMAND.get("goSettings")?.native ?? []} />) and the composer's own keys (<Keys list={COMMAND.get("link")?.keys ?? []} /> there inserts a link) stay as they are, as do Calendar's and Contacts'. {(map.help?.length ?? 0) > 0 && <><Keys list={map.help!.slice(0, 1)} /> shows them all.</>}</p>
-      <div><button type="button" className="btn" disabled={!Object.keys(custom).length} onClick={resetAll}>Reset all shortcuts</button></div>
+      <p className="hint">{tNode("Shortcuts in the app's menu (such as {settings}) and the composer's own keys ({link} there inserts a link) stay as they are, as do Calendar's and Contacts'.", { settings: <Keys list={COMMAND.get("goSettings")?.native ?? []} />, link: <Keys list={COMMAND.get("link")?.keys ?? []} /> })} {(map.help?.length ?? 0) > 0 && tNode("{help} shows them all.", { help: <Keys list={map.help!.slice(0, 1)} /> })}</p>
+      <div><button type="button" className="btn" disabled={!Object.keys(custom).length} onClick={resetAll}>{t("Reset all shortcuts")}</button></div>
     </div>
   );
 }
 
 type QuickCompose = { enabled: boolean; shortcut: string };
-const WAIT_HINT = { modifier: "", "needs-modifier": "Hold Ctrl, Alt or ⌘ (or the Windows key) with it.", unknown: "That key can't be used. Try a letter, a digit or F1–F12." } as const;
+/** Shown with t(). */
+const WAIT_HINT = { modifier: "", "needs-modifier": N_("Hold Ctrl, Alt or ⌘ (or the Windows key) with it."), unknown: N_("That key can't be used. Try a letter, a digit or F1–F12.") } as const;
 
 /**
  * Desktop app, Settings › Appearance and keyboard: the system-wide shortcut that opens a new message from anywhere
@@ -133,7 +136,7 @@ export function QuickComposeSetting() {
 
   const save = async (patch: Partial<QuickCompose> | { shortcut: null }) => {
     let next: QuickCompose | null = null;
-    if (await run(async () => { next = await api<QuickCompose>("/desktop/quick-compose", { method: "PATCH", body: JSON.stringify(patch) }); }, "Saved")) setS(next);
+    if (await run(async () => { next = await api<QuickCompose>("/desktop/quick-compose", { method: "PATCH", body: JSON.stringify(patch) }); }, t("Saved"))) setS(next);
     await register();
   };
   const stop = () => { setRecording(false); setHint(""); };
@@ -146,7 +149,7 @@ export function QuickComposeSetting() {
       e.preventDefault(); e.stopImmediatePropagation();
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) { cancel(); return; }
       const got = globalFromEvent(e);
-      if ("wait" in got) { setHint(WAIT_HINT[got.wait]); return; }
+      if ("wait" in got) { setHint(WAIT_HINT[got.wait] ? t(WAIT_HINT[got.wait]) : ""); return; }
       paused.current = false; // (saving registers it)
       stop();
       save({ shortcut: got.combo });
@@ -165,33 +168,33 @@ export function QuickComposeSetting() {
   const clash = local && (COMMANDS.find((d) => [...(map[d.id] ?? []), ...(d.native ?? [])].includes(local))?.label ?? RESERVED[local]);
   return (
     <section className="card">
-      <h3>New message from anywhere</h3>
+      <h3>{t("New message from anywhere")}</h3>
       <label className="check-row">
         <input type="checkbox" checked={s.enabled} onChange={(e) => save({ enabled: e.target.checked })} />
-        <span><b>Open a new message with a shortcut, from any app</b>
-          <span className="field-hint">Works while Brevduva is in the background{platform === "darwin" ? " or only in the menu bar" : ""}.</span></span>
+        <span><b>{t("Open a new message with a shortcut, from any app")}</b>
+          <span className="field-hint">{platform === "darwin" ? t("Works while Brevduva is in the background or only in the menu bar.") : t("Works while Brevduva is in the background.")}</span></span>
       </label>
       {s.enabled && (
         <ul className="sc-list">
           <li className={`sc-row${recording ? " recording" : ""}`}>
-            <span className="sc-label">Shortcut{s.shortcut !== QUICK_DEFAULT && <span className="hint"> (changed)</span>}</span>
+            <span className="sc-label">{t("Shortcut")}{s.shortcut !== QUICK_DEFAULT && <span className="hint"> {t("(changed)")}</span>}</span>
             <span className="sc-keys" aria-live={recording ? "polite" : undefined}>
-              {recording ? <span className="hint">{hint || "Press the new shortcut… (Esc to cancel)"}</span> : shown(s.shortcut)}
+              {recording ? <span className="hint">{hint || t("Press the new shortcut… (Esc to cancel)")}</span> : shown(s.shortcut)}
             </span>
             <span className="sc-actions">
               {recording
-                ? <button type="button" className="btn sm ghost" onClick={cancel}>Cancel</button>
+                ? <button type="button" className="btn sm ghost" onClick={cancel}>{t("Cancel")}</button>
                 : <>
-                  <button type="button" className="btn sm" aria-label="Change the shortcut for a new message from anywhere" onClick={() => { setHint(""); setRecording(true); register(true); }}>Change</button>
-                  {s.shortcut !== QUICK_DEFAULT && <button type="button" className="btn sm ghost" aria-label="Reset the shortcut for a new message from anywhere" onClick={() => save({ shortcut: null })}>Reset</button>}
+                  <button type="button" className="btn sm" aria-label={t("Change the shortcut for a new message from anywhere")} onClick={() => { setHint(""); setRecording(true); register(true); }}>{t("Change")}</button>
+                  {s.shortcut !== QUICK_DEFAULT && <button type="button" className="btn sm ghost" aria-label={t("Reset the shortcut for a new message from anywhere")} onClick={() => save({ shortcut: null })}>{t("Reset")}</button>}
                 </>}
             </span>
-            {!recording && clash && <span className="sc-clash" role="note">{formatShortcut(local!)} is also “{clash}” in Brevduva: this shortcut takes it first.</span>}
+            {!recording && clash && <span className="sc-clash" role="note">{t("{keys} is also “{command}” in Brevduva: this shortcut takes it first.", { keys: formatShortcut(local!), command: t(clash) })}</span>}
           </li>
         </ul>
       )}
-      {s.enabled && !recording && status?.error && <div className="note error" role="alert">{status.error}</div>}
-      {status?.wayland && <p className="hint">On Wayland, shortcuts for the whole desktop may not work: some desktops only pass them to apps through their own settings. If it doesn't work, add a shortcut in your desktop's keyboard settings that runs Brevduva with a <code>mailto:</code> link.</p>}
+      {s.enabled && !recording && status?.error && <div className="note error" role="alert">{serverText(status.error)}</div>}
+      {status?.wayland && <p className="hint">{tNode("On Wayland, shortcuts for the whole desktop may not work: some desktops only pass them to apps through their own settings. If it doesn't work, add a shortcut in your desktop's keyboard settings that runs Brevduva with a {mailto} link.", { mailto: <code>mailto:</code> })}</p>}
       {note}
     </section>
   );
