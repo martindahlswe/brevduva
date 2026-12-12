@@ -58,6 +58,7 @@ fn row(g: u32, count: u32, now: i64) -> Row {
         has_attachments: g % 10 == 0,
         invite: false,
         category: crate::mail::category::Category::People,
+        encrypted: false,
     }
 }
 
