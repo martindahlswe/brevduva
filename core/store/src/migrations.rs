@@ -507,6 +507,9 @@ const MIGRATIONS: &[&str] = &[
     "alter table outbox add column retry text;
      alter table outbox add column attempts integer not null default 0;
      alter table outbox add column failing_since integer;",
+    // 20 (VIPs): mail by its sender, for the VIP smart folder and its count (vips.rs), found without going through
+    // every message
+    "create index messages_from on messages (lower(from_addr), date desc, id desc);",
 ];
 
 pub(crate) const fn latest() -> i64 {

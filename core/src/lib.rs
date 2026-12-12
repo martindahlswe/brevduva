@@ -42,6 +42,7 @@ pub mod sync;
 pub mod background;
 pub mod cloud;
 pub mod notices;
+pub mod vips;
 pub mod alarms;
 #[cfg(feature = "bench")]
 pub mod seed;
