@@ -641,6 +641,8 @@ fn open_link(app: &AppHandle, link: &str) -> bool {
                 return false;
             }
             Some((action @ ("reply" | "join"), id)) => notify::acted(app, &percent_decode(id), action),
+            // a toast's Send this run no longer holds (after a restart): what was typed is lost, the composer opens
+            Some(("send", id)) => notify::acted(app, &percent_decode(id), "reply"),
             _ => show(app),
         }
     }

@@ -584,7 +584,7 @@ mod linux {
 
 #[cfg(windows)]
 mod win {
-    use std::collections::HashMap;
+    use std::collections::VecDeque;
     use std::sync::{Mutex, OnceLock};
 
     use tauri::AppHandle;
@@ -601,9 +601,10 @@ mod win {
     /// What was shown, for checks.
     static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     /// New-mail toasts shown by this run, kept so their Send (a reply typed into the toast) reaches the app: Windows
-    /// tells only the copy that holds the toast. After a restart Send does nothing; the toast's Reply opens the composer.
-    static HELD: Mutex<Option<HashMap<String, ToastNotification>>> = Mutex::new(None);
-    /// At most this many held.
+    /// tells only the copy that holds the toast. One no longer held (after a restart, or the oldest let go) may reach the
+    /// app as brevduva:send/<id>, which opens the composer (main.rs); the toast's Reply opens it too.
+    static HELD: Mutex<VecDeque<(String, ToastNotification)>> = Mutex::new(VecDeque::new());
+    /// At most this many held: beyond, the oldest is let go.
     const KEEP: usize = 50;
     /// The text field's id in a toast.
     const FIELD: &str = "reply";
@@ -679,17 +680,17 @@ mod win {
             if mail {
                 let (app, message) = (app.clone(), id.to_string());
                 note.Activated(&TypedEventHandler::new(move |_: Ref<ToastNotification>, args: Ref<IInspectable>| {
-                    if let Some(text) = args.as_ref().and_then(|a| typed(a).ok()) {
+                    if let Some(text) = args.as_ref().and_then(typed) {
                         super::replied(&app, &message, &text);
                     }
                     Ok(())
                 }))?;
                 let mut held = HELD.lock().unwrap();
-                let held = held.get_or_insert_with(HashMap::new);
-                if held.len() >= KEEP {
-                    held.clear();
+                held.retain(|(h, _)| h != id);
+                while held.len() >= KEEP {
+                    held.pop_front();
                 }
-                held.insert(id.to_string(), note.clone());
+                held.push_back((id.to_string(), note.clone()));
             }
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id(app)))?.Show(&note)
         })();
@@ -699,23 +700,24 @@ mod win {
         }
     }
 
-    /// What was typed into a toast whose Send was pressed (only Send is handled here: the rest are brevduva: links).
-    fn typed(args: &IInspectable) -> windows::core::Result<String> {
-        let args: ToastActivatedEventArgs = args.cast()?;
-        if !args.Arguments()?.to_string().starts_with("brevduva:send/") {
-            return Err(windows::core::Error::empty());
+    /// What was typed into a toast whose Send was pressed; `None` for anything else (only Send is handled here: the
+    /// rest are brevduva: links). Text that can't be read comes as "", which opens the composer instead of losing the
+    /// reply without a word.
+    fn typed(args: &IInspectable) -> Option<String> {
+        let args: ToastActivatedEventArgs = args.cast().ok()?;
+        if !args.Arguments().ok()?.to_string().starts_with("brevduva:send/") {
+            return None;
         }
-        let value = args.UserInput()?.Lookup(&HSTRING::from(FIELD))?;
-        Ok(value.cast::<IPropertyValue>()?.GetString()?.to_string())
+        let text = (|| -> windows::core::Result<String> {
+            let value = args.UserInput()?.Lookup(&HSTRING::from(FIELD))?;
+            Ok(value.cast::<IPropertyValue>()?.GetString()?.to_string())
+        })();
+        Some(text.unwrap_or_default())
     }
 
     /// Takes away the notifications of messages read since.
     pub fn withdraw(ids: &[String]) {
-        if let Some(held) = HELD.lock().unwrap().as_mut() {
-            for id in ids {
-                held.remove(id);
-            }
-        }
+        HELD.lock().unwrap().retain(|(h, _)| !ids.contains(h));
         let Some(app) = APP.get() else { return };
         let Ok(history) = ToastNotificationManager::History() else { return };
         let (group, app_id) = (HSTRING::from(GROUP), HSTRING::from(app_id(app)));
