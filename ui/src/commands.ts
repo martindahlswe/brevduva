@@ -3,7 +3,7 @@ import { getPref, setPref, usePref } from "./prefs.ts";
 import { isTyping } from "./ui.tsx";
 import { inFloat } from "./FloatWindow.tsx";
 import {
-  COMMAND, comboFromEvent, effectiveMap, formatShortcut, lookup, parseCustom, worksInFields, type CustomMap, type KeyMap,
+  COMMAND, combosFromEvent, effectiveMap, formatShortcut, lookupEvent, parseCustom, worksInFields, type CustomMap, type KeyMap,
 } from "./shortcuts.ts";
 
 /**
@@ -86,11 +86,11 @@ export function installKeys(): () => void {
   // capture: the key after the start of a sequence
   const capture = (e: KeyboardEvent) => {
     if (!pending.length) return;
-    const combo = comboFromEvent(e);
-    if (!combo) return; // (Shift on its way to "g Shift+i")
-    const seq = [...pending, combo];
+    const combos = combosFromEvent(e);
+    if (!combos.length) return; // (Shift on its way to "g Shift+i")
     const acts = currentActs();
-    const { exact, prefix } = lookup(keyMap(), acts.keys(), seq);
+    const { combo, exact, prefix } = lookupEvent(keyMap(), acts.keys(), pending, combos)!;
+    const seq = [...pending, combo];
     if (prefix && !exact.length) { pending = seq; clearTimeout(timer); timer = setTimeout(clear, SEQUENCE_WAIT); e.preventDefault(); e.stopImmediatePropagation(); return; }
     clear();
     e.preventDefault(); e.stopImmediatePropagation();
@@ -99,16 +99,17 @@ export function installKeys(): () => void {
   };
   const bubble = (e: KeyboardEvent) => {
     if (pending.length) return;
-    const combo = comboFromEvent(e);
-    if (!combo) return;
+    let combos = combosFromEvent(e);
+    if (!combos.length) return;
     if (inFloat(e.target) || busy()) return;
     const typing = isTyping(e.target);
-    if (typing && (!worksInFields(combo) || e.defaultPrevented)) return;
+    if (typing) combos = combos.filter(worksInFields);
+    if (!combos.length || (typing && e.defaultPrevented)) return;
     const acts = currentActs();
     const map = keyMap();
     let ids = [...acts.keys()];
     if (typing) ids = ids.filter((id) => COMMAND.get(id)?.inFields);
-    const { exact, prefix } = lookup(map, ids, [combo]);
+    const { combo, exact, prefix } = lookupEvent(map, ids, [], combos)!;
     const id = exact.find((x) => acts.get(x)!.ok && (acts.get(x)!.keyOk?.(e) ?? true));
     if (id) { fire(acts.get(id)!, e); return; }
     if (prefix && !typing) { pending = [combo]; clearTimeout(timer); timer = setTimeout(clear, SEQUENCE_WAIT); }

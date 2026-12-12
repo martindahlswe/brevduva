@@ -195,6 +195,33 @@ export function comboFromEvent(e: KeyLike, mac = isMac): string | null {
   return [...MODS.filter((m) => mods.includes(m)), key].join("+");
 }
 
+/**
+ * What a key press may mean, the likeliest first: the key as pressed, then, for a character that is no letter and is typed
+ * with Option (a Mac: ⌥8 is "[" on Swedish, Norwegian, Finnish, Danish and German keyboards) or AltGr (Windows reports
+ * Ctrl+Alt), the character alone. So "[" and "]" work on those keyboards too, while a shortcut written with Alt still wins.
+ */
+export function combosFromEvent(e: KeyLike, mac = isMac): string[] {
+  const first = comboFromEvent(e, mac);
+  if (!first) return [];
+  const k = e.key;
+  if (k.length !== 1 || isLetter(k) || k === " " || e.metaKey) return [first];
+  const typedWith = mac ? e.altKey && !e.ctrlKey : e.altKey && e.ctrlKey; // Option on a Mac, AltGr elsewhere
+  if (!typedWith) return [first];
+  const bare = comboFromEvent({ key: k, shiftKey: e.shiftKey }, mac);
+  return bare && bare !== first ? [first, bare] : [first];
+}
+/** Of the ways a key press may be read, the first that means something among `ids` (else the first). */
+export function lookupEvent(map: KeyMap, ids: Iterable<string>, pending: string[], combos: string[]): { combo: string; exact: string[]; prefix: boolean } | null {
+  const list = [...ids];
+  let firstHit: { combo: string; exact: string[]; prefix: boolean } | null = null;
+  for (const combo of combos) {
+    const r = { combo, ...lookup(map, list, [...pending, combo]) };
+    if (r.exact.length || r.prefix) return r;
+    firstHit ??= r;
+  }
+  return firstHit;
+}
+
 // ------------------------------------------------------------------ showing them
 export const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
 const SHOW: Record<string, string> = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Escape: "Esc", Plus: "+", PageUp: "Page Up", PageDown: "Page Down" };

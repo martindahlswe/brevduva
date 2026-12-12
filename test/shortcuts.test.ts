@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  COMMANDS, CUSTOMIZABLE, allConflicts, comboFromEvent, conflictsOf, effectiveMap, formatShortcut, lookup, normalizeCombo, parseCustom, parseShortcut, worksInFields,
+  COMMANDS, CUSTOMIZABLE, allConflicts, comboFromEvent, combosFromEvent, lookupEvent, conflictsOf, effectiveMap, formatShortcut, lookup, normalizeCombo, parseCustom, parseShortcut, worksInFields,
 } from "../ui/src/shortcuts.ts";
 
 test("keys are written one way: modifiers in order, letters lower case, Shift only where it says something", () => {
@@ -117,4 +117,26 @@ test("a key pressed means a command, or the start of a sequence", () => {
   const custom = effectiveMap({ archive: ["y"] });
   assert.deepEqual(lookup(custom, ids, ["y"]).exact, ["archive"]);
   assert.deepEqual(lookup(custom, ids, ["e"]).exact, []);
+});
+
+test("[ and ] work where they are typed with Option (Mac) or AltGr (Windows), as on Nordic and German keyboards", () => {
+  // a Mac: ⌥8 is "["
+  assert.deepEqual(combosFromEvent({ key: "[", altKey: true }, true), ["Alt+[", "["]);
+  // Windows: AltGr is Ctrl+Alt
+  assert.deepEqual(combosFromEvent({ key: "]", altKey: true, ctrlKey: true }, false), ["Mod+Alt+]", "]"]);
+  // a US keyboard: just the key
+  assert.deepEqual(combosFromEvent({ key: "[" }, true), ["["]);
+  // letters, ⌘ and Alt alone on Windows keep their meaning
+  assert.deepEqual(combosFromEvent({ key: "p", altKey: true }, true), ["Alt+p"]);
+  assert.deepEqual(combosFromEvent({ key: "[", metaKey: true, altKey: true }, true), ["Mod+Alt+["]);
+  assert.deepEqual(combosFromEvent({ key: "[", altKey: true }, false), ["Alt+["]);
+  assert.deepEqual(combosFromEvent({ key: "Shift" }, true), []);
+  // the first reading that means something wins: "[" is the previous tab, unless Alt+[ itself was given a command
+  const map = effectiveMap();
+  const ids = CUSTOMIZABLE.map((d) => d.id);
+  assert.deepEqual(lookupEvent(map, ids, [], ["Alt+[", "["]), { combo: "[", exact: ["prevTab"], prefix: false });
+  const custom = effectiveMap({ archive: ["Alt+["] });
+  assert.equal(lookupEvent(custom, ids, [], ["Alt+[", "["])!.combo, "Alt+[");
+  // nothing: the key as pressed
+  assert.deepEqual(lookupEvent(map, ids, [], ["Alt+§", "§"]), { combo: "Alt+§", exact: [], prefix: false });
 });
