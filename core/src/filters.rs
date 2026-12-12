@@ -103,7 +103,7 @@ impl Core {
                 let ours = scripts.iter().any(|(n, _)| n == SCRIPT_NAME);
                 let active = scripts.iter().find(|(_, a)| *a).map(|(n, _)| n.clone()).unwrap_or_default();
                 let stored = if ours { script::read_config(s.get(SCRIPT_NAME).await?.as_deref()) } else { None };
-                Ok::<_, SieveError>((ours, active, stored))
+                Ok::<_, SieveError>((ours, active, stored, s.extensions().to_vec()))
             }
             .await;
             s.close().await;
@@ -111,7 +111,8 @@ impl Core {
         }
         .await;
         match found {
-            Ok((ours, active, stored)) => Ok(json!({
+            Ok((ours, active, stored, extensions)) => Ok(json!({
+                "extensions": extensions, "body": extensions.iter().any(|x| x == "body"),
                 "available": true, "connection": connection, "config": stored.unwrap_or_default(),
                 "active": active, "oursActive": active == SCRIPT_NAME, "hasOurs": ours,
                 "otherActive": if !active.is_empty() && active != SCRIPT_NAME { active.clone() } else { String::new() },
@@ -128,7 +129,11 @@ impl Core {
         let text = script::build_script(&cfg, &self.identity_emails(account_id).await?);
         let c = self.sieve_conn(account_id).await?;
         let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
+        let body = cfg.uses_body();
         self.with_sieve(&c.c, async |s| {
+            if body && !s.extensions().is_empty() && !s.extensions().iter().any(|x| x == "body") {
+                return Err(SieveError { status: 400, message: "Your mail server's filters can't look at the message text. Remove the conditions on the message text.".into() });
+            }
             s.check(&text).await?;
             s.put(SCRIPT_NAME, &text).await?;
             s.set_active(SCRIPT_NAME).await
@@ -322,6 +327,39 @@ impl Core {
         }
     }
 
+    /// Changes the app's filters with `change` (which says whether it changed anything) and saves them. Only where they
+    /// are what the server uses, or where no filters are switched on and the app has none yet (then they're made and
+    /// switched on): filters switched off, or another script in use, are left as they are. True when saved.
+    pub(crate) async fn change_filters(&self, account_id: &str, change: impl FnOnce(&mut Config) -> bool + Send) -> Result<bool, Error> {
+        let c = self.sieve_conn(account_id).await?;
+        let own = self.identity_emails(account_id).await?;
+        let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
+        self.with_sieve(&c.c, async |s| {
+            let scripts = s.list().await?;
+            let ours = scripts.iter().any(|(n, _)| n == SCRIPT_NAME);
+            let active = scripts.iter().find(|(_, a)| *a).map(|(n, _)| n.clone()).unwrap_or_default();
+            let mut cfg = match (ours, active.as_str()) {
+                (true, SCRIPT_NAME) => match script::read_config(s.get(SCRIPT_NAME).await?.as_deref()) {
+                    Some(cfg) => cfg,
+                    None => return Ok(false),
+                },
+                (false, "") => Config::default(),
+                _ => return Ok(false),
+            };
+            if !change(&mut cfg) {
+                return Ok(false);
+            }
+            let text = script::build_script(&cfg, &own);
+            s.check(&text).await?;
+            s.put(SCRIPT_NAME, &text).await?;
+            if active.is_empty() {
+                s.set_active(SCRIPT_NAME).await?;
+            }
+            Ok(true)
+        })
+        .await
+    }
+
     /// How many filter rules file mail into `path` or a folder inside it (0 when the Sieve service can't be reached
     /// within [`FILTER_WAIT`]).
     pub(crate) async fn filters_using(&self, account_id: &str, path: &str, delim: &str) -> usize {
@@ -340,6 +378,29 @@ impl Core {
     }
 }
 
+/// A List-Id header's identifier: "Rust users <rust-users.lists.example.org>" is "rust-users.lists.example.org".
+fn list_id_of(v: &str) -> Option<String> {
+    let id = match (v.rfind('<'), v.rfind('>')) {
+        (Some(a), Some(b)) if a < b => &v[a + 1..b],
+        _ => v,
+    };
+    let id = id.trim();
+    (!id.is_empty() && id.chars().count() <= 200).then(|| id.to_string())
+}
+
+impl Core {
+    /// `GET /api/messages/:id/filter`: what a filter made from this message can test (the editor offers each to tick).
+    /// The mailing list comes from the message's own headers; without the mail server it is left out.
+    pub async fn filter_hints(&self, id: &str) -> Result<Value, Error> {
+        let m = self.load_message(id).await?;
+        let list_id = match self.message_source(id).await {
+            Ok(s) => s.headers.iter().find(|h| h.name.trim().eq_ignore_ascii_case("list-id")).and_then(|h| list_id_of(&h.value)),
+            Err(_) => None,
+        };
+        Ok(json!({ "accountId": m.account_id, "from": m.from_addr, "fromName": m.from_name, "to": m.to, "subject": m.subject, "listId": list_id }))
+    }
+}
+
 /// A string field as zod 4 words it: absent is None, anything but a string an issue.
 fn zod_string(i: &mut In<'_>, k: &str) -> Option<String> {
     let before = i.issues.len();
@@ -351,4 +412,17 @@ fn zod_string(i: &mut In<'_>, k: &str) -> Option<String> {
         last.message = format!("Invalid input: expected {rest}");
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_ids() {
+        assert_eq!(list_id_of("Rust users <rust-users.lists.example.org>").as_deref(), Some("rust-users.lists.example.org"));
+        assert_eq!(list_id_of(" plain.list.example ").as_deref(), Some("plain.list.example"));
+        assert_eq!(list_id_of("<>"), None);
+        assert!(within("A/B", "A", "/") && !within("AB", "A", "/"));
+    }
 }

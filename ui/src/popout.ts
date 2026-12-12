@@ -4,6 +4,7 @@ import type { ComposeInit, SentInfo } from "./Compose.tsx";
 import type { useToast } from "./ui.tsx";
 import type { SettingsPage } from "./Settings.tsx";
 import { desktop } from "./embed.ts";
+import { t } from "./i18n.ts";
 
 /**
  * The composer in a window of its own ("Open in a new window"). The app saves the draft, puts what is being written in
@@ -22,7 +23,9 @@ const CHANNEL = "ncmail.compose";
 /** The window's name: one window per message, and a second press does not open another (the composer closes). */
 const name = (token: string) => `ncmail-compose-${token}`;
 
-export type Note = { type: "sent"; id: string; info: SentInfo } | { type: "ack"; id: string } | { type: "changed" } | { type: "handoff"; token: string };
+export type Note = { type: "sent"; id: string; info: SentInfo } | { type: "ack"; id: string } | { type: "changed" } | { type: "handoff"; token: string }
+  // a message window archived, moved or deleted its message and closed: the app says so, with Undo
+  | { type: "done"; message: string; undo: string | null };
 
 /**
  * The window first, at once (a browser opens a window only right after a click), on its final address (the desktop app
@@ -82,10 +85,13 @@ export function tellSent(info: SentInfo): Promise<boolean> {
 }
 export function tellChanged() { const ch = channel(); ch.postMessage({ type: "changed" } satisfies Note); ch.close(); }
 
-/** In the app: listens to the composer windows. */
-export function useComposeWindows(onSent: (s: SentInfo) => void, onChanged: () => void) {
-  const live = useRef({ onSent, onChanged });
-  live.current = { onSent, onChanged };
+/** In a message window: what it did to its message before it closed, for the app to say (with Undo). */
+export function tellDone(message: string, undo: string | null) { const ch = channel(); ch.postMessage({ type: "done", message, undo } satisfies Note); ch.close(); }
+
+/** In the app: listens to the composer windows (and the message windows). */
+export function useComposeWindows(onSent: (s: SentInfo) => void, onChanged: () => void, onDone?: (message: string, undo: string | null) => void) {
+  const live = useRef({ onSent, onChanged, onDone });
+  live.current = { onSent, onChanged, onDone };
   useEffect(() => {
     if (!canPopOut) return;
     const ch = channel();
@@ -93,20 +99,31 @@ export function useComposeWindows(onSent: (s: SentInfo) => void, onChanged: () =
       const m = e.data;
       if (m.type === "sent") { ch.postMessage({ type: "ack", id: m.id } satisfies Note); live.current.onSent(m.info); live.current.onChanged(); }
       else if (m.type === "changed") live.current.onChanged();
+      else if (m.type === "done") { live.current.onChanged(); live.current.onDone?.(m.message, m.undo); }
     };
     return () => ch.close();
   }, []);
 }
 
+// ---- a message in a window of its own: `<the app's page>?message=<id>` shows only that message (MessageWindow.tsx).
+// One window per message: opening it again brings the open one to the front. ----
+
+/** Opens the message in its own window. False if no window could be opened. */
+export function openMessageWindow(id: string): boolean {
+  const url = new URL(location.href);
+  url.search = `?message=${encodeURIComponent(id)}`; url.hash = "";
+  return !!window.open(url.toString(), `ncmail-message-${id}`, "popup,width=900,height=760");
+}
+
 /** "Sending…" with Undo (or "Message sent"), the same in the app and in a composer window. Undo opens the message again. */
 export function sentToast(toast: ReturnType<typeof useToast>, s: SentInfo, reopen: (init: ComposeInit) => void) {
-  if (!s.outboxId) { toast({ message: "Message sent", kind: "success", ttl: 3500 }); return 3500; }
+  if (!s.outboxId) { toast({ message: t("Message sent"), kind: "success", ttl: 3500 }); return 3500; }
   const ttl = s.scheduledFor ? 8000 : Math.max(3, s.delay) * 1000;
   toast({
-    message: s.scheduledFor ? `Scheduled for ${s.scheduledFor}` : "Sending…", kind: "success", ttl,
-    action: { label: "Undo", run: async () => {
-      try { await api(`/outbox/${s.outboxId}/cancel`, { method: "POST" }); reopen(s.snapshot); toast({ message: "Sending cancelled. Your message is open again.", ttl: 4000 }); }
-      catch { toast({ message: "Too late: the message was already sent.", kind: "error" }); }
+    message: s.scheduledFor ? t("Scheduled for {when}", { when: s.scheduledFor }) : t("Sending…"), kind: "success", ttl,
+    action: { label: t("Undo"), run: async () => {
+      try { await api(`/outbox/${s.outboxId}/cancel`, { method: "POST" }); reopen(s.snapshot); toast({ message: t("Sending cancelled. Your message is open again."), ttl: 4000 }); }
+      catch { toast({ message: t("Too late: the message was already sent."), kind: "error" }); }
     } },
   });
   return ttl;

@@ -4,6 +4,7 @@ import { presets } from "@brevduva/shared/src/presets.ts";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { Field, SECURITY_OPTIONS, SaveBar, useSaved, useUnsaved } from "./settingsKit.tsx";
+import { serverText, t, tNode } from "./i18n.ts";
 
 interface MailServer { host: string; port: number; security: ServerConfig["security"] }
 interface MailPresets {
@@ -22,18 +23,18 @@ function ServerFields({ title, help, v, set, keepPassword }: { title: string; he
       <h3>{title}</h3>
       <p className="hint">{help}</p>
       <div className="form-grid g3 servers">
-        <Field label="Server"><input aria-label={`${title} server`} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
-        <Field label="Port"><input aria-label={`${title} port`} type="number" value={v.port} onChange={f("port")} /></Field>
-        <Field label="Security">
-          <select aria-label={`${title} security`} value={v.security} onChange={f("security")}>
-            {SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        <Field label={t("Server")}><input aria-label={t("{title} server", { title })} placeholder="mail.example.com" value={v.host} onChange={f("host")} /></Field>
+        <Field label={t("Port")}><input aria-label={t("{title} port", { title })} type="number" value={v.port} onChange={f("port")} /></Field>
+        <Field label={t("Security")}>
+          <select aria-label={t("{title} security", { title })} value={v.security} onChange={f("security")}>
+            {SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}
           </select>
         </Field>
       </div>
       <div className="form-grid g2">
-        <Field label="User name"><input aria-label={`${title} user name`} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
-        <Field label="Password" hint={keepPassword ? "Leave blank to keep the current password" : undefined}>
-          <input aria-label={`${title} password`} type="password" autoComplete="new-password" value={v.password} onChange={f("password")} />
+        <Field label={t("User name")}><input aria-label={t("{title} user name", { title })} value={v.username} onChange={f("username")} autoComplete="off" /></Field>
+        <Field label={t("Password")} hint={keepPassword ? t("Leave blank to keep the current password") : undefined}>
+          <input aria-label={t("{title} password", { title })} type="password" autoComplete="new-password" value={v.password} onChange={f("password")} />
         </Field>
       </div>
     </section>
@@ -102,21 +103,32 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
     setImap({ ...imap, host: p.imap[0], port: p.imap[1], security: "tls" });
     setSmtp({ ...smtp, host: p.smtp[0], port: p.smtp[1], security: p.smtp[1] === 465 ? "tls" : "starttls" });
   };
-  // The servers for the address's domain, looked up as mail apps do (its autoconfig file, its DNS records, Thunderbird's list),
-  // when no server set up by the administrator applies and the servers are still empty.
+  // The servers for the address, looked up as mail apps do (the domain's autoconfig file, Thunderbird's list, its DNS records,
+  // its autodiscover file, then mail servers answering at the usual names), when no server set up by the administrator
+  // applies and the servers are still empty. The password is not sent anywhere for this.
   const [lookup, setLookup] = useState<{ state: "busy" | "found" | "none" | "error"; text: string } | null>(null);
   const lookUp = async (mail = email, force = false) => {
     if (mode !== "add" || chosen || !mail.includes("@") || (pre && !pre.allowCustom)) return;
     if (!force && imap.host) return;
-    setLookup({ state: "busy", text: `Looking up the mail servers for ${mail.split("@").pop()}…` });
+    setLookup({ state: "busy", text: t("Looking up the mail servers for {domain}…", { domain: mail.split("@").pop() }) });
     try {
       const r = await api<{ domain: string; found: null | { source: string; from: string; name?: string; username: "email" | "local"; imap: { host: string; port: number; security: ServerConfig["security"] }; smtp: { host: string; port: number; security: ServerConfig["security"] } } }>(`/mail-presets/lookup?email=${encodeURIComponent(mail)}`);
-      if (!r.found) { setManual(true); setLookup({ state: "none", text: `No published settings for ${r.domain}. Choose a provider or enter the servers below; your mail provider's help pages list them.` }); return; }
+      if (!r.found) { setManual(true); setLookup({ state: "none", text: t("No published settings for {domain}. Choose a provider or enter the servers below; your mail provider's help pages list them.", { domain: r.domain }) }); return; }
       const f = r.found, login = f.username === "local" ? mail.split("@")[0]! : mail;
       setImap((v) => ({ ...v, host: f.imap.host, port: f.imap.port, security: f.imap.security, username: login }));
       setSmtp((v) => ({ ...v, host: f.smtp.host, port: f.smtp.port, security: f.smtp.security, username: login }));
-      const from = f.source === "autoconfig" ? `its own settings file (${f.from})` : f.source === "srv" ? "its DNS records" : "Thunderbird's list of mail providers";
-      setLookup({ state: "found", text: `Found the servers${f.name ? ` for ${f.name}` : ""} in ${from}.` });
+      const where = t("{imap} and {smtp}", { imap: `${f.imap.host}:${f.imap.port}`, smtp: `${f.smtp.host}:${f.smtp.port}` });
+      if (f.source === "guess") {
+        // nothing published: hosts that answered as mail servers. Shown, to be checked.
+        setManual(true);
+        setLookup({ state: "found", text: t("No published settings for {domain}, but mail servers answered at {where}. Check them below before adding the account.", { domain: r.domain, where }) });
+        return;
+      }
+      const from = f.source === "autoconfig" ? t("its own settings file ({file})", { file: f.from })
+        : f.source === "srv" ? t("its DNS records")
+        : f.source === "autodiscover" ? t("its Microsoft autodiscover file ({file})", { file: f.from })
+        : f.from || t("Thunderbird's list of mail providers");
+      setLookup({ state: "found", text: f.name ? t("Found the servers for {name} ({where}) in {from}.", { name: f.name, where, from }) : t("Found the servers ({where}) in {from}.", { where, from }) });
     } catch (e: any) { setManual(true); setLookup({ state: "error", text: e.message }); }
   };
   const autofill = () => {
@@ -132,8 +144,8 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
   const run = async (fn: () => Promise<void>) => { setBusy(true); setErr(""); try { await fn(); } catch (e: any) { setErr(e.message); } setBusy(false); };
   // leaving with edits asks first (Settings > confirmDiscard)
   useUnsaved(mode === "add" ? !!imap.password : dirty,
-    mode === "add" ? "the new account" : mode === "details" ? "the account details" : "the server settings",
-    mode === "add" ? "You started adding an account but haven't added it." : "You changed them but haven't saved them.");
+    mode === "add" ? t("the new account") : mode === "details" ? t("the account details") : t("the server settings"),
+    mode === "add" ? t("You started adding an account but haven't added it.") : t("You changed them but haven't saved them."));
 
   const test = () => run(async () => setResult(await api<TestResult>("/accounts/test", { method: "POST", body: JSON.stringify({ accountId: account?.id, imap, smtp }) })));
   const save = () => run(async () => {
@@ -150,90 +162,91 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         name: label, email,
         imap: showServers ? imap : fromSummary(account!.imap), smtp: showServers ? smtp : fromSummary(account!.smtp),
       }) });
-      saved(mode === "servers" ? "Server settings saved" : "Account details saved"); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
+      saved(mode === "servers" ? t("Server settings saved") : t("Account details saved")); setResult(null); setImap((s) => ({ ...s, password: "" })); setSmtp((s) => ({ ...s, password: "" }));
       onDone(a);
     }
   });
 
   const password = (
-    <input aria-label="Mail password" type="password" autoComplete="new-password" value={imap.password}
+    <input aria-label={t("Mail password")} type="password" autoComplete="new-password" value={imap.password}
       onChange={(e) => { setImap({ ...imap, password: e.target.value }); setSmtp({ ...smtp, password: e.target.value }); }} />
   );
   const providerPick = mode === "add" && !chosen && (
-    <Field label="Start from a provider">
-      <select aria-label="Provider preset" onChange={(e) => preset(e.target.value)} defaultValue="">
-        <option value="" disabled>Choose a provider to fill in the servers…</option>
+    <Field label={t("Start from a provider")}>
+      <select aria-label={t("Provider preset")} onChange={(e) => preset(e.target.value)} defaultValue="">
+        <option value="" disabled>{t("Choose a provider to fill in the servers…")}</option>
         {Object.keys(presets).map((k) => <option key={k}>{k}</option>)}
       </select>
     </Field>
   );
   const servers = showServers && !chosen && (
     <>
-      <ServerFields title="Incoming mail (IMAP)" help="Where your mail is read from." v={imap} set={setImap} keepPassword={mode !== "add"} />
-      <ServerFields title="Outgoing mail (SMTP)" help="Where your mail is sent through." v={smtp} set={setSmtp} keepPassword={mode !== "add"} />
+      <ServerFields title={t("Incoming mail (IMAP)")} help={t("Where your mail is read from.")} v={imap} set={setImap} keepPassword={mode !== "add"} />
+      <ServerFields title={t("Outgoing mail (SMTP)")} help={t("Where your mail is sent through.")} v={smtp} set={setSmtp} keepPassword={mode !== "add"} />
     </>
   );
   const results = result && (
     <>
       <div className={`note ${result.imap.ok ? "success" : "error"}`}>
-        <b>Incoming (IMAP)</b> {result.imap.ok ? "connected" : `failed: ${result.imap.error}`}
+        <b>{t("Incoming (IMAP)")}</b> {result.imap.ok ? t("connected") : t("failed: {error}", { error: serverText(result.imap.error) })}
         {result.imap.capabilities && <div className="chips">{Object.entries(result.imap.capabilities).map(([k, v]) => <span key={k} className={`chip${v ? " on" : ""}`}>{k.toUpperCase()}{v ? "" : " ✕"}</span>)}</div>}
       </div>
-      <div className={`note ${result.smtp.ok ? "success" : "error"}`}><b>Outgoing (SMTP)</b> {result.smtp.ok ? "connected" : `failed: ${result.smtp.error}`}</div>
+      <div className={`note ${result.smtp.ok ? "success" : "error"}`}><b>{t("Outgoing (SMTP)")}</b> {result.smtp.ok ? t("connected") : t("failed: {error}", { error: serverText(result.smtp.error) })}</div>
     </>
   );
 
   if (mode === "add") return (
     <div className="stack">
       {!!pre?.servers.length && (
-        <Field label="Mail servers">
-          <select aria-label="Mail servers" value={pid} onChange={(e) => setPid(e.target.value)}>
-            {pre.allowCustom && <option value="">Other (enter the servers myself)</option>}
+        <Field label={t("Mail servers")}>
+          <select aria-label={t("Mail servers")} value={pid} onChange={(e) => setPid(e.target.value)}>
+            {pre.allowCustom && <option value="">{t("Other (enter the servers myself)")}</option>}
             {pre.servers.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
           </select>
         </Field>
       )}
       <section className="card">
-        <h3>{chosen ? chosen.name : "Your account"}</h3>
-        {chosen && <p className="hint">The mail servers are set up for you. Sign in as <b>{imap.username || "…"}</b>.</p>}
-        <Field label="Email address" hint="Becomes your first sender address.">
-          <input aria-label="Email address" type="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={autofill} />
+        <h3>{chosen ? chosen.name : t("Your account")}</h3>
+        {chosen && <p className="hint">{tNode("The mail servers are set up for you. Sign in as {user}.", { user: <b>{imap.username || "…"}</b> })}</p>}
+        <Field label={t("Email address")} hint={t("Becomes your first sender address.")}>
+          <input aria-label={t("Email address")} type="email" placeholder={t("name@example.com")} value={email} onChange={(e) => setEmail(e.target.value)} onBlur={autofill} />
         </Field>
-        <Field label="Password">{password}</Field>
+        <Field label={t("Password")}>{password}</Field>
         <div className="form-grid g2">
-          <Field label="Your name" hint="What recipients see when you send mail. You can add more sender addresses later.">
-            <input aria-label="Your name" placeholder="Alex Example" value={senderName} onChange={(e) => setSenderName(e.target.value)} />
+          <Field label={t("Your name")} hint={t("What recipients see when you send mail. You can add more sender addresses later.")}>
+            <input aria-label={t("Your name")} placeholder={t("Alex Example")} value={senderName} onChange={(e) => setSenderName(e.target.value)} />
           </Field>
-          <Field label="Account name" hint="Only for you, e.g. “Work”. Left empty, the address is used.">
-            <input aria-label="Account name" placeholder="Work" value={label} onChange={(e) => setLabel(e.target.value)} />
+          <Field label={t("Account name")} hint={t("Only for you, e.g. “Work”. Left empty, the address is used.")}>
+            <input aria-label={t("Account name")} placeholder={t("Work")} value={label} onChange={(e) => setLabel(e.target.value)} />
           </Field>
         </div>
         {!chosen && lookup && (
           <div className={`lookup-line ${lookup.state}`} role="status">
             <Icon name={lookup.state === "found" ? "check" : lookup.state === "busy" ? "refresh" : "info"} size={14} />
             <span>{lookup.text}</span>
+            {lookup.state === "found" && !manual && <button className="btn sm" type="button" onClick={() => setManual(true)}>{t("Check or change")}</button>}
           </div>
         )}
       </section>
       {!chosen && (pre?.allowCustom ?? true) && (
         <details className="manual" open={manual} onToggle={(e) => setManual((e.target as HTMLDetailsElement).open)}>
-          <summary><Icon name="chevronRight" size={14} />Set up servers manually</summary>
+          <summary><Icon name="chevronRight" size={14} />{t("Set up servers manually")}</summary>
           {manual && (
             <div className="stack">
               <div className="row bottom">
                 <div className="grow">{providerPick}</div>
-                <button className="btn" type="button" disabled={lookup?.state === "busy" || !email.includes("@")} onClick={() => lookUp(email, true)}>Look up the servers</button>
+                <button className="btn" type="button" disabled={lookup?.state === "busy" || !email.includes("@")} onClick={() => lookUp(email, true)}>{t("Look up the servers")}</button>
               </div>
               {servers}
-              <div><button className="btn" disabled={busy} onClick={test}>{busy ? "Working…" : "Test connection"}</button></div>
+              <div><button className="btn" disabled={busy} onClick={test}>{busy ? t("Working…") : t("Test connection")}</button></div>
             </div>
           )}
         </details>
       )}
       <div className="row">
-        <button className="btn primary" disabled={busy || !canAdd} onClick={save}>{busy ? "Connecting…" : "Add account"}</button>
-        {onCancel && <button className="btn" disabled={busy} onClick={onCancel}>Cancel</button>}
-        {!canAdd && email.includes("@") && !imap.host && lookup?.state !== "busy" && <span className="hint">Enter the servers under Set up servers manually.</span>}
+        <button className="btn primary" disabled={busy || !canAdd} onClick={save}>{busy ? t("Connecting…") : t("Add account")}</button>
+        {onCancel && <button className="btn" disabled={busy} onClick={onCancel}>{t("Cancel")}</button>}
+        {!canAdd && email.includes("@") && !imap.host && lookup?.state !== "busy" && <span className="hint">{t("Enter the servers under Set up servers manually.")}</span>}
       </div>
       {results}
       {err && <div className="note error">{err}</div>}
@@ -244,32 +257,32 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
     <div className="stack">
       {showIdentity && (
         <section className="card">
-          <h3>Account</h3>
+          <h3>{t("Account")}</h3>
           <div className="form-grid g1">
-            <Field label="Account name" hint="Only for you: how this account is labelled in the sidebar and in settings, e.g. “Work”.">
-              <input aria-label="Account name" placeholder="Work" value={label} onChange={(e) => setLabel(e.target.value)} />
+            <Field label={t("Account name")} hint={t("Only for you: how this account is labelled in the sidebar and in settings, e.g. “Work”.")}>
+              <input aria-label={t("Account name")} placeholder={t("Work")} value={label} onChange={(e) => setLabel(e.target.value)} />
             </Field>
           </div>
-          <Field label="Email address" hint="The address you log in with. A matching sender address is updated too.">
-            <input aria-label="Email address" type="email" placeholder="name@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+          <Field label={t("Email address")} hint={t("The address you log in with. A matching sender address is updated too.")}>
+            <input aria-label={t("Email address")} type="email" placeholder={t("name@example.com")} value={email} onChange={(e) => setEmail(e.target.value)} />
           </Field>
         </section>
       )}
       {servers}
       {mailboxWillReset && (
         <div className="note warning">
-          You changed the IMAP server or login. This account's local mail index will be rebuilt from the new mailbox. Mail on the servers is not touched.
+          {t("You changed the IMAP server or login. This account's local mail index will be rebuilt from the new mailbox. Mail on the servers is not touched.")}
         </div>
       )}
       {/* nothing to save, nothing shown (but testing the servers); changes bring up the bar to save or discard them */}
       {dirty ? (
         <SaveBar busy={busy} canSave={canSave} onDiscard={reset} onSave={save}
-          text={showServers && connChanged && !tested ? "Test the new connection settings, then save" : "You have unsaved changes"}>
-          {showServers && <button type="button" className="btn" disabled={busy} onClick={test}>Test connection</button>}
+          text={showServers && connChanged && !tested ? t("Test the new connection settings, then save") : t("You have unsaved changes")}>
+          {showServers && <button type="button" className="btn" disabled={busy} onClick={test}>{t("Test connection")}</button>}
         </SaveBar>
       ) : showServers && (
         <div className="row">
-          <button className="btn" disabled={busy} onClick={test}>{busy ? "Working…" : "Test connection"}</button>
+          <button className="btn" disabled={busy} onClick={test}>{busy ? t("Working…") : t("Test connection")}</button>
         </div>
       )}
       {results}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { N_, t } from "./i18n.ts";
 import { api } from "./api.ts";
 import { at, whenLabel } from "./schedule.tsx";
 import type { MenuItem } from "./ui.tsx";
@@ -13,7 +14,8 @@ export interface FollowUp { id: string; accountId: string; messageId: string | n
 export type FollowUpChoice = string;
 
 const DAYS: Record<string, number> = { "1d": 1, "3d": 3, "7d": 7 };
-export const FOLLOW_UP_LABELS: Record<string, string> = { "1d": "Tomorrow", "3d": "In 3 days", "7d": "Next week" };
+/** Shown with t(). */
+export const FOLLOW_UP_LABELS: Record<string, string> = { "1d": N_("Tomorrow"), "3d": N_("In 3 days"), "7d": N_("Next week") };
 
 /** When a choice is due for a message that goes at `sendAt` (now when not given): days later at 08:00, or the set time. */
 export function followUpDue(choice: FollowUpChoice, sendAt = new Date()): Date {
@@ -51,8 +53,8 @@ export async function cancelReminder(id: string): Promise<void> {
 /** Menu entries: Tomorrow, In 3 days, Next week, then "Pick a date…". */
 export function followUpMenu(onPick: (d: Date) => void, onCustom: () => void): MenuItem[] {
   return [
-    ...Object.keys(DAYS).map((k) => { const d = followUpDue(k); return { label: FOLLOW_UP_LABELS[k]!, detail: whenLabel(d), onClick: () => onPick(d) }; }),
+    ...Object.keys(DAYS).map((k) => { const d = followUpDue(k); return { label: t(FOLLOW_UP_LABELS[k]!), detail: whenLabel(d), onClick: () => onPick(d) }; }),
     { divider: true, label: "" },
-    { label: "Pick a date…", icon: "calendar" as const, onClick: onCustom },
+    { label: t("Pick a date…"), icon: "calendar" as const, onClick: onCustom },
   ];
 }

@@ -3,8 +3,9 @@
 //!  - Reading keys: PEM and DER certificates, PKCS#7 bundles (.p7b/.p7c), PKCS#12 (.p12/.pfx), PEM private keys (plain
 //!    or encrypted).
 //!  - Verifying signatures works for RSA and ECDSA certificates.
-//!  - Signing, encrypting and decrypting are RSA only (NCMail used node-forge): an ECDSA certificate can be imported and
-//!    its signatures checked, but not used to sign or decrypt.
+//!  - Signing works with RSA and ECDSA (P-256, P-384, P-521) certificates.
+//!  - Encrypting and decrypting are RSA only (NCMail used node-forge): an ECDSA certificate can sign and check
+//!    signatures, but not be encrypted to or decrypt.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -27,6 +28,11 @@ const CONTENT_TYPE: &str = "1.2.840.113549.1.9.3";
 const MESSAGE_DIGEST: &str = "1.2.840.113549.1.9.4";
 const SIGNING_TIME: &str = "1.2.840.113549.1.9.5";
 const SHA256: &str = "2.16.840.1.101.3.4.2.1";
+const SHA384: &str = "2.16.840.1.101.3.4.2.2";
+const SHA512: &str = "2.16.840.1.101.3.4.2.3";
+const ECDSA_SHA256: &str = "1.2.840.10045.4.3.2";
+const ECDSA_SHA384: &str = "1.2.840.10045.4.3.3";
+const ECDSA_SHA512: &str = "1.2.840.10045.4.3.4";
 const AES256_CBC: &str = "2.16.840.1.101.3.4.1.42";
 
 const CLOCK_SKEW_MS: i64 = 5 * 60_000;
@@ -62,9 +68,12 @@ fn describe(c: &Cert, private_pem: Option<String>, chain: &[&Cert]) -> Result<Pa
     }
     let (sign, encrypt) = usage_of(c);
     let rsa = c.key.is_rsa();
+    let ec = ec_signs(&c.key);
     let mut limits: Vec<&str> = Vec::new();
-    if !rsa {
-        limits.push("Only RSA certificates can be used to sign, encrypt and decrypt here. This one can still be used to check signatures.");
+    if ec {
+        limits.push("ECDSA certificates can sign here, but mail cannot be encrypted to them or decrypted with them. Use an RSA certificate for that.");
+    } else if !rsa {
+        limits.push("Only RSA and ECDSA certificates can be used to sign here, and only RSA ones to encrypt and decrypt. This one can still be used to check signatures.");
     }
     let issuer = c.issuer.text();
     Ok(ParsedKey {
@@ -76,7 +85,7 @@ fn describe(c: &Cert, private_pem: Option<String>, chain: &[&Cert]) -> Result<Pa
         key_ids: Vec::new(),
         not_before: Some(c.not_before),
         not_after: Some(c.not_after),
-        can_sign: rsa && sign,
+        can_sign: (rsa || ec) && sign,
         can_encrypt: rsa && encrypt,
         public_data: std::iter::once(c.pem()).chain(chain.iter().map(|x| x.pem())).collect(),
         private_data: private_pem,
@@ -228,7 +237,70 @@ pub fn parse_smime(files: &[SmimeFile<'_>], password: Option<&str>) -> ParseResu
     ParseResult { keys: out, errors: unique, needs_password }
 }
 
-// ------------------------------------------------------------------ sign / encrypt / decrypt (RSA)
+// ------------------------------------------------------------------ sign (RSA, ECDSA) / encrypt / decrypt (RSA)
+
+/// An ECDSA key on a curve that can sign here.
+fn ec_signs(k: &x509::PublicKey) -> bool {
+    matches!(k, x509::PublicKey::Ec { curve, .. } if [x509::P256, x509::P384, x509::P521].contains(&curve.as_str()))
+}
+
+/// A private key that signs: RSA, or ECDSA on one of the NIST curves (each with the hash that matches its size).
+enum SigningKey {
+    Rsa(rsa::RsaPrivateKey),
+    P256(p256::ecdsa::SigningKey),
+    P384(p384::ecdsa::SigningKey),
+    P521(p521::ecdsa::SigningKey),
+}
+
+impl SigningKey {
+    fn of(k: &StoredKey) -> Result<SigningKey, String> {
+        use p256::pkcs8::DecodePrivateKey;
+        let pem = k.private_data.as_deref().ok_or("no private key")?;
+        let block = pem_blocks(pem).into_iter().find(|b| b.0.contains("PRIVATE KEY")).ok_or("no private key")?;
+        let key = keys::key_from_pem(&block.2, &block.0, &block.1, None).map_err(|_| "unreadable private key".to_string())?;
+        let unreadable = |_| "unreadable private key".to_string();
+        match &key.public {
+            x509::PublicKey::Ec { curve, .. } if curve == x509::P256 => Ok(SigningKey::P256(p256::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?.into())),
+            x509::PublicKey::Ec { curve, .. } if curve == x509::P384 => Ok(SigningKey::P384(p384::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?.into())),
+            x509::PublicKey::Ec { curve, .. } if curve == x509::P521 => {
+                let s = p521::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?;
+                Ok(SigningKey::P521(p521::ecdsa::SigningKey::from_bytes(&s.to_bytes()).map_err(|e| e.to_string())?))
+            }
+            _ => key.rsa().map(SigningKey::Rsa).ok_or_else(|| "Only RSA and ECDSA (P-256, P-384, P-521) keys can sign".to_string()),
+        }
+    }
+
+    /// The digest algorithm, the signature algorithm, and the signature over `data`.
+    fn sign(&self, data: &[u8]) -> Result<(&'static str, Vec<u8>, Vec<u8>), String> {
+        use ecdsa::signature::Signer;
+        Ok(match self {
+            SigningKey::Rsa(k) => {
+                let sig = k.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &Hash::Sha256.digest(data)).map_err(|e| e.to_string())?;
+                (SHA256, der::algorithm(RSA_ENCRYPTION, None), sig)
+            }
+            SigningKey::P256(k) => {
+                let s: p256::ecdsa::Signature = k.try_sign(data).map_err(|e| e.to_string())?;
+                (SHA256, der::seq(&[der::oid(ECDSA_SHA256)]), s.to_der().as_bytes().to_vec())
+            }
+            SigningKey::P384(k) => {
+                let s: p384::ecdsa::Signature = k.try_sign(data).map_err(|e| e.to_string())?;
+                (SHA384, der::seq(&[der::oid(ECDSA_SHA384)]), s.to_der().as_bytes().to_vec())
+            }
+            SigningKey::P521(k) => {
+                let s: p521::ecdsa::Signature = k.try_sign(data).map_err(|e| e.to_string())?;
+                (SHA512, der::seq(&[der::oid(ECDSA_SHA512)]), s.to_der().as_bytes().to_vec())
+            }
+        })
+    }
+
+    fn hash(&self) -> Hash {
+        match self {
+            SigningKey::Rsa(_) | SigningKey::P256(_) => Hash::Sha256,
+            SigningKey::P384(_) => Hash::Sha384,
+            SigningKey::P521(_) => Hash::Sha512,
+        }
+    }
+}
 
 fn first_cert(public_data: &str) -> Result<Cert, String> {
     x509::cert_pems(public_data).into_iter().next().ok_or_else(|| "no certificate".to_string())
@@ -252,26 +324,27 @@ fn attribute(oid: &str, value: Vec<u8>) -> Vec<u8> {
 
 /// Detached CMS signature over `entity`, with the certificate chain embedded so recipients can check it.
 pub fn smime_sign(entity: &[u8], key: &StoredKey) -> Result<Vec<u8>, String> {
-    let rsa_key = private_of(key)?;
+    let signing = SigningKey::of(key)?;
     let certs = x509::cert_pems(&key.public_data);
     let signer = certs.first().ok_or("no certificate")?;
-    let digest = Hash::Sha256.digest(entity);
+    let hash = signing.hash();
+    let digest = hash.digest(entity);
     let mut attrs = vec![attribute(CONTENT_TYPE, der::oid(DATA)), attribute(MESSAGE_DIGEST, der::octet_string(&digest)), attribute(SIGNING_TIME, utc_time(now_ms()))];
     attrs.sort(); // DER orders a SET OF by encoding
     let signed = der::set(&attrs);
-    let sig = rsa_key.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &Hash::Sha256.digest(&signed)).map_err(|e| e.to_string())?;
+    let (digest_oid, sig_alg, sig) = signing.sign(&signed)?;
     let sid = der::seq(&[signer.issuer.raw.clone(), der::element(UNIVERSAL, false, der::INTEGER, &signer.serial)]);
     let signer_info = der::seq(&[
         der::small_int(1),
         sid,
-        der::algorithm(SHA256, None),
+        der::algorithm(digest_oid, None),
         der::element(CONTEXT, true, 0, &attrs.concat()),
-        der::algorithm(RSA_ENCRYPTION, None),
+        sig_alg,
         der::octet_string(&sig),
     ]);
     let sd = der::seq(&[
         der::small_int(1),
-        der::set(&[der::algorithm(SHA256, None)]),
+        der::set(&[der::algorithm(digest_oid, None)]),
         der::seq(&[der::oid(DATA)]),
         der::element(CONTEXT, true, 0, &certs.iter().map(|c| c.raw.clone()).collect::<Vec<_>>().concat()),
         der::set(&[signer_info]),
@@ -721,4 +794,40 @@ impl CmsSigned {
 
 fn hash_len(h: Hash) -> usize {
     h.digest(b"").len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sign_and_check(pem: &str) {
+        let r = parse_smime(&[SmimeFile { name: "ec.pem", data: pem.as_bytes() }], None);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let k = r.keys.into_iter().next().unwrap();
+        assert!(k.has_private && k.can_sign && !k.can_encrypt);
+        let me = k.stored("me");
+        let entity = b"Content-Type: text/plain\r\n\r\nhello\r\n";
+        let sig = smime_sign(entity, &me).unwrap();
+        let v = read_signed(&sig).unwrap().verify(Some(entity), std::slice::from_ref(&me), "ec@example.org");
+        assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+        let changed = read_signed(&sig).unwrap().verify(Some(b"Content-Type: text/plain\r\n\r\nhellO\r\n"), std::slice::from_ref(&me), "ec@example.org");
+        assert_eq!(changed.status, SignatureStatus::Invalid);
+        // an ECDSA certificate still can't be encrypted to
+        assert!(smime_encrypt(entity, &[me]).is_err());
+    }
+
+    #[test]
+    fn ecdsa_p256_signs() {
+        sign_and_check(include_str!("../testdata/ec-prime256v1.pem"));
+    }
+
+    #[test]
+    fn ecdsa_p384_signs() {
+        sign_and_check(include_str!("../testdata/ec-secp384r1.pem"));
+    }
+
+    #[test]
+    fn ecdsa_p521_signs() {
+        sign_and_check(include_str!("../testdata/ec-secp521r1.pem"));
+    }
 }

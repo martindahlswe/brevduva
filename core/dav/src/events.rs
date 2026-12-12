@@ -42,6 +42,10 @@ pub struct Occurrence {
     pub time_zone: String,
     /// The first DISPLAY or AUDIO alarm, in minutes before the start (0 at the start, negative after it); None without.
     pub reminder: Option<i64>,
+    /// The series' rule (RRULE) as written, when it has exactly one; "" otherwise.
+    pub rrule: String,
+    /// TRANSP:TRANSPARENT: the time is not shown as busy to others.
+    pub transparent: bool,
 }
 
 /// Someone invited, or the one who invites.
@@ -68,6 +72,8 @@ pub struct EventFields {
     pub time_zone: Option<String>,
     /// The reminder in minutes before the start, None inside for none; when not sent the alarms stay as they are.
     pub reminder: Option<Option<i64>>,
+    /// A repeat rule of its own (an RRULE value, as the custom repeat dialog writes it); before `repeat` when both are given.
+    pub rrule: Option<String>,
 }
 
 /// A daily event over decades; past this a series is not expanded further.
@@ -184,6 +190,15 @@ fn repeat_of(c: &Comp) -> R<String> {
     })
 }
 
+/// The one RRULE of a series, as written ("" without one, or with several).
+fn rule_of(c: &Comp) -> String {
+    let mut rules = c.all("rrule");
+    match (rules.next(), rules.next()) {
+        (Some(p), None) => p.value.clone(),
+        _ => String::new(),
+    }
+}
+
 fn strip_mailto(v: &str) -> String {
     if v.len() >= 7 && v[..7].eq_ignore_ascii_case("mailto:") { v[7..].to_string() } else { v.to_string() }
 }
@@ -255,6 +270,8 @@ fn occurrence(item: &Comp, start: &Time, end: &Time, recurrence_id: String, recu
             Some(m) if !std::ptr::eq(m, item) && !item.comps.iter().any(|a| a.name == "valarm") => reminder_of(m, start, end),
             _ => reminder_of(item, start, end),
         },
+        rrule: rule_of(master.unwrap_or(item)),
+        transparent: item.text("transp").eq_ignore_ascii_case("transparent"),
     })
 }
 
@@ -587,8 +604,14 @@ fn times_changed(c: &Comp, f: &EventFields, z: &Zones) -> R<bool> {
     Ok(ms_of(start, all_day) != Some(s) || ms_of(end, all_day) != Some(e))
 }
 
-fn set_repeat(c: &mut Comp, repeat: Option<&str>) -> R<()> {
+fn set_repeat(c: &mut Comp, repeat: Option<&str>, rule: Option<&str>, z: &Zones) -> R<()> {
+    if let Some(rule) = rule.map(str::trim).filter(|r| !r.is_empty()) {
+        return set_rule(c, rule, z);
+    }
     let Some(repeat) = repeat else { return Ok(()) };
+    if repeat == "custom" {
+        return Ok(()); // as it is
+    }
     if repeat == "none" {
         c.remove_all("rrule");
         return Ok(());
@@ -597,6 +620,56 @@ fn set_repeat(c: &mut Comp, repeat: Option<&str>) -> R<()> {
         return Ok(());
     }
     c.update_raw("rrule", &Recur::freq(&repeat.to_uppercase()).to_ical());
+    Ok(())
+}
+
+/// The parts a repeat rule written here may have: what the custom repeat dialog makes (and WKST).
+const RULE_PARTS: [&str; 4] = ["BYDAY", "BYMONTHDAY", "BYMONTH", "BYSETPOS"];
+
+/// A repeat rule of the event's own (RFC 5545 RRULE), checked: daily to yearly, an interval and a count within reason,
+/// not both COUNT and UNTIL. An UNTIL given as a day is the end of that day: a date for an all-day event, otherwise the
+/// last second of that day on the event's clock (in UTC, as RFC 5545 asks when the start has a time zone). The rule
+/// already there stays as written when it is the same one.
+fn set_rule(c: &mut Comp, rule: &str, z: &Zones) -> R<()> {
+    let mut r = match Recur::from_ical(rule) {
+        Ok(r) => r,
+        Err(e) => return refuse(400, format!("Not a repeat rule: {}", e.message)),
+    };
+    if !matches!(r.freq.as_deref(), Some("DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY")) {
+        return refuse(400, "An event repeats daily, weekly, monthly or yearly.");
+    }
+    if let Some((k, _)) = r.parts.iter().find(|(k, _)| !RULE_PARTS.contains(&k.as_str())) {
+        return refuse(400, format!("A repeat rule with {k} can't be written here."));
+    }
+    if r.count < 0 || r.count > 10_000 || r.interval > 1000 {
+        return refuse(400, "Repeat at most 10000 times, at most every 1000 days, weeks, months or years.");
+    }
+    if r.count != 0 && r.until.is_some() {
+        return refuse(400, "A repeat ends after a number of times or on a day, not both.");
+    }
+    let Some(start) = start_of(c, z)? else { return no_start() };
+    if let Some(mut u) = r.until.take() {
+        let f = u.fields();
+        let until = if start.clone().is_date() {
+            Time::date(f.year, f.month, f.day)
+        } else if !u.is_date() && u.zone.is_utc() {
+            u // a moment already
+        } else if start.zone.is_floating() {
+            Time::new(f.year, f.month, f.day, 23, 59, 59, false, Zone::Floating)
+        } else {
+            Time::new(f.year, f.month, f.day, 23, 59, 59, false, start.zone.clone()).convert_to_zone(&Zone::Utc)
+        };
+        if when(&until) < when(&start) {
+            return refuse(400, "The repeat ends before the event starts.");
+        }
+        r.until = Some(until);
+    }
+    let text = r.to_ical();
+    if c.first("rrule").is_some_and(|p| p.value == text) && c.all("rrule").count() == 1 {
+        return Ok(());
+    }
+    c.remove_all("rrule");
+    c.props.push(Prop::new("rrule", text));
     Ok(())
 }
 
@@ -750,7 +823,7 @@ pub fn new_object(uid: &str, f: &EventFields) -> R<String> {
     ev.update_time("created", &Time::now_utc());
     let title = f.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or("New event").to_string();
     apply(&mut ev, &EventFields { title: Some(title), ..f.clone() }, &z, zone.as_ref())?;
-    set_repeat(&mut ev, f.repeat.as_deref())?;
+    set_repeat(&mut ev, f.repeat.as_deref(), f.rrule.as_deref(), &Zones::of(&root))?;
     stamp(&mut ev, false);
     root.comps.push(ev);
     Ok(root.to_ics())
@@ -892,7 +965,8 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
                 }
             }
         }
-        set_repeat(&mut root.comps[mi], f.repeat.as_deref())?;
+        let z2 = Zones::of(&root);
+        set_repeat(&mut root.comps[mi], f.repeat.as_deref(), f.rrule.as_deref(), &z2)?;
         stamp(&mut root.comps[mi], true);
         // the people and the reminder of the series are those of its changed occurrences too
         if f.attendees.is_some() || f.reminder.is_some() {
@@ -1075,6 +1149,159 @@ pub fn remove_occurrence(data: &str, rid: &str) -> R<Option<String>> {
     Ok(Some(root.to_ics()))
 }
 
+/// A series cut in two at one of its occurrences ("this and following events").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Split {
+    /// The series as it is before that occurrence (its rule ends just before it); None when that occurrence is its
+    /// first, so the whole series is what follows.
+    pub before: Option<String>,
+    /// From that occurrence on, as a series of its own with a new UID (RFC 5545 asks a new one for a new series).
+    pub after: String,
+}
+
+/// Cuts a series at the occurrence with this recurrence id: the series ends before it (its rule's UNTIL just before,
+/// a COUNT made the number before), and a new series with `new_uid` starts at its slot, with what is left of the count,
+/// the same end, and the occurrences changed or left out on their own (RECURRENCE-ID, EXDATE) and the extra dates
+/// (RDATE) from there on. Each part keeps its own; neither gets the other's.
+pub fn split(data: &str, rid: &str, new_uid: &str) -> R<Split> {
+    let root = ical::parse(data)?;
+    let z = Zones::of(&root);
+    let Some(mi) = master_of(&root) else { return refuse(400, "Only this occurrence of the event is in your calendar, so there is nothing that follows it.") };
+    if !repeats(&root.comps[mi])? {
+        return refuse(400, "This event does not repeat.");
+    }
+    let (time, _) = slot(&root, mi, rid, &z)?;
+    let at = when(&time);
+    let m = &root.comps[mi];
+    let uid = m.text("uid");
+    let Some(start) = start_of(m, &z)? else { return no_start() };
+    let first = RecurExpansion::new(m, &z, &start)?.next()?;
+    let after_cut = |t: &Time| when(t) >= at;
+
+    // how many times the rule made before the cut (COUNT counts what EXDATE leaves out too, RFC 5545 3.8.5.1)
+    let mut made = 0;
+    if m.all("rrule").any(|p| p.recur().is_ok_and(|r| r.count != 0)) {
+        let mut bare = m.clone();
+        bare.remove_all("exdate");
+        bare.remove_all("rdate");
+        let mut it = RecurExpansion::new(&bare, &z, &start)?;
+        let mut budget = Budget::default();
+        while let Some(t) = it.next()? {
+            if after_cut(&t) || made >= MAX_STEPS as i64 || !budget.spend() {
+                break;
+            }
+            made += 1;
+        }
+    }
+    let changed: Vec<usize> = vevents(&root).into_iter().filter(|&i| i != mi && root.comps[i].text("uid") == uid).collect();
+    let mut later = Vec::new();
+    for &i in &changed {
+        if rid_of(&root.comps[i], &z)?.is_some_and(|r| after_cut(&r)) {
+            later.push(i);
+        }
+    }
+    // the dates of EXDATE and RDATE on one side of the cut
+    let dates = |c: &Comp, name: &str, keep_after: bool| -> R<Vec<Prop>> {
+        let mut out = Vec::new();
+        for p in c.all(name) {
+            let kept: Vec<Time> = p.times(&z, "vevent")?.into_iter().filter(|t| after_cut(t) == keep_after).collect();
+            if !kept.is_empty() {
+                let mut q = p.clone();
+                q.set_times(&kept);
+                out.push(q);
+            }
+        }
+        Ok(out)
+    };
+
+    // from the cut on: a series of its own
+    let mut new_root = Comp::new("vcalendar");
+    new_root.props.extend(root.props.iter().filter(|p| p.name != "method").cloned());
+    new_root.comps.extend(root.subs("vtimezone").cloned());
+    let mut nm = m.clone();
+    nm.update_text("uid", new_uid);
+    let length = duration_of(m, &z)?;
+    set_time(&mut nm, "dtstart", &time);
+    if nm.has("dtend") || !nm.has("duration") {
+        let mut end = time.clone();
+        end.add_duration(&length);
+        nm.remove_all("duration");
+        set_time(&mut nm, "dtend", &end);
+    }
+    let mut rules = Vec::new();
+    for p in m.all("rrule") {
+        let mut r = p.recur()?;
+        if r.count != 0 {
+            r.count = (r.count - made).max(1);
+        }
+        rules.push(Prop::new("rrule", r.to_ical()));
+    }
+    nm.remove_all("rrule");
+    nm.props.extend(rules);
+    for name in ["exdate", "rdate"] {
+        nm.remove_all(name);
+        nm.props.extend(dates(m, name, true)?);
+    }
+    nm.remove_all("created");
+    nm.update_time("created", &Time::now_utc());
+    nm.update_raw("sequence", "0");
+    stamp(&mut nm, false);
+    new_root.comps.push(nm);
+    for &i in &later {
+        let mut x = root.comps[i].clone();
+        x.update_text("uid", new_uid);
+        new_root.comps.push(x);
+    }
+    let after = new_root.to_ics();
+    if !first.is_some_and(|f| when(&f) < at) {
+        return Ok(Split { before: None, after });
+    }
+
+    // before the cut: the series ends there
+    let mut old = root.clone();
+    let mut om = old.comps[mi].clone();
+    let until = if time.clone().is_date() {
+        let mut d = time.clone();
+        let day = d.day();
+        d.set_day(day - 1);
+        d
+    } else if time.zone.is_floating() {
+        let mut t = time.clone();
+        t.adjust(0, 0, 0, -1);
+        t
+    } else {
+        let mut t = time.convert_to_zone(&Zone::Utc);
+        t.adjust(0, 0, 0, -1);
+        t
+    };
+    let mut rules = Vec::new();
+    for p in m.all("rrule") {
+        let mut r = p.recur()?;
+        if r.count != 0 {
+            r.count = 0;
+        }
+        // a rule that ended before already keeps its end
+        if r.until.as_ref().is_none_or(|u| when(u) > when(&until)) {
+            r.until = Some(until.clone());
+        }
+        rules.push(Prop::new("rrule", r.to_ical()));
+    }
+    om.remove_all("rrule");
+    om.props.extend(rules);
+    for name in ["exdate", "rdate"] {
+        om.remove_all(name);
+        om.props.extend(dates(m, name, false)?);
+    }
+    stamp(&mut om, true);
+    old.comps[mi] = om;
+    let mut gone: Vec<usize> = later;
+    gone.sort_unstable();
+    for i in gone.into_iter().rev() {
+        old.comps.remove(i);
+    }
+    Ok(Split { before: Some(old.to_ics()), after })
+}
+
 /// The UID of the (first) event in a calendar object.
 pub fn uid_of(data: &str) -> R<String> {
     let root = ical::parse(data)?;
@@ -1235,6 +1462,159 @@ pub fn bounds(data: &str) -> R<(Option<i64>, Option<i64>)> {
         }
     }
     Ok((start, if open { None } else { end }))
+}
+
+// ---- .ics files: a calendar or an event out, a file in ----
+
+/// The TZIDs a component's times name, its subcomponents' too.
+fn tzids_in(c: &Comp, out: &mut Vec<String>) {
+    for p in &c.props {
+        if let Some(t) = p.param("tzid")
+            && !out.contains(&t)
+        {
+            out.push(t);
+        }
+    }
+    for x in &c.comps {
+        tzids_in(x, out);
+    }
+}
+
+/// One iCalendar file of many calendar objects (a calendar exported): their events, and each time zone they name
+/// once. An object that can't be read is left out.
+pub fn merge(objects: &[String], name: &str) -> String {
+    let mut root = Comp::new("vcalendar");
+    root.update_text("prodid", PRODID);
+    root.update_text("version", "2.0");
+    root.update_text("calscale", "GREGORIAN");
+    if !name.trim().is_empty() {
+        root.update_text("x-wr-calname", name.trim());
+    }
+    let mut zones: Vec<Comp> = Vec::new();
+    let mut events: Vec<Comp> = Vec::new();
+    for data in objects {
+        let Ok(r) = ical::parse(data) else { continue };
+        for z in r.subs("vtimezone") {
+            let id = z.text("tzid");
+            if !zones.iter().any(|x| x.text("tzid") == id) {
+                zones.push(z.clone());
+            }
+        }
+        events.extend(r.subs("vevent").cloned());
+    }
+    root.comps.extend(zones);
+    root.comps.extend(events);
+    root.to_ics()
+}
+
+/// The events of an iCalendar file as calendar objects to store, one per UID (a series with its changed
+/// occurrences), each with the time zones it names: (UID, object). An event without a UID gets one from `new_uid`.
+/// METHOD (an invitation's) is left out: what is imported is the events, not an answer to give.
+pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(String, String)>> {
+    let root = match ical::parse(ics) {
+        Ok(r) if r.name == "vcalendar" => r,
+        _ => return refuse(400, "This is not an iCalendar (.ics) file."),
+    };
+    let mut groups: Vec<(String, Vec<Comp>)> = Vec::new();
+    for ev in root.subs("vevent") {
+        let mut ev = ev.clone();
+        let mut uid = ev.text("uid").trim().to_string();
+        if uid.is_empty() {
+            uid = new_uid();
+            ev.update_text("uid", &uid);
+        }
+        match groups.iter_mut().find(|g| g.0 == uid) {
+            Some(g) => g.1.push(ev),
+            None => groups.push((uid, vec![ev])),
+        }
+    }
+    let mut out = Vec::new();
+    for (uid, list) in groups {
+        let mut obj = Comp::new("vcalendar");
+        obj.update_text("prodid", PRODID);
+        obj.update_text("version", "2.0");
+        if root.has("calscale") {
+            obj.props.extend(root.all("calscale").cloned());
+        }
+        let mut ids = Vec::new();
+        for e in &list {
+            tzids_in(e, &mut ids);
+        }
+        obj.comps.extend(root.subs("vtimezone").filter(|z| ids.contains(&z.text("tzid"))).cloned());
+        // the series first, as servers expect
+        let (masters, rest): (Vec<Comp>, Vec<Comp>) = list.into_iter().partition(is_master);
+        obj.comps.extend(masters);
+        obj.comps.extend(rest);
+        out.push((uid, obj.to_ics()));
+    }
+    Ok(out)
+}
+
+// ---- free and busy ----
+
+/// A busy time: from, to (ms), and whether it is only maybe (FBTYPE=BUSY-TENTATIVE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Busy {
+    pub start: i64,
+    pub end: i64,
+    pub tentative: bool,
+}
+
+/// The busy times of a VFREEBUSY answer (RFC 5545 FREEBUSY: periods as start/end or start/duration, in UTC).
+pub fn busy_times(ics: &str) -> R<Vec<Busy>> {
+    let root = ical::parse(ics)?;
+    let mut out = Vec::new();
+    let utc = Zones::of(&Comp::new("vfreebusy"));
+    let moment = |v: &str| -> R<i64> { Ok(Prop::new("dtstart", v.to_string()).time(&utc, "vfreebusy")?.to_ms()) };
+    let fbs: Vec<&Comp> = if root.name == "vfreebusy" { vec![&root] } else { root.subs("vfreebusy").collect() };
+    for fb in fbs {
+        for p in fb.all("freebusy") {
+            let kind = p.param("fbtype").unwrap_or_else(|| "BUSY".into()).to_uppercase();
+            if kind == "FREE" {
+                continue;
+            }
+            for period in p.value.split(',') {
+                let Some((a, b)) = period.trim().split_once('/') else { continue };
+                let Ok(start) = moment(a) else { continue };
+                let end = if b.starts_with(['P', '+', '-']) {
+                    match Duration::from_string(b) {
+                        Ok(d) => start + d.to_seconds() * 1000,
+                        Err(_) => continue,
+                    }
+                } else {
+                    match moment(b) {
+                        Ok(e) => e,
+                        Err(_) => continue,
+                    }
+                };
+                if end > start {
+                    out.push(Busy { start, end, tentative: kind == "BUSY-TENTATIVE" });
+                }
+            }
+        }
+    }
+    out.sort_by_key(|b| (b.start, b.end));
+    Ok(out)
+}
+
+/// A free/busy request (RFC 6638 3.2.4.1: METHOD:REQUEST, a VFREEBUSY with the organizer and the people asked about)
+/// for [from, to) (ms).
+pub fn free_busy_request(uid: &str, organizer: &str, people: &[String], from: i64, to: i64) -> String {
+    let mut root = Comp::new("vcalendar");
+    root.update_text("prodid", PRODID);
+    root.update_text("version", "2.0");
+    root.update_raw("method", "REQUEST");
+    let mut fb = Comp::new("vfreebusy");
+    fb.update_text("uid", uid);
+    fb.update_time("dtstamp", &Time::now_utc());
+    fb.update_time("dtstart", &Time::from_ms(from, true));
+    fb.update_time("dtend", &Time::from_ms(to, true));
+    fb.props.push(Prop::new("organizer", mailto(organizer)));
+    for p in people {
+        fb.props.push(Prop::new("attendee", mailto(p)));
+    }
+    root.comps.push(fb);
+    root.to_ics()
 }
 
 #[cfg(test)]
@@ -1569,5 +1949,150 @@ mod writes_as_ical_js {
         }
         println!("{same} the same, {different} different");
         assert_eq!(different, 0);
+    }
+}
+
+/// Repeat rules written from the custom repeat dialog, series cut in two, .ics files in and out, free/busy answers.
+#[cfg(test)]
+mod series {
+    use super::*;
+
+    fn starts(data: &str, from: &str, days: i64) -> Vec<String> {
+        let from = js_date_parse(from).unwrap();
+        expand(data, from, from + days * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| e.start).collect()
+    }
+
+    fn timed(start: &str, end: &str) -> EventFields {
+        EventFields { title: Some("Planning".into()), start: Some(start.into()), end: Some(end.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn rules_of_your_own() {
+        // every 2nd Tuesday of the month, 3 times
+        let f = EventFields { rrule: Some("FREQ=MONTHLY;BYDAY=2TU;COUNT=3".into()), ..timed("2026-01-13T09:00:00.000Z", "2026-01-13T10:00:00.000Z") };
+        let data = new_object("r1", &f).unwrap();
+        assert!(data.contains("RRULE:FREQ=MONTHLY;COUNT=3;BYDAY=2TU\r\n"), "{data}");
+        assert_eq!(starts(&data, "2026-01-01T00:00:00Z", 120), ["2026-01-13T09:00:00.000Z", "2026-02-10T09:00:00.000Z", "2026-03-10T09:00:00.000Z"]);
+        let ev = expand(&data, 0, i64::MAX / 4, &mut Budget::default()).unwrap();
+        assert_eq!((ev[0].repeat.as_str(), ev[0].rrule.as_str()), ("custom", "FREQ=MONTHLY;COUNT=3;BYDAY=2TU"));
+
+        // the last weekday of the month, until a day: in Stockholm, so the day ends at 22:59:59 UTC in winter
+        let f = EventFields { time_zone: Some("Europe/Stockholm".into()), rrule: Some("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331".into()), ..timed("2026-01-30T08:00:00.000Z", "2026-01-30T09:00:00.000Z") };
+        let data = new_object("r2", &f).unwrap();
+        assert!(data.contains("RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331T215959Z\r\n"), "{data}");
+        assert_eq!(starts(&data, "2026-01-01T00:00:00Z", 150), ["2026-01-30T08:00:00.000Z", "2026-02-27T08:00:00.000Z", "2026-03-31T07:00:00.000Z"]);
+
+        // all day: the end is a date
+        let f = EventFields { all_day: Some(true), rrule: Some("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260131".into()), ..timed("2026-01-05", "2026-01-06") };
+        let data = new_object("r3", &f).unwrap();
+        assert!(data.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260131\r\n"), "{data}");
+        assert_eq!(starts(&data, "2026-01-01T00:00:00Z", 40), ["2026-01-05", "2026-01-07", "2026-01-19", "2026-01-21"]);
+
+        // changed to a plain one again, and a rule left as it is ("custom")
+        let plain = update(&data, "", "series", &EventFields { repeat: Some("daily".into()), ..Default::default() }, None).unwrap();
+        assert!(plain.contains("RRULE:FREQ=DAILY\r\n") && !plain.contains("BYDAY"));
+        let kept = update(&data, "", "series", &EventFields { title: Some("x".into()), repeat: Some("custom".into()), ..Default::default() }, None).unwrap();
+        assert!(kept.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260131\r\n"));
+
+        for bad in ["FREQ=MINUTELY", "FREQ=DAILY;BYHOUR=9", "FREQ=DAILY;COUNT=3;UNTIL=20260101", "FREQ=DAILY;COUNT=20000", "FREQ=DAILY;UNTIL=20250101", "nonsense"] {
+            let f = EventFields { rrule: Some(bad.into()), ..timed("2026-01-05T09:00:00.000Z", "2026-01-05T10:00:00.000Z") };
+            let e = new_object("x", &f).unwrap_err();
+            assert_eq!(e.status, 400, "{bad}: {}", e.message);
+        }
+    }
+
+    const WEEKLY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\nBEGIN:VEVENT\r\nUID:w\r\nSUMMARY:Standup\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T091500Z\r\n\
+        RRULE:FREQ=WEEKLY;COUNT=6\r\nEXDATE:20260112T090000Z,20260202T090000Z\r\nORGANIZER:mailto:me@example.org\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.org\r\n\
+        END:VEVENT\r\nBEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20260119T090000Z\r\nSUMMARY:Early\r\nDTSTART:20260119T080000Z\r\nDTEND:20260119T081500Z\r\nEND:VEVENT\r\n\
+        BEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20260209T090000Z\r\nSUMMARY:Late\r\nDTSTART:20260209T100000Z\r\nDTEND:20260209T101500Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn this_and_following() {
+        let all = starts(WEEKLY, "2026-01-01T00:00:00Z", 60);
+        assert_eq!(all, ["2026-01-05T09:00:00.000Z", "2026-01-19T08:00:00.000Z", "2026-01-26T09:00:00.000Z", "2026-02-09T10:00:00.000Z"]);
+        let s = split(WEEKLY, "2026-01-26T09:00:00Z", "w2").unwrap();
+        let before = s.before.unwrap();
+        // the old series ends the second before; its own exception and EXDATE stay, the later ones go
+        assert!(before.contains("RRULE:FREQ=WEEKLY;UNTIL=20260126T085959Z\r\n") && before.contains("EXDATE:20260112T090000Z\r\n"), "{before}");
+        assert!(before.contains("SUMMARY:Early") && !before.contains("SUMMARY:Late") && before.contains("SEQUENCE:1"));
+        assert_eq!(starts(&before, "2026-01-01T00:00:00Z", 60), ["2026-01-05T09:00:00.000Z", "2026-01-19T08:00:00.000Z"]);
+        // the new one: from that occurrence, with what was left of the count (6 made, 3 of them before)
+        let after = &s.after;
+        assert!(after.contains("UID:w2\r\n") && !after.contains("UID:w\r\n") && after.contains("RRULE:FREQ=WEEKLY;COUNT=3\r\n"), "{after}");
+        assert!(after.contains("DTSTART:20260126T090000Z\r\n") && after.contains("EXDATE:20260202T090000Z\r\n") && after.contains("SUMMARY:Late"));
+        assert!(after.contains("ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.org"));
+        assert_eq!(starts(after, "2026-01-01T00:00:00Z", 60), ["2026-01-26T09:00:00.000Z", "2026-02-09T10:00:00.000Z"]);
+        // together, the same occurrences as before
+        let mut both = starts(&before, "2026-01-01T00:00:00Z", 60);
+        both.extend(starts(after, "2026-01-01T00:00:00Z", 60));
+        assert_eq!(both, all);
+
+        // changed from there on: the new series moves, the old one doesn't
+        let moved = update(after, "2026-01-26T09:00:00Z", "series", &timed("2026-01-26T13:00:00.000Z", "2026-01-26T14:00:00.000Z"), Some("2026-01-26T09:00:00.000Z")).unwrap();
+        assert_eq!(starts(&moved, "2026-01-01T00:00:00Z", 60), ["2026-01-26T13:00:00.000Z", "2026-02-09T10:00:00.000Z"]);
+
+        // from its first occurrence: all of it follows
+        let s = split(WEEKLY, "2026-01-05T09:00:00Z", "w3").unwrap();
+        assert!(s.before.is_none() && s.after.contains("RRULE:FREQ=WEEKLY;COUNT=6\r\n"));
+        assert_eq!(split(WEEKLY, "2026-01-06T09:00:00Z", "w4").unwrap_err().status, 404);
+    }
+
+    #[test]
+    fn this_and_following_in_a_time_zone_and_all_day() {
+        let f = EventFields { time_zone: Some("Europe/Stockholm".into()), repeat: Some("daily".into()), ..timed("2026-03-27T08:00:00.000Z", "2026-03-27T09:00:00.000Z") };
+        let data = new_object("z", &f).unwrap();
+        // 09:00 in Stockholm; summer time from the 29th
+        let s = split(&data, "2026-03-30T09:00:00", "z2").unwrap();
+        assert!(s.before.as_deref().unwrap().contains("RRULE:FREQ=DAILY;UNTIL=20260330T065959Z\r\n"), "{:?}", s.before);
+        assert!(s.after.contains("DTSTART;TZID=Europe/Stockholm:20260330T090000\r\n"), "{}", s.after);
+        assert_eq!(starts(s.before.as_deref().unwrap(), "2026-03-27T00:00:00Z", 6), ["2026-03-27T08:00:00.000Z", "2026-03-28T08:00:00.000Z", "2026-03-29T07:00:00.000Z"]);
+        assert_eq!(starts(&s.after, "2026-03-27T00:00:00Z", 5), ["2026-03-30T07:00:00.000Z", "2026-03-31T07:00:00.000Z"]);
+
+        let f = EventFields { all_day: Some(true), repeat: Some("weekly".into()), ..timed("2026-01-05", "2026-01-06") };
+        let data = new_object("d", &f).unwrap();
+        let s = split(&data, "2026-01-19", "d2").unwrap();
+        assert!(s.before.as_deref().unwrap().contains("RRULE:FREQ=WEEKLY;UNTIL=20260118\r\n"));
+        assert!(s.after.contains("DTSTART;VALUE=DATE:20260119\r\nDTEND;VALUE=DATE:20260120\r\n"), "{}", s.after);
+    }
+
+    #[test]
+    fn files_in_and_out() {
+        let a = new_object("a", &EventFields { time_zone: Some("Europe/Stockholm".into()), ..timed("2026-01-05T09:00:00.000Z", "2026-01-05T10:00:00.000Z") }).unwrap();
+        let b = new_object("b", &EventFields { time_zone: Some("Europe/Stockholm".into()), ..timed("2026-01-06T09:00:00.000Z", "2026-01-06T10:00:00.000Z") }).unwrap();
+        let file = merge(&[a, b, WEEKLY.into(), "not a calendar".into()], "Work");
+        assert_eq!(file.matches("BEGIN:VTIMEZONE").count(), 1);
+        assert_eq!(file.matches("BEGIN:VEVENT").count(), 5);
+        assert!(file.contains("X-WR-CALNAME:Work\r\n"));
+        // back in: one object per UID, each with the zone it names, without METHOD
+        let mut n = 0;
+        let invite = WEEKLY.replace("VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:REQUEST\r\n").replace("UID:w\r\nSUMMARY:Standup", "SUMMARY:Standup");
+        let objs = import_objects(&file, || unreachable!()).unwrap();
+        assert_eq!(objs.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["a", "b", "w"]);
+        assert!(objs[0].1.contains("BEGIN:VTIMEZONE") && !objs[2].1.contains("BEGIN:VTIMEZONE"));
+        assert_eq!(objs[2].1.matches("BEGIN:VEVENT").count(), 3);
+        let objs = import_objects(&invite, || { n += 1; format!("new{n}") }).unwrap();
+        assert_eq!(objs.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["new1", "w"]);
+        assert!(!objs[0].1.contains("METHOD") && objs[0].1.contains("UID:new1"));
+        assert_eq!(import_objects("hello", String::new).unwrap_err().status, 400);
+    }
+
+    #[test]
+    fn free_busy_answers() {
+        let fb = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VFREEBUSY\r\nFREEBUSY:20261214T090000Z/20261214T100000Z,20261214T130000Z/PT30M\r\n\
+            FREEBUSY;FBTYPE=BUSY-TENTATIVE:20261214T150000Z/20261214T160000Z\r\nFREEBUSY;FBTYPE=FREE:20261214T000000Z/20261215T000000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n";
+        let b = busy_times(fb).unwrap();
+        let at = |s: &str| js_date_parse(s).unwrap();
+        assert_eq!(
+            b,
+            [
+                Busy { start: at("2026-12-14T09:00:00Z"), end: at("2026-12-14T10:00:00Z"), tentative: false },
+                Busy { start: at("2026-12-14T13:00:00Z"), end: at("2026-12-14T13:30:00Z"), tentative: false },
+                Busy { start: at("2026-12-14T15:00:00Z"), end: at("2026-12-14T16:00:00Z"), tentative: true },
+            ]
+        );
+        // the same with the line endings XML leaves (\n)
+        assert_eq!(busy_times(&fb.replace("\r\n", "\n")).unwrap().len(), 3);
+        let req = free_busy_request("q", "me@example.org", &["ann@example.org".into()], at("2026-12-14T00:00:00Z"), at("2026-12-15T00:00:00Z"));
+        assert!(req.contains("METHOD:REQUEST\r\n") && req.contains("DTSTART:20261214T000000Z\r\nDTEND:20261215T000000Z\r\n") && req.contains("ATTENDEE:mailto:ann@example.org\r\n"), "{req}");
     }
 }

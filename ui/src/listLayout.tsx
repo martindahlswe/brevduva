@@ -1,11 +1,12 @@
 import type { ListLayout } from "./prefs.ts";
+import { N_ } from "./i18n.ts";
 
-/** The four list layouts, in the order the Settings card and the list's View menu show them. */
+/** The four list layouts, in the order the Settings card and the list's View menu show them (label and hint shown with t()). */
 export const LIST_LAYOUTS: { id: ListLayout; label: string; hint: string }[] = [
-  { id: "comfortable", label: "Comfortable", hint: "Sender and subject on two lines." },
-  { id: "compact", label: "Compact", hint: "One line per message; twice as many fit." },
-  { id: "preview", label: "With preview", hint: "Adds the first lines of each message." },
-  { id: "table", label: "Table", hint: "Columns you can sort by; best with the reading pane below." },
+  { id: "comfortable", label: N_("Comfortable"), hint: N_("Sender and subject on two lines.") },
+  { id: "compact", label: N_("Compact"), hint: N_("One line per message; twice as many fit.") },
+  { id: "preview", label: N_("With preview"), hint: N_("Adds the first lines of each message.") },
+  { id: "table", label: N_("Table"), hint: N_("Columns you can sort by; best with the reading pane below.") },
 ];
 
 /** A small drawing of a list layout (the Settings card and the View menu). */

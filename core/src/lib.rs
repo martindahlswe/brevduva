@@ -14,6 +14,8 @@ pub use brevduva_store as store;
 
 pub mod accounts;
 pub mod log;
+pub mod crash;
+pub mod spotlight;
 mod events;
 pub mod messages;
 pub mod reading;
@@ -26,12 +28,15 @@ pub mod invites;
 pub mod filters;
 pub mod folders;
 pub mod keys;
+pub mod encryption;
 pub mod protect;
 pub mod contacts;
+pub mod cards;
 pub mod labels;
 pub mod outbox;
 pub mod followups;
 pub mod mute;
+pub mod screener;
 pub mod uploads;
 pub mod threads;
 pub mod settings;
@@ -39,7 +44,10 @@ pub mod sync;
 pub mod background;
 pub mod cloud;
 pub mod notices;
+pub mod vips;
 pub mod alarms;
+pub mod tasks;
+pub mod smart;
 #[cfg(feature = "bench")]
 pub mod seed;
 
@@ -136,8 +144,14 @@ pub struct Core {
     cal_syncs: Arc<calendar::CalSyncs>,
     locks: Arc<filters::Locks>,
     cloud: Arc<cloud::Cloud>,
+    smart: Arc<smart::Smart>,
     /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
     background: Arc<std::sync::atomic::AtomicBool>,
+    /// Wakes the desktop app's Spotlight indexing (spotlight.rs): the switch changed, an account went.
+    spotlight_wake: Arc<tokio::sync::Notify>,
+    /// Whether the desktop app keeps the system's search filled (it says so once its indexer runs); without that the
+    /// switch would do nothing, so Settings hides it.
+    spotlight_indexer: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Core {
@@ -147,7 +161,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default(), spotlight_indexer: Arc::default(), smart: Arc::default() })
     }
 
     /// The database answers.
@@ -189,6 +203,9 @@ impl Core {
 async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, Error> {
     tokio::task::spawn_blocking(f).await.map_err(|e| Error::Stopped(e.to_string()))
 }
+
+#[cfg(test)]
+mod live_sync;
 
 #[cfg(test)]
 mod tests {

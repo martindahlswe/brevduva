@@ -250,6 +250,38 @@ pub fn parse_query(q: &str, params: &mut Vec<Value>, skip_free: bool) -> Parsed 
     out
 }
 
+/// The operators [`parse_query`] knows.
+const OPERATORS: &[&str] = &["from", "to", "cc", "subject", "has", "is", "label", "tag", "before", "after", "in", "folder"];
+
+/// A query someone else wrote (the smart search turns a question into one, smart.rs), checked term by term against
+/// [`parse_query`]: a term with an operator it doesn't know, or a value it can't use (`has:pdf`, `before:friday`), is
+/// dropped. Gives the query of the terms kept ("" when none, or when what's left is too long) and those dropped.
+pub fn clean_query(q: &str) -> (String, Vec<String>) {
+    let (mut kept, mut dropped) = (Vec::new(), Vec::new());
+    for m in TERM_RE.captures_iter(q) {
+        let whole = m[0].to_string();
+        let op = m.get(2).map(|o| o.as_str().to_lowercase());
+        let raw = m.get(3).or(m.get(4)).map_or("", |v| v.as_str()).trim();
+        let known = op.as_deref().is_none_or(|o| OPERATORS.contains(&o));
+        if raw.is_empty() {
+            if op.is_some() {
+                dropped.push(whole);
+            }
+            continue;
+        }
+        if !known || !parse_query(&whole, &mut Vec::new(), false).notes.is_empty() {
+            dropped.push(whole);
+            continue;
+        }
+        kept.push(whole);
+    }
+    let q = kept.join(" ");
+    if check_query(&q).is_err() {
+        return (String::new(), dropped);
+    }
+    (q, dropped)
+}
+
 /// What the server is asked, for the older-mail pull.
 #[derive(Debug, Default)]
 struct Crit {
@@ -821,6 +853,19 @@ struct PullResult {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_query_from_elsewhere_keeps_only_what_the_parser_knows() {
+        use super::clean_query;
+        let c = |q: &str| clean_query(q);
+        assert_eq!(c("from:johan has:attachment pdf before:2026-12-24"), ("from:johan has:attachment pdf before:2026-12-24".into(), vec![]));
+        assert_eq!(c(r#"in:sent "quarterly report" -newsletter is:unread label:work"#).0, r#"in:sent "quarterly report" -newsletter is:unread label:work"#);
+        assert_eq!(c("from:anna has:pdf before:friday sender:bo budget"), ("from:anna budget".into(), vec!["has:pdf".into(), "before:friday".into(), "sender:bo".into()]));
+        assert_eq!(c("is:important before:"), ("before:".into(), vec!["is:important".into()]), "an operator without a value is the word itself");
+        assert_eq!(c(""), (String::new(), vec![]));
+        let many = (0..40).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
+        assert_eq!(c(&many).0, "", "too many terms for the search");
+    }
+
     #[tokio::test]
     async fn the_trigram_index_finds_what_a_scan_finds() {
         use super::{header_like, like};

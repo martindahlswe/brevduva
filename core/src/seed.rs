@@ -53,10 +53,13 @@ fn row(g: u32, count: u32, now: i64) -> Row {
         to: me(),
         cc: Vec::new(),
         date: now - (count - g) as i64 * (span / count.max(1) as i64),
+        received: None,
         flags,
         size: 2000 + ((g as u64 * 7919) % 90_000) as u32,
         has_attachments: g % 10 == 0,
         invite: false,
+        encrypted: false,
+        category: crate::mail::category::Category::People,
     }
 }
 

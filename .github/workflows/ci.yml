@@ -12,6 +12,14 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# llama.cpp (the smart features): x86_64 builds use AVX2, FMA and F16C instead of plain SSE; the app checks the
+# processor at run time and keeps the smart features off without them. ggml ignores these on Apple silicon.
+env:
+  GGML_AVX: "ON"
+  GGML_AVX2: "ON"
+  GGML_FMA: "ON"
+  GGML_F16C: "ON"
+
 jobs:
   checks:
     name: Typecheck and tests

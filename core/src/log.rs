@@ -14,6 +14,11 @@ pub fn to_file(path: PathBuf) {
     *FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
 }
 
+/// The log file, once there is one (None while another thread writes to it).
+pub fn path() -> Option<PathBuf> {
+    FILE.try_lock().ok().and_then(|f| f.clone())
+}
+
 /// A line for the log.
 pub fn line(msg: &str) {
     eprintln!("brevduva: {msg}");

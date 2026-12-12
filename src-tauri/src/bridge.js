@@ -146,6 +146,11 @@
       // a message's print page printed by the app (macOS, where the webview ignores print()); rejects where the page
       // prints itself
       printDocument: (html, title) => invoke("print_document", { html, title }),
+      // the system-wide New Message shortcut (quick.rs): registers what Settings saved (or lets go of it while new keys
+      // are recorded: pause) and says whether the system took it
+      quickCompose: (pause) => invoke("quick_compose", { pause: !!pause }),
+      // the page's language (Settings → Language): the app's menus, tray and notifications follow it (lang.rs)
+      setLanguage: (lang) => { invoke("set_language", { lang: String(lang) }); },
     }),
   });
 })();

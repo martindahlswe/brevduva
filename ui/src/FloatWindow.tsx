@@ -1,4 +1,5 @@
 import { createElement, useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
+import { t } from "./i18n.ts";
 
 /**
  * A window inside the app that can be moved (by its header: `.modal-head` or `.preview-bar`, not from the buttons and fields
@@ -124,7 +125,7 @@ export function FloatWindow({ kind, modal = true, width, label, as = "div", onBa
       style={placed ? { left: place!.x, top: place!.y, width: place!.w, height: place!.h } : { ["--float-w" as any]: width }}>
       {win}
       {!narrow && EDGES.map((d) => <span key={d} className={`float-edge ${d}`} aria-hidden onPointerDown={(e) => drag(e, d)} />)}
-      {!narrow && <span className="float-grip" aria-hidden title="Drag to resize" onPointerDown={(e) => drag(e, "se")} />}
+      {!narrow && <span className="float-grip" aria-hidden title={t("Drag to resize")} onPointerDown={(e) => drag(e, "se")} />}
     </div>
   );
   return modal

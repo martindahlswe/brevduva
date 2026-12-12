@@ -182,3 +182,83 @@ async fn follow_ups_and_muting_have_routes_of_their_own() {
     let r = app.oneshot(send("POST", "/api/threads/mute", serde_json::json!({ "threadIds": ["5"] }))).await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn vips_and_their_smart_folder() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let r = app.clone().oneshot(get("/api/vips", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "vips": [], "total": 0, "unseen": 0 }));
+    let r = app.clone().oneshot(send("POST", "/api/vips", serde_json::json!({ "addresses": ["Ann@Y.test"], "name": "Ann" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await["vips"], serde_json::json!([{ "address": "ann@y.test", "name": "Ann" }]));
+    let r = app.clone().oneshot(send("POST", "/api/vips", serde_json::json!({ "addresses": ["ann"] }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.clone().oneshot(get("/api/vips/messages?filter=unread", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "items": [], "next": null }));
+    let r = app.clone().oneshot(send("DELETE", "/api/vips/ann@y.test", serde_json::json!({}))).await.unwrap();
+    assert_eq!(json(r).await["vips"], serde_json::json!([]));
+    let r = app.clone().oneshot(send("POST", "/api/desktop/notifications/reply", serde_json::json!({ "id": "1", "text": "" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.oneshot(send("PATCH", "/api/desktop/notify", serde_json::json!({ "quiet": { "on": true } }))).await.unwrap();
+    assert_eq!(json(r).await["quiet"]["on"], true);
+}
+
+#[tokio::test]
+async fn the_screener_and_the_split_inbox() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let r = app.clone().oneshot(get("/api/screener", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        json(r).await,
+        serde_json::json!({ "splitInbox": false, "counts": { "important": 0, "newsletters": 0, "notifications": 0, "screener": 0 }, "senders": [] })
+    );
+    let r = app.clone().oneshot(send("PATCH", "/api/screener", serde_json::json!({ "splitInbox": true }))).await.unwrap();
+    assert_eq!(json(r).await["splitInbox"], true);
+    let r = app.clone().oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "Bo@Y.test", "decision": "yes" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await, serde_json::json!({ "address": "bo@y.test", "decision": "yes", "moved": 0, "undo": [] }));
+    let r = app.clone().oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "bo", "decision": "yes" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.clone().oneshot(send("DELETE", "/api/screener/bo@y.test", serde_json::json!({}))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "address": "bo@y.test", "removed": true }));
+    // a list keeps one tab
+    let r = app.oneshot(get("/api/unified/messages?category=screener", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "items": [], "next": null }));
+}
+
+/// The smart features: off at first (a job is refused), turned on, a model chosen; jobs not known are 404.
+#[tokio::test]
+async fn smart_features_have_routes_of_their_own() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let s = json(app.clone().oneshot(get("/api/smart", Some(TOKEN))).await.unwrap()).await;
+    assert_eq!(s["enabled"], false);
+    assert!(s["models"].as_array().unwrap().iter().all(|m| m["licence"] == "Apache-2.0" && m["downloaded"] == false));
+    let r = app.clone().oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "query", "question": "mail from anna" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    let r = app.clone().oneshot(send("PATCH", "/api/smart", serde_json::json!({ "enabled": true, "model": "qwen2.5-1.5b" }))).await.unwrap();
+    assert_eq!(json(r).await["enabled"], true);
+    let r = app.clone().oneshot(send("PATCH", "/api/smart", serde_json::json!({ "model": "other" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    // on, with no model downloaded
+    let r = app.clone().oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "summary", "messageIds": ["1"] }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(app.clone().oneshot(get("/api/smart/jobs/nope", Some(TOKEN))).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.clone().oneshot(send("DELETE", "/api/smart/jobs/nope", serde_json::json!({}))).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.clone().oneshot(send("POST", "/api/smart/models/nope/download", serde_json::json!({}))).await.unwrap().status(), StatusCode::NOT_FOUND);
+    let r = app.clone().oneshot(send("PUT", "/api/smart/file", serde_json::json!({ "path": "/no/such/model.gguf" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.oneshot(send("POST", "/api/smart/download/cancel", serde_json::json!({}))).await.unwrap();
+    assert_eq!(json(r).await["download"], serde_json::Value::Null);
+}

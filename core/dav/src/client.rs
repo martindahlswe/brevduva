@@ -361,6 +361,70 @@ pub async fn scheduling(c: &Creds, calendar_home: &str) -> Result<Scheduling, Da
     Ok(Scheduling { auto, addresses })
 }
 
+/// Where the server takes scheduling requests such as free/busy questions (RFC 6638 schedule-outbox-URL of the
+/// principal); None when it has none.
+pub async fn schedule_outbox(c: &Creds, calendar_home: &str) -> Result<Option<String>, DavError> {
+    let p = request(c, calendar_home, Request::xml("PROPFIND", "0", propfind("<d:current-user-principal/>"))).await?;
+    let Some(principal) = multistatus(&p.body).iter().find_map(|x| same_origin(&x.href_in("current-user-principal"), &p.url)) else { return Ok(None) };
+    let a = request(c, &principal, Request::xml("PROPFIND", "0", propfind("<c:schedule-outbox-URL/>"))).await?;
+    Ok(multistatus(&a.body).iter().find_map(|x| same_origin(&x.href_in("schedule-outbox-URL"), &a.url)))
+}
+
+/// What a scheduling request was answered for one recipient (RFC 6638 schedule-response).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answered {
+    /// The address asked about, mailto: taken off.
+    pub recipient: String,
+    /// The request status ("2.0;Success", "3.7;Invalid calendar user").
+    pub status: String,
+    /// The iCalendar data answered (a VFREEBUSY), "" without.
+    pub data: String,
+}
+
+/// Asks the server when people are busy (RFC 6638 3.2.4.1: a VFREEBUSY REQUEST posted to your schedule outbox).
+pub async fn free_busy(c: &Creds, outbox: &str, request_ics: &str) -> Result<Vec<Answered>, DavError> {
+    let mut r = Request::new("POST");
+    r.headers = vec![("content-type", "text/calendar; charset=utf-8".into())];
+    r.body = Some(request_ics.to_string());
+    let a = request(c, outbox, r).await?;
+    if !a.ok() {
+        return Err(fail(502, format!("The calendar server answered {} when asked for free/busy times.", a.status)));
+    }
+    Ok(schedule_response(&a.body))
+}
+
+/// The recipients of a schedule-response answer.
+pub fn schedule_response(body: &str) -> Vec<Answered> {
+    let Ok(doc) = roxmltree::Document::parse_with_options(body, roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() }) else { return Vec::new() };
+    let el = |n: &roxmltree::Node, name: &str| n.is_element() && n.tag_name().name() == name;
+    let mut out = Vec::new();
+    let Some(root) = doc.root().children().find(|n| el(n, "schedule-response")) else { return out };
+    for resp in root.children().filter(|n| el(n, "response")) {
+        let recipient = resp.children().find(|n| el(n, "recipient")).map(|r| r.descendants().find(|n| el(n, "href")).map(own_text).unwrap_or_else(|| own_text(r))).unwrap_or_default();
+        let recipient = if recipient.len() > 7 && recipient[..7].eq_ignore_ascii_case("mailto:") { decode_component(&recipient[7..]) } else { recipient };
+        let status = resp.children().find(|n| el(n, "request-status")).map(own_text).unwrap_or_default();
+        let data = resp.children().find(|n| el(n, "calendar-data")).map(own_text).unwrap_or_default();
+        out.push(Answered { recipient, status, data });
+    }
+    out
+}
+
+/// Gives a calendar its colour on the server (Apple's calendar-color, which Nextcloud and most servers keep). Whether
+/// the server took it.
+pub async fn set_calendar_color(c: &Creds, calendar: &str, color: &str) -> Result<bool, DavError> {
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><d:propertyupdate xmlns:d="DAV:" xmlns:ic="http://apple.com/ns/ical/"><d:set><d:prop><ic:calendar-color>{}</ic:calendar-color></d:prop></d:set></d:propertyupdate>"#,
+        color.to_uppercase()
+    );
+    let mut r = Request::xml("PROPPATCH", "0", body);
+    r.headers.retain(|(k, _)| *k != "depth");
+    let a = request(c, calendar, r).await?;
+    Ok(match a.status {
+        207 => multistatus(&a.body).iter().any(|x| x.prop("calendar-color").is_some()),
+        s => (200..300).contains(&s),
+    })
+}
+
 fn auto_schedules(dav: &str) -> bool {
     dav.split(',').any(|t| t.trim().eq_ignore_ascii_case("calendar-auto-schedule"))
 }
@@ -390,6 +454,8 @@ pub struct Collection {
     pub name: String,
     pub color: String,
     pub read_only: bool,
+    /// What a calendar may hold ("VEVENT", "VTODO"…, upper case); empty when the server doesn't say.
+    pub components: Vec<String>,
 }
 
 /// Percent-decoding of a path segment (lossy).
@@ -436,8 +502,8 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
             .prop("supported-calendar-component-set")
             .map(|p| p.children.iter().filter(|c| c.name == "comp").map(|c| c.attr_name.to_uppercase()).filter(|n| !n.is_empty()).collect())
             .unwrap_or_default();
-        // task lists and the like
-        if kind == "calendar" && !components.is_empty() && !components.iter().any(|c| c == "VEVENT") {
+        // journals and the like (calendars of events, task lists, or both, are kept)
+        if kind == "calendar" && !components.is_empty() && !components.iter().any(|c| c == "VEVENT" || c == "VTODO") {
             continue;
         }
         let read_only = match x.prop("current-user-privilege-set") {
@@ -452,7 +518,7 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
         let color = if ct.len() >= 7 && ct.starts_with('#') && ct[1..7].bytes().all(|b| b.is_ascii_hexdigit()) { ct[..7].to_lowercase() } else { String::new() };
         let last = url.trim_end_matches('/').rsplit('/').next().map(decode_component).unwrap_or_default();
         let name = [x.text("displayname"), last, if kind == "calendar" { "Calendar".into() } else { "Contacts".into() }].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-        out.push(Collection { url, name, color, read_only });
+        out.push(Collection { url, name, color, read_only, components });
     }
     Ok(out)
 }
@@ -648,5 +714,18 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
           <d:propstat><d:prop><c:calendar-user-address-set><d:href>mailto:ann@example.org</d:href><d:href>/remote.php/dav/principals/users/ann/</d:href>
           <d:href>MAILTO:Ann@Example.org</d:href></c:calendar-user-address-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
         assert_eq!(user_addresses(body), ["ann@example.org"]);
+    }
+
+    #[test]
+    fn free_busy_answers() {
+        // as Nextcloud (Sabre) answers a VFREEBUSY REQUEST: one known person, one it doesn't know
+        let body = "<?xml version=\"1.0\"?>\n<cal:schedule-response xmlns:d=\"DAV:\" xmlns:cal=\"urn:ietf:params:xml:ns:caldav\"><cal:response><cal:recipient><d:href>mailto:bo%40example.org</d:href></cal:recipient>\
+            <cal:request-status>2.0;Success</cal:request-status><cal:calendar-data>BEGIN:VCALENDAR\r\nBEGIN:VFREEBUSY\r\nFREEBUSY:20261214T090000Z/20261214T100000Z\r\nEND:VFREEBUSY\r\nEND:VCALENDAR\r\n</cal:calendar-data></cal:response>\
+            <cal:response><cal:recipient><d:href>mailto:nobody@example.org</d:href></cal:recipient><cal:request-status>3.7;Could not find principal</cal:request-status></cal:response></cal:schedule-response>";
+        let a = schedule_response(body);
+        assert_eq!(a.len(), 2);
+        assert_eq!((a[0].recipient.as_str(), a[0].status.as_str()), ("bo@example.org", "2.0;Success"));
+        assert!(a[0].data.contains("FREEBUSY:20261214T090000Z/20261214T100000Z"));
+        assert_eq!((a[1].recipient.as_str(), a[1].data.as_str()), ("nobody@example.org", ""));
     }
 }

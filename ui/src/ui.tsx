@@ -1,17 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import { Icon, type IconName } from "./icons.tsx";
+import { t } from "./i18n.ts";
 
 // ------------------------------------------------------------------ toasts
 export interface ToastInput { message: string; kind?: "info" | "error" | "success"; action?: { label: string; run: () => void }; ttl?: number }
 interface Toast extends ToastInput { id: number }
-const ToastCtx = createContext<(t: ToastInput) => number>(() => 0);
+const ToastCtx = createContext<(x: ToastInput) => number>(() => 0);
 const DismissCtx = createContext<(id: number) => void>(() => {});
 /** Show a message at the bottom of the screen, optionally with one action such as Undo. Returns its id. */
 export const useToast = () => useContext(ToastCtx);
 export const useDismissToast = () => useContext(DismissCtx);
 
 /** How long a toast stays: longer for an error, longest when it offers an action (Undo) that needs time to reach. */
-const ttlOf = (t: ToastInput) => t.ttl ?? (t.action ? 10000 : t.kind === "error" ? 8000 : 6000);
+const ttlOf = (x: ToastInput) => x.ttl ?? (x.action ? 10000 : x.kind === "error" ? 8000 : 6000);
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [list, setList] = useState<Toast[]>([]);
@@ -19,10 +20,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const seq = useRef(0);
-  const dismiss = useCallback((id: number) => setList((cur) => cur.filter((t) => t.id !== id)), []);
-  const show = useCallback((t: ToastInput) => {
+  const dismiss = useCallback((id: number) => setList((cur) => cur.filter((x) => x.id !== id)), []);
+  const show = useCallback((x: ToastInput) => {
     const id = ++seq.current;
-    setList((cur) => [...cur.slice(-3), { ...t, id }]);
+    setList((cur) => [...cur.slice(-3), { ...x, id }]);
     return id;
   }, []);
   // a removed toast takes its focus and the pointer with it, without a blur or mouseleave to say so
@@ -32,7 +33,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     if (!box.current?.contains(document.activeElement)) setFocus(false);
   }, [list]);
   const paused = hover || focus;
-  const item = (t: Toast) => <ToastItem key={t.id} t={t} paused={paused} dismiss={dismiss} />;
+  const item = (x: Toast) => <ToastItem key={x.id} x={x} paused={paused} dismiss={dismiss} />;
   return (
     <ToastCtx.Provider value={show}>
       <DismissCtx.Provider value={dismiss}>
@@ -40,28 +41,28 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         <div className="toasts" ref={box} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
           onFocus={() => setFocus(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(false); }}>
           {/* news is read out when the screen reader is free; errors at once */}
-          <div role="status" aria-live="polite">{list.filter((t) => t.kind !== "error").map(item)}</div>
-          <div role="alert">{list.filter((t) => t.kind === "error").map(item)}</div>
+          <div role="status" aria-live="polite">{list.filter((x) => x.kind !== "error").map(item)}</div>
+          <div role="alert">{list.filter((x) => x.kind === "error").map(item)}</div>
         </div>
       </DismissCtx.Provider>
     </ToastCtx.Provider>
   );
 }
 
-function ToastItem({ t, paused, dismiss }: { t: Toast; paused: boolean; dismiss: (id: number) => void }) {
-  const left = useRef(ttlOf(t));
+function ToastItem({ x, paused, dismiss }: { x: Toast; paused: boolean; dismiss: (id: number) => void }) {
+  const left = useRef(ttlOf(x));
   useEffect(() => {
     if (paused) return;
     const start = Date.now();
-    const timer = setTimeout(() => dismiss(t.id), left.current);
+    const timer = setTimeout(() => dismiss(x.id), left.current);
     return () => { clearTimeout(timer); left.current = Math.max(1500, left.current - (Date.now() - start)); };
-  }, [paused, t.id, dismiss]);
+  }, [paused, x.id, dismiss]);
   return (
-    <div className={`toast ${t.kind ?? "info"}`}>
-      <Icon name={t.kind === "error" ? "alert" : t.kind === "success" ? "check" : "info"} />
-      <span className="toast-msg">{t.message}</span>
-      {t.action && <button className="btn sm ghost toast-action" onClick={() => { t.action!.run(); dismiss(t.id); }}>{t.action.label}</button>}
-      <button className="btn icon sm ghost" aria-label="Dismiss" onClick={() => dismiss(t.id)}><Icon name="x" size={14} /></button>
+    <div className={`toast ${x.kind ?? "info"}`}>
+      <Icon name={x.kind === "error" ? "alert" : x.kind === "success" ? "check" : "info"} />
+      <span className="toast-msg">{x.message}</span>
+      {x.action && <button className="btn sm ghost toast-action" onClick={() => { x.action!.run(); dismiss(x.id); }}>{x.action.label}</button>}
+      <button className="btn icon sm ghost" aria-label={t("Dismiss")} onClick={() => dismiss(x.id)}><Icon name="x" size={14} /></button>
     </div>
   );
 }
@@ -121,12 +122,12 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
               )}
             </div>
             <div className="modal-foot dialog-foot">
-              <button type="button" className={`btn${several ? " dialog-cancel-apart" : ""}`} autoFocus={danger} onClick={() => finish(false)}>{open.kind !== "prompt" ? open.cancelLabel ?? "Cancel" : "Cancel"}</button>
+              <button type="button" className={`btn${several ? " dialog-cancel-apart" : ""}`} autoFocus={danger} onClick={() => finish(false)}>{open.kind !== "prompt" ? open.cancelLabel ?? t("Cancel") : t("Cancel")}</button>
               {open.kind === "choose" ? open.choices.map((c, i) => (
                 <button key={c.value} type={i ? "button" : "submit"} className={`btn ${c.danger ? "danger danger-fill" : i ? "" : "primary"}`} autoFocus={!i && !danger} onClick={i ? () => finish(true, c.value) : undefined}>{c.label}</button>
               )).reverse() /* the main choice last, next to where the OK button sits */ : <button type="submit" className={`btn ${danger ? "danger danger-fill" : "primary"}`} autoFocus={open.kind === "confirm" && !danger}
                 disabled={open.kind === "prompt" && !text.trim()}>
-                {open.confirmLabel ?? "OK"}
+                {open.confirmLabel ?? t("OK")}
               </button>}
             </div>
           </form>
@@ -185,7 +186,7 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
             if (moveFocus(e, pop.current)) e.stopPropagation();
           }}>
           {showFilter && (
-            <input className="menu-filter" autoFocus placeholder="Type to filter…" aria-label="Filter the list" value={q}
+            <input className="menu-filter" autoFocus placeholder={t("Type to filter…")} aria-label={t("Filter the list")} value={q}
               onChange={(e) => { setQ(e.target.value); setHi(0); }}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown") { e.preventDefault(); setHi((h) => Math.min(pickable.length - 1, h + 1)); }
@@ -194,7 +195,7 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
                 else if (e.key === "Tab") setOpen(false);
               }} />
           )}
-          {needle && visible.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>Nothing matches “{q}”</div>}
+          {needle && visible.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>{t("Nothing matches “{query}”", { query: q })}</div>}
           {visible.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : (
             <button key={i} {...itemRole(it)} tabIndex={-1} className={`menu-item${it.danger ? " danger" : ""}${showFilter && needle && pickable[hi] === it ? " hi" : ""}`} disabled={it.disabled} onClick={() => choose(it)}>
               <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>
@@ -278,8 +279,8 @@ export function useMedia(query: string) {
 }
 
 /** True while keys go into a text field (an input you type in, a textarea, a select or the editor), where single-key shortcuts must not act. A checkbox or a button is not one. */
-export function isTyping(t: EventTarget | null): boolean {
-  const el = t as HTMLElement | null;
+export function isTyping(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
   if (!el || !el.tagName) return false;
   if (el.tagName === "INPUT") return !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/i.test((el as HTMLInputElement).type);
   return el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable;

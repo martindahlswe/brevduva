@@ -39,7 +39,7 @@ export function useReach(accountId: string | null | undefined, accountIds: strin
   const [, tick] = useState(0);
   useEffect(() => { start(); const l = () => tick((n) => n + 1); listeners.add(l); return () => { listeners.delete(l); }; }, []);
   if (!state.online) return "offline";
-  const ids = accountId && accountId !== "unified" ? [accountId] : accountIds;
+  const ids = accountId && accountId !== "unified" && !accountId.startsWith("unified:") ? [accountId] : accountIds;
   return ids.length && ids.every((id) => state.failing.has(id)) ? "unreachable" : "ok";
 }
 

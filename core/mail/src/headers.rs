@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 
+use crate::category::{Category, Signals, classify};
+
 /// Indexed header values stay well below what an index entry may hold.
 const MAX_HEADER_BYTES: usize = 1500;
 /// Message-ID-like tokens longer than this aren't real ids; they're left out of threading.
@@ -10,8 +12,9 @@ pub const MAX_MSGID_BYTES: usize = 500;
 const MAX_REFS: usize = 100;
 const MAX_SEARCH_BYTES: usize = 16_000;
 
-/// The header fields fetched for the mirror.
-pub const FIELDS: &[&str] = &["DATE", "SUBJECT", "FROM", "TO", "CC", "MESSAGE-ID", "IN-REPLY-TO", "REFERENCES"];
+/// The header fields fetched for the mirror (the last four tell the kind of mail, [`crate::category::FIELDS`]).
+pub const FIELDS: &[&str] =
+    &["DATE", "SUBJECT", "FROM", "TO", "CC", "MESSAGE-ID", "IN-REPLY-TO", "REFERENCES", "LIST-ID", "LIST-UNSUBSCRIBE", "PRECEDENCE", "AUTO-SUBMITTED"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Addr {
@@ -33,12 +36,19 @@ pub struct Row {
     pub cc: Vec<Addr>,
     /// Milliseconds since 1970.
     pub date: i64,
+    /// When the server received it (INTERNALDATE, milliseconds), when it said. Not kept: it tells the Screener mail
+    /// that newly came from mail moved in (a move keeps it).
+    pub received: Option<i64>,
     pub flags: Vec<String>,
     pub size: u32,
     pub has_attachments: bool,
     /// A part may hold a calendar invitation ([`crate::invite`]).
     pub invite: bool,
     pub search_text: String,
+    /// The kind of mail its headers say it is (before what only the mirror knows, as your own mail, is applied).
+    pub category: Category,
+    /// The body structure says the message is encrypted (set by the fetch; the headers alone don't tell).
+    pub encrypted: bool,
 }
 
 /// Cut to at most `max` UTF-8 bytes, on a character boundary.
@@ -151,6 +161,7 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         words.push(a.name.clone());
         words.push(a.address.clone());
     }
+    let category = classify(&from_addr, &Signals::of(f.header_block));
     let search_text = cap_bytes(&words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_lowercase(), MAX_SEARCH_BYTES);
     Row {
         uid: f.uid,
@@ -165,11 +176,14 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         date: date.or(f.internal_date).unwrap_or_else(|| {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
         }),
+        received: f.internal_date,
         flags: f.flags.iter().map(|x| clean(x)).collect(),
         size: f.size,
         has_attachments: f.has_attachments,
         invite: f.invite,
         search_text,
+        category,
+        encrypted: false,
     }
 }
 
@@ -188,5 +202,9 @@ mod tests {
         assert_eq!(r.refs, vec!["<r1@x>", "<r2@x>"]);
         assert_eq!(r.date, 1_796_895_000_000);
         assert_eq!(r.search_text, "räkning nr 5 åsa asa@example.test a@example.test bo bo@example.test");
+        assert_eq!(r.category, Category::People);
+        let block = b"From: Shop <news@shop.test>\r\nList-Unsubscribe: <https://shop.test/u>\r\n\r\n";
+        let r = to_row(Fetched { uid: 8, flags: vec![], size: 1, has_attachments: false, invite: false, internal_date: Some(0), header_block: block });
+        assert_eq!(r.category, Category::Newsletter);
     }
 }

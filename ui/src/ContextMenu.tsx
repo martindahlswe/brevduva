@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { t } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { itemRole, type MenuItem } from "./ui.tsx";
 
@@ -40,7 +41,7 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
     if (!s) return;
     const away = (e: Event) => { if (!(e.target as Element).closest?.(".ctx")) close(); };
     // scrolling the page closes the menu, but scrolling inside the menu (a long submenu) must not
-    const outside = (e: Event) => { const t = e.target; if (!(t instanceof Element) || !t.closest(".ctx")) close(); };
+    const outside = (e: Event) => { const el = e.target; if (!(el instanceof Element) || !el.closest(".ctx")) close(); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); close(); } };
     document.addEventListener("mousedown", away, true); document.addEventListener("contextmenu", away, true);
     document.addEventListener("keydown", esc, true);
@@ -139,7 +140,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
           if (it.children) openChild(shown.indexOf(it), true); else choose(it);
         }
       }}>
-      {filter && <input className="menu-filter" autoFocus={!root} placeholder="Type to filter…" aria-label="Filter the list" value={q} onChange={(e) => { setQ(e.target.value); setHi(-1); }} />}
+      {filter && <input className="menu-filter" autoFocus={!root} placeholder={t("Type to filter…")} aria-label={t("Filter the list")} value={q} onChange={(e) => { setQ(e.target.value); setHi(-1); }} />}
       {needle && shown.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>Nothing matches “{q}”</div>}
       {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : (
         <div key={i} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>

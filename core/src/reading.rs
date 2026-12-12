@@ -301,6 +301,7 @@ impl Core {
             }
         }
         let raw = self.fetch_raw(m).await?;
+        self.note_autocrypt(&m.account_id, m.folder_special.as_deref(), &raw).await;
         let parsed = blocking({
             let raw = raw.clone();
             move || body::parse(&raw)
@@ -404,6 +405,11 @@ impl Core {
                 None => self.fetch_raw(&m).await?,
             };
             let (inner, sec) = self.inspect_secure(raw, 0, Some(m.from_addr.clone())).await?;
+            // a Web Key Service's confirmation request comes encrypted to the key it is about
+            if sec.encryption.as_ref().is_some_and(|e| e.status == EncryptionStatus::Decrypted) {
+                let (core, account, from, inner) = (self.clone(), m.account_id.clone(), m.from_addr.clone(), inner.clone());
+                tokio::spawn(async move { core.wks_confirm(&account, &from, &inner).await });
+            }
             let parsed = blocking(move || body::parse(&inner)).await?;
             let outer = std::mem::take(&mut b.body.headers);
             let mut h = parsed.headers;
@@ -596,8 +602,12 @@ impl Core {
             .online_or_queued(&m.account_id, online, async || self.queue_flags(&m.account_id, vec![target(&m)], add.clone(), remove.clone()).await)
             .await?
             .is_none();
-        // offline: here now, on the server later
+        // offline: here now, on the server later. A starred sender is a known one: a No about them in the Screener
+        // goes (once the copy here says so)
         if queued {
+            if flagged == Some(true) {
+                self.forgive_known_later();
+            }
             return Ok(json!({ "ok": true, "queued": true }));
         }
         let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
@@ -623,6 +633,9 @@ impl Core {
             tx.commit()
         })
         .await?;
+        if flagged == Some(true) {
+            self.forgive_known_later();
+        }
         Ok(json!({ "ok": true }))
     }
 
@@ -812,6 +825,8 @@ impl Core {
                     continue;
                 }
                 let Some((id, _)) = list.iter().find(|(_, u)| *u == uid) else { continue };
+                // Junk and Trash aren't prefetched; Sent and Drafts are your own mail, which Autocrypt skips
+                self.note_autocrypt(account_id, None, &raw).await;
                 let parsed = blocking(move || body::parse(&raw)).await?;
                 if parsed.headers.secure.is_none() {
                     let _ = self.store_body(*id, Cached { body: parsed, safe: None }).await;
