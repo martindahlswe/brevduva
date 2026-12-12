@@ -197,6 +197,7 @@ const sv: Catalogue = {
   "Mail from {who} goes to Newsletters": "E-post från {who} hamnar i Nyhetsbrev",
   "Mail from {who} goes to Junk.": "E-post från {who} hamnar i Skräppost.",
   "{count} messages moved to Junk.": { one: "{count} meddelande flyttades till Skräppost.", other: "{count} meddelanden flyttades till Skräppost." },
+  "Some of their mail could not be moved to Junk and stays in the Inbox.": "En del av deras e-post kunde inte flyttas till Skräppost och ligger kvar i Inkorgen.",
   "A filter on your mail server files their new mail there too.": "Ett filter på din e-postserver lägger även deras nya e-post där.",
   "Their new mail is moved there when it arrives.": "Deras nya e-post flyttas dit när den kommer.",
 

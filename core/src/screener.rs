@@ -301,14 +301,18 @@ pub struct Decided {
     /// be changed ("none": the app moves it when it syncs), or they are still being changed ("pending").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<&'static str>,
+    /// For No: the accounts whose mail from them could not be moved to Junk (it stays in their Inbox). Left out when
+    /// every move went.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
 }
 
 /// Why a No is refused: the sender is someone you know.
 pub const KNOWN_SENDER: &str = "You know this sender (a contact, a VIP, someone you wrote to or one of your own addresses), so their mail is not sent to Junk.";
 
 /// An account with mail from a sender you decided about: the account, its Junk folder's id and path, and the messages
-/// from them in its Inbox.
-type Found = (String, Option<(i64, String)>, Vec<String>);
+/// from them in its Inbox (each with its folder).
+type Found = (String, Option<(i64, String)>, Vec<(i64, i64)>);
 
 /// The Inbox folders a view covers, as SQL on `f` (one account's, or every account's).
 fn scope(account: Option<&str>) -> (String, String) {
@@ -430,12 +434,12 @@ impl Core {
                     let junk = tx
                         .query_row("select id, path from folders where account_id = ?1 and special_use = '\\Junk' order by id limit 1", [&acc], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
-                    let ids: Vec<String> = tx
+                    let ids: Vec<(i64, i64)> = tx
                         .prepare(
-                            "select m.id from messages m join folders f on f.id = m.folder_id
+                            "select m.id, m.folder_id from messages m join folders f on f.id = m.folder_id
                               where f.account_id = ?1 and f.special_use = '\\Inbox' and lower(m.from_addr) = ?2 limit 5000",
                         )?
-                        .query_map(params![acc, a], |r| Ok(r.get::<_, i64>(0)?.to_string()))?
+                        .query_map(params![acc, a], |r| Ok((r.get(0)?, r.get(1)?)))?
                         .collect::<rusqlite::Result<_>>()?;
                     out.push((acc, junk, ids));
                 }
@@ -444,16 +448,31 @@ impl Core {
             })
             .await?;
         let Some(found) = found else { return Err(Error::Refused(Refusal::Conflict, KNOWN_SENDER.into())) };
-        let mut out = Decided { address: address.clone(), decision: decision.clone(), moved: 0, undo: Vec::new(), filter: None };
+        let mut out = Decided { address: address.clone(), decision: decision.clone(), moved: 0, undo: Vec::new(), filter: None, failed: Vec::new() };
         if decision == "no" {
-            for (_, junk, ids) in &found {
+            // each account on its own: one that fails keeps the others' moves, and their Undo
+            for (acc, junk, ids) in &found {
                 let Some((junk, _)) = junk else { continue };
                 if ids.is_empty() {
                     continue;
                 }
-                let moved = self.bulk(json!({ "action": "move", "messageIds": ids, "targetFolderId": junk.to_string() })).await?;
-                out.moved += moved.affected;
-                out.undo.extend(moved.undo.flatten());
+                let list: Vec<String> = ids.iter().map(|(id, _)| id.to_string()).collect();
+                match self.bulk(json!({ "action": "move", "messageIds": list, "targetFolderId": junk.to_string() })).await {
+                    Ok(moved) => {
+                        out.moved += moved.affected;
+                        if moved.queued == Some(true) {
+                            // the server can't be reached: moved here, and on the server later; Undo takes the queued
+                            // move back (changes.rs)
+                            out.undo.extend(self.remember_queued_undo(acc, ids.clone(), *junk));
+                        } else {
+                            out.undo.extend(moved.undo.flatten());
+                        }
+                    }
+                    Err(e) => {
+                        crate::note!("could not move mail of a refused sender to Junk on {acc}: {e}");
+                        out.failed.push(acc.clone());
+                    }
+                }
             }
             let targets: Vec<(String, String)> = found.iter().filter_map(|(acc, junk, _)| junk.as_ref().map(|j| (acc.clone(), j.1.clone()))).collect();
             out.filter = Some(self.filters_follow(address.clone(), targets, true).await);
@@ -1075,5 +1094,35 @@ mod tests {
             assert!(filters.lock().unwrap()[acc].rules.is_empty(), "{acc}");
         }
         assert_eq!(sieve_accounts(&core, "spam@y.test").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_no_keeps_each_accounts_undo_and_a_queued_move_can_be_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        account(&core, "a", "me@x.test", 1, 2).await;
+        account(&core, "b", "me@z.test", 3, 4).await;
+        // b's password can't be read: its move fails (as a server that refuses would)
+        core.read(|c| c.execute("update accounts set imap_password_enc = 'p' where id = 'b'", [])).await.unwrap();
+        let (m1, m2) = (mail(&core, 1, 11, "spam@y.test").await, mail(&core, 1, 12, "spam@y.test").await);
+        let m3 = mail(&core, 3, 13, "spam@y.test").await;
+        // a's server can't be reached: its move waits in the queue
+        core.mark_down("a");
+        let d = core.decide(json!({ "address": "spam@y.test", "decision": "no" })).await.unwrap();
+        assert_eq!((d.moved, d.undo.len(), d.failed.as_slice()), (2, 1, ["b".to_string()].as_slice()));
+        let at = |id: i64| {
+            let core = core.clone();
+            async move { core.read(move |c| c.query_row("select folder_id, uid from messages where id = ?1", [id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))).await.unwrap() }
+        };
+        assert_eq!(at(m1).await, (2, -m1));
+        assert_eq!(at(m3).await, (3, 13), "b's mail stays in its Inbox");
+        // moved on before the Undo: left where it is
+        core.read(move |c| c.execute("update messages set folder_id = 1 where id = ?1", [m2])).await.unwrap();
+        // the Undo takes the queued move back: here, and the server never hears of it
+        assert_eq!(core.undo(&d.undo[0]).await.unwrap()["restored"], 1);
+        assert_eq!(at(m1).await, (1, 11));
+        let queued: i64 = core.read(move |c| c.query_row("select count(*) from pending_changes where message_id = ?1", [m1], |r| r.get(0))).await.unwrap();
+        assert_eq!(queued, 0);
+        assert!(matches!(core.undo(&d.undo[0]).await, Err(Error::Refused(Refusal::Gone, _))));
     }
 }
