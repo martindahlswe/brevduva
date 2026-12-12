@@ -1298,7 +1298,8 @@ const checks = [
   { path: "/api/messages/{d_oppet}/draft" },
   { path: "/api/messages/{d_smime_utkast}/draft" },
   // a draft's Message-ID is made fresh by each service, and the encrypted draft's size varies by a byte or two
-  { path: "/api/messages/{d_utkast}", compare: (a) => ({ ...a, body: a.body && { ...a.body, messageId: "(new)", size: "(encrypted)" } }) },
+  // (its Date is when each service saved it: a second apart now and then)
+  { path: "/api/messages/{d_utkast}", compare: (a) => ({ ...a, body: a.body && { ...a.body, messageId: "(new)", size: "(encrypted)", date: a.body.date && "(time)" } }) },
   // keys removed: the reader can no longer open the message
   { method: "DELETE", path: "/api/keys/{nope}" },
   { path: "/api/accounts/{k10}/keys", save: (b) => ({ ownPgp: b.identities[0].keys.find((k) => k.kind === "pgp").id }) },
