@@ -92,6 +92,7 @@ pub async fn discover(domain: &str, ispdb: bool) -> Result<Option<Discovery>, Ba
     if !valid_domain(&domain) {
         return Err(BadDomain);
     }
+    crate::tls::use_ring();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(FETCH_TIMEOUT)
