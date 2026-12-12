@@ -9,6 +9,7 @@ import { Icon } from "./icons.tsx";
 import { serverText, t } from "./i18n.ts";
 import { useToast } from "./ui.tsx";
 import { jobWords, runJob, useSmartReady, type Action, type ActionsResult, type Job, type Running, type SummaryResult } from "./smart.ts";
+import { generations } from "./smartJobs.ts";
 import "./smart.css";
 
 /** A single message this long (characters of text) gets the smart features too; a conversation from three messages. */
@@ -20,6 +21,8 @@ interface TaskList { id: string; name: string; enabled: boolean; readOnly: boole
 /**
  * Above a conversation (or a long message): Summarize, with three suggested replies, and What do I need to do?, each
  * answered by the model on this computer (smart.ts). The answers are plain text; a reply only opens the composer.
+ * The reader keys it by its conversation; within one, a new message starts it over too, and an answer asked for
+ * before that is dropped (a generation number), never shown on what's there now.
  */
 export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
   /** The conversation, oldest first (or the one message). */
@@ -30,36 +33,45 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
   const key = messageIds.join(",");
   const lastId = messageIds[messageIds.length - 1]!;
   const [summary, setSummary] = useState<SummaryResult | null>(null);
-  const [actions, setActions] = useState<ActionsResult | null>(null);
+  /** with the message the tasks link to: the newest one when they were asked for */
+  const [actions, setActions] = useState<{ r: ActionsResult; messageId: string } | null>(null);
   const [job, setJob] = useState<{ kind: "summary" | "actions"; job: Job | null } | null>(null);
   const [err, setErr] = useState("");
   const running = useRef<Running<unknown> | null>(null);
+  const gen = useRef(generations()).current;
 
   // another conversation (or a new message in it): start over, with what was made for it before, if anything
   useEffect(() => {
+    const g = gen.next();
     setSummary(null); setActions(null); setErr(""); setJob(null);
     running.current?.cancel(); running.current = null;
     if (!ready) return;
-    let live = true;
     for (const kind of ["summary", "actions"] as const) {
       api<{ job: Job | null }>("/smart/jobs", { method: "POST", body: JSON.stringify({ kind, messageIds, cachedOnly: true }) })
-        .then(({ job: j }) => { if (live && j?.status === "done") (kind === "summary" ? setSummary : setActions)(j.result as any); })
+        .then(({ job: j }) => {
+          if (!gen.current(g) || j?.status !== "done") return;
+          if (kind === "summary") setSummary(j.result as SummaryResult); else setActions({ r: j.result as ActionsResult, messageId: lastId });
+        })
         .catch(() => {});
     }
-    return () => { live = false; };
+    return () => { gen.next(); };
   }, [key, ready]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => running.current?.cancel(), []);
 
   const ask = async (kind: "summary" | "actions", refresh = false) => {
     if (running.current) return;
+    // what this answer is for: if the conversation changes meanwhile, nothing of it lands on the new one
+    const g = gen.now(), forId = lastId;
     setErr(""); setJob({ kind, job: null });
-    const r = runJob<SummaryResult | ActionsResult>({ kind, messageIds, refresh }, (j) => setJob({ kind, job: j }));
+    const r = runJob<SummaryResult | ActionsResult>({ kind, messageIds, refresh }, (j) => { if (gen.current(g)) setJob({ kind, job: j }); });
     running.current = r as Running<unknown>;
     try {
       const j = await r.done;
-      if (j.status === "done" && j.result) (kind === "summary" ? setSummary : setActions)(j.result as any);
-      else if (j.status === "failed") setErr(j.error ? serverText(j.error) : t("The model could not answer."));
-    } catch (e: any) { setErr(e.message); }
+      if (!gen.current(g)) return;
+      if (j.status === "done" && j.result) {
+        if (kind === "summary") setSummary(j.result as SummaryResult); else setActions({ r: j.result as ActionsResult, messageId: forId });
+      } else if (j.status === "failed") setErr(j.error ? serverText(j.error) : t("The model could not answer."));
+    } catch (e: any) { if (gen.current(g)) setErr(e.message); }
     finally { if (running.current === r) { running.current = null; setJob(null); } }
   };
   const stop = () => { running.current?.cancel(); running.current = null; setJob(null); };
@@ -93,7 +105,7 @@ export function SmartPanel({ messageIds, accountId, accounts, onCompose }: {
       </div>
       {err && <div className="note error" role="alert">{err}</div>}
       {summary && <SummaryView r={summary} onReply={reply} onHide={() => setSummary(null)} />}
-      {actions && <ActionsView r={actions} messageId={lastId} onHide={() => setActions(null)} />}
+      {actions && <ActionsView r={actions.r} messageId={actions.messageId} onHide={() => setActions(null)} />}
     </section>
   );
 }

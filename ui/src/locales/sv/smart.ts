@@ -19,6 +19,7 @@ const sv: Catalogue = {
   "Looking for things to do": "Letar efter saker att göra",
   "Stop": "Stoppa",
   "The model could not answer.": "Modellen kunde inte svara.",
+  "The model took too long to answer, so it was stopped. Try again, or choose a smaller model in Settings › Smart features.": "Modellen tog för lång tid på sig att svara, så den stoppades. Försök igen, eller välj en mindre modell i Inställningar › Smarta funktioner.",
   "Made on this computer. It can be wrong.": "Gjort på den här datorn. Det kan vara fel.",
   "Made on this computer (cut short: the model reached its limit). It can be wrong.": "Gjort på den här datorn (avkortat: modellen nådde sin gräns). Det kan vara fel.",
   "Summary": "Sammanfattning",

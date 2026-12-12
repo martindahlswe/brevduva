@@ -35,17 +35,19 @@ export function useAsk(search: (q: string) => void, focus: () => void): Ask {
     const q = question.trim();
     if (!q || running.current) return;
     setErr(""); setDone(null); setJob(null);
-    const r = runJob<QueryResult>({ kind: "query", question: q }, setJob);
+    // Stop (even before the service has said the job's id) ends it: its answer is not used
+    const r = runJob<QueryResult>({ kind: "query", question: q }, (j) => { if (running.current === r) setJob(j); });
     running.current = r;
     try {
       const j = await r.done;
+      if (running.current !== r) return;
       if (j.status === "done" && j.result) {
         setOnState(false);
         setDone({ question: q, r: j.result });
         search(j.result.query);
       } else if (j.status === "failed") setErr(j.error ? serverText(j.error) : t("The model could not answer."));
-    } catch (e: any) { setErr(e.message); }
-    finally { running.current = null; setJob(undefined); }
+    } catch (e: any) { if (running.current === r) setErr(e.message); }
+    finally { if (running.current === r) { running.current = null; setJob(undefined); } }
   };
   const stop = () => { running.current?.cancel(); running.current = null; setJob(undefined); };
 

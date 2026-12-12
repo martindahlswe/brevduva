@@ -439,7 +439,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
-        {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
+        {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel key={m.id} messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
         {m.remoteBlocked && <div className="note warning">{t("Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.")}</div>}
         {m.receiptTo && !receiptDone && prefs.readReceipts === "ask" && (
           <div className="note" role="group" aria-label={t("Read receipt")}>
@@ -567,7 +567,7 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
           )}
         </div>
       </div>
-      {items.length >= SMART_THREAD && <SmartPanel messageIds={items.map((m) => m.id)} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
+      {items.length >= SMART_THREAD && <SmartPanel key={threadId} messageIds={items.map((m) => m.id)} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
       <div className="thread-list">
         {items.map((m) => (
           <MessageView key={m.id} item={m} inThread primary={m.id === primaryId} smartAbove={items.length >= SMART_THREAD} folder={c.folders.find((f) => f.id === m.folderId) ?? folder} {...c}

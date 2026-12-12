@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import { lang, t } from "./i18n.ts";
+import { followJob } from "./smartJobs.ts";
 
 /**
  * The smart features (a language model on this computer, Settings › Smart features): whether they are on and a model is
@@ -29,7 +30,10 @@ export interface QueryResult { query: string; made: string; dropped: string[]; f
 export interface Job<R = unknown> {
   id: string; kind: JobKind;
   status: "waiting" | "loading" | "reading" | "writing" | "done" | "failed" | "cancelled";
-  tokens: number; maxTokens: number; result?: R; error?: string;
+  tokens: number; maxTokens: number;
+  /** The longest the job takes once its turn comes (the page gives up a while after). */
+  maxSeconds: number;
+  result?: R; error?: string;
 }
 
 // ------------------------------------------------------------------ status, shared by every view
@@ -64,23 +68,16 @@ export const useSmartReady = () => modelReady(useSmart());
 // ------------------------------------------------------------------ jobs
 export interface Running<R> { done: Promise<Job<R>>; cancel: () => void }
 
-/** Starts a job and follows it until it ends; `onUpdate` hears each step (and the tokens written so far). */
+/**
+ * Starts a job and follows it until it ends (smartJobs.ts); `onUpdate` hears each step (and the tokens written so
+ * far). `cancel` stops it, even before the service has answered with its id.
+ */
 export function runJob<R>(body: { kind: JobKind; messageIds?: string[]; question?: string; accountId?: string; refresh?: boolean }, onUpdate: (j: Job<R>) => void): Running<R> {
-  let id = "", stopped = false;
-  const cancel = () => { stopped = true; if (id) api(`/smart/jobs/${id}`, { method: "DELETE" }).catch(() => {}); };
-  const done = (async () => {
-    let { job } = await api<{ job: Job<R> }>("/smart/jobs", { method: "POST", body: JSON.stringify(body) });
-    id = job.id;
-    onUpdate(job);
-    while (!["done", "failed", "cancelled"].includes(job.status)) {
-      await new Promise((r) => setTimeout(r, 500));
-      if (stopped) return { ...job, status: "cancelled" as const };
-      job = await api<Job<R>>(`/smart/jobs/${id}`);
-      onUpdate(job);
-    }
-    return job;
-  })();
-  return { done, cancel };
+  return followJob<Job<R>>({
+    start: () => api<{ job: Job<R> }>("/smart/jobs", { method: "POST", body: JSON.stringify(body) }).then((r) => r.job),
+    get: (id) => api<Job<R>>(`/smart/jobs/${id}`),
+    stop: (id) => api(`/smart/jobs/${id}`, { method: "DELETE" }),
+  }, onUpdate);
 }
 
 /** What a running job is doing, in words (`doing` already in the app's language). */
