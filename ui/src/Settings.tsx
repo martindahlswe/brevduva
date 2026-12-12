@@ -24,10 +24,11 @@ import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
 import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
+import { SmartSettings } from "./SmartSettings.tsx";
 import { useKeyMap } from "./commands.ts";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
-type PrefPage = "reading" | "writing" | "privacy" | "look";
+type PrefPage = "reading" | "writing" | "privacy" | "look" | "smart";
 export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
@@ -35,6 +36,7 @@ const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "writing", label: "Writing", blurb: "Sending, rich or plain text, read receipts you ask for, templates and signatures." },
   { id: "privacy", label: "Notifications and privacy", blurb: "Notifications for new mail and calendar events, quiet hours, VIPs, what is kept on this computer, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
+  { id: "smart", label: "Smart features", blurb: "Summaries, suggested replies, what you need to do, and search in plain words, by a language model on this computer. Off until you turn them on." },
 ];
 
 const TABS: { id: AccountTab; label: string; blurb: string }[] = [
@@ -389,7 +391,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   let title = "", blurb = "", panel: React.ReactNode = null;
   if (pref) {
     title = pref.label; blurb = pref.blurb;
-    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : <Look />;
+    panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : pref.id === "smart" ? <SmartSettings /> : <Look />;
   }
   if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = "Your connection to Nextcloud, and what Mail uses it for."; panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
   if (page.kind === "dav") { title = "Calendars and contacts"; blurb = "Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."; panel = <DavSettings accounts={accounts} />; }

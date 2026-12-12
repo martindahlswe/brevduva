@@ -85,6 +85,10 @@ export const COMMANDS: CommandDef[] = [
   c("saveSearch", "Save this search…", VIEW, "mail", [], { icon: "plus" }),
   c("source", "View source and headers", VIEW, "mail", [], { icon: "info", words: "raw headers" }),
   c("makeFilter", "Make a filter from this message…", ACT, "mail", [], { icon: "filter", words: "rule sieve sort automatically" }),
+  // the smart features (SmartPanel.tsx, SmartSearch.tsx): offered only while they are on, with a model ready
+  c("summarize", "Summarize the conversation", ACT, "mail", [], { icon: "list", words: "smart summary tldr model" }),
+  c("whatToDo", "What do I need to do?", ACT, "mail", [], { icon: "check", words: "smart tasks todo action items model" }),
+  c("askSearch", "Ask in plain words…", MOVE, "mail", [], { icon: "search", words: "smart search question natural language model" }),
   // the composer's own keys (the editor handles them; ⌘K there inserts a link, the palette stays out of it)
   c("send", "Send", WRITE, "composer", ["Mod+Enter"], { fixed: true, noPalette: true }),
   c("saveDraft", "Save the draft", WRITE, "composer", ["Mod+s"], { fixed: true, noPalette: true }),

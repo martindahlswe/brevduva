@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Icon } from "./icons.tsx";
+import { AskButton, useAsk } from "./SmartSearch.tsx";
 
 const TIPS: { token: string; text: string }[] = [
   { token: "from:", text: "sender, e.g. from:anna" },
@@ -26,8 +27,10 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
   const [value, setValue] = useState("");
   const now = (v: string) => { setValue(v); onQuery(v.trim()); }; // applied at once, without the pause
   useImperativeHandle(handle, () => ({ set: now }), [onQuery]);
-  useEffect(() => { const t = setTimeout(() => onQuery(value.trim()), 300); return () => clearTimeout(t); }, [value, onQuery]);
-  const onChange = (v: string) => { setValue(v); onEdit?.(); };
+  // "Ask in plain words" (the smart features): a question waits for Enter, then its search is put here
+  const ask = useAsk(now, () => ref.current?.focus());
+  useEffect(() => { if (ask.on) return; const t = setTimeout(() => onQuery(value.trim()), 300); return () => clearTimeout(t); }, [value, onQuery, ask.on]);
+  const onChange = (v: string) => { setValue(v); ask.edited(); onEdit?.(); };
 
   const insert = (token: string) => {
     const t = token === '"..."' ? '""' : token;
@@ -42,11 +45,13 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
       onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocused(false); }}
       onKeyDown={(e) => { if (e.key === "Escape" && e.target !== ref.current) { e.preventDefault(); ref.current?.focus(); setFocused(false); } }}>
       <Icon name="search" size={16} className="search-icon" />
-      <input ref={ref} type="search" aria-label="Search mail" placeholder="Search mail" value={value} spellCheck={false}
+      <input ref={ref} type="search" aria-label={ask.on ? "Ask in plain words" : "Search mail"} placeholder={ask.on ? "Ask in plain words…" : "Search mail"} value={value} spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => { if (e.key === "Escape") { now(""); ref.current?.blur(); } }} />
+        onKeyDown={(e) => { if (e.key === "Escape") { ask.setOn(false); now(""); ref.current?.blur(); } else if (e.key === "Enter" && ask.on) ask.submit(value); }} />
+      {ask.ready && <AskButton ask={ask} />}
       {value && <button className="search-clear" aria-label="Clear search" title="Clear search (Esc)" onMouseDown={(e) => e.preventDefault()} onClick={() => now("")}><Icon name="x" size={14} /></button>}
-      {focused && (!value || value.endsWith(" ")) && (
+      {(focused || ask.busy) && ask.panel}
+      {focused && !ask.on && !ask.panel && (!value || value.endsWith(" ")) && (
         <div className="search-tips" role="group" aria-label="Search operators">
           <div className="hint search-tips-intro">Search narrows with operators. Click one to add it:</div>
           {TIPS.map((t) => (

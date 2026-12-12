@@ -28,6 +28,7 @@ import { usePref } from "./prefs.ts";
 import { unsubscribeFrom } from "./unsubscribe.ts";
 import { canPopOut, openMessageWindow } from "./popout.ts";
 import { isVip, useVips, vipMenuItem } from "./vips.tsx";
+import { LONG_MESSAGE, SMART_THREAD, SmartPanel } from "./SmartPanel.tsx";
 
 /** This page is one message in a window of its own (MessageWindow.tsx): no "Open in new window" in it. */
 const soloMessage = new URLSearchParams(location.search).has("message");
@@ -125,8 +126,10 @@ interface Common {
 const fullDate = (iso: string) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "Invalid Date" : fmtDateTime(d); };
 
 /** One message: collapsed summary row, or expanded with toolbar, body and attachments. */
-function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, ...c }: Common & {
+function MessageView({ item, folder, expanded, onToggle, standalone, inThread, primary, smartAbove, ...c }: Common & {
   item: MessageItem; folder: Folder; expanded: boolean; onToggle?: () => void; standalone?: boolean; inThread?: boolean; primary?: boolean;
+  /** The conversation has the smart features above it (SmartPanel), so a long message needs none of its own. */
+  smartAbove?: boolean;
 }) {
   const toast = useToast();
   const dialog = useDialog();
@@ -432,6 +435,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
+        {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
         {m.remoteBlocked && <div className="note warning">Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.</div>}
         {m.receiptTo && !receiptDone && prefs.readReceipts === "ask" && (
           <div className="note" role="group" aria-label="Read receipt">
@@ -559,9 +563,10 @@ function ThreadView({ threadId, folder, onEmpty, ...c }: Common & { threadId: st
           )}
         </div>
       </div>
+      {items.length >= SMART_THREAD && <SmartPanel messageIds={items.map((m) => m.id)} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}
       <div className="thread-list">
         {items.map((m) => (
-          <MessageView key={m.id} item={m} inThread primary={m.id === primaryId} folder={c.folders.find((f) => f.id === m.folderId) ?? folder} {...c}
+          <MessageView key={m.id} item={m} inThread primary={m.id === primaryId} smartAbove={items.length >= SMART_THREAD} folder={c.folders.find((f) => f.id === m.folderId) ?? folder} {...c}
             expanded={open.has(m.id)}
             onToggle={() => setOpen((cur) => { const n = new Set(cur); n.has(m.id) ? n.delete(m.id) : n.add(m.id); return n; })}
             onRemoved={(id) => {
