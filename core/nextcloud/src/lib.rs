@@ -82,6 +82,7 @@ pub fn address(input: &str) -> Result<String, BadAddress> {
 
 /// Checks that the address answers like a Nextcloud (its status.php); returns its product name.
 pub async fn probe(base: &str) -> Result<String, BadAddress> {
+    brevduva_dav::use_ring();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))

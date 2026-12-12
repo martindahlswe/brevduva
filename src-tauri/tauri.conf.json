@@ -39,6 +39,11 @@
         "depends": [
           "libsecret-tools"
         ]
+      },
+      "rpm": {
+        "depends": [
+          "libsecret"
+        ]
       }
     }
   },

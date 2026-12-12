@@ -183,6 +183,7 @@ pub fn offer(u: Option<&Unsubscribe>, dkim_pass: &[String], folder_special: Opti
 /// for the user.
 pub async fn one_click(url: &str) -> Result<(), String> {
     let host = host_of(url).unwrap_or_default();
+    crate::tls::use_ring();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
