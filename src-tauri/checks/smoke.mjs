@@ -1,4 +1,5 @@
-// CI: the app (a bench build: cargo build --release --features bench, after pnpm build) starts on an empty data folder,
+// CI: the app (a bench build: node src-tauri/stage.mjs --bundle --bench, or cargo build --release --features bench, after
+// pnpm build) starts on an empty data folder,
 // its database and mail service come up, and its window draws the web app (checks/started.js says so). Linux needs a
 // display: xvfb-run -a dbus-run-session -- node src-tauri/checks/smoke.mjs
 import { spawn, execFileSync } from "node:child_process";
