@@ -43,6 +43,8 @@ export function SmartSettings() {
   };
   const applyFile = (p: string) => call("/smart/file", { method: "PUT", body: JSON.stringify({ path: p }) }, t("This model file is used now"));
   const dl = s.download;
+  // a processor the engine can't run on: nothing to download or choose (the server refuses it too)
+  const unsupported = s.supported === false;
 
   return (
     <>
@@ -96,7 +98,7 @@ export function SmartSettings() {
                   ) : (
                     <>
                       {(m.partial > 0 || mine?.status === "paused") && <span className="hint sm">{t("{received} of {total} so far", { received: fmtGB(mine?.received ?? m.partial), total: fmtGB(m.size) })}</span>}
-                      <button className="btn sm" disabled={busy || !!going} onClick={() => download(m)}>{m.partial > 0 ? t("Resume") : t("Download")}</button>
+                      <button className="btn sm" disabled={busy || !!going || unsupported} onClick={() => download(m)}>{m.partial > 0 ? t("Resume") : t("Download")}</button>
                       {(m.partial > 0 || mine) && <button className="btn sm" disabled={busy} onClick={() => call("/smart/download/cancel", { method: "POST" })}>{t("Cancel")}</button>}
                     </>
                   )}
@@ -112,9 +114,9 @@ export function SmartSettings() {
                 <span className="field-hint">{t("Any instruct model in GGUF format that llama.cpp can run. Its licence is yours to check.")}</span></span>
             </label>
             <div className="row list-row-actions">
-              {tauri && <button className="btn sm" disabled={busy} onClick={chooseFile}>{t("Use a model file I already have…")}</button>}
+              {tauri && <button className="btn sm" disabled={busy || unsupported} onClick={chooseFile}>{t("Use a model file I already have…")}</button>}
               <input className="grow" style={{ flex: "1 1 220px" }} aria-label={t("Model file path")} placeholder={t("/path/to/model.gguf")} value={path} spellCheck={false} onChange={(e) => setPath(e.target.value)} />
-              <button className="btn sm" disabled={busy || !path.trim() || path === s.file?.path} onClick={() => applyFile(path.trim())}>{t("Use this file")}</button>
+              <button className="btn sm" disabled={busy || unsupported || !path.trim() || path === s.file?.path} onClick={() => applyFile(path.trim())}>{t("Use this file")}</button>
             </div>
             {s.file && !s.file.found && <div className="note warning">{t("The file {path} is no longer there.", { path: s.file.path })}</div>}
           </div>

@@ -310,6 +310,9 @@ impl Core {
         let mut i = In::new(&input);
         let path = i.string("path").unwrap_or_default();
         i.done()?;
+        if !self.cpu_ok() {
+            return Err(refuse(Refusal::Unavailable, UNSUPPORTED));
+        }
         let p = PathBuf::from(path.trim());
         if !p.is_absolute() || !p.is_file() {
             return Err(refuse(Refusal::BadInput, "That file was not found. Give the whole path of a .gguf file."));
@@ -330,6 +333,9 @@ impl Core {
     /// download), in the background; `GET /api/smart` tells how far it is.
     pub async fn download_model(&self, id: &str) -> Result<Value, Error> {
         let m = models::find(id).ok_or_else(|| refuse(Refusal::NotFound, "That model is not on the list."))?;
+        if !self.cpu_ok() {
+            return Err(refuse(Refusal::Unavailable, UNSUPPORTED));
+        }
         let dest = self.models_dir().join(m.file);
         if dest.is_file() {
             return Err(refuse(Refusal::Conflict, "That model is already downloaded."));
@@ -377,8 +383,13 @@ impl Core {
         self.smart_status().await
     }
 
-    /// `POST /api/smart/download/pause` and `.../cancel`: stops the download, keeping what came (pause) or not.
+    /// `POST /api/smart/download/pause` and `.../cancel`: stops the download, keeping what came (pause) or not. Not
+    /// while the file is being checked: the download's task still has the part then, and would put whatever part is
+    /// there in place once the check is done (a new download's, after a cancel let one start).
     pub async fn stop_download(&self, cancel: bool) -> Result<Value, Error> {
+        if lock(&self.smart().download).as_ref().is_some_and(|d| d.status == "verifying") {
+            return Err(refuse(Refusal::Conflict, "The downloaded file is being checked. Wait a moment."));
+        }
         let running = lock(&self.smart().download).as_ref().is_some_and(|d| d.status == "downloading");
         if running {
             self.smart().stop.store(if cancel { CANCEL } else { PAUSE }, Ordering::SeqCst);
@@ -856,6 +867,13 @@ mod tests {
         let e = core.set_smart(json!({ "enabled": true })).await.unwrap_err();
         assert!(e.to_string().contains("AVX2"), "{e}");
         assert!(core.start_smart_job(json!({ "kind": "query", "question": "the PDF from Johan" })).await.is_err());
+        // nothing to download or choose for it either
+        let e = core.download_model(CATALOG[2].id).await.unwrap_err();
+        assert!(matches!(e, Error::Refused(Refusal::Unavailable, _)) && e.to_string().contains("AVX2"), "{e}");
+        assert!(lock(&core.smart().download).is_none() && !core.models_dir().exists(), "nothing started");
+        let file = dir.path().join("m.gguf");
+        std::fs::write(&file, b"GGUF\x03\x00\x00\x00").unwrap();
+        assert!(core.use_model_file(json!({ "path": file })).await.unwrap_err().to_string().contains("AVX2"));
     }
 
     #[tokio::test]
@@ -953,6 +971,17 @@ mod tests {
         let s = core.stop_download(true).await.unwrap();
         assert_eq!(s["download"], Value::Null);
         assert!(!models::part_of(&core.models_dir().join(m.file)).exists());
+        // while the file is checked, neither cancel nor pause touches it (its task has it still), and no new
+        // download starts
+        std::fs::write(models::part_of(&core.models_dir().join(m.file)), b"GGUF").unwrap();
+        *lock(&core.smart().download) = Some(DownloadState { model: m.id.into(), status: "verifying", received: m.size, total: m.size, error: None });
+        for cancel in [true, false] {
+            let e = core.stop_download(cancel).await.unwrap_err();
+            assert!(matches!(e, Error::Refused(Refusal::Conflict, _)), "{e:?}");
+        }
+        assert_eq!(lock(&core.smart().download).as_ref().map(|d| d.status), Some("verifying"));
+        assert!(models::part_of(&core.models_dir().join(m.file)).exists());
+        assert!(matches!(core.download_model(m.id).await, Err(Error::Refused(Refusal::Conflict, _))));
     }
 
     /// With `BREVDUVA_TEST_MODEL` set to a GGUF file (Qwen2.5 0.5B Instruct, say): a summary of a small conversation,

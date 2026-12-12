@@ -365,6 +365,7 @@ export const EXACT: Record<string, string> = {
   "That model is not on the list.": "Den modellen finns inte i listan.",
   "That model is already downloaded.": "Den modellen är redan nedladdad.",
   "Stop the download first.": "Stoppa hämtningen först.",
+  "The downloaded file is being checked. Wait a moment.": "Den hämtade filen kontrolleras. Vänta en stund.",
   "Expected summary, actions or query": "Förväntade summary, actions eller query",
   "Smart features are off. Turn them on in Settings › Smart features.": "Smarta funktioner är avstängda. Slå på dem i Inställningar › Smarta funktioner.",
   "Ask a question of at most 300 characters.": "Ställ en fråga på högst 300 tecken.",
