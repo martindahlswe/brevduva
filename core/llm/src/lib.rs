@@ -213,8 +213,8 @@ impl Model {
             if started.elapsed() >= req.max_time {
                 break Stop::TimeLimit;
             }
+            // (sample also accepts the token: the grammar and the penalties move on with it)
             let token = sampler.sample(&ctx, logits_at);
-            sampler.accept(token);
             if vocab.is_eog(token) {
                 break Stop::End;
             }

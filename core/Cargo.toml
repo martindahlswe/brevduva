@@ -16,6 +16,8 @@ brevduva-dav = { workspace = true }
 brevduva-secure = { workspace = true }
 brevduva-sieve = { workspace = true }
 brevduva-nextcloud = { workspace = true }
+# the smart features' language model (llama.cpp), on this computer only
+brevduva-llm = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -30,6 +32,8 @@ mail-parser = { workspace = true }
 # WKD: finding people's OpenPGP keys at their provider (a client only, scripts/check-core.sh)
 reqwest = { workspace = true }
 futures-util = { workspace = true }
+# checking a downloaded model file
+sha2 = { workspace = true }
 
 [features]
 # a big mailbox for the checks (seed.rs); never in a release

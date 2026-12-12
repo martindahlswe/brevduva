@@ -526,6 +526,14 @@ const MIGRATIONS: &[&str] = &[
     // 23 (1.2 review): the message is encrypted (its body structure says multipart/encrypted or S/MIME), so a reply
     // from a notification can refuse it when the body can't be read (offline). Mail mirrored before counts as not.
     "alter table messages add column encrypted integer not null default 0;",
+    // 24 (smart features): the answers of the language model on this computer (a conversation's summary, what to do),
+    // kept by kind, model and conversation (its first and newest message and how many), sealed with the data folder's
+    // key as they may come from encrypted mail (smart.rs). Turning the features off empties it.
+    "create table smart_cache (
+       key text primary key,
+       sealed blob not null,
+       made_at integer not null
+     ) strict;",
 ];
 
 pub(crate) const fn latest() -> i64 {

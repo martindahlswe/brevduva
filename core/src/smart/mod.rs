@@ -1,0 +1,739 @@
+//! Smart features, on this computer only (off until turned on in Settings › Smart features): a summary of a
+//! conversation with three suggested replies, "What do I need to do?", and search in plain words. A language model
+//! (brevduva-llm, llama.cpp) answers in a background worker: one model in memory at a time, let go after some idle
+//! minutes, one answer at a time, each with a token and a time limit and a way to stop it. The page starts a job and
+//! asks how it's going (`/api/smart/jobs/:id`), so nothing waits on the model.
+//!
+//! - Nothing leaves the computer: the mail goes to the model in this process. The only network use is the model's
+//!   download from Hugging Face, when the user presses Download (models.rs).
+//! - Encrypted mail is summarised too (decrypted here, as the reader shows it); the answers are kept sealed with the
+//!   data folder's key (`smart_cache`), by conversation, its newest message and the model.
+//! - The model's answers are untrusted text: parsed (parse.rs) into bounded plain strings; a search query it writes is
+//!   kept only as far as the search's own parser accepts it (search::clean_query).
+
+pub mod models;
+pub mod parse;
+pub mod prompts;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use brevduva_llm::{Model, Request, Stop};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::compose::In;
+use crate::contacts::refuse;
+use crate::store::rusqlite::{OptionalExtension, params};
+use crate::{Core, Error, Refusal, store};
+use models::{CANCEL, CATALOG, DownloadState, Fetched, GO, PAUSE};
+use prompts::{Lang, MailText};
+
+const ENABLED: &str = "smart_enabled";
+const MODEL: &str = "smart_model";
+const FILE: &str = "smart_file";
+/// The model is let go after this long without a question.
+const IDLE: Duration = Duration::from_secs(5 * 60);
+/// Finished jobs are forgotten after this long.
+const KEEP_JOBS: Duration = Duration::from_secs(10 * 60);
+/// At most this many messages of a conversation are read.
+const MAX_MESSAGES: usize = 60;
+/// The conversation given to the model, in characters (about 3,000 tokens: room in every model's context).
+const BUDGET: usize = 10_000;
+const CACHE_ROWS: i64 = 500;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What one kind of question may take.
+struct Limits {
+    tokens: usize,
+    time: Duration,
+    temperature: f32,
+}
+
+fn limits(kind: Kind) -> Limits {
+    match kind {
+        Kind::Summary => Limits { tokens: 700, time: Duration::from_secs(150), temperature: 0.3 },
+        Kind::Actions => Limits { tokens: 450, time: Duration::from_secs(120), temperature: 0.1 },
+        Kind::Query => Limits { tokens: 80, time: Duration::from_secs(45), temperature: 0.0 },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Summary,
+    Actions,
+    Query,
+}
+
+/// A job as the page sees it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    pub id: String,
+    pub kind: Kind,
+    /// "waiting" (another answer first), "loading" (the model), "reading" (the mail), "writing", "done", "failed",
+    /// "cancelled"
+    pub status: &'static str,
+    pub tokens: usize,
+    pub max_tokens: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+struct Job {
+    view: JobView,
+    cancel: Arc<AtomicBool>,
+    ended: Option<Instant>,
+}
+
+/// The model in memory.
+struct Loaded {
+    path: PathBuf,
+    model: Arc<Model>,
+}
+
+/// The smart features' state (one per core).
+#[derive(Default)]
+pub(crate) struct Smart {
+    download: Mutex<Option<DownloadState>>,
+    stop: Arc<AtomicU8>,
+    jobs: Mutex<HashMap<String, Job>>,
+    /// One answer at a time.
+    turn: tokio::sync::Mutex<()>,
+    loaded: Mutex<Option<Loaded>>,
+    /// Bumped by every use, so an idle timer knows whether it is still the last one.
+    uses: AtomicU64,
+}
+
+/// The model chosen in Settings, as a file.
+struct Chosen {
+    id: String,
+    path: PathBuf,
+    thinks: bool,
+}
+
+/// Words a plain-text search leaves out of a question.
+const STOP_WORDS: &[&str] = &[
+    "the", "a", "an", "of", "to", "in", "on", "at", "for", "from", "by", "with", "about", "and", "or", "that", "which", "who",
+    "what", "when", "where", "me", "my", "i", "you", "sent", "send", "mail", "email", "emails", "message", "messages", "find",
+    "show", "is", "was", "were", "did", "do", "den", "det", "de", "en", "ett", "och", "eller", "som", "till", "från", "av", "på",
+    "i", "med", "om", "jag", "mig", "mitt", "min", "du", "vad", "när", "var", "skickade", "skickat", "mejl", "mejlet", "mejlen",
+    "meddelande", "hitta", "visa",
+];
+
+/// A question as a plain-text search: its words, without the small ones, punctuation and anything an operator would
+/// read.
+pub fn plain_words(question: &str) -> String {
+    let words: Vec<String> = question
+        .split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '@' || c == '.'))
+        .map(|w| w.trim_matches(['-', '.']).to_lowercase())
+        .filter(|w| !w.is_empty() && !STOP_WORDS.contains(&w.as_str()))
+        .take(8)
+        .collect();
+    words.join(" ")
+}
+
+impl Core {
+    fn smart(&self) -> &Arc<Smart> {
+        &self.smart
+    }
+
+    fn models_dir(&self) -> PathBuf {
+        self.store.path().parent().map(|p| p.join("models")).unwrap_or_else(|| PathBuf::from("models"))
+    }
+
+    async fn smart_on(&self) -> Result<bool, Error> {
+        Ok(self.setting(ENABLED).await?.as_deref() == Some("1"))
+    }
+
+    async fn chosen(&self) -> Result<Chosen, Error> {
+        let none = || refuse(Refusal::BadInput, "Choose a model in Settings › Smart features first.");
+        let id = self.setting(MODEL).await?.ok_or_else(none)?;
+        if id == "file" {
+            let path = PathBuf::from(self.setting(FILE).await?.ok_or_else(none)?);
+            if !path.is_file() {
+                return Err(refuse(Refusal::BadInput, "The model file chosen in Settings › Smart features is no longer there."));
+            }
+            return Ok(Chosen { id, path, thinks: false });
+        }
+        let m = models::find(&id).ok_or_else(none)?;
+        let path = self.models_dir().join(m.file);
+        if !path.is_file() {
+            return Err(refuse(Refusal::BadInput, "The model isn't downloaded yet: download it in Settings › Smart features."));
+        }
+        Ok(Chosen { id, path, thinks: m.thinks })
+    }
+
+    /// `GET /api/smart`: on or off, the models (downloaded or not), the download going on, the chosen file.
+    pub async fn smart_status(&self) -> Result<Value, Error> {
+        let dir = self.models_dir();
+        let list: Vec<Value> = CATALOG
+            .iter()
+            .map(|m| {
+                let path = dir.join(m.file);
+                let mut v = serde_json::to_value(m).unwrap_or_default();
+                if let Value::Object(o) = &mut v {
+                    o.insert("downloaded".into(), json!(path.is_file()));
+                    o.insert("partial".into(), json!(std::fs::metadata(models::part_of(&path)).map_or(0, |x| x.len())));
+                }
+                v
+            })
+            .collect();
+        let file = match self.setting(FILE).await? {
+            Some(p) => {
+                let size = std::fs::metadata(&p).ok().map(|m| m.len());
+                json!({ "path": p, "size": size, "found": size.is_some() })
+            }
+            None => Value::Null,
+        };
+        let loaded = lock(&self.smart().loaded).is_some();
+        let dl_dir = dir.clone();
+        let free = crate::blocking(move || models::free_space(dl_dir.parent().unwrap_or(&dl_dir))).await?;
+        Ok(json!({
+            "enabled": self.smart_on().await?,
+            "model": self.setting(MODEL).await?,
+            "models": list,
+            "file": file,
+            "download": lock(&self.smart().download).clone(),
+            "folder": dir.to_string_lossy(),
+            "freeBytes": free,
+            "loaded": loaded,
+        }))
+    }
+
+    /// `PATCH /api/smart`: turns the smart features on or off (`enabled`; off forgets the answers kept), chooses the
+    /// model (`model`: one of the list's ids).
+    pub async fn set_smart(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let enabled = i.bool("enabled");
+        let model = i.string("model");
+        if model.as_deref().is_some_and(|m| models::find(m).is_none()) {
+            i.issue(&["model"], "Unknown model");
+        }
+        i.done()?;
+        if let Some(m) = model {
+            self.set_setting(MODEL, Some(&m)).await?;
+            self.unload();
+        }
+        if let Some(on) = enabled {
+            self.set_setting(ENABLED, on.then_some("1")).await?;
+            if !on {
+                self.unload();
+                for j in lock(&self.smart().jobs).values() {
+                    j.cancel.store(true, Ordering::SeqCst);
+                }
+                self.read(|db| db.execute("delete from smart_cache", [])).await?;
+            }
+        }
+        self.smart_status().await
+    }
+
+    /// `PUT /api/smart/file`: uses a GGUF file already on this computer (`path`) as the model.
+    pub async fn use_model_file(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let path = i.string("path").unwrap_or_default();
+        i.done()?;
+        let p = PathBuf::from(path.trim());
+        if !p.is_absolute() || !p.is_file() {
+            return Err(refuse(Refusal::BadInput, "That file was not found. Give the whole path of a .gguf file."));
+        }
+        let check = p.clone();
+        if !crate::blocking(move || brevduva_llm::is_gguf(&check).unwrap_or(false)).await? {
+            return Err(refuse(Refusal::BadInput, "That file is not a GGUF model file."));
+        }
+        self.set_setting(FILE, Some(&p.to_string_lossy())).await?;
+        self.set_setting(MODEL, Some("file")).await?;
+        self.unload();
+        self.smart_status().await
+    }
+
+    /// `POST /api/smart/models/:id/download`: downloads a model of the list (or goes on with a paused or broken
+    /// download), in the background; `GET /api/smart` tells how far it is.
+    pub async fn download_model(&self, id: &str) -> Result<Value, Error> {
+        let m = models::find(id).ok_or_else(|| refuse(Refusal::NotFound, "That model is not on the list."))?;
+        let dest = self.models_dir().join(m.file);
+        if dest.is_file() {
+            return Err(refuse(Refusal::Conflict, "That model is already downloaded."));
+        }
+        {
+            let mut d = lock(&self.smart().download);
+            if d.as_ref().is_some_and(|d| d.status == "downloading" || d.status == "verifying") {
+                return Err(refuse(Refusal::Conflict, "A model is already being downloaded."));
+            }
+            let have = std::fs::metadata(models::part_of(&dest)).map_or(0, |x| x.len());
+            let dir = self.models_dir();
+            std::fs::create_dir_all(&dir).map_err(|e| refuse(Refusal::BadInput, &format!("Could not make the models folder: {e}")))?;
+            models::room_for(&dir, m.size.saturating_sub(have)).map_err(|e| refuse(Refusal::TooLarge, &e))?;
+            *d = Some(DownloadState { model: id.into(), status: "downloading", received: have, total: m.size, error: None });
+        }
+        self.smart().stop.store(GO, Ordering::SeqCst);
+        crate::dav::use_ring();
+        let smart = self.smart().clone();
+        let model = id.to_string();
+        tokio::spawn(async move {
+            let s = smart.clone();
+            let progress = move |n: u64| {
+                if let Some(d) = lock(&s.download).as_mut() {
+                    d.received = n;
+                    if n >= d.total {
+                        d.status = "verifying";
+                    }
+                }
+            };
+            let r = models::fetch(m.url, &dest, m.size, m.sha256, &smart.stop, &progress).await;
+            let mut d = lock(&smart.download);
+            *d = match r {
+                Ok(Fetched::Done) => Some(DownloadState { model, status: "done", received: m.size, total: m.size, error: None }),
+                Ok(Fetched::Paused) => d.take().map(|x| DownloadState { status: "paused", ..x }),
+                Ok(Fetched::Cancelled) => None,
+                Err(e) => d.take().map(|x| DownloadState { status: "failed", error: Some(e), ..x }),
+            };
+        });
+        self.smart_status().await
+    }
+
+    /// `POST /api/smart/download/pause` and `.../cancel`: stops the download, keeping what came (pause) or not.
+    pub async fn stop_download(&self, cancel: bool) -> Result<Value, Error> {
+        let running = lock(&self.smart().download).as_ref().is_some_and(|d| d.status == "downloading");
+        if running {
+            self.smart().stop.store(if cancel { CANCEL } else { PAUSE }, Ordering::SeqCst);
+            // the download sees it at its next piece
+            for _ in 0..50 {
+                if lock(&self.smart().download).as_ref().is_none_or(|d| d.status != "downloading") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        } else if cancel {
+            let model = lock(&self.smart().download).take().map(|d| d.model);
+            if let Some(m) = model.as_deref().and_then(models::find) {
+                let _ = std::fs::remove_file(models::part_of(&self.models_dir().join(m.file)));
+            }
+        }
+        self.smart_status().await
+    }
+
+    /// `DELETE /api/smart/models/:id`: deletes a downloaded model (and any part of one).
+    pub async fn delete_model(&self, id: &str) -> Result<Value, Error> {
+        let m = models::find(id).ok_or_else(|| refuse(Refusal::NotFound, "That model is not on the list."))?;
+        if lock(&self.smart().download).as_ref().is_some_and(|d| d.model == id && (d.status == "downloading" || d.status == "verifying")) {
+            return Err(refuse(Refusal::Conflict, "Stop the download first."));
+        }
+        let path = self.models_dir().join(m.file);
+        if lock(&self.smart().loaded).as_ref().is_some_and(|l| l.path == path) {
+            self.unload();
+        }
+        let _ = std::fs::remove_file(models::part_of(&path));
+        if path.exists() {
+            std::fs::remove_file(&path).map_err(|e| refuse(Refusal::BadInput, &format!("Could not delete the model: {e}")))?;
+        }
+        {
+            let mut d = lock(&self.smart().download);
+            if d.as_ref().is_some_and(|d| d.model == id) {
+                *d = None;
+            }
+        }
+        self.smart_status().await
+    }
+
+    fn unload(&self) {
+        lock(&self.smart().loaded).take();
+    }
+
+    /// `POST /api/smart/jobs`: asks the model something, in the background. `kind` "summary" or "actions" with
+    /// `messageIds` (a conversation, oldest first), or "query" with `question` and `accountId`. A summary or list of
+    /// actions given before for the same messages comes back at once (`refresh` asks again). Answers `{ job }` (see
+    /// [`Core::smart_job`]).
+    pub async fn start_smart_job(&self, input: Value) -> Result<Value, Error> {
+        let mut i = In::new(&input);
+        let kind = match i.string("kind").as_deref() {
+            Some("summary") => Some(Kind::Summary),
+            Some("actions") => Some(Kind::Actions),
+            Some("query") => Some(Kind::Query),
+            _ => {
+                i.issue(&["kind"], "Expected summary, actions or query");
+                None
+            }
+        };
+        let ids = i.strings("messageIds");
+        let question = i.string("question").unwrap_or_default();
+        let account = i.string("accountId").unwrap_or_default();
+        let refresh = i.bool("refresh").unwrap_or(false);
+        i.done()?;
+        let Some(kind) = kind else { unreachable!("refused above") };
+        if !self.smart_on().await? {
+            return Err(refuse(Refusal::Forbidden, "Smart features are off. Turn them on in Settings › Smart features."));
+        }
+        match kind {
+            Kind::Query if question.trim().is_empty() || question.chars().count() > 300 => {
+                return Err(refuse(Refusal::BadInput, "Ask a question of at most 300 characters."));
+            }
+            Kind::Summary | Kind::Actions if ids.is_empty() || ids.iter().any(|x| !x.chars().all(|c| c.is_ascii_digit()) || x.is_empty()) => {
+                return Err(refuse(Refusal::BadInput, "Which messages?"));
+            }
+            _ => {}
+        }
+        let chosen = self.chosen().await?;
+        // the newest messages count most; the conversation's first one says what it's about
+        let ids: Vec<String> = if ids.len() > MAX_MESSAGES { [&ids[..1], &ids[ids.len() - (MAX_MESSAGES - 1)..]].concat() } else { ids };
+        let key = format!("{}:{}:{}:{}:{}", serde_json::to_value(kind).unwrap_or_default().as_str().unwrap_or(""), chosen.id, ids.first().cloned().unwrap_or_default(), ids.last().cloned().unwrap_or_default(), ids.len());
+        let id = store::new_id();
+        let limits = limits(kind);
+        let view = JobView { id: id.clone(), kind, status: "waiting", tokens: 0, max_tokens: limits.tokens, result: None, error: None };
+        if kind != Kind::Query && !refresh {
+            if let Some(v) = self.cached(&key).await? {
+                return Ok(json!({ "job": JobView { status: "done", result: Some(v), ..view } }));
+            }
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut jobs = lock(&self.smart().jobs);
+            jobs.retain(|_, j| j.ended.is_none_or(|t| t.elapsed() < KEEP_JOBS));
+            jobs.insert(id.clone(), Job { view: view.clone(), cancel: cancel.clone(), ended: None });
+        }
+        let core = self.clone();
+        tokio::spawn(async move {
+            let r = core.run_job(&id, kind, &chosen, &ids, &question, &account, &cancel).await;
+            if let Ok(Some(v)) = &r {
+                if kind != Kind::Query {
+                    let _ = core.keep(&key, v).await;
+                }
+            }
+            let mut jobs = lock(&core.smart().jobs);
+            if let Some(j) = jobs.get_mut(&id) {
+                j.ended = Some(Instant::now());
+                match r {
+                    _ if cancel.load(Ordering::SeqCst) => j.view.status = "cancelled",
+                    Ok(Some(v)) => {
+                        j.view.status = "done";
+                        j.view.result = Some(v);
+                    }
+                    Ok(None) => j.view.status = "cancelled",
+                    Err(e) => {
+                        j.view.status = "failed";
+                        j.view.error = Some(match e {
+                            Error::Refused(_, m) => m,
+                            e => {
+                                crate::note!("smart: {e}");
+                                "The model could not answer.".into()
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        Ok(json!({ "job": view }))
+    }
+
+    /// `GET /api/smart/jobs/:id`: how a job is going, and its answer when done.
+    pub fn smart_job(&self, id: &str) -> Result<JobView, Error> {
+        lock(&self.smart().jobs).get(id).map(|j| j.view.clone()).ok_or_else(|| refuse(Refusal::NotFound, "That question is no longer known."))
+    }
+
+    /// `DELETE /api/smart/jobs/:id`: stops a job (its answer so far is not used).
+    pub fn cancel_smart_job(&self, id: &str) -> Result<(), Error> {
+        let jobs = lock(&self.smart().jobs);
+        let j = jobs.get(id).ok_or_else(|| refuse(Refusal::NotFound, "That question is no longer known."))?;
+        j.cancel.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn set_status(&self, id: &str, status: &'static str) {
+        if let Some(j) = lock(&self.smart().jobs).get_mut(id) {
+            j.view.status = status;
+        }
+    }
+
+    async fn cached(&self, key: &str) -> Result<Option<Value>, Error> {
+        let k = key.to_string();
+        let sealed: Option<Vec<u8>> = self.read(move |db| db.query_row("select sealed from smart_cache where key = ?1", [k], |r| r.get(0)).optional()).await?;
+        Ok(sealed.and_then(|s| self.secrets.open_for("smart", &s, key).ok()).and_then(|b| serde_json::from_slice(&b).ok()))
+    }
+
+    async fn keep(&self, key: &str, v: &Value) -> Result<(), Error> {
+        let sealed = self.secrets.seal_for("smart", &serde_json::to_vec(v).unwrap_or_default(), key)?;
+        let k = key.to_string();
+        self.read(move |db| {
+            db.execute("insert or replace into smart_cache (key, sealed, made_at) values (?1, ?2, ?3)", params![k, sealed, store::now_ms()])?;
+            db.execute("delete from smart_cache where key not in (select key from smart_cache order by made_at desc limit ?1)", [CACHE_ROWS])
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// The reader, as the model is told: their name and address in the account.
+    async fn reader(&self, account_id: &str) -> String {
+        let a = account_id.to_string();
+        let found: Option<(String, String)> =
+            self.read(move |db| db.query_row("select name, email from identities where account_id = ?1 order by rowid limit 1", [a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+                .await
+                .ok()
+                .flatten();
+        match found {
+            Some((n, e)) if !n.is_empty() => format!("{n} <{e}>"),
+            Some((_, e)) => e,
+            None => "the recipient".into(),
+        }
+    }
+
+    /// The messages as the model reads them, their language, and the reader.
+    async fn material(&self, ids: &[String]) -> Result<(Vec<MailText>, Lang, String), Error> {
+        let mut mails = Vec::new();
+        let mut account = String::new();
+        for id in ids {
+            let m = self.message(id).await?;
+            account.clone_from(&m.account_id);
+            let addrs = |v: &Value| -> String {
+                v.as_array()
+                    .map(|a| a.iter().filter_map(|x| x.get("address").and_then(Value::as_str)).collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default()
+            };
+            let from = if m.item.from_name.is_empty() { m.item.from_addr.clone() } else { format!("{} <{}>", m.item.from_name, m.item.from_addr) };
+            mails.push(MailText { from, to: addrs(&m.to), date: m.item.date.get(..16).unwrap_or(&m.item.date).replace('T', " "), subject: m.item.subject.clone(), text: m.text });
+        }
+        let sample: String = mails.iter().rev().take(3).map(|m| prompts::own_words(&m.text)).collect::<Vec<_>>().join("\n");
+        let lang = prompts::language(&format!("{sample}\n{}", mails.last().map_or("", |m| m.subject.as_str())));
+        Ok((mails, lang, self.reader(&account).await))
+    }
+
+    /// The model, loaded if it isn't (slow: off the async threads).
+    async fn model(&self, chosen: &Chosen) -> Result<Arc<Model>, Error> {
+        if let Some(l) = lock(&self.smart().loaded).as_ref().filter(|l| l.path == chosen.path) {
+            return Ok(l.model.clone());
+        }
+        self.unload();
+        let path = chosen.path.clone();
+        let model = crate::blocking(move || Model::load(&path)).await?.map_err(|e| refuse(Refusal::BadInput, &format!("The model could not be loaded: {e}")))?;
+        let model = Arc::new(model);
+        *lock(&self.smart().loaded) = Some(Loaded { path: chosen.path.clone(), model: model.clone() });
+        Ok(model)
+    }
+
+    /// Lets the model go after [`IDLE`] unless it's used again before.
+    fn unload_when_idle(&self) {
+        let n = self.smart().uses.fetch_add(1, Ordering::SeqCst) + 1;
+        let smart = self.smart().clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(IDLE).await;
+            if smart.uses.load(Ordering::SeqCst) == n {
+                lock(&smart.loaded).take();
+            }
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_job(&self, id: &str, kind: Kind, chosen: &Chosen, ids: &[String], question: &str, account: &str, cancel: &Arc<AtomicBool>) -> Result<Option<Value>, Error> {
+        let _turn = self.smart().turn.lock().await;
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        self.smart().uses.fetch_add(1, Ordering::SeqCst);
+        let today = chrono::Local::now().format("%Y-%m-%d (%A)").to_string();
+        // what's asked, and how the answer is read
+        let (system, user, grammar, lang) = match kind {
+            Kind::Summary | Kind::Actions => {
+                self.set_status(id, "reading");
+                let (mails, lang, me) = self.material(ids).await?;
+                let text = prompts::conversation(&mails, BUDGET);
+                let (s, u) = if kind == Kind::Summary { prompts::summary_prompt(lang, &me, &text) } else { prompts::actions_prompt(lang, &me, &today, &text) };
+                (s, u, if kind == Kind::Summary { prompts::summary_grammar() } else { prompts::actions_grammar() }, lang)
+            }
+            Kind::Query => {
+                if !account.is_empty() {
+                    self.need_account(account).await?;
+                }
+                let lang = prompts::language(question);
+                let (s, u) = prompts::query_prompt(lang, &today, question);
+                (s, u, prompts::query_grammar(), lang)
+            }
+        };
+        let user = if chosen.thinks { format!("{user} /no_think") } else { user };
+        self.set_status(id, "loading");
+        let model = self.model(chosen).await?;
+        self.set_status(id, "writing");
+        let l = limits(kind);
+        let (smart, job) = (self.smart().clone(), id.to_string());
+        let stop = cancel.clone();
+        let out = crate::blocking(move || {
+            let req = Request { system: &system, user: &user, grammar: Some(&grammar), max_tokens: l.tokens, max_time: l.time, temperature: l.temperature };
+            let mut progress = |n: usize| {
+                if let Some(j) = lock(&smart.jobs).get_mut(&job) {
+                    j.view.tokens = n;
+                }
+            };
+            model.generate(&req, &stop, &mut progress)
+        })
+        .await?;
+        self.unload_when_idle();
+        let out = out.map_err(|e| match e {
+            brevduva_llm::LlmError::TooLong { .. } => refuse(Refusal::TooLarge, "The conversation is too long for the model."),
+            e => refuse(Refusal::Unavailable, &format!("The model stopped: {e}")),
+        })?;
+        if out.stop == Stop::Cancelled {
+            return Ok(None);
+        }
+        crate::note!("smart: {:?} with {} prompt tokens, {} written in {:.1} s ({:?})", kind, out.prompt_tokens, out.tokens, out.elapsed.as_secs_f32(), out.stop);
+        let cut = out.stop != Stop::End;
+        let lang = lang.code();
+        Ok(Some(match kind {
+            Kind::Summary => {
+                let s = parse::summary(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                json!({ "summary": s, "language": lang, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+            }
+            Kind::Actions => {
+                let a = parse::actions(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                json!({ "actions": a, "language": lang, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+            }
+            Kind::Query => {
+                let made = parse::query(&out.text).unwrap_or_default();
+                let (query, dropped) = crate::search::clean_query(&made);
+                if query.is_empty() {
+                    // nothing the search can use: the question's own words, as a plain search
+                    let (plain, _) = crate::search::clean_query(&plain_words(question));
+                    json!({ "query": plain, "made": made, "dropped": dropped, "fallback": true })
+                } else {
+                    json!({ "query": query, "made": made, "dropped": dropped, "fallback": false })
+                }
+            }
+        }))
+    }
+
+    async fn need_account(&self, account: &str) -> Result<(), Error> {
+        let a = account.to_string();
+        let n: i64 = self.read(move |db| db.query_row("select count(*) from accounts where id = ?1", [a], |r| r.get(0))).await?;
+        if n == 0 {
+            return Err(refuse(Refusal::NotFound, "That account was not found."));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_as_plain_words() {
+        assert_eq!(plain_words("the PDF Johan sent before Christmas?"), "pdf johan before christmas");
+        assert_eq!(plain_words("Vad skickade jag till Lisa om budgeten"), "lisa budgeten");
+        assert_eq!(plain_words("from:anna \"quoted\" -x"), "anna quoted x");
+        assert_eq!(plain_words("???"), "");
+    }
+
+    #[tokio::test]
+    async fn off_until_turned_on_and_off_forgets() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let s = core.smart_status().await.unwrap();
+        assert_eq!(s["enabled"], json!(false));
+        assert_eq!(s["model"], Value::Null);
+        assert_eq!(s["models"].as_array().unwrap().len(), CATALOG.len());
+        assert_eq!(s["models"][0]["downloaded"], json!(false));
+        assert!(s["models"][0].get("url").is_none(), "the download address stays inside");
+        let e = core.start_smart_job(json!({ "kind": "query", "question": "mail from anna" })).await.unwrap_err();
+        assert!(matches!(e, Error::Refused(Refusal::Forbidden, _)), "{e:?}");
+
+        let s = core.set_smart(json!({ "enabled": true, "model": "qwen2.5-1.5b" })).await.unwrap();
+        assert_eq!((s["enabled"].clone(), s["model"].clone()), (json!(true), json!("qwen2.5-1.5b")));
+        // on, but the model isn't downloaded
+        let e = core.start_smart_job(json!({ "kind": "summary", "messageIds": ["1"] })).await.unwrap_err();
+        assert!(e.to_string().contains("isn't downloaded"), "{e}");
+        assert!(core.set_smart(json!({ "model": "gpt-9" })).await.is_err());
+        assert!(core.start_smart_job(json!({ "kind": "summary", "messageIds": ["1; drop"] })).await.is_err());
+        assert!(core.start_smart_job(json!({ "kind": "poem" })).await.is_err());
+
+        // what was kept is sealed, and turning off forgets it
+        core.keep("summary:x:1:2:2", &json!({ "summary": { "summary": "secret plans" } })).await.unwrap();
+        let raw: Vec<u8> = core.read(|db| db.query_row("select sealed from smart_cache", [], |r| r.get(0))).await.unwrap();
+        assert!(!String::from_utf8_lossy(&raw).contains("secret plans"));
+        assert_eq!(core.cached("summary:x:1:2:2").await.unwrap().unwrap()["summary"]["summary"], json!("secret plans"));
+        assert!(core.cached("summary:x:1:2:3").await.unwrap().is_none());
+        core.set_smart(json!({ "enabled": false })).await.unwrap();
+        assert!(core.cached("summary:x:1:2:2").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_model_file_must_be_a_gguf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let bad = dir.path().join("x.gguf");
+        std::fs::write(&bad, b"<html>").unwrap();
+        assert!(core.use_model_file(json!({ "path": bad })).await.unwrap_err().to_string().contains("not a GGUF"));
+        assert!(core.use_model_file(json!({ "path": "relative.gguf" })).await.is_err());
+        let good = dir.path().join("m.gguf");
+        std::fs::write(&good, b"GGUF\x03\x00\x00\x00").unwrap();
+        let s = core.use_model_file(json!({ "path": good })).await.unwrap();
+        assert_eq!(s["model"], json!("file"));
+        assert_eq!(s["file"]["found"], json!(true));
+        assert_eq!(s["file"]["size"], json!(8));
+    }
+
+    #[tokio::test]
+    async fn download_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert!(matches!(core.download_model("nope").await, Err(Error::Refused(Refusal::NotFound, _))));
+        let m = &CATALOG[2];
+        std::fs::create_dir_all(core.models_dir()).unwrap();
+        std::fs::write(core.models_dir().join(m.file), b"GGUF").unwrap();
+        assert!(matches!(core.download_model(m.id).await, Err(Error::Refused(Refusal::Conflict, _))));
+        let s = core.delete_model(m.id).await.unwrap();
+        assert_eq!(s["models"][2]["downloaded"], json!(false));
+        assert!(!core.models_dir().join(m.file).exists());
+        // a paused download that is cancelled leaves no part behind
+        std::fs::write(models::part_of(&core.models_dir().join(m.file)), b"GG").unwrap();
+        *lock(&core.smart().download) = Some(DownloadState { model: m.id.into(), status: "paused", received: 2, total: m.size, error: None });
+        let s = core.stop_download(true).await.unwrap();
+        assert_eq!(s["download"], Value::Null);
+        assert!(!models::part_of(&core.models_dir().join(m.file)).exists());
+    }
+
+    /// With `BREVDUVA_TEST_MODEL` set to a GGUF file (Qwen2.5 0.5B Instruct, say): a summary of a small conversation,
+    /// what to do, and a question turned into a query, each timed.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs a model file (BREVDUVA_TEST_MODEL)"]
+    async fn live_with_a_real_model() {
+        let path = PathBuf::from(std::env::var("BREVDUVA_TEST_MODEL").expect("BREVDUVA_TEST_MODEL"));
+        let mails = vec![
+            MailText { from: "Anna Lind <anna@example.com>".into(), to: "me@example.com".into(), date: "2026-12-08 09:12".into(), subject: "Budget 2027".into(),
+                text: "Hi,\n\nCould you send me the budget draft for 2027 before Friday 18 December? The board meets on the 21st.\nAlso: do we keep the Stockholm office?\n\nThanks, Anna".into() },
+            MailText { from: "Me <me@example.com>".into(), to: "anna@example.com".into(), date: "2026-12-08 11:40".into(), subject: "Re: Budget 2027".into(),
+                text: "Hi Anna,\n\nYes, I'll send it by Thursday. We decided last week to keep Stockholm until June.\n\nOn Tue, 8 Dec 2026, Anna wrote:\n> Could you send me".into() },
+            MailText { from: "Anna Lind <anna@example.com>".into(), to: "me@example.com".into(), date: "2026-12-09 08:03".into(), subject: "Re: Budget 2027".into(),
+                text: "Great. One more thing: who books the room for the board meeting? Can you check with Bo?\n\nAnna".into() },
+        ];
+        let model = Model::load(&path).unwrap();
+        let text = prompts::conversation(&mails, BUDGET);
+        let cancel = AtomicBool::new(false);
+        let ask = |kind: Kind, system: String, user: String, grammar: String| {
+            let l = limits(kind);
+            let t = Instant::now();
+            let out = model.generate(&Request { system: &system, user: &user, grammar: Some(&grammar), max_tokens: l.tokens, max_time: l.time, temperature: l.temperature }, &cancel, &mut |_| {}).unwrap();
+            eprintln!("--- {kind:?}: {} prompt tokens, {} written, {:.1} s, {:?}\n{}\n", out.prompt_tokens, out.tokens, t.elapsed().as_secs_f32(), out.stop, out.text);
+            out.text
+        };
+        let lang = prompts::language(&text);
+        assert_eq!(lang, Lang::En);
+        let (s, u) = prompts::summary_prompt(lang, "Me <me@example.com>", &text);
+        let summary = parse::summary(&ask(Kind::Summary, s, u, prompts::summary_grammar())).expect("a summary");
+        eprintln!("parsed: {summary:#?}");
+        assert!(!summary.summary.is_empty());
+        let (s, u) = prompts::actions_prompt(lang, "Me <me@example.com>", "2026-12-12 (Saturday)", &text);
+        let actions = parse::actions(&ask(Kind::Actions, s, u, prompts::actions_grammar())).expect("actions");
+        eprintln!("parsed: {actions:#?}");
+        let q = "the PDF Johan sent before Christmas";
+        let (s, u) = prompts::query_prompt(prompts::language(q), "2026-12-12 (Saturday)", q);
+        let made = parse::query(&ask(Kind::Query, s, u, prompts::query_grammar())).unwrap_or_default();
+        let (query, dropped) = crate::search::clean_query(&made);
+        eprintln!("query: {query:?} (made {made:?}, dropped {dropped:?})");
+    }
+}
