@@ -56,9 +56,9 @@ notify-rust = "4"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 [target.'cfg(windows)'.dependencies]
-# new-mail notifications (toasts) whose click opens a brevduva: link, and the default mail app's registration; the
-# version webview2-com uses
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "Foundation_Collections", "Win32_UI_Shell", "Win32_System_Com", "Win32_Security_Credentials"] }
+# new-mail notifications (toasts) whose click opens a brevduva: link, the default mail app's registration and the
+# accent colour (UISettings); the version webview2-com uses
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "UI_ViewManagement", "Foundation_Collections", "Win32_UI_Shell", "Win32_System_Com", "Win32_Security_Credentials"] }
 # WebView2 itself, for its right-click menu (trim_context_menu); the version wry uses
 webview2-com = "0.39"
 

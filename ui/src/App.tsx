@@ -1,7 +1,7 @@
 import { usePendingChanges } from "./connection.ts";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
-import { api, folderPath, liveEvents, refreshSoon, sortFolders, type Folder } from "./api.ts";
+import { api, folderPath, liveEvents, refreshSoon, sortFolders, undoMove, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
@@ -19,7 +19,7 @@ import { installKeys, useActions } from "./commands.ts";
 import { Resizer } from "./Resizer.tsx";
 import { desktop, onDesktop, tellDesktopReady } from "./embed.ts";
 import { ncBaseUrl } from "./nc.ts";
-import type { ScheduledItem } from "./Scheduled.tsx";
+import { inOutbox, retryLabel, type ScheduledItem } from "./outbox.ts";
 import { Help, Palette, Scheduled, WaitingReply } from "./modals.tsx";
 import { refreshFollowUps, useFollowUps } from "./followUps.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -206,10 +206,16 @@ function MailApp() {
   // ---- messages waiting to be sent (undo-send) and ones that failed: a failure is never silent ----
   const reported = useRef(new Set<string>());
   const checkOutbox = useCallback(async () => {
-    const list = await api<{ id: string; subject: string; status: string; error: string | null; to: string[]; sendAt: string; scheduled?: boolean }[]>("/outbox").catch(() => []);
-    setScheduled(list.filter((o) => o.status === "pending" && o.scheduled));
+    const list = await api<(ScheduledItem & { status: string; error: string | null })[]>("/outbox").catch(() => []);
+    setScheduled(list.filter(inOutbox));
     refreshFollowUps(); // (reminders change with the outbox's event too)
     for (const o of list) {
+      // the first time sending failed for a reason that may pass: said once, then it's in the outbox until it goes
+      if (o.status === "pending" && o.retry && !reported.current.has(`retry:${o.id}`)) {
+        reported.current.add(`retry:${o.id}`);
+        toast({ ttl: 12000, message: `"${o.subject || "(no subject)"}" is not sent yet: ${o.error ?? "The server could not be reached."} ${retryLabel(o)}.`,
+          action: { label: "Outbox", run: () => { setMode("mail"); setSchedOpen(true); } } });
+      }
       if (o.status !== "failed" || reported.current.has(o.id)) continue;
       reported.current.add(o.id);
       // (the toast's X only hides the toast; this deletes the message, so it asks first)
@@ -221,7 +227,7 @@ function MailApp() {
           catch (e: any) { toast({ kind: "error", message: `Not discarded: ${e.message}` }); }
         } } });
     }
-  }, [toast, dialog]);
+  }, [toast, dialog, setMode]);
   useEffect(() => { checkOutbox(); }, [checkOutbox]);
 
   // ---- live updates: the server pushes an event whenever a sync finished (IMAP IDLE, polling, actions) ----
@@ -355,7 +361,9 @@ function MailApp() {
     sentToast(toast, s, setCompose);
   };
   // the composer in a window of its own: sent from there, Undo is here (and opens the message here again)
-  useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); });
+  useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); },
+    // a message window archived or deleted its message: said here, with Undo
+    (message, undo) => toast({ message, action: undo ? { label: "Undo", run: () => undoMove(undo).then(() => { loadFolders(); refreshSoon(); }).catch((e) => toast({ kind: "error", message: e.message })) } : undefined }));
 
   // ---- the desktop app: the composer and Settings open as windows of their own (popout.ts). Whatever opens them sets
   // compose or view as before; here that becomes a window. Only if no window opens are they shown in this one. ----
@@ -518,7 +526,7 @@ function MailApp() {
           {(accounts.length > 1 || scheduled.length > 0 || followUps.length > 0) && (
             <div className="nav-views" aria-label="Across all accounts">
               {accounts.length > 1 && <button className={`nav-item${unifiedOn ? " active" : ""}`} onClick={() => openFolder("unified")}><Icon name="inbox" size={16} /><span className="nav-name">All inboxes</span>{unifiedFolder.unseen > 0 && <span className="nav-count">{unifiedFolder.unseen.toLocaleString()}</span>}</button>}
-              {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name="clock" size={16} /><span className="nav-name">Scheduled</span><span className="nav-count">{scheduled.length}</span></button>}
+              {scheduled.length > 0 && <button className="nav-item" onClick={() => { setSchedOpen(true); setNavOpen(false); }}><Icon name={scheduled.some((o) => o.status === "failed" || o.retry) ? "alert" : "clock"} size={16} /><span className="nav-name">{scheduled.some((o) => o.status === "failed" || o.retry) ? "Outbox" : "Scheduled"}</span><span className="nav-count">{scheduled.length}</span></button>}
               {followUps.length > 0 && <button className="nav-item" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">Waiting for reply</span><span className="nav-count">{followUps.length}</span></button>}
             </div>
           )}

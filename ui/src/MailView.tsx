@@ -29,6 +29,7 @@ import { INBOX_TABS, decide, decidedText, loadScreener, undecide, useSplitInbox,
 import { unsubscribeRow } from "./unsubscribe.ts";
 import { useActions } from "./commands.ts";
 import { mailActs, menuAt } from "./mailActs.ts";
+import { openMessageWindow, ownWindows } from "./popout.ts";
 
 const PAGE = 50;
 const LATER_PAGE = 150;
@@ -142,7 +143,8 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
           onClick={(e) => { e.stopPropagation(); fns.toggle(index, e.shiftKey); }} />
       </label>
       <button draggable onMouseEnter={() => fns.hover(m)} onMouseLeave={fns.leave} onDragStart={(e) => fns.drag(e, m, rowKey)}
-        className={`msg${m.seen ? "" : " unseen"}${active ? " active" : ""}${many ? " thread" : ""}`} onClick={(e) => fns.open(e, index)}>
+        className={`msg${m.seen ? "" : " unseen"}${active ? " active" : ""}${many ? " thread" : ""}`} onClick={(e) => fns.open(e, index)}
+        onDoubleClick={() => { if (ownWindows) openMessageWindow(m.id); }}>
         {table ? <>
           <span className="tc-icon">{m.flagged && <Icon name="star" size={12} filled className="star-on" title="Starred" />}</span>
           <span className="tc-icon">{m.hasAttachments && <Icon name="paperclip" size={12} title="Has attachments" />}</span>

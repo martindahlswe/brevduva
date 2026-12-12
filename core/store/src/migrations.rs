@@ -500,6 +500,13 @@ const MIGRATIONS: &[&str] = &[
     // forgotten) to fill it in.
     "alter table dav_contacts add column photo text not null default '';
      update dav_contacts set etag = '';",
+    // 19 (1.2): sending that recovers by itself. A message whose sending failed for a while (the connection, a busy
+    // server) waits again ('pending', error = why) until `send_at`: `retry` says how ('later', or 'offline': waiting
+    // for the connection, which isn't counted), `attempts` how many tries failed, `failing_since` (milliseconds) when
+    // the first one did, so it stops after a day.
+    "alter table outbox add column retry text;
+     alter table outbox add column attempts integer not null default 0;
+     alter table outbox add column failing_since integer;",
 ];
 
 pub(crate) const fn latest() -> i64 {

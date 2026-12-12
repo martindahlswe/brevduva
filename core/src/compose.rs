@@ -457,11 +457,11 @@ impl Core {
     pub(crate) async fn deliver(&self, account_id: &str, p: &Prepared, delivered: impl AsyncFnOnce() -> Result<(), Error>) -> Result<(), Error> {
         let (imap, smtp_server) = self.account_servers(account_id).await?;
         if !p.to.is_empty() {
-            smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
+            smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await.map_err(smtp_refused)?;
         }
         // Bcc copies encrypted one by one go in transactions of their own
         for (to, raw) in &p.copies {
-            smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
+            smtp::send(&smtp_server, &p.from, std::slice::from_ref(to), raw).await.map_err(smtp_refused)?;
         }
         delivered().await?;
         if auto_saves_sent(&smtp_server.host) {
@@ -712,7 +712,7 @@ impl Core {
                 date_ms: store::now_ms(),
             });
             let (_, smtp_server) = self.account_servers(&m.account_id).await?;
-            smtp::send(&smtp_server, &from.email, std::slice::from_ref(&to), &raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))?;
+            smtp::send(&smtp_server, &from.email, std::slice::from_ref(&to), &raw).await.map_err(smtp_refused)?;
         }
         let uid = m.uid;
         // the server may not keep keywords
@@ -844,6 +844,17 @@ impl Core {
     }
 }
 
+/// An SMTP failure as the core's error: what may work later is `Lost`, no network `Offline` (the outbox tells them
+/// apart from a refusal, which stops).
+pub(crate) fn smtp_refused(e: smtp::SmtpError) -> Error {
+    let why = match e.1 {
+        smtp::Failure::Offline => Refusal::Offline,
+        smtp::Failure::Temporary => Refusal::Lost,
+        smtp::Failure::Permanent => Refusal::Unavailable,
+    };
+    Error::Refused(why, e.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,3 +932,4 @@ mod tests {
         assert!(back.contains("<u>du</u>"), "{back}");
     }
 }
+

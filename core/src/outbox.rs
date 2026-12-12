@@ -5,6 +5,9 @@
 //!  - one attempt has two minutes; a message still "sending" after five minutes was being sent by a run that stopped,
 //!    and is never sent again by itself: it is marked failed, with a word to check Sent first
 //!  - what failed stays listed until it's removed, so a failure is never silent
+//!  - a failure that may pass (the connection, a busy server) is tried again by itself after 1, 2, 5, 10 and 30
+//!    minutes, then every 30 minutes for a day; with no network at all it waits for the connection without counting.
+//!    A refusal (no such address, the sign-in, too large) stops at once, with what to do. "Send now" tries at once.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -26,6 +29,13 @@ fn max_queued() -> i64 {
 const MAX_IN_FLIGHT: usize = 8;
 const SEND_DEADLINE: Duration = Duration::from_secs(120);
 const STALE_SENDING_MS: i64 = 5 * 60_000;
+/// The waits between tries of a message that failed for a reason that may pass, then [`RETRY_LAST`] each time.
+const RETRY_MINUTES: [i64; 5] = [1, 2, 5, 10, 30];
+const RETRY_LAST_MS: i64 = 30 * 60_000;
+/// How long a message is tried again before it's given up on.
+const RETRY_FOR_MS: i64 = 24 * 3_600_000;
+/// How often a message waiting for the connection looks again.
+const OFFLINE_LOOK_MS: i64 = 30_000;
 const MAYBE_SENT: &str = "It may have been delivered: check Sent before sending it again.";
 
 /// Accounts with a delivery running.
@@ -47,6 +57,38 @@ pub struct Waiting {
     pub status: String,
     pub error: Option<String>,
     pub scheduled: bool,
+    /// A waiting message that failed before: "later" (tried again at `send_at`) or "offline" (when the connection is
+    /// back); `error` says why it failed.
+    pub retry: Option<String>,
+    pub attempts: i64,
+}
+
+/// What to do after a failed try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterFailure {
+    /// No network: look again soon, without counting the try.
+    WaitForConnection,
+    /// It may pass: try again later, counted.
+    TryLater,
+    /// Trying again won't help: stop, and say why.
+    Stop,
+}
+
+/// Sorts a failed send: what may pass (the connection, a busy server, the database busy) is tried again.
+pub(crate) fn after_failure(e: &Error) -> AfterFailure {
+    match e {
+        Error::Refused(Refusal::Offline, _) => AfterFailure::WaitForConnection,
+        Error::Refused(Refusal::Lost, _) | Error::Store(_) | Error::Stopped(_) => AfterFailure::TryLater,
+        _ => AfterFailure::Stop,
+    }
+}
+
+/// When to try again after `attempts` failed tries (counting the one just now) that began failing at `since`, or None
+/// when it has been tried for long enough.
+pub(crate) fn next_try(attempts: i64, since: i64, now: i64) -> Option<i64> {
+    let wait = usize::try_from(attempts - 1).ok().and_then(|i| RETRY_MINUTES.get(i)).map(|m| m * 60_000).unwrap_or(RETRY_LAST_MS);
+    let at = now + wait;
+    (at - since <= RETRY_FOR_MS).then_some(at)
 }
 
 pub(crate) fn iso(ms: i64) -> String {
@@ -114,7 +156,7 @@ impl Core {
     pub async fn outbox(&self) -> Result<Vec<Waiting>, Error> {
         self.read(|c| {
             c.prepare(
-                "select id, account_id, subject, to_addrs, send_at, status, error, send_at - created_at > 120000 from outbox
+                "select id, account_id, subject, to_addrs, send_at, status, error, retry is null and send_at - created_at > 120000, retry, attempts from outbox
                  where status in ('pending', 'sending', 'failed') order by send_at, id",
             )?
             .query_map([], |r| {
@@ -127,6 +169,8 @@ impl Core {
                     status: r.get(5)?,
                     error: r.get(6)?,
                     scheduled: r.get(7)?,
+                    retry: r.get(8)?,
+                    attempts: r.get(9)?,
                 })
             })?
             .collect()
@@ -149,11 +193,28 @@ impl Core {
         Ok(json!({ "cancelled": true }))
     }
 
-    /// Sends a waiting message now (skips the rest of its wait).
+    /// Sends a waiting message now (skips the rest of its wait, or the wait before the next try); a failed one is
+    /// tried once more, from the start.
     pub async fn send_outbox_now(&self, id: &str) -> Result<Value, Error> {
         let id = id.parse::<i64>().unwrap_or(-1);
         let now = store::now_ms();
-        self.read(move |c| c.execute("update outbox set send_at = ?2 where id = ?1 and status = 'pending'", params![id, now])).await?;
+        let changed = self
+            .read(move |c| {
+                c.execute(
+                    "update outbox set send_at = ?2,
+                       retry = case when status = 'failed' then null else retry end,
+                       attempts = case when status = 'failed' then 0 else attempts end,
+                       failing_since = case when status = 'failed' then null else failing_since end,
+                       error = case when status = 'failed' then null else error end,
+                       status = 'pending'
+                     where id = ?1 and (status = 'pending' or (status = 'failed' and raw is not null))",
+                    params![id, now],
+                )
+            })
+            .await?;
+        if changed == 0 {
+            return Err(Error::Refused(Refusal::Conflict, "It is being sent already, or it can no longer be sent.".into()));
+        }
         self.outbox_tick().await;
         Ok(json!({ "ok": true }))
     }
@@ -188,7 +249,7 @@ impl Core {
         let stale = format!("Sending was interrupted. {MAYBE_SENT}");
         self.read(move |c| {
             c.execute(
-                "update outbox set status = 'failed', error = ?1 where status = 'sending'
+                "update outbox set status = 'failed', retry = null, error = ?1 where status = 'sending'
                    and (claimed_at is null or claimed_at < ?2 or account_id not in (select value from json_each(?3)))",
                 params![stale, now - STALE_SENDING_MS, held],
             )
@@ -280,13 +341,135 @@ impl Core {
                 crate::note!("queued message {} was sent, but the copy in Sent was not saved: {e}", r.id);
             } else {
                 crate::note!("queued message {} could not be sent: {e}", r.id);
-                let (id, msg) = (r.id, e.to_string());
-                if let Err(e2) = self.read(move |c| c.execute("update outbox set status = 'failed', error = ?2 where id = ?1 and status = 'sending'", params![id, msg])).await {
+                if let Err(e2) = self.failed_try(r.id, &e).await {
                     crate::note!("could not mark queued message as failed: {e2}");
                 }
             }
         }
         self.outbox.in_flight.lock().unwrap_or_else(|p| p.into_inner()).remove(&r.account_id);
         self.publish(Event::Outbox { account_id: r.account_id });
+    }
+
+    /// A try that failed: waits again (for the connection, or until the next try), or stops with the reason.
+    async fn failed_try(&self, id: i64, e: &Error) -> Result<(), Error> {
+        let (msg, now) = (e.to_string(), store::now_ms());
+        let after = after_failure(e);
+        self.read(move |c| {
+            use crate::store::rusqlite::OptionalExtension;
+            let Some((attempts, since)): Option<(i64, Option<i64>)> =
+                c.query_row("select attempts, failing_since from outbox where id = ?1 and status = 'sending'", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?
+            else {
+                return Ok(0);
+            };
+            let since = since.unwrap_or(now);
+            match after {
+                AfterFailure::WaitForConnection => c.execute(
+                    "update outbox set status = 'pending', retry = 'offline', error = ?2, send_at = ?3, claimed_at = null where id = ?1 and status = 'sending'",
+                    params![id, msg, now + OFFLINE_LOOK_MS],
+                ),
+                AfterFailure::TryLater => match next_try(attempts + 1, since, now) {
+                    Some(at) => c.execute(
+                        "update outbox set status = 'pending', retry = 'later', error = ?2, send_at = ?3, attempts = ?4, failing_since = ?5, claimed_at = null
+                         where id = ?1 and status = 'sending'",
+                        params![id, msg, at, attempts + 1, since],
+                    ),
+                    None => c.execute(
+                        "update outbox set status = 'failed', retry = null, error = ?2, attempts = ?3 where id = ?1 and status = 'sending'",
+                        params![id, format!("Brevduva tried for a day and gave up. The last try failed: {msg}"), attempts + 1],
+                    ),
+                },
+                AfterFailure::Stop => c.execute("update outbox set status = 'failed', retry = null, error = ?2 where id = ?1 and status = 'sending'", params![id, msg]),
+            }
+        })
+        .await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIN: i64 = 60_000;
+
+    #[test]
+    fn the_waits_grow_then_stay_at_half_an_hour() {
+        let start = 1_000_000;
+        let waits: Vec<i64> = (1..=7).map(|n| next_try(n, start, start).unwrap() - start).collect();
+        assert_eq!(waits, [MIN, 2 * MIN, 5 * MIN, 10 * MIN, 30 * MIN, 30 * MIN, 30 * MIN]);
+    }
+
+    #[test]
+    fn it_stops_after_a_day() {
+        let start = 0;
+        assert_eq!(next_try(40, start, 23 * 60 * MIN), Some(23 * 60 * MIN + 30 * MIN));
+        assert_eq!(next_try(41, start, 23 * 60 * MIN + 31 * MIN), None);
+        // from the first failure: the 1 + 2 + 5 + 10 + 30 minutes, then every half hour, about 50 tries in a day
+        let (mut now, mut n) = (start, 0);
+        while let Some(at) = next_try(n + 1, start, now) {
+            now = at;
+            n += 1;
+        }
+        assert!((48..=52).contains(&n), "{n} tries");
+        assert!(now <= start + RETRY_FOR_MS);
+    }
+
+    #[tokio::test]
+    async fn a_failed_try_waits_again_or_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.read(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', 'h', 993, 'tls', 'u', 'p', 'h', 465, 'tls', 'u', 'p', 0);
+                 insert into outbox (id, account_id, from_addr, to_addrs, subject, raw, send_at, status, created_at)
+                   values (1, 'a', 'me@x.test', '[\"bo@x.test\"]', 'Hi', x'00', 0, 'sending', 0);",
+            )
+        })
+        .await
+        .unwrap();
+        let sending = |core: &Core| {
+            let core = core.clone();
+            async move { core.read(|c| c.execute("update outbox set status = 'sending' where id = 1", [])).await.unwrap() }
+        };
+        let now = store::now_ms();
+        // the server busy: tried again in a minute, counted
+        core.failed_try(1, &Error::Refused(Refusal::Lost, "The outgoing mail server is busy.".into())).await.unwrap();
+        let w = core.outbox().await.unwrap().remove(0);
+        assert_eq!((w.status.as_str(), w.retry.as_deref(), w.attempts, w.error.as_deref(), w.scheduled), ("pending", Some("later"), 1, Some("The outgoing mail server is busy."), false));
+        let at = chrono::DateTime::parse_from_rfc3339(&w.send_at).unwrap().timestamp_millis();
+        assert!((now + MIN - 1000..=now + MIN + 5000).contains(&at), "{at}");
+        // no network: waits for the connection, not counted
+        sending(&core).await;
+        core.failed_try(1, &Error::Refused(Refusal::Offline, "No network.".into())).await.unwrap();
+        let w = core.outbox().await.unwrap().remove(0);
+        assert_eq!((w.retry.as_deref(), w.attempts), (Some("offline"), 1));
+        // a day of failing: given up
+        sending(&core).await;
+        core.read(|c| c.execute("update outbox set failing_since = 0 where id = 1", [])).await.unwrap();
+        core.failed_try(1, &Error::Refused(Refusal::Lost, "Busy.".into())).await.unwrap();
+        let w = core.outbox().await.unwrap().remove(0);
+        assert_eq!((w.status.as_str(), w.retry), ("failed", None));
+        assert!(w.error.unwrap().starts_with("Brevduva tried for a day"));
+        // a refusal stops at once, with the reason
+        sending(&core).await;
+        core.failed_try(1, &Error::Refused(Refusal::Unavailable, "The server refused bo@x.test: no such address.".into())).await.unwrap();
+        let w = core.outbox().await.unwrap().remove(0);
+        assert_eq!((w.status.as_str(), w.retry, w.error.as_deref()), ("failed", None, Some("The server refused bo@x.test: no such address.")));
+    }
+
+    #[test]
+    fn failures_are_sorted() {
+        let r = |why, m: &str| Error::Refused(why, m.into());
+        assert_eq!(after_failure(&r(Refusal::Offline, "no network")), AfterFailure::WaitForConnection);
+        assert_eq!(after_failure(&r(Refusal::Lost, "busy")), AfterFailure::TryLater);
+        assert_eq!(after_failure(&r(Refusal::Unavailable, "The server refused bo@x: no such address.")), AfterFailure::Stop);
+        assert_eq!(after_failure(&r(Refusal::NotFound, "no account")), AfterFailure::Stop);
+        // a real refusal from the server, through the core's error
+        let e = crate::compose::smtp_refused(crate::mail::smtp::refused(550, "5.1.1 <bo@x.test>: User unknown"));
+        assert_eq!(after_failure(&e), AfterFailure::Stop);
+        assert_eq!(e.to_string(), "The server refused bo@x.test: no such address. Check the address, then send it again.");
+        assert_eq!(after_failure(&crate::compose::smtp_refused(crate::mail::smtp::refused(421, "try later"))), AfterFailure::TryLater);
     }
 }

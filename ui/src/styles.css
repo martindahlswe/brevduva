@@ -887,6 +887,13 @@ html.native-chrome .settings-solo-drag { display: block; position: absolute; ins
 html.native-chrome[data-platform=darwin] .settings-solo .settings-nav { padding-top: 52px; }
 html.native-chrome[data-platform=darwin] .settings-solo .settings-panel { padding-top: 44px; }
 .compose-solo { width: 100%; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; }
+/* a message as a window of its own (MessageWindow.tsx): the reader fills it; on a Mac a strip at the top, under the
+   window buttons, moves the window */
+html.message-solo-page, html.message-solo-page body { height: 100%; overflow: hidden; }
+.message-solo { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+.message-solo > .reader { flex: 1; min-height: 0; }
+.message-solo-drag { display: none; }
+html.native-chrome[data-platform=darwin] .message-solo-drag { display: block; flex: none; height: 36px; -webkit-app-region: drag; app-region: drag; }
 .compose-solo-note { height: 100vh; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; color: var(--c-muted); }
 /* the desktop app on a Mac draws its window buttons over the page (at 18, 18): the header leaves room for them and moves the window */
 html.native-chrome .compose-solo .modal-head { -webkit-app-region: drag; app-region: drag; }

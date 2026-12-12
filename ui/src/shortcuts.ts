@@ -102,6 +102,7 @@ export const COMMANDS: CommandDef[] = [
   c("calDay", "Day", "Calendar", "calendar", ["d"], { fixed: true, noPalette: true }),
   c("calWeek", "Week", "Calendar", "calendar", ["w"], { fixed: true, noPalette: true }),
   c("calMonth", "Month", "Calendar", "calendar", ["m"], { fixed: true, noPalette: true }),
+  c("calYear", "Year", "Calendar", "calendar", ["y"], { fixed: true, noPalette: true }),
   c("calAgenda", "Agenda", "Calendar", "calendar", ["a"], { fixed: true, noPalette: true }),
   c("calNew", "New event", "Calendar", "calendar", ["c"], { fixed: true, noPalette: true }),
   c("calSearch", "Search events", "Calendar", "calendar", ["/"], { fixed: true, noPalette: true }),
