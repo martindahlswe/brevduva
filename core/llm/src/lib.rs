@@ -344,8 +344,12 @@ impl Model {
             if writing.elapsed() >= req.max_time {
                 break Stop::TimeLimit;
             }
-            // (sample also accepts the token: the grammar and the penalties move on with it)
-            let token = sampler.sample(&ctx, logits_at);
+            // the samplers pick a token, then accept it (the grammar and the penalties move on with it); accepting is
+            // where llama.cpp throws when a grammar can't go on, and try_accept catches that ("common" feature)
+            let mut candidates = ctx.token_data_array_ith(logits_at);
+            candidates.apply_sampler(&mut sampler);
+            let token = candidates.selected_token().ok_or_else(|| LlmError::Failed("no token was chosen".into()))?;
+            sampler.try_accept(token).map_err(|e| LlmError::Failed(format!("the answer could not go on: {e}")))?;
             if vocab.is_eog(token) {
                 break Stop::End;
             }
