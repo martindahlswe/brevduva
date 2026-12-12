@@ -683,7 +683,8 @@ pub fn resync_of(data: Vec<Data<'_>>, known: &[u32]) -> Resync {
     let mut out = Resync::default();
     for d in data {
         match d {
-            Data::Vanished { known_uids, .. } => out.vanished.extend(expand(&known_uids, &known)),
+            // only the resync's own answer: a plain VANISHED is an expunge in the folder that was open before
+            Data::Vanished { earlier: true, known_uids } => out.vanished.extend(expand(&known_uids, &known)),
             Data::Fetch { items, .. } => {
                 let (mut uid, mut flags) = (0, None);
                 for i in items.into_iter() {
@@ -955,6 +956,45 @@ mod tests {
         let r = r.expect("resynced");
         assert_eq!(r.vanished, vec![2, 3]);
         assert_eq!(r.flags, vec![(5, vec!["\\Seen".to_string()]), (7, vec!["\\Flagged".to_string(), "$Work".to_string()])]);
+    }
+
+    /// Opening a folder while another is open (no UNSELECT): what the server says of the folder left, before CLOSED,
+    /// is not taken for the one opened (its deletions, flag changes and counts); nor is a plain VANISHED, which is
+    /// an expunge in the folder left, from a server that doesn't send CLOSED.
+    #[tokio::test]
+    async fn what_came_before_closed_is_about_the_folder_left() {
+        let port = scripted(script(vec![
+            ("SELECT Other (CONDSTORE)", vec!["* 30 EXISTS", "* OK [UIDVALIDITY 5] ok", "* OK [HIGHESTMODSEQ 70] ok", "{tag} OK done"]),
+            ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
+            (
+                "SELECT QTest (QRESYNC (1796982001 11 1:10))",
+                vec![
+                    "* VANISHED 4",
+                    "* 2 FETCH (UID 6 FLAGS (\\Deleted) MODSEQ (71))",
+                    "* 29 EXISTS",
+                    "* OK [HIGHESTMODSEQ 71] old",
+                    "* OK [CLOSED] Previous mailbox closed.",
+                    "* 8 EXISTS",
+                    "* OK [UIDVALIDITY 1796982001] UIDs valid",
+                    "* OK [UIDNEXT 11] next",
+                    "* OK [HIGHESTMODSEQ 16] Highest",
+                    "* VANISHED (EARLIER) 2",
+                    "* 3 FETCH (UID 5 FLAGS (\\Seen) MODSEQ (14))",
+                    "{tag} OK [READ-WRITE] Select completed",
+                ],
+            ),
+            ("SELECT Third (QRESYNC (1796982001 16 1:10))", vec!["* VANISHED 9", "* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 17] ok", "{tag} OK done"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        s.select("Other").await.unwrap();
+        let known: Vec<u32> = (1..=10).collect();
+        let (sel, r) = s.select_qresync("QTest", 1796982001, 11, &known).await.unwrap();
+        assert_eq!((sel.exists, sel.highest_modseq), (8, Some(16)));
+        let r = r.expect("resynced");
+        assert_eq!((r.vanished, r.flags), (vec![2], vec![(5, vec!["\\Seen".to_string()])]));
+        let (_, r) = s.select_qresync("Third", 1796982001, 16, &known).await.unwrap();
+        assert!(r.expect("resynced").vanished.is_empty());
     }
 
     /// A new UIDVALIDITY: the server ignores what was known, so nothing of its answer may be trusted as a delta.
