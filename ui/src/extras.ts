@@ -2,6 +2,7 @@
  * The pure parts of the smart folders (SmartFolders.tsx), "Make a filter from this message" (MakeFilter.tsx) and the
  * Tasks view (Tasks.tsx): no React, no page, so they are tested on their own (test/extras.test.ts).
  */
+import { t } from "./i18n.ts";
 
 // ---- smart folders ----
 
@@ -21,11 +22,11 @@ export interface FilterPick { key: string; label: string; field: string; op: str
 export function picksOf(h: FilterHints): FilterPick[] {
   const out: FilterPick[] = [];
   // the sender's address exactly (as the Screener does): "contains" would also catch jumbo@x.test for bo@x.test
-  if (h.from) out.push({ key: "from", label: "From", field: "from", op: "address-is", value: h.from });
-  if (h.listId) out.push({ key: "list", label: "Mailing list", field: "list-id", op: "contains", value: h.listId });
-  else if (h.to?.[0]?.address) out.push({ key: "to", label: "To", field: "to", op: "contains", value: h.to[0].address });
+  if (h.from) out.push({ key: "from", label: t("From"), field: "from", op: "address-is", value: h.from });
+  if (h.listId) out.push({ key: "list", label: t("Mailing list"), field: "list-id", op: "contains", value: h.listId });
+  else if (h.to?.[0]?.address) out.push({ key: "to", label: t("To"), field: "to", op: "contains", value: h.to[0].address });
   const subject = h.subject.replace(/^\s*((re|fwd?|aw|sv|vs|wg)\s*:\s*)+/i, "").trim().slice(0, 200);
-  if (subject) out.push({ key: "subject", label: "Subject", field: "subject", op: "contains", value: subject });
+  if (subject) out.push({ key: "subject", label: t("Subject"), field: "subject", op: "contains", value: subject });
   return out;
 }
 
@@ -56,9 +57,9 @@ export function dueLabel(due: string, now: Date, fmt: { date: (d: Date) => strin
   const dd = dueDay(due);
   const late = dueMs(due) < now.getTime();
   const time = due.length === 10 ? "" : ` ${fmt.time(d)}`;
-  const when = dd === today ? "Today" : dd === tomorrow ? "Tomorrow" : fmt.date(d);
-  return { text: `${late && dd !== today ? "Overdue · " : ""}${when}${time}`, late };
+  const when = (dd === today ? t("Today") : dd === tomorrow ? t("Tomorrow") : fmt.date(d)) + time;
+  return { text: late && dd !== today ? t("Overdue · {when}", { when }) : when, late };
 }
 
 /** iCalendar's 1 (highest) to 9 (lowest) as the app names them. */
-export const priorityName = (p: number) => (p === 0 ? "" : p <= 4 ? "High" : p === 5 ? "Medium" : "Low");
+export const priorityName = (p: number) => (p === 0 ? "" : p <= 4 ? t("High") : p === 5 ? t("Medium") : t("Low"));
