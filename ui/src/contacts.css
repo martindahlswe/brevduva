@@ -42,6 +42,7 @@
 .con-book-name { font-size: 12.5px; }
 .con-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .con-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+.con-actions .con-delete { align-self: center; }
 .con-fields { margin: 0; display: grid; gap: 2px; }
 .con-field { display: grid; grid-template-columns: 22px 110px minmax(0, 1fr); align-items: baseline; gap: 4px 8px; padding: 8px 0; border-top: 1px solid var(--c-border); }
 .con-field .icon { color: var(--c-muted); align-self: start; margin-top: 2px; }
