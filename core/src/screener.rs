@@ -533,7 +533,17 @@ impl Core {
                 }
             }
             let (a, h) = (address.clone(), serde_json::to_string(&have).unwrap_or_default());
-            let _ = me.read(move |c| c.execute("update screener set sieve_accounts = ?2 where address = ?1", params![a, h])).await;
+            let kept = me.read(move |c| c.execute("update screener set sieve_accounts = ?2 where address = ?1", params![a, h])).await;
+            if refuse && matches!(kept, Ok(0)) {
+                // forgotten (Undo) while the rules were being added: the forgetting read no rules to take out, so
+                // the ones added here go now, or the server would file the sender's mail into Junk for good
+                for acc in &have {
+                    if change(acc.clone(), Edit::Remove(address.clone())).await.is_err() {
+                        crate::note!("could not remove the Screener's filter rule for {address} on {acc}");
+                    }
+                }
+                return "none";
+            }
             if have.is_empty() { "none" } else { "added" }
         });
         match tokio::time::timeout(FILTER_WAIT, task).await {
@@ -875,5 +885,24 @@ mod tests {
         no.await.unwrap();
         assert!(filters.lock().unwrap()["a"].rules.is_empty());
         assert_eq!(sieve_accounts(&core, "spam@y.test").await.as_deref(), Some("[]"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_undo_right_after_a_slow_no_leaves_no_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (filters, change) = fake_filters(std::time::Duration::from_millis(300));
+        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        let targets = vec![("a".to_string(), "Junk".to_string()), ("b".to_string(), "Junk".to_string())];
+        let (c2, ch2) = (core.clone(), change.clone());
+        let no = tokio::spawn(async move { c2.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, ch2).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Undo while the No is still adding its rules: the row goes before the No could say which accounts have them
+        assert_eq!(core.undecide_with("spam@y.test", change).await.unwrap()["removed"], true);
+        assert_eq!(no.await.unwrap(), "none");
+        for acc in ["a", "b"] {
+            assert!(filters.lock().unwrap()[acc].rules.is_empty(), "{acc}");
+        }
+        assert_eq!(sieve_accounts(&core, "spam@y.test").await, None);
     }
 }
