@@ -17,6 +17,7 @@ import { fmtDayRange, fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtShortDate, 
 import { FreeBusy } from "./FreeBusy.tsx";
 import { RepeatDialog } from "./CalendarRepeat.tsx";
 import { defaultForm, describeRule, parseRule, simpleOf, toRule, type RepeatForm } from "./repeat.ts";
+import { keyedDebounce } from "./debounce.ts";
 
 /**
  * The calendar: the events of the calendars connected under Settings > Calendars and contacts (Nextcloud or any CalDAV server),
@@ -230,16 +231,15 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   const exportEvent = (e: CalEvent) => { window.location.href = `/api/calendar/event/export?id=${encodeURIComponent(e.id)}`; };
   const exportCalendar = (c: CalInfo) => { window.location.href = `/api/calendar/calendars/${encodeURIComponent(c.id)}/export`; };
   /** A calendar's colour: here, and on its server where that keeps one (other apps then show it too). */
-  const colorTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const colorSave = useRef(keyedDebounce(400));
   const setColor = (c: CalInfo, color: string) => {
     setCalendars((l) => l?.map((x) => (x.id === c.id ? { ...x, color } : x)) ?? l);
     setEvents((l) => l.map((x) => (x.calendarId === c.id ? { ...x, color } : x)));
-    // a colour picker sends every colour it passes through: the last one is saved
-    clearTimeout(colorTimer.current);
-    colorTimer.current = setTimeout(() => {
+    // a colour picker sends every colour it passes through: the last one is saved (each calendar's own)
+    colorSave.current.run(c.id, () => {
       api<{ onServer: boolean }>(`/calendar/calendars/${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ color }) })
         .catch((err: any) => toast({ kind: "error", message: err.message }));
-    }, 400);
+    });
   };
   // importing an .ics file: chosen, then which calendar it goes into
   const importInput = useRef<HTMLInputElement>(null);
