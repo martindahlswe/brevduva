@@ -32,6 +32,7 @@ pub mod labels;
 pub mod outbox;
 pub mod followups;
 pub mod mute;
+pub mod screener;
 pub mod uploads;
 pub mod threads;
 pub mod settings;

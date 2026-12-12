@@ -163,15 +163,21 @@ impl Core {
 
     /// Unread mail in the inboxes of the person's own accounts, for the dock badge, the taskbar overlay and the tray
     /// (NCMail's `/api/desktop/unread`): the folders' unseen counts, as the server last reported them. Shared and
-    /// public folders don't count.
+    /// public folders don't count. With the split inbox on, only Important mail counts (screener.rs), from the mirror.
     pub async fn desktop_unread(&self) -> Result<Unread, Error> {
         let n = self
             .read(|c| {
-                c.query_row(
-                    "select coalesce(sum(unseen), 0) from folders where (upper(path) = 'INBOX' or special_use = '\\Inbox') and namespace = 'personal'",
-                    [],
-                    |r| r.get::<_, i64>(0),
-                )
+                let inboxes = "(upper(f.path) = 'INBOX' or f.special_use = '\\Inbox') and f.namespace = 'personal'";
+                if crate::screener::split_on(c)? {
+                    // the split inbox: only Important mail
+                    let important = crate::screener::tab_sql("m", crate::screener::Tab::Important);
+                    return c.query_row(
+                        &format!("select count(*) from messages m join folders f on f.id = m.folder_id where {inboxes} and not m.seen and {important}"),
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    );
+                }
+                c.query_row(&format!("select coalesce(sum(unseen), 0) from folders f where {inboxes}"), [], |r| r.get::<_, i64>(0))
             })
             .await?;
         Ok(Unread { unread: n.max(0) as u64 })
@@ -251,5 +257,28 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(core.desktop_unread().await.unwrap(), Unread { unread: 5 });
+    }
+
+    #[tokio::test]
+    async fn with_the_split_inbox_the_badge_counts_important_mail_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.read(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0);
+                 insert into folders (id, account_id, path, name, special_use, unseen, namespace) values (1, 'a', 'INBOX', 'Inbox', '\\Inbox', 5, 'personal');
+                 insert into contacts (account_id, email, to_count) values ('a', 'bo@y.test', 1);
+                 insert into messages (folder_id, uid, from_addr, date, seen, category) values
+                   (1, 1, 'bo@y.test', 0, 0, 'people'), (1, 2, 'new@y.test', 0, 0, 'people'), (1, 3, 'news@y.test', 0, 0, 'newsletter'),
+                   (1, 4, 'eva@y.test', 0, 0, null), (1, 5, 'bo@y.test', 0, 1, 'people');",
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(core.desktop_unread().await.unwrap(), Unread { unread: 5 });
+        core.set_split_inbox(serde_json::json!({ "splitInbox": true })).await.unwrap();
+        // Bo (known) and Eva (mirrored before kinds were kept); not the Screener's or the newsletter
+        assert_eq!(core.desktop_unread().await.unwrap(), Unread { unread: 2 });
     }
 }

@@ -75,6 +75,9 @@ pub struct ListQuery {
     pub threads: Option<String>,
     /// `1`: each row carries [`Item::preview`].
     pub preview: Option<String>,
+    /// Only the messages of one of the split inbox's tabs: `important`, `newsletters`, `notifications`, `screener`
+    /// (screener.rs).
+    pub category: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -202,6 +205,9 @@ impl Core {
             }
         } else if !cond("m").is_empty() {
             sql += &format!(" and {}", cond("m"));
+        }
+        if let Some(tab) = q.category.as_deref().and_then(crate::screener::Tab::parse) {
+            sql += &format!(" and {}", crate::screener::tab_sql("m", tab));
         }
         args.push(Value::Integer(limit + 1));
         let dir = if desc { "desc" } else { "asc" };

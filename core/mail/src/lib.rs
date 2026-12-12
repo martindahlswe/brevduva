@@ -12,6 +12,7 @@
 pub mod acl;
 pub mod auth;
 pub mod body;
+pub mod category;
 pub mod compose;
 pub mod discover;
 pub mod headers;

@@ -182,3 +182,30 @@ async fn follow_ups_and_muting_have_routes_of_their_own() {
     let r = app.oneshot(send("POST", "/api/threads/mute", serde_json::json!({ "threadIds": ["5"] }))).await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn the_screener_and_the_split_inbox() {
+    let (core, _dir) = core().await;
+    let app = router(core, Some(TOKEN.into()));
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let r = app.clone().oneshot(get("/api/screener", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        json(r).await,
+        serde_json::json!({ "splitInbox": false, "counts": { "important": 0, "newsletters": 0, "notifications": 0, "screener": 0 }, "senders": [] })
+    );
+    let r = app.clone().oneshot(send("PATCH", "/api/screener", serde_json::json!({ "splitInbox": true }))).await.unwrap();
+    assert_eq!(json(r).await["splitInbox"], true);
+    let r = app.clone().oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "Bo@Y.test", "decision": "yes" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await, serde_json::json!({ "address": "bo@y.test", "decision": "yes", "moved": 0, "undo": [] }));
+    let r = app.clone().oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "bo", "decision": "yes" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    let r = app.clone().oneshot(send("DELETE", "/api/screener/bo@y.test", serde_json::json!({}))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "address": "bo@y.test", "removed": true }));
+    // a list keeps one tab
+    let r = app.oneshot(get("/api/unified/messages?category=screener", Some(TOKEN))).await.unwrap();
+    assert_eq!(json(r).await, serde_json::json!({ "items": [], "next": null }));
+}

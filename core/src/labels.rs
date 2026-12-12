@@ -153,15 +153,20 @@ impl Core {
     }
 
     /// `GET /api/unified/messages`: the Inbox of every account in one list, newest first (or oldest, `sort=date_asc`).
-    pub async fn unified(&self, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>) -> Result<Value, Error> {
+    /// `category` keeps one of the split inbox's tabs (screener.rs).
+    pub async fn unified(&self, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>, category: Option<&str>) -> Result<Value, Error> {
         let limit = limit.and_then(|l| l.parse::<f64>().ok()).map_or(50, |l| l as i64).min(300);
         let asc = sort == Some("date_asc");
-        let cond = match filter {
+        let mut cond = match filter {
             Some("unread") => "and not m.seen",
             Some("starred") => "and m.flagged",
             Some("attachments") => "and m.has_attachments",
             _ => "",
-        };
+        }
+        .to_string();
+        if let Some(tab) = category.and_then(crate::screener::Tab::parse) {
+            cond += &format!(" and {}", crate::screener::tab_sql("m", tab));
+        }
         // a cursor that can't be read starts from the top
         let cur: Option<(i64, i64)> = cursor.and_then(|c| serde_json::from_str::<Value>(c).ok()).and_then(|j| {
             let v = chrono::DateTime::parse_from_rfc3339(j.get("v")?.as_str()?).ok()?.timestamp_millis();
@@ -237,7 +242,7 @@ mod tests {
             c.execute("insert into muted_keys (account_id, msgid, muted_at) select 'a', msgid, 0 from thread_keys k join messages m on m.thread_id = k.thread_id where m.id = ?1", [muted]).unwrap();
             (muted, other)
         });
-        let list = core.unified(None, None, None, None).await.unwrap();
+        let list = core.unified(None, None, None, None, None).await.unwrap();
         let flags: Vec<(String, bool)> = list["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["muted"].as_bool().unwrap_or(false))).collect();
         assert_eq!(flags, vec![(other.to_string(), false), (muted.to_string(), true)]);
     }

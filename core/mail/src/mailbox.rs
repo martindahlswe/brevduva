@@ -16,6 +16,7 @@ use imap_next::imap_types::IntoStatic;
 use imap_next::imap_types::sequence::SequenceSet;
 use imap_next::imap_types::status::{StatusDataItem, StatusDataItemName};
 
+use crate::category::{Category, FIELDS as CATEGORY_FIELDS};
 use crate::headers::{FIELDS, Fetched, Row, to_row};
 use crate::imap::{ImapError, Session};
 use crate::{special_use, utf7};
@@ -313,6 +314,50 @@ impl Session {
             }
         }
         Ok(rows)
+    }
+
+    /// The kind of these messages from their sender and list headers only ([`crate::category`]): for mail mirrored
+    /// before the kind was kept. Messages no longer in the folder are left out.
+    pub async fn fetch_categories(&mut self, uids: &[u32]) -> Result<Vec<(u32, Category)>, ImapError> {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fields: Vec<AString<'static>> =
+            std::iter::once(&"FROM").chain(CATEGORY_FIELDS).map(|f| AString::try_from(*f).expect("a header name")).collect();
+        let items = vec![
+            MessageDataItemName::Uid,
+            MessageDataItemName::BodyExt {
+                section: Some(Section::HeaderFields(None, Vec1::try_from(fields).expect("some fields"))),
+                partial: None,
+                peek: true,
+            },
+        ];
+        let (data, _) = self
+            .run(CommandBody::Fetch {
+                sequence_set: uid_set(uids),
+                macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(items),
+                uid: true,
+                modifiers: Vec::new(),
+            })
+            .await?;
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Fetch { items, .. } = d {
+                let (mut uid, mut block) = (0, Vec::new());
+                for i in items.into_iter() {
+                    match i {
+                        MessageDataItem::Uid(u) => uid = u.get(),
+                        MessageDataItem::BodyExt { data, .. } => block = data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default(),
+                        _ => {}
+                    }
+                }
+                if uid > 0 {
+                    let row = to_row(Fetched { uid, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: Some(0), header_block: &block });
+                    out.push((uid, row.category));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// A message's whole source (without marking it read), or None when it's no longer in the folder.

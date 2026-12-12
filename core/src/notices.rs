@@ -8,7 +8,8 @@
 //! done, so a new account's mail is not announced. Kept in the `settings` table, as JSON (no schema change):
 //! `notify_marks` (folder id → highest message id), `notify_shown` (the messages announced and not yet done), and the
 //! notification settings (`/api/desktop/notify`): `notify_muted_accounts` (accounts whose new mail is not announced)
-//! and `notify_events` (event reminders, on unless switched off).
+//! and `notify_events` (event reminders, on unless switched off). With the split inbox on, only Important mail is
+//! announced (screener.rs).
 
 use std::collections::{HashMap, HashSet};
 
@@ -95,6 +96,8 @@ fn notices(c: &mut rusqlite::Connection, now: i64) -> rusqlite::Result<Notices> 
     let muted: HashSet<String> = json_of::<Vec<String>>(&tx, MUTED)?.into_iter().collect();
     let mut marks: HashMap<String, i64> = json_of(&tx, MARKS)?;
     let mut shown: Vec<String> = json_of(&tx, SHOWN)?;
+    // with the split inbox, only Important mail is announced; a refused sender's new mail is moved to Junk, never
+    let only = if crate::screener::split_on(&tx)? { format!("and {}", crate::screener::tab_sql("m", crate::screener::Tab::Important)) } else { String::new() };
     let inboxes: Vec<Inbox> = tx
         .prepare(
             "select f.id, f.account_id, a.name, f.last_synced_at is not null, coalesce((select max(id) from messages where folder_id = f.id), 0),
@@ -124,7 +127,9 @@ fn notices(c: &mut rusqlite::Connection, now: i64) -> rusqlite::Result<Notices> 
             // a muted conversation's new mail is archived by the sync and never announced
             .prepare(&format!(
                 "select m.id, m.subject, m.from_name, m.from_addr from messages m
-                  where m.folder_id = ?1 and m.id > ?2 and not m.seen and m.date > ?3 and not {} order by m.id limit ?4",
+                  where m.folder_id = ?1 and m.id > ?2 and not m.seen and m.date > ?3 and not {} {only}
+                    and not exists (select 1 from screener s where s.address = lower(m.from_addr) and s.decision = 'no' and m.date > s.decided_at)
+                  order by m.id limit ?4",
                 crate::mute::muted_sql("m")
             ))?
             .query_map(params![f.id, mark, now - RECENT_MS, (BATCH - new.len()) as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
@@ -387,6 +392,41 @@ mod tests {
         // moved out of the Inbox: its notification goes
         core.store.with(|c| c.execute("update messages set folder_id = 11 where id = 3", []).unwrap());
         assert_eq!(core.desktop_notifications().await.unwrap().done, vec!["3"]);
+    }
+
+    #[tokio::test]
+    async fn with_the_split_inbox_only_important_mail_is_announced() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let now = now_ms();
+        core.store.with(|c| {
+            setup(c);
+            c.execute("update folders set last_synced_at = 1 where id = 10", []).unwrap();
+        });
+        core.desktop_notifications().await.unwrap();
+        let from = |c: &rusqlite::Connection, id: i64, addr: &str, kind: &str| {
+            mail(c, id, 10, now, false);
+            c.execute("update messages set from_addr = ?2, category = ?3 where id = ?1", params![id, addr, kind]).unwrap();
+        };
+        core.store.with(|c| {
+            c.execute("insert into contacts (account_id, email, to_count) values ('a1', 'bo@example.com', 2)", []).unwrap();
+            from(c, 1, "bo@example.com", "people"); // known
+            from(c, 2, "new@example.com", "people"); // in the Screener
+            from(c, 3, "news@shop.test", "newsletter");
+            from(c, 4, "noreply@shop.test", "notification");
+            from(c, 5, "old@example.com", "people");
+            c.execute("insert into screener (address, decision, decided_at) values ('old@example.com', 'no', 0)", []).unwrap();
+        });
+        // off: everything but a refused sender's mail (on its way to Junk)
+        let ids = |n: Notices| n.new.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        assert_eq!(ids(core.desktop_notifications().await.unwrap()), ["1", "2", "3", "4"]);
+        core.set_split_inbox(json!({ "splitInbox": true })).await.unwrap();
+        core.store.with(|c| {
+            from(c, 6, "bo@example.com", "people");
+            from(c, 7, "new@example.com", "people");
+            from(c, 8, "news@shop.test", "newsletter");
+        });
+        assert_eq!(ids(core.desktop_notifications().await.unwrap()), ["6"]);
     }
 
     #[test]

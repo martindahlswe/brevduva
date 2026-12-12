@@ -117,6 +117,9 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/follow-ups/{id}", delete(routes::cancel_follow_up))
         .route("/api/pending", get(routes::pending))
         .route("/api/unified/messages", get(routes::unified))
+        // the split inbox: its tabs' counts, the senders in the Screener, and what you decide about them
+        .route("/api/screener", get(routes::screener).post(routes::decide).patch(routes::set_split_inbox))
+        .route("/api/screener/{address}", delete(routes::undecide))
         .route("/api/accounts/{id}/labels", get(routes::labels).post(routes::add_label))
         .route("/api/accounts/{id}/labels/{slug}", patch(routes::update_label).delete(routes::remove_label))
         .route("/api/accounts/{id}/saved-searches", get(routes::saved_searches).post(routes::add_saved_search))

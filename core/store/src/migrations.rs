@@ -482,6 +482,19 @@ const MIGRATIONS: &[&str] = &[
     // 16 (1.1.2): each Inbox's newest message for the new-mail notices (notices.rs, every check), found at once rather
     // than by going through every message of the folder: no other index has the id right after the folder
     "create index messages_folder_id on messages (folder_id, id);",
+    // 17 (split inbox and the Screener): each message's kind ('people', 'newsletter', 'notification'; null until known,
+    // as for mail mirrored before this), and what you decided about a sender who wrote to you for the first time
+    // ('yes', 'no', 'newsletter'), by lower-case address for every account, since when, and the accounts whose filters
+    // got a rule for a 'no'. The senders of mail you starred or answered are known senders: found in a small index of
+    // only those messages
+    "alter table messages add column category text;
+     create table screener (
+       address text primary key,
+       decision text not null check (decision in ('yes', 'no', 'newsletter')),
+       decided_at integer not null,
+       sieve_accounts text not null default '[]'
+     ) strict;
+     create index messages_kept_from on messages (lower(from_addr)) where flagged or instr(flags, 'Answered') > 0;",
 ];
 
 pub(crate) const fn latest() -> i64 {

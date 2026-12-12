@@ -738,6 +738,8 @@ impl Core {
                 changed |= self.update_flags(fid, flags).await? > 0;
             }
         }
+        // 2b) the kind of Inbox mail mirrored before kinds were kept, a batch per sync (the split inbox)
+        changed |= self.backfill_categories(s, fid).await? > 0;
         // 3) deletions: a cheap count check, a UID diff only when it disagrees (mail older than the window isn't counted)
         let after = if inserted > 0 { count(self.store.clone()).await? } else { had };
         if after != i64::from(sel.exists) - older {
@@ -815,9 +817,11 @@ impl Core {
                 if let Ok(a) = account {
                     self.forget_index_counts(&a);
                     self.queue_invites(&a, fid, invites);
-                    // an answer ends its follow-up reminder; a muted conversation's new mail skips the Inbox
+                    // an answer ends its follow-up reminder; a muted conversation's new mail skips the Inbox, and a refused
+                    // sender's goes to Junk
                     self.follow_ups_after_new_mail(&a).await;
                     self.mute_new_mail(&a, fid, &stored).await;
+                    self.screen_new_mail(&a, fid, &stored).await;
                 }
             }
             Ok::<usize, Error>(n)
@@ -990,8 +994,8 @@ impl Core {
             {
                 let mut q = tx.prepare(
                     "insert into messages (folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr,
-                       to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text)
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                       to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text, category)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                      on conflict (folder_id, uid) do update set flags = excluded.flags, seen = excluded.seen, flagged = excluded.flagged",
                 )?;
                 for r in rows {
@@ -1014,6 +1018,7 @@ impl Core {
                         r.size,
                         r.has_attachments,
                         r.search_text,
+                        r.category.as_str(),
                     ])?;
                 }
             }
@@ -1031,6 +1036,17 @@ impl Core {
                 if crate::threads::assign(&sp, &account_id, &ids).is_ok() {
                     sp.commit()?;
                 }
+            }
+            {
+                // your own mail, and replies in your conversations, are from a person whatever their headers say
+                let ids: Vec<i64> = tx
+                    .prepare(&format!(
+                        "select id from messages where folder_id = ?1 and uid in ({})",
+                        uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",")
+                    ))?
+                    .query_map([fid], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?;
+                crate::screener::settle(&tx, &account_id, &ids)?;
             }
             if !people.is_empty() {
                 let mut q = tx.prepare(

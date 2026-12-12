@@ -322,6 +322,39 @@ impl Core {
         }
     }
 
+    /// Changes the app's filters with `change` (which says whether it changed anything) and saves them. Only where they
+    /// are what the server uses, or where no filters are switched on and the app has none yet (then they're made and
+    /// switched on): filters switched off, or another script in use, are left as they are. True when saved.
+    pub(crate) async fn change_filters(&self, account_id: &str, change: impl FnOnce(&mut Config) -> bool + Send) -> Result<bool, Error> {
+        let c = self.sieve_conn(account_id).await?;
+        let own = self.identity_emails(account_id).await?;
+        let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
+        self.with_sieve(&c.c, async |s| {
+            let scripts = s.list().await?;
+            let ours = scripts.iter().any(|(n, _)| n == SCRIPT_NAME);
+            let active = scripts.iter().find(|(_, a)| *a).map(|(n, _)| n.clone()).unwrap_or_default();
+            let mut cfg = match (ours, active.as_str()) {
+                (true, SCRIPT_NAME) => match script::read_config(s.get(SCRIPT_NAME).await?.as_deref()) {
+                    Some(cfg) => cfg,
+                    None => return Ok(false),
+                },
+                (false, "") => Config::default(),
+                _ => return Ok(false),
+            };
+            if !change(&mut cfg) {
+                return Ok(false);
+            }
+            let text = script::build_script(&cfg, &own);
+            s.check(&text).await?;
+            s.put(SCRIPT_NAME, &text).await?;
+            if active.is_empty() {
+                s.set_active(SCRIPT_NAME).await?;
+            }
+            Ok(true)
+        })
+        .await
+    }
+
     /// How many filter rules file mail into `path` or a folder inside it (0 when the Sieve service can't be reached
     /// within [`FILTER_WAIT`]).
     pub(crate) async fn filters_using(&self, account_id: &str, path: &str, delim: &str) -> usize {

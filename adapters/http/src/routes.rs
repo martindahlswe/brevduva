@@ -568,10 +568,33 @@ pub(crate) struct UnifiedQuery {
     cursor: Option<String>,
     filter: Option<String>,
     sort: Option<String>,
+    category: Option<String>,
 }
 
 pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
-    answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await)
+    answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref(), q.category.as_deref()).await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ScreenerQuery {
+    account_id: Option<String>,
+}
+
+pub(crate) async fn screener(State(app): Shared, Query(q): Query<ScreenerQuery>) -> Response {
+    answer(app.core.screener(q.account_id.as_deref()).await)
+}
+
+pub(crate) async fn set_split_inbox(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_split_inbox(input).await)
+}
+
+pub(crate) async fn decide(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.decide(input).await)
+}
+
+pub(crate) async fn undecide(State(app): Shared, Path(address): Path<String>) -> Response {
+    answer(app.core.undecide(&address).await)
 }
 
 pub(crate) async fn dav_accounts(State(app): Shared) -> Response {
