@@ -99,7 +99,33 @@ fn stamp(c: &mut Comp) {
     c.update_time("last-modified", &now);
 }
 
-fn apply(c: &mut Comp, f: &TodoFields) -> R<()> {
+/// A new due date (or moment): DURATION goes (RFC 5545 allows DUE or DURATION, not both), and DTSTART is made the same
+/// kind of value as DUE (a day, or a moment: a day's start is midnight here) and taken away when after it.
+fn set_due(c: &mut Comp, mut due: Time, z: &Zones) {
+    c.remove_all("due");
+    c.remove_all("duration");
+    if let Some(mut start) = c.first("dtstart").and_then(|p| p.time(z, &c.name).ok()) {
+        let converted = start.is_date() != due.is_date();
+        if converted {
+            start = if due.is_date() {
+                Time::date(start.year(), start.month(), start.day())
+            } else {
+                Time::from_ms(crate::ical::time::local_ms(start.year(), start.month(), start.day(), 0, 0, 0), true)
+            };
+        }
+        // as moments (a floating time, or a zone the object doesn't describe, is this computer's)
+        let after = start.to_ms() > due.to_ms();
+        if after || converted {
+            c.remove_all("dtstart");
+            if !after {
+                c.add_time("dtstart", &start);
+            }
+        }
+    }
+    c.add_time("due", &due);
+}
+
+fn apply(c: &mut Comp, f: &TodoFields, z: &Zones) -> R<()> {
     if let Some(t) = &f.title {
         let t = t.trim();
         c.update_text("summary", if t.is_empty() { "New task" } else { t });
@@ -112,15 +138,12 @@ fn apply(c: &mut Comp, f: &TodoFields) -> R<()> {
         }
     }
     if let Some(due) = &f.due {
-        c.remove_all("due");
-        if let Some(d) = due {
-            let Some(t) = parse_due(d) else { return refuse(400, "The due date is not a date.") };
-            // a start after the new due date would make the task invalid
-            let day: String = t.clone().to_ical().chars().take(8).collect();
-            if c.first("dtstart").is_some_and(|p| p.value.chars().take(8).collect::<String>() > day) {
-                c.remove_all("dtstart");
+        match due {
+            Some(d) => {
+                let Some(t) = parse_due(d) else { return refuse(400, "The due date is not a date.") };
+                set_due(c, t, z);
             }
-            c.add_time("due", &t);
+            None => c.remove_all("due"),
         }
     }
     if let Some(p) = f.priority {
@@ -161,7 +184,7 @@ pub fn new_todo(uid: &str, f: &TodoFields) -> R<String> {
     t.update_text("uid", uid);
     t.update_time("created", &Time::now_utc());
     t.update_raw("status", "NEEDS-ACTION");
-    apply(&mut t, &TodoFields { title: Some(f.title.clone().unwrap_or_default()), ..f.clone() })?;
+    apply(&mut t, &TodoFields { title: Some(f.title.clone().unwrap_or_default()), ..f.clone() }, &Zones::of(&root))?;
     stamp(&mut t);
     root.comps.push(t);
     Ok(root.to_ics())
@@ -170,10 +193,11 @@ pub fn new_todo(uid: &str, f: &TodoFields) -> R<String> {
 /// The object with the task `uid` changed (a repeating task: its series).
 pub fn update_todo(data: &str, uid: &str, f: &TodoFields) -> R<String> {
     let mut root = ical::parse(data)?;
+    let z = Zones::of(&root);
     let Some(c) = root.comps.iter_mut().find(|c| c.name == "vtodo" && !c.has("recurrence-id") && (uid.is_empty() || c.text("uid") == uid)) else {
         return refuse(404, "That task could not be found in its task list.");
     };
-    apply(c, f)?;
+    apply(c, f, &z)?;
     stamp(c);
     Ok(root.to_ics())
 }
@@ -241,5 +265,33 @@ RELATED-TO:parent-9\r\nCATEGORIES:Home,Money\r\nX-APPLE-SORT-ORDER:3\r\nBEGIN:VA
         let t = &todos(&changed).unwrap()[0];
         assert_eq!((t.due.as_deref(), t.priority, t.title.as_str(), t.note.as_str()), (None, 0, "Pay rent", ""));
         assert!(update_todo(NEXTCLOUD, "nope", &TodoFields::default()).is_err());
+    }
+
+    fn with(props: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:s\r\n{props}END:VTODO\r\nEND:VCALENDAR\r\n")
+    }
+
+    fn due(data: &str, d: &str) -> String {
+        update_todo(data, "s", &TodoFields { due: Some(Some(d.into())), ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn a_new_due_date_keeps_the_task_valid() {
+        // the start compared as a moment, not by its day: 10:00 is after a 09:00 due time the same day
+        let t = due(&with("DTSTART:20270105T100000Z\r\n"), "2027-01-05T09:00:00Z");
+        assert!(!t.contains("DTSTART") && t.contains("DUE:20270105T090000Z"), "{t}");
+        let t = due(&with("DTSTART:20270105T080000Z\r\n"), "2027-01-05T09:00:00Z");
+        assert!(t.contains("DTSTART:20270105T080000Z"), "{t}");
+        // a due day: the start becomes a day too
+        let t = due(&with("DTSTART;TZID=Europe/Stockholm:20270105T100000\r\n"), "2027-01-05");
+        assert!(t.contains("DTSTART;VALUE=DATE:20270105\r\n") && t.contains("DUE;VALUE=DATE:20270105"), "{t}");
+        // a due moment: the start day becomes a moment (its midnight)
+        let t = due(&with("DTSTART;VALUE=DATE:20270101\r\n"), "2027-01-05T09:00:00Z");
+        let start = t.lines().find(|l| l.starts_with("DTSTART")).unwrap();
+        assert!(start.starts_with("DTSTART:2026123") || start.starts_with("DTSTART:20270101T"), "{t}");
+        assert!(!start.contains("VALUE=DATE"), "{t}");
+        // DUE and DURATION never together
+        let t = due(&with("DTSTART:20270101T100000Z\r\nDURATION:PT1H\r\n"), "2027-01-05T09:00:00Z");
+        assert!(!t.contains("DURATION") && t.contains("DTSTART:20270101T100000Z"), "{t}");
     }
 }
