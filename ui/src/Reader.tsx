@@ -25,6 +25,10 @@ import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } f
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
 import { usePref } from "./prefs.ts";
+import { canPopOut, openMessageWindow } from "./popout.ts";
+
+/** This page is one message in a window of its own (MessageWindow.tsx): no "Open in new window" in it. */
+const soloMessage = new URLSearchParams(location.search).has("message");
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
@@ -402,6 +406,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             ...(integrations?.calendar ? [{ label: "Create an event…", icon: "calendar" as const, onClick: () => setToNc("event") }] : []),
             ...(integrations?.talk ? [{ label: "Share to Talk…", icon: "send" as const, onClick: () => setToNc("talk") }] : []),
             ...(integrations && (integrations.tasks || integrations.calendar || integrations.talk) ? [{ label: "", divider: true }] : []),
+            ...(canPopOut && !soloMessage ? [{ label: "Open in new window", icon: "popOut" as const, onClick: () => { if (!openMessageWindow(m.id)) toast({ kind: "error", message: "A new window could not be opened." }); } }] : []),
             { label: "Print", icon: "file", onClick: () => printMessage(m, showImages) },
             { label: "View source and headers", icon: "info", onClick: () => setShowSource(true) },
             { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/source?download=1`; } },

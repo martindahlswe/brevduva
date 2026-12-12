@@ -2,7 +2,7 @@ import { usePendingChanges } from "./connection.ts";
 import { inFloat } from "./FloatWindow.tsx";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
-import { api, liveEvents, refreshSoon, type Folder } from "./api.ts";
+import { api, liveEvents, refreshSoon, undoMove, type Folder } from "./api.ts";
 import { load as cload, peek, lastView, rememberView } from "./cache.ts";
 import type { SettingsPage } from "./Settings.tsx";
 import { MailView } from "./MailView.tsx";
@@ -214,7 +214,7 @@ function MailApp() {
       if (o.status === "pending" && o.retry && !reported.current.has(`retry:${o.id}`)) {
         reported.current.add(`retry:${o.id}`);
         toast({ ttl: 12000, message: `"${o.subject || "(no subject)"}" is not sent yet: ${o.error ?? "The server could not be reached."} ${retryLabel(o)}.`,
-          action: { label: "Outbox", run: () => setSchedOpen(true) } });
+          action: { label: "Outbox", run: () => { setMode("mail"); setSchedOpen(true); } } });
       }
       if (o.status !== "failed" || reported.current.has(o.id)) continue;
       reported.current.add(o.id);
@@ -227,7 +227,7 @@ function MailApp() {
           catch (e: any) { toast({ kind: "error", message: `Not discarded: ${e.message}` }); }
         } } });
     }
-  }, [toast, dialog]);
+  }, [toast, dialog, setMode]);
   useEffect(() => { checkOutbox(); }, [checkOutbox]);
 
   // ---- live updates: the server pushes an event whenever a sync finished (IMAP IDLE, polling, actions) ----
@@ -361,7 +361,9 @@ function MailApp() {
     sentToast(toast, s, setCompose);
   };
   // the composer in a window of its own: sent from there, Undo is here (and opens the message here again)
-  useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); });
+  useComposeWindows(onSent, () => { loadFolders(); refreshSoon(); },
+    // a message window archived or deleted its message: said here, with Undo
+    (message, undo) => toast({ message, action: undo ? { label: "Undo", run: () => undoMove(undo).then(() => { loadFolders(); refreshSoon(); }).catch((e) => toast({ kind: "error", message: e.message })) } : undefined }));
 
   // ---- the desktop app: the composer and Settings open as windows of their own (popout.ts). Whatever opens them sets
   // compose or view as before; here that becomes a window. Only if no window opens are they shown in this one. ----

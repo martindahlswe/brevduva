@@ -11,15 +11,21 @@ import { installModalFocus } from "./modalFocus.ts";
 performance.mark("brevduva:start");
 installModalFocus();
 
-// "Open in a new window" (popout.ts): this page is the composer only, or Settings only
+// "Open in a new window" (popout.ts): this page is the composer only, Settings only, or one message only
 const params = new URLSearchParams(location.search);
 const composeToken = params.get("compose");
+const messageId = params.get("message");
 const settingsPage = (() => { try { return JSON.parse(params.get("settings") ?? "null"); } catch { return null; } })();
 if (settingsPage) {
   installTheme();
   loadNextcloudTheme();
   const { SettingsWindow } = await import("./SettingsWindow.tsx");
   createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><SettingsWindow initial={settingsPage} /></ContextMenuProvider></DialogProvider></ToastProvider>);
+} else if (messageId) {
+  installTheme();
+  loadNextcloudTheme();
+  const { MessageWindow } = await import("./MessageWindow.tsx");
+  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><MessageWindow id={messageId} /></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else if (composeToken) {
   installTheme();
   loadNextcloudTheme();
