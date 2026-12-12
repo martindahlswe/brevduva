@@ -72,14 +72,18 @@ jobs:
           bin="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
           if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -w "$bin").cmd"; fi
           echo "BREVDUVA_TAURI=$bin" >> "$GITHUB_ENV"
+      - name: The Rust build from main's last run (only main saves it; a pull request starts from main's)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm build
       - name: The built service names itself Brevduva
         run: pnpm test:built
-      - name: The packages (unsigned)
+      - name: The packages (unsigned, with the checks' hooks of the bench feature, so the start check uses this build)
         shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: node src-tauri/stage.mjs --bundle
+        run: node src-tauri/stage.mjs --bundle --bench
       - name: The shell's tests, and the core's (phase 2)
         run: cargo test --release -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http -p brevduva-mail -p brevduva-nextcloud
       - name: The core has no HTTP, Tauri or UI dependencies
@@ -89,7 +93,6 @@ jobs:
         timeout-minutes: 15
         shell: bash
         run: |
-          cargo build --release --features bench -p brevduva
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a dbus-run-session -- node src-tauri/checks/smoke.mjs; else node src-tauri/checks/smoke.mjs; fi
       - name: Keep the packages (unsigned) for trying out the change
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -129,7 +132,7 @@ jobs:
           docker run --rm -v "$PWD/pkg:/pkg:ro" ${{ matrix.distro }} bash -euc '
             cd / && ${{ matrix.install }} >/tmp/install.log 2>&1 || { tail -40 /tmp/install.log; exit 1; }
             exe=$(command -v brevduva); echo "installed: $exe"
-            missing=$(for f in "$exe" $(find /usr/lib /usr/lib64 -path "*postgres/bin/postgres" -type f); do ldd "$f" | grep "not found" | sed "s#^#$f: #" || true; done)
+            missing=$({ echo "$exe"; find /usr/lib /usr/lib64 -path "*postgres/bin/postgres" -type f; } | while IFS= read -r f; do echo "checked: $f" >&2; ldd "$f" | grep "not found" | sed "s#^#$f: #" || true; done)
             if [ -n "$missing" ]; then
               echo "missing libraries:"; echo "$missing"
               echo "SSL libraries on the system:"; find / -xdev \( -name "libssl*" -o -name "libcrypto*" \) 2>/dev/null | xargs -r ls -la
