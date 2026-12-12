@@ -5,6 +5,7 @@ import { mentionsAttachment } from "@brevduva/shared/src/attachmentHint.ts";
 import { api, attachmentRef, htmlToPlain, parseRecipients, textToHtml, uploadFile, fmtSize, type UploadedFile } from "./api.ts";
 import { RichEditor, sigBlock, type EditorHandle, type EditorValue } from "./RichEditor.tsx";
 import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.tsx";
+import { EncryptSuggestion, useSecurityCaps } from "./encryptionHints.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
 import { settingsPath, withMod } from "./wording.ts";
@@ -56,7 +57,6 @@ const writtenText = (html: string) => {
   return (d.body.textContent ?? "").split("---------- Forwarded message ----------")[0]!;
 };
 export interface SecurityChoice { sign: boolean; encrypt: boolean; protocol: "pgp" | "smime" }
-interface Caps { from: string; sign: Record<"pgp" | "smime", boolean>; drafts?: Record<"pgp" | "smime", boolean>; recipients: { email: string; pgp: boolean; smime: boolean }[] }
 const PNAME = { pgp: "PGP", smime: "S/MIME" } as const;
 export interface SentInfo { outboxId?: string; delay: number; scheduledFor?: string; snapshot: ComposeInit }
 
@@ -125,7 +125,6 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const memory = (id: string): SecurityChoice => { try { return JSON.parse(localStorage.getItem(`ncmail.sec.${id}`) ?? "null") ?? { sign: false, encrypt: false, protocol: "smime" }; } catch { return { sign: false, encrypt: false, protocol: "smime" }; } };
   const [sec, setSecState] = useState<SecurityChoice>(() => init.security ?? memory(initial?.identity.id ?? ""));
   const [secOpen, setSecOpen] = useState(!!(init.security?.sign || init.security?.encrypt));
-  const [caps, setCaps] = useState<Caps | null>(null);
   // the draft is saved again, so turning encryption on or off applies to the copy on the server too
   const setSec = (next: SecurityChoice) => { setSecState(next); localStorage.setItem(`ncmail.sec.${identityId}`, JSON.stringify(next)); if (next.encrypt !== sec.encrypt || next.protocol !== sec.protocol) touch(); };
 
@@ -327,12 +326,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
 
   const recipients = parseRecipients(`${to}, ${cc}, ${bcc}`);
   const allTo = recipients.filter((r) => r.valid).map((r) => r.address).join(",");
-  useEffect(() => {
-    if (!sender) return;
-    const t = setTimeout(() => api<Caps>(`/accounts/${sender.account.id}/security?identityId=${identityId}&to=${encodeURIComponent(allTo)}`).then(setCaps).catch(() => {}), 250);
-    return () => clearTimeout(t);
-  }, [identityId, allTo, sender?.account.id]);
   const wants = sec.sign || sec.encrypt;
+  const caps = useSecurityCaps(sender?.account.id, identityId, allTo, wants);
   const signOk = (p: "pgp" | "smime") => !!caps?.sign[p];
   const missing = (p: "pgp" | "smime") => (caps?.recipients ?? []).filter((r) => !r[p]).map((r) => r.email);
   const encOk = (p: "pgp" | "smime") => (caps?.recipients.length ?? 0) > 0 && missing(p).length === 0;
@@ -506,6 +501,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               ))}
             </div>
           )}
+          <EncryptSuggestion caps={caps} encrypting={sec.encrypt} onEncrypt={(p) => { const next = { ...sec, encrypt: true, protocol: p }; setSec(feasible(p, next) ? next : { ...next, sign: false }); }} />
           {(secOpen || wants) && (
             <div className="sec-box">
               <div className="sec-opts">
