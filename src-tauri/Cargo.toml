@@ -35,6 +35,8 @@ tauri-plugin-single-instance = "2"
 # rustls with ring, as the rest of the app (main.rs sets ring as the provider), so no OpenSSL to link to on Linux
 tauri-plugin-updater = { version = "2.12.0", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
 rustls = { workspace = true }
+# the system-wide New Message shortcut (quick.rs); 2.3, the last before the plugin needs Rust 1.90
+tauri-plugin-global-shortcut = "2.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # the app's own keychain entry for the data key (keystore.rs)

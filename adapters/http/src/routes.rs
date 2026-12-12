@@ -1173,6 +1173,14 @@ pub(crate) async fn set_notify_settings(State(app): Shared, Body(input): JsonBod
     answer(app.core.set_notify_settings(input).await)
 }
 
+pub(crate) async fn quick_compose(State(app): Shared) -> Response {
+    answer(app.core.quick_compose().await)
+}
+
+pub(crate) async fn set_quick_compose(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.set_quick_compose(input).await)
+}
+
 pub(crate) async fn desktop_reminders(State(app): Shared) -> Response {
     answer(app.core.desktop_reminders().await)
 }

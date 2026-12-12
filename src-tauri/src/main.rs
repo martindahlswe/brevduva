@@ -22,6 +22,7 @@ mod keystore;
 mod leftovers;
 mod pagestore;
 mod proxy;
+mod quick;
 mod service;
 mod tray;
 mod updater;
@@ -63,6 +64,8 @@ struct Shared {
     nav: Mutex<Nav>,
     /// The menu bar / tray icon and the dock badge (tray.rs).
     tray: tray::Tray,
+    /// The system-wide New Message shortcut (quick.rs).
+    quick: quick::Quick,
     /// Where the main window is, written to config.json when it closes (note_bounds).
     bounds: Mutex<Option<Value>>,
     /// The page's windows by the name it gave them (window.open's target) → their labels.
@@ -137,8 +140,14 @@ fn bridge_script() -> String {
     include_str!("bridge.js").replace("__NATIVE__", &native.to_string())
 }
 
-/// Ask the page to open something: held until the page is ready.
+/// Ask the page to open something, and show the main window.
 fn navigate(app: &AppHandle, open: Value) {
+    ask(app, open);
+    show(app);
+}
+
+/// Ask the page to open something, leaving the windows as they are: held until the page is ready.
+fn ask(app: &AppHandle, open: Value) {
     let shared = app.state::<Shared>();
     let mut nav = shared.nav.lock().unwrap();
     if cfg!(debug_assertions) {
@@ -151,8 +160,6 @@ fn navigate(app: &AppHandle, open: Value) {
     } else {
         nav.pending.push(open);
     }
-    drop(nav);
-    show(app);
 }
 
 fn show(app: &AppHandle) {
@@ -603,6 +610,7 @@ async fn start(app: AppHandle) {
                 let _ = w.navigate(url);
             }
             tray::start(&app, service);
+            quick::refresh(&app).await;
             let data = data_dir(&app);
             tauri::async_runtime::spawn_blocking(move || leftovers::after_clean_start(&data));
         }
@@ -898,6 +906,7 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
     let window = builder.build()?;
+    quick::window_made(&window);
     traffic_lights_for(&window.as_ref().window());
     trim_context_menu(&window);
     // Windows, Linux: the menu bar out of the way until Alt (toggle_menu), as Electron's autoHideMenuBar
@@ -1551,7 +1560,9 @@ fn main() {
         .manage(Shared::default())
         .manage(updater::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory])
+        // the system-wide New Message shortcut (quick.rs), registered once the service is up
+        .plugin(quick::plugin())
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, quick::quick_compose])
         // the core's routes, for the page on the app's own scheme (adapters/tauri)
         .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| service::answer(ctx.app_handle(), req, responder))
         .menu(build_menu)

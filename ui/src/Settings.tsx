@@ -21,7 +21,7 @@ import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
-import { ShortcutSettings } from "./ShortcutSettings.tsx";
+import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
 import { Keys } from "./Help.tsx";
 import { useKeyMap } from "./commands.ts";
 
@@ -372,6 +372,7 @@ function Look() {
         <p className="hint"><Keys list={keys.palette ?? []} /> opens the command palette: type what you want to do, a folder, a label or a person. <Keys list={keys.help ?? []} /> lists every shortcut. Change one by clicking Change and pressing the new keys; for a sequence, press them one after the other.</p>
         <ShortcutSettings />
       </section>
+      {desktop?.quickCompose && <QuickComposeSetting />}
     </div>
   );
 }
