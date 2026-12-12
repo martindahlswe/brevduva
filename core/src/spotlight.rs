@@ -19,8 +19,8 @@ const WIPE: &str = "spotlight_wipe";
 /// Messages handed over in one go; the app asks again until there are none.
 pub const BATCH: usize = 200;
 
-/// `GET /api/desktop/spotlight`: whether mail is shown in the system's search, and whether this system has one the
-/// app can fill (macOS only; elsewhere the setting is hidden).
+/// `GET /api/desktop/spotlight`: whether mail is shown in the system's search, and whether there is one being filled
+/// (the desktop app on macOS runs the indexer; elsewhere, and for the HTTP server alone, the setting is hidden).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spotlight {
@@ -71,7 +71,53 @@ const LEFT_OUT: &str = r"('\Trash', '\Junk', '\Drafts')";
 
 impl Core {
     pub async fn spotlight(&self) -> Result<Spotlight, Error> {
-        Ok(Spotlight { enabled: self.setting(ON).await?.as_deref() == Some("1"), available: cfg!(target_os = "macos") })
+        let available = self.spotlight_indexer.load(std::sync::atomic::Ordering::Relaxed);
+        Ok(Spotlight { enabled: self.setting(ON).await?.as_deref() == Some("1"), available })
+    }
+
+    /// The desktop app says it keeps the system's search filled (its indexer runs), so the switch is offered.
+    pub fn spotlight_indexer_runs(&self) {
+        self.spotlight_indexer.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// One round: the next batch, done by `apply` (the app's calls to the system's search, which may block for a
+    /// while), and recorded. Ok(false) when there was nothing to do.
+    ///
+    /// The messages to add are recorded as handed over before `apply` runs: a call that gave up waiting may still have
+    /// reached the system's search, and one recorded is taken back when its message goes. When `apply` fails, the
+    /// added ones are taken back at once (and, once that worked, unrecorded so the next round hands them over again);
+    /// if even that fails they stay recorded (missing from the search, maybe, but never left behind there).
+    pub async fn spotlight_step<F>(&self, limit: usize, apply: F) -> Result<bool, String>
+    where
+        F: Fn(&SpotlightBatch) -> Result<(), String> + Send + Sync + 'static,
+    {
+        let batch = self.spotlight_batch(limit).await.map_err(|e| e.to_string())?;
+        if batch.is_empty() {
+            return Ok(false);
+        }
+        let (wipe, added, removed) = (batch.wipe, batch.add.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), batch.remove.clone());
+        if !added.is_empty() {
+            self.spotlight_done(false, added.clone(), vec![]).await.map_err(|e| e.to_string())?;
+        }
+        let apply = std::sync::Arc::new(apply);
+        let first = apply.clone();
+        let done = tokio::task::spawn_blocking(move || first(&batch)).await.map_err(|e| e.to_string())?;
+        match done {
+            Ok(()) => {
+                self.spotlight_done(wipe, vec![], removed).await.map_err(|e| e.to_string())?;
+                Ok(true)
+            }
+            Err(why) => {
+                if !added.is_empty() {
+                    let back = SpotlightBatch { wipe: false, add: vec![], remove: added.clone() };
+                    let taken = tokio::task::spawn_blocking(move || apply(&back)).await.map_err(|e| e.to_string())?;
+                    if taken.is_ok() {
+                        self.spotlight_done(false, vec![], added).await.map_err(|e| e.to_string())?;
+                    }
+                }
+                Err(why)
+            }
+        }
     }
 
     /// Switches it on or off. Off empties what was handed over and asks the app to take it all back.
@@ -185,6 +231,57 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
+    fn recorded(core: &Core) -> Vec<i64> {
+        core.store.with(|c| {
+            let mut q = c.prepare("select message_id from spotlight order by message_id").unwrap();
+            q.query_map([], |r| r.get(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        })
+    }
+
+    #[tokio::test]
+    async fn the_switch_is_offered_only_once_the_app_runs_the_indexer() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert!(!core.spotlight().await.unwrap().available, "the HTTP server alone fills no search");
+        core.spotlight_indexer_runs();
+        assert!(core.spotlight().await.unwrap().available);
+    }
+
+    /// An add that gave up waiting may still have reached Spotlight: what was in it is taken back (and handed over
+    /// again next round); if taking back fails too, it stays recorded, so its message's deletion is still passed on.
+    #[tokio::test]
+    async fn a_failed_round_never_leaves_mail_behind_in_spotlight() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.store.with(|c| setup(c));
+        core.set_spotlight(SpotlightPatch { enabled: true }).await.unwrap();
+        let calls: Arc<Mutex<Vec<(usize, usize)>>> = Arc::default();
+
+        // the add times out, the take-back works: nothing recorded, handed over again next time
+        let seen = calls.clone();
+        let r = core.spotlight_step(2, move |b| {
+            seen.lock().unwrap().push((b.add.len(), b.remove.len()));
+            if b.add.is_empty() { Ok(()) } else { Err("Spotlight did not answer".into()) }
+        }).await;
+        assert_eq!(r, Err("Spotlight did not answer".into()));
+        assert_eq!(*calls.lock().unwrap(), [(2, 0), (0, 2)], "the add, then the same ids taken back");
+        assert!(recorded(&core).is_empty());
+        assert_eq!(ids(&core.spotlight_batch(2).await.unwrap().add), ["5", "2"]);
+
+        // both fail: kept as handed over, so a deletion later is taken back
+        let r = core.spotlight_step(2, |_| Err("Spotlight did not answer".into())).await;
+        assert!(r.is_err());
+        assert_eq!(recorded(&core), [2, 5]);
+        core.store.with(|c| c.execute("delete from messages where id = 2", []).unwrap());
+        assert_eq!(core.spotlight_batch(BATCH).await.unwrap().remove, ["2"]);
+
+        // a round that works records what it did
+        assert_eq!(core.spotlight_step(BATCH, |_| Ok(())).await, Ok(true));
+        assert_eq!(recorded(&core), [1, 5]);
+        assert_eq!(core.spotlight_step(BATCH, |_| Ok(())).await, Ok(false));
+    }
 
     fn setup(c: &rusqlite::Connection) {
         c.execute_batch(

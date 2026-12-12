@@ -87,8 +87,10 @@ const SPECIAL_NAMES: Record<string, string> = {
 };
 /** The English names servers give the standard folders: these show in the app's language; a name of the person's own stays. */
 const STANDARD = /^(inbox|sent|sent (items|messages|mail)|drafts?|archives?|junk|junk (e-?mail|mail)|spam|bulk mail|trash|deleted (items|messages))$/i;
-/** A folder's own name as shown: the standard folders in the app's language ("Inkorg"), any other as the server names it. */
+/** A folder's own name as shown: in Swedish the standard folders in Swedish ("Inkorg"), any other as the server names
+ *  it; in English always as the server names it (as before the app spoke Swedish). */
 export const folderName = (f: { name: string; specialUse: string | null }) => {
+  if (lang() !== "sv") return f.name;
   const std = f.specialUse ? SPECIAL_NAMES[f.specialUse] : undefined;
   return std && (f.specialUse === "\\Inbox" || STANDARD.test(f.name.trim())) ? t(std) : f.name;
 };
@@ -96,7 +98,7 @@ export const folderName = (f: { name: string; specialUse: string | null }) => {
 export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null }) => {
   if (f.specialUse === "\\Inbox") return t("Inbox");
   const parts = f.path.split(f.delimiter || "/").filter(Boolean);
-  if (parts.length === 1 && f.specialUse && SPECIAL_NAMES[f.specialUse] && STANDARD.test(parts[0]!)) return t(SPECIAL_NAMES[f.specialUse]!);
+  if (lang() === "sv" && parts.length === 1 && f.specialUse && SPECIAL_NAMES[f.specialUse] && STANDARD.test(parts[0]!)) return t(SPECIAL_NAMES[f.specialUse]!);
   return parts.join("/");
 };
 const SPECIAL = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
@@ -107,11 +109,12 @@ export const sortFolders = <T extends { path: string; delimiter: string | null; 
     .sort((a, b) => a.r - b.r || folderCollator.compare(a.p, b.p)).map((x) => x.f);
 
 export const fmtAddr = (a: Addr) => (a.name ? `${a.name} <${a.address}>` : a.address);
-/** "1.5 MB", "12 KB" ("1,5 MB", "12 kB" in Swedish). */
+/** "1.5 MB", "1023 KB" ("1,5 MB", "1 023 kB" in Swedish). */
 export const fmtSize = (n: number) => {
   const sv = lang() === "sv";
   if (n > 1048576) { const mb = (n / 1048576).toFixed(1); return `${sv ? mb.replace(".", ",") : mb} MB`; }
-  return `${fmtNumber(Math.max(1, Math.round(n / 1024)))} ${sv ? "kB" : "KB"}`;
+  const kb = Math.max(1, Math.round(n / 1024));
+  return sv ? `${fmtNumber(kb)} kB` : `${kb} KB`;
 };
 // Dates go through format.ts, which keeps one formatter per shape (one per list row would be slow).
 let today = { from: 0, to: -1, year: 0 }; // today's span in local time, worked out again once it has passed

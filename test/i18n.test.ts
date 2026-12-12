@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fmtNumber, lang, pluralOf, serverText, setLangOverride, t, tn } from "../ui/src/i18n.ts";
+import { fmtSize, folderName, folderPath } from "../ui/src/api.ts";
 import sv, { parts } from "../ui/src/locales/sv.ts";
 import { EXACT, PATTERNS } from "../ui/src/locales/svServer.ts";
 
@@ -121,7 +122,8 @@ test("filling in: {names} from the parameters, unknown ones left as they are", (
 test("plurals: one and other, in both languages, with the number as the language writes it", () => {
   assert.equal(tn("{count} message", "{count} messages", 1), "1 message");
   assert.equal(tn("{count} message", "{count} messages", 0), "0 messages");
-  assert.equal(tn("{count} message", "{count} messages", 1234), "1,234 messages");
+  // English as the app wrote it before it spoke Swedish: no grouping in a sentence's count
+  assert.equal(tn("{count} message", "{count} messages", 1234), "1234 messages");
   setLangOverride("sv");
   try {
     assert.equal(pluralOf(1), "one");
@@ -132,6 +134,36 @@ test("plurals: one and other, in both languages, with the number as the language
     assert.match(fmtNumber(1234), /^1\s234$/u); // a (narrow) space groups thousands in Swedish
     // not translated yet: the English forms
     assert.equal(tn("{count} widget", "{count} widgets", 2), "2 widgets");
+  } finally { setLangOverride(null); }
+});
+
+test("folders: in English the server's own names, in Swedish the standard ones in Swedish", () => {
+  const sent = { name: "Sent Items", path: "Sent Items", delimiter: "/", specialUse: "\\Sent" };
+  const inbox = { name: "INBOX", path: "INBOX", delimiter: "/", specialUse: "\\Inbox" };
+  const nested = { name: "Junk", path: "INBOX.Junk", delimiter: ".", specialUse: "\\Junk" };
+  assert.equal(folderName(sent), "Sent Items");
+  assert.equal(folderName(inbox), "INBOX");
+  assert.equal(folderPath(sent), "Sent Items");
+  assert.equal(folderPath(inbox), "Inbox");
+  assert.equal(folderPath(nested), "INBOX/Junk");
+  setLangOverride("sv");
+  try {
+    assert.equal(folderName(sent), t("Sent"));
+    assert.notEqual(folderName(sent), "Sent Items");
+    assert.equal(folderName(inbox), t("Inbox"));
+    assert.equal(folderPath(sent), t("Sent"));
+    assert.equal(folderName({ ...sent, name: "Mina skickade" }), "Mina skickade");
+  } finally { setLangOverride(null); }
+});
+
+test("sizes: in English as before (no grouping), in Swedish as Swedish writes them", () => {
+  assert.equal(fmtSize(1024 * 1023), "1023 KB");
+  assert.equal(fmtSize(1024 * 1024 * 3 / 2), "1.5 MB");
+  assert.equal(fmtSize(10), "1 KB");
+  setLangOverride("sv");
+  try {
+    assert.match(fmtSize(1024 * 1023), /^1\s023 kB$/u);
+    assert.equal(fmtSize(1024 * 1024 * 3 / 2), "1,5 MB");
   } finally { setLangOverride(null); }
 });
 

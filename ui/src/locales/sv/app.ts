@@ -159,7 +159,7 @@ const sv: Catalogue = {
   "Turn the reading pane on or off": "Slå på eller av läsfönstret",
   "Group into conversations on or off": "Gruppera i konversationer på eller av",
   "Save this search…": "Spara den här sökningen…",
-  "View source and headers": "Visa källkod och rubriker",
+  "View source and headers": "Visa källkod och brevhuvud",
   "Make a filter from this message…": "Skapa ett filter från meddelandet…",
   "Send": "Skicka",
   "Save the draft": "Spara utkastet",

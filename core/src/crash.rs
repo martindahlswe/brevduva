@@ -17,7 +17,7 @@ use serde::Serialize;
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static VERSION: OnceLock<String> = OnceLock::new();
 /// Reports written by this run: a panic that repeats (or a page that keeps failing) writes a few, not hundreds.
-static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+static WRITTEN: Limits = Limits::new();
 const MOST_PER_RUN: usize = 3;
 /// Reports kept in the folder; older ones are removed.
 const KEEP: usize = 10;
@@ -27,7 +27,29 @@ pub const LOG_LINES: usize = 200;
 pub const URL_MAX: usize = 8000;
 /// Where an issue is opened.
 pub const ISSUES: &str = "https://github.com/martindahlswe/brevduva/issues/new";
-const HANDLED: &str = ".handled";
+/// The names of the reports handled, one per line.
+const HANDLED: &str = ".handled-reports";
+/// Earlier versions: the name of the newest report handled (it and every one sorting before it were handled).
+const HANDLED_BEFORE: &str = ".handled";
+
+/// Reports per run, counted apart for panics and for the page's errors: a page that keeps failing doesn't use up
+/// the room for a panic's report (or the other way round).
+struct Limits {
+    panics: AtomicUsize,
+    pages: AtomicUsize,
+}
+
+impl Limits {
+    const fn new() -> Limits {
+        Limits { panics: AtomicUsize::new(0), pages: AtomicUsize::new(0) }
+    }
+
+    /// Whether one more report of this kind may be written.
+    fn allow(&self, kind: Kind) -> bool {
+        let n = if kind == Kind::Page { &self.pages } else { &self.panics };
+        n.fetch_add(1, Ordering::SeqCst) < MOST_PER_RUN
+    }
+}
 
 /// What kind of failure a report is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -114,7 +136,7 @@ pub fn record_page_error(message: &str, stack: &str) -> bool {
 
 fn record(kind: Kind, thread: Option<String>, message: String, location: Option<String>, backtrace: String) -> bool {
     let Some(dir) = dir() else { return false };
-    if WRITTEN.fetch_add(1, Ordering::SeqCst) >= MOST_PER_RUN {
+    if !WRITTEN.allow(kind) {
         return false;
     }
     let now = chrono::Utc::now();
@@ -165,17 +187,34 @@ pub fn tail(path: &Path, n: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(n)..].iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// A report's name in order: its time, then the number added when that millisecond had one already (none first).
+fn name_key(name: &str) -> (String, u32) {
+    let stem = name.strip_prefix("crash-").and_then(|n| n.strip_suffix(".txt")).unwrap_or(name);
+    match stem.rsplit_once('-') {
+        Some((stamp, n)) if n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty() => (stamp.to_owned(), n.parse().unwrap_or(u32::MAX)),
+        _ => (stem.to_owned(), 0),
+    }
+}
+
+/// The reports, oldest first: by when the file was written (the clock may have been set back since a name was made),
+/// then by name.
 fn reports(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
+    let mut found: Vec<(std::time::SystemTime, (String, u32), String)> = std::fs::read_dir(dir)
         .map(|r| {
             r.filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| n.starts_with("crash-") && n.ends_with(".txt"))
+                .filter_map(|e| {
+                    let name = e.file_name().into_string().ok()?;
+                    if !(name.starts_with("crash-") && name.ends_with(".txt")) {
+                        return None;
+                    }
+                    let when = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                    Some((when, name_key(&name), name))
+                })
                 .collect()
         })
         .unwrap_or_default();
-    names.sort();
-    names
+    found.sort();
+    found.into_iter().map(|(_, _, n)| n).collect()
 }
 
 fn prune(dir: &Path) {
@@ -185,6 +224,20 @@ fn prune(dir: &Path) {
     }
 }
 
+/// The reports handled, of those in `names`.
+fn handled_of(dir: &Path, names: &[String]) -> std::collections::HashSet<String> {
+    let list = std::fs::read_to_string(dir.join(HANDLED)).unwrap_or_default();
+    let mut done: std::collections::HashSet<String> = list.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
+    let before = std::fs::read_to_string(dir.join(HANDLED_BEFORE)).unwrap_or_default();
+    let before = before.trim();
+    if !before.is_empty() {
+        let key = name_key(before);
+        done.extend(names.iter().filter(|n| name_key(n) <= key).cloned());
+    }
+    done.retain(|n| names.contains(n));
+    done
+}
+
 /// The newest report not yet handled (viewed and put away, or reported), if any.
 pub fn pending() -> Option<Pending> {
     let dir = dir()?;
@@ -192,8 +245,9 @@ pub fn pending() -> Option<Pending> {
 }
 
 fn pending_in(dir: &Path) -> Option<Pending> {
-    let handled = std::fs::read_to_string(dir.join(HANDLED)).unwrap_or_default();
-    let name = reports(dir).into_iter().next_back().filter(|n| n.as_str() > handled.trim())?;
+    let names = reports(dir);
+    let done = handled_of(dir, &names);
+    let name = names.into_iter().rev().find(|n| !done.contains(n))?;
     let text = std::fs::read_to_string(dir.join(&name)).ok()?;
     let kind = if text.contains("\nKind: window") {
         Kind::Page
@@ -205,7 +259,7 @@ fn pending_in(dir: &Path) -> Option<Pending> {
     Some(Pending { github_url: github_url(&text), name, kind, text })
 }
 
-/// The report `name` (and every one before it) was handled: not offered again.
+/// The report `name` (and every one written before it) was handled: not offered again.
 pub fn handled(name: &str) {
     if let Some(dir) = dir() {
         handled_in(&dir, name);
@@ -213,9 +267,15 @@ pub fn handled(name: &str) {
 }
 
 fn handled_in(dir: &Path, name: &str) {
-    let before = std::fs::read_to_string(dir.join(HANDLED)).unwrap_or_default();
-    if name.starts_with("crash-") && !name.contains(['/', '\\']) && name > before.trim() {
-        let _ = std::fs::write(dir.join(HANDLED), name);
+    let names = reports(dir);
+    let Some(at) = names.iter().position(|n| n == name) else { return };
+    let mut done = handled_of(dir, &names);
+    done.extend(names[..=at].iter().cloned());
+    let mut list: Vec<&String> = names.iter().filter(|n| done.contains(*n)).collect();
+    list.dedup();
+    let text: String = list.iter().map(|n| format!("{n}\n")).collect();
+    if std::fs::write(dir.join(HANDLED), text).is_ok() {
+        let _ = std::fs::remove_file(dir.join(HANDLED_BEFORE));
     }
 }
 
@@ -257,35 +317,61 @@ pub fn format(r: &Report) -> String {
 
 struct Patterns {
     url: Regex,
+    secret: Regex,
+    scheme: Regex,
+    login: Regex,
+    named: Regex,
     email: Regex,
     subject: Regex,
     quoted: Regex,
     curly: Regex,
+    ticked: Regex,
     ip: Regex,
+    ipv6: Regex,
     host: Regex,
 }
+
+/// A mail address's characters, any script ("åsa@brevlåda.se").
+const ADDRESS: &str = r"[\p{L}\p{M}\p{N}._%+\-]+@[\p{L}\p{M}\p{N}\-]+(?:\.[\p{L}\p{M}\p{N}\-]+)*";
 
 fn patterns() -> &'static Patterns {
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| Patterns {
         url: Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s"'<>()\[\]{}]+"#).unwrap(),
-        email: Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*").unwrap(),
+        secret: Regex::new(r"(?i)\b(password|passwd|pwd|pass|token|secret|api[_\-]?key)(\s*[:=]\s*)\S+").unwrap(),
+        scheme: Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]+").unwrap(),
+        // IMAP's LOGIN command (upper case, or after a command tag): everything after it is the user name and password
+        login: Regex::new(r"\b(LOGIN|[A-Za-z]*\d+[A-Za-z0-9.]*\s+(?i:login))\s+\S+.*").unwrap(),
+        // "Anna Berg <anna@example.com>", "\"Berg, Anna\" <anna@example.com>": the name goes with the address
+        named: Regex::new(&format!(r#"(?:"[^"\n]*"\s*|(?:\p{{Lu}}[\p{{L}}\p{{M}}'.\-]*\s+){{1,4}})?<\s*{ADDRESS}\s*>"#)).unwrap(),
+        email: Regex::new(ADDRESS).unwrap(),
         subject: Regex::new(r"(?i)\b(subject|title|summary)(\s*[:=]\s*).*").unwrap(),
         quoted: Regex::new(r#""[^"\n]*""#).unwrap(),
         curly: Regex::new(r"[“”][^“”\n]*[“”]").unwrap(),
-        ip: Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\[[0-9A-Fa-f:]{2,}\]").unwrap(),
-        host: Regex::new(r"\b(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+([A-Za-z]{2,63})\b").unwrap(),
+        ticked: Regex::new(r"`([^`\n]*)`").unwrap(),
+        ip: Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\[[0-9A-Fa-f:]{2,}(?:%[A-Za-z0-9]+)?\]").unwrap(),
+        // full (eight groups) or with "::" (checked further in redact: it has a digit, and isn't part of a word)
+        ipv6: Regex::new(r"(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%[A-Za-z0-9]+)?").unwrap(),
+        host: Regex::new(r"\b(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}\-]{0,61}[\p{L}\p{M}\p{N}])?\.)+(\p{L}{2,63})\b").unwrap(),
     })
 }
 
-/// Endings that make a word a file, not a server ("sync.rs", "service.log").
+/// Endings that make a word a file, not a server ("service.log").
 const FILE_ENDINGS: &[&str] = &[
-    "rs", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "log", "txt", "toml", "lock", "html", "css", "so", "dylib", "dll",
-    "exe", "app", "pem", "db", "sqlite", "plist", "framework", "wasm", "map", "eml", "ics", "vcf", "png", "jpg", "svg",
+    "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "log", "txt", "toml", "lock", "html", "css", "dylib", "dll", "exe", "pem",
+    "db", "sqlite", "plist", "framework", "wasm", "map", "eml", "ics", "vcf", "png", "jpg", "svg",
 ];
+/// Endings that are also real top-level domains (Serbia, Somalia, Google's .app): a file only in a path ("src/sync.rs",
+/// "/usr/lib/libssl.so") or with a line number ("sync.rs:12"); otherwise a server.
+const FILE_OR_SERVER: &[&str] = &["rs", "so", "app"];
 
-/// Takes out what could say who the person is or whom they write with: mail addresses, links, subjects (and quoted
-/// text, as the log quotes subjects and names), IP addresses and server names. The home folder becomes "~".
+/// Backtick-quoted text is code ("`Option::unwrap()`"), unless it is long, has spaces or non-ASCII letters: then it
+/// came from the data (a panic about a string quotes the string: "… of `Hej på dig`").
+const CODE_MAX: usize = 40;
+
+/// Takes out what could say who the person is or whom they write with: mail addresses (with the name before them),
+/// links, subjects (and quoted text, as the log quotes subjects and names), passwords and tokens, IP addresses and
+/// server names. The home folder becomes "~".
 pub fn redact(s: &str) -> String {
     let p = patterns();
     let mut out = s.to_owned();
@@ -295,16 +381,48 @@ pub fn redact(s: &str) -> String {
         }
     }
     out = p.url.replace_all(&out, "<link>").into_owned();
+    out = p.login.replace_all(&out, "$1 <removed>").into_owned();
+    out = p.scheme.replace_all(&out, "$1 <removed>").into_owned();
+    out = p.secret.replace_all(&out, "$1$2<removed>").into_owned();
+    out = p.named.replace_all(&out, "<address>").into_owned();
     out = p.email.replace_all(&out, "<address>").into_owned();
     out = p.subject.replace_all(&out, "$1$2<removed>").into_owned();
     out = p.quoted.replace_all(&out, "\"…\"").into_owned();
     out = p.curly.replace_all(&out, "“…”").into_owned();
+    out = p
+        .ticked
+        .replace_all(&out, |c: &regex::Captures| {
+            let inner = &c[1];
+            let data = inner.chars().count() > CODE_MAX || inner.chars().any(|ch| ch.is_whitespace() || !ch.is_ascii());
+            if data { "`…`".to_owned() } else { c[0].to_owned() }
+        })
+        .into_owned();
     out = p.ip.replace_all(&out, "<server>").into_owned();
+    let src = out.clone();
+    out = p
+        .ipv6
+        .replace_all(&src, |c: &regex::Captures| {
+            let m = c.get(0).unwrap();
+            let word = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == ':';
+            let alone = !src[..m.start()].chars().next_back().is_some_and(word) && !src[m.end()..].chars().next().is_some_and(word);
+            let address = m.as_str().chars().any(|ch| ch.is_ascii_digit()) && (m.as_str().contains("::") || m.as_str().matches(':').count() == 7);
+            if alone && address { "<server>".to_owned() } else { m.as_str().to_owned() }
+        })
+        .into_owned();
+    let src = out.clone();
     out = p
         .host
-        .replace_all(&out, |c: &regex::Captures| {
-            let end = c[1].to_ascii_lowercase();
-            if FILE_ENDINGS.contains(&end.as_str()) { c[0].to_owned() } else { "<server>".to_owned() }
+        .replace_all(&src, |c: &regex::Captures| {
+            let m = c.get(0).unwrap();
+            let end = c[1].to_lowercase();
+            let file = FILE_ENDINGS.contains(&end.as_str())
+                || (FILE_OR_SERVER.contains(&end.as_str()) && {
+                    let in_path = src[..m.start()].ends_with(['/', '\\']);
+                    let after = &src[m.end()..];
+                    let line = after.strip_prefix(':').is_some_and(|a| a.starts_with(|ch: char| ch.is_ascii_digit()));
+                    in_path || line
+                });
+            if file { m.as_str().to_owned() } else { "<server>".to_owned() }
         })
         .into_owned();
     out
@@ -413,7 +531,7 @@ mod tests {
         let r = redact(
             "2026-12-12T10:00:00Z background sync failed: connecting to imap.example.com:993 for Anna <anna.b@mail.example.org>: timed out",
         );
-        assert_eq!(r, "2026-12-12T10:00:00Z background sync failed: connecting to <server>:993 for Anna <<address>>: timed out");
+        assert_eq!(r, "2026-12-12T10:00:00Z background sync failed: connecting to <server>:993 for <address>: timed out");
         assert_eq!(redact("queued message 12 \"Lunch on Friday?\" could not be sent"), "queued message 12 \"…\" could not be sent");
         assert_eq!(redact("Subject: Salary review 2027"), "Subject: <removed>");
         assert_eq!(redact("the event “Dentist” was moved"), "the event “…” was moved");
@@ -425,6 +543,56 @@ mod tests {
         if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
             assert_eq!(redact(&format!("{home}/Library/x.rs")), "~/Library/x.rs");
         }
+    }
+
+    #[test]
+    fn text_quoted_in_backticks_is_taken_out_when_it_is_not_code() {
+        // Rust's message for a string cut inside a letter quotes the whole string
+        let m = "byte index 7 is not a char boundary; it is inside 'å' (bytes 6..8) of `Hej Anna, vi ses på fredag`";
+        assert_eq!(redact(m), "byte index 7 is not a char boundary; it is inside 'å' (bytes 6..8) of `…`");
+        assert_eq!(redact("of `Lönesamtal`"), "of `…`");
+        assert_eq!(redact(&format!("of `{}`", "x".repeat(41))), "of `…`");
+        assert_eq!(redact("called `Option::unwrap()` on a `None` value"), "called `Option::unwrap()` on a `None` value");
+    }
+
+    #[test]
+    fn addresses_in_any_script_go_whole_with_their_names() {
+        assert_eq!(redact("from åsa@exempel.se today"), "from <address> today");
+        assert_eq!(redact("to björn.öberg@brevlåda.se"), "to <address>");
+        assert_eq!(redact("server brevlåda.se refused"), "server <server> refused");
+        assert_eq!(redact("from Anna Berg <anna@example.com>: ok"), "from <address>: ok");
+        assert_eq!(redact("from \"Berg, Anna\" <anna@example.com>"), "from <address>");
+        assert_eq!(redact("from Åsa Öberg <asa@example.com>"), "from <address>");
+    }
+
+    #[test]
+    fn ipv6_addresses_go_but_times_and_paths_stay() {
+        assert_eq!(redact("connect to 2001:db8::1 failed"), "connect to <server> failed");
+        assert_eq!(redact("connect to fe80::1%en0 failed"), "connect to <server> failed");
+        assert_eq!(redact("listening on ::1 port 3000"), "listening on <server> port 3000");
+        assert_eq!(redact("peer 2001:0db8:0000:0000:0000:ff00:0042:8329"), "peer <server>");
+        assert_eq!(redact("at 10:00:00.000Z in f64::NAN and Bad::Thing"), "at 10:00:00.000Z in f64::NAN and Bad::Thing");
+    }
+
+    #[test]
+    fn rs_so_and_app_are_files_only_in_paths_or_with_a_line() {
+        assert_eq!(redact("at core/src/sync.rs:12:5"), "at core/src/sync.rs:12:5");
+        assert_eq!(redact("in sync.rs:12"), "in sync.rs:12");
+        assert_eq!(redact("loading /usr/lib/libssl.so"), "loading /usr/lib/libssl.so");
+        assert_eq!(redact("/Applications/Brevduva.app/Contents"), "/Applications/Brevduva.app/Contents");
+        assert_eq!(redact("connecting to mail.example.rs"), "connecting to <server>");
+        assert_eq!(redact("connecting to posta.so and calendar.app"), "connecting to <server> and <server>");
+    }
+
+    #[test]
+    fn passwords_tokens_and_logins_go() {
+        assert_eq!(redact("Authorization: Bearer eyJhbGciOi.abc-123"), "Authorization: Bearer <removed>");
+        assert_eq!(redact("header Basic YW5uYTpodW50ZXIy sent"), "header Basic <removed> sent");
+        assert_eq!(redact("url had password=hunter2&x=1"), "url had password=<removed>");
+        assert_eq!(redact("token: abc123"), "token: <removed>");
+        assert_eq!(redact("C: a1 LOGIN anna hunter2"), "C: a1 LOGIN <removed>");
+        assert_eq!(redact("a1 login \"anna\" \"hunter 2\""), "a1 login <removed>");
+        assert_eq!(redact("Login failed: the server did not accept the LOGIN"), "Login failed: the server did not accept the LOGIN");
     }
 
     #[test]
@@ -491,6 +659,67 @@ mod tests {
         }
         prune(d.path());
         assert_eq!(reports(d.path()).len(), KEEP);
+    }
+
+    fn written_at(path: &Path, secs: u64) {
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    #[test]
+    fn a_second_report_in_the_same_millisecond_is_the_newer() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, at) in [("crash-20261212T100000000Z.txt", 1_000), ("crash-20261212T100000000Z-1.txt", 1_000), ("crash-20261212T100000000Z-2.txt", 1_000)] {
+            std::fs::write(d.path().join(name), "x").unwrap();
+            written_at(&d.path().join(name), at);
+        }
+        assert_eq!(reports(d.path()), ["crash-20261212T100000000Z.txt", "crash-20261212T100000000Z-1.txt", "crash-20261212T100000000Z-2.txt"]);
+        assert_eq!(pending_in(d.path()).unwrap().name, "crash-20261212T100000000Z-2.txt");
+        handled_in(d.path(), "crash-20261212T100000000Z-2.txt");
+        assert!(pending_in(d.path()).is_none(), "and every one before it");
+    }
+
+    #[test]
+    fn a_report_written_after_the_clock_went_back_is_still_offered() {
+        let d = tempfile::tempdir().unwrap();
+        let (later_name, earlier_name) = ("crash-20261213T100000000Z.txt", "crash-20261212T090000000Z.txt");
+        std::fs::write(d.path().join(later_name), "x").unwrap();
+        written_at(&d.path().join(later_name), 1_000);
+        handled_in(d.path(), later_name);
+        assert!(pending_in(d.path()).is_none());
+        // the clock was set back a day: the next report's name sorts first, but it was written after
+        std::fs::write(d.path().join(earlier_name), "x").unwrap();
+        written_at(&d.path().join(earlier_name), 2_000);
+        assert_eq!(pending_in(d.path()).unwrap().name, earlier_name);
+        handled_in(d.path(), earlier_name);
+        assert!(pending_in(d.path()).is_none());
+    }
+
+    #[test]
+    fn what_an_earlier_version_marked_handled_stays_handled() {
+        let d = tempfile::tempdir().unwrap();
+        for (i, name) in ["crash-20261211T100000000Z.txt", "crash-20261212T100000000Z.txt", "crash-20261213T100000000Z.txt"].iter().enumerate() {
+            std::fs::write(d.path().join(name), "x").unwrap();
+            written_at(&d.path().join(name), 1_000 + i as u64);
+        }
+        std::fs::write(d.path().join(HANDLED_BEFORE), "crash-20261212T100000000Z.txt").unwrap();
+        assert_eq!(pending_in(d.path()).unwrap().name, "crash-20261213T100000000Z.txt");
+        handled_in(d.path(), "crash-20261213T100000000Z.txt");
+        assert!(pending_in(d.path()).is_none());
+        assert!(!d.path().join(HANDLED_BEFORE).exists());
+    }
+
+    #[test]
+    fn page_errors_and_panics_have_room_of_their_own() {
+        let limits = Limits::new();
+        for _ in 0..MOST_PER_RUN {
+            assert!(limits.allow(Kind::Page));
+        }
+        assert!(!limits.allow(Kind::Page), "a page that keeps failing writes a few");
+        assert!(limits.allow(Kind::Crash), "a panic after them is still written");
+        assert!(limits.allow(Kind::Background));
+        assert!(limits.allow(Kind::Crash));
+        assert!(!limits.allow(Kind::Background));
     }
 
     #[test]

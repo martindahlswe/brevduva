@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { N_, t, tn } from "./i18n.ts";
+import { N_, fmtNumber, t, tn } from "./i18n.ts";
 import { api } from "./api.ts";
 import { getPref, onPrefChange, setPref } from "./prefs.ts";
 import { splitStore } from "./splitStore.ts";
@@ -63,7 +63,7 @@ export function decidedText(d: Decided, who: string): string {
   if (d.decision === "yes") return t("{who} can reach your inbox", { who });
   if (d.decision === "newsletter") return t("Mail from {who} goes to Newsletters", { who });
   const parts = [t("Mail from {who} goes to Junk.", { who })];
-  if (d.moved) parts.push(tn("{count} message moved to Junk.", "{count} messages moved to Junk.", d.moved));
+  if (d.moved) parts.push(tn("{count} message moved to Junk.", "{count} messages moved to Junk.", d.moved, { count: fmtNumber(d.moved) }));
   parts.push(d.filter === "added" ? t("A filter on your mail server files their new mail there too.") : t("Their new mail is moved there when it arrives."));
   return parts.join(" ");
 }

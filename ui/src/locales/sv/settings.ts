@@ -2,7 +2,7 @@ import type { Catalogue } from "../../i18n.ts";
 
 /** Settings: its pages, the accounts' forms, filters, encryption, notifications and shortcuts. */
 const sv: Catalogue = {
-  "Reading": "Läsa",
+  "Reading": "Läsning",
   "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt.": "Hur meddelanden listas, den delade inkorgen och vad som händer när en avsändare ber om läskvitto.",
   "Writing": "Skriva",
   "Sending, rich or plain text, read receipts you ask for, templates and signatures.": "Skicka, formaterad eller oformaterad text, läskvitton du ber om, mallar och signaturer.",

@@ -84,7 +84,7 @@ export function pluralOf(count: number): "one" | "other" {
 export function tn(one: string, other: string, count: number, params?: Params): string {
   const e = CATALOGUES[lang()]?.[other];
   const forms: Plural = e && typeof e === "object" ? e : typeof e === "string" ? { one: e, other: e } : { one: english(one), other: english(other) };
-  return fill(forms[pluralOf(count)], { count: fmtNumber(count), ...params });
+  return fill(forms[pluralOf(count)], { count: fmtCount(count), ...params });
 }
 
 /** As t, where a parameter may be an element: `tNode("Press {key} for help", { key: <kbd>?</kbd> })`. */
@@ -106,6 +106,10 @@ export function tNode(text: string, params: Record<string, ReactNode>): ReactNod
 export const N_ = <T extends string>(text: T): T => text;
 
 let numberFmt: { l: Lang; f: Intl.NumberFormat } | null = null;
+/** A count in a sentence: "1 234 meddelanden" in Swedish; in English as the app always wrote it, "1234 messages" (a
+ *  sentence that grouped its count passes `{ count: fmtNumber(n) }`). */
+export const fmtCount = (n: number): string => (lang() === "sv" ? fmtNumber(n) : String(n));
+
 /** A number as the chosen language writes it ("1 234" in Swedish, "1,234" in English). */
 export function fmtNumber(n: number): string {
   const l = lang();

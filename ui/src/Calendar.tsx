@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { hintFor } from "./commands.ts";
+import { useHints } from "./commands.ts";
 import { withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api, parseRecipients } from "./api.ts";
@@ -136,6 +136,7 @@ const savedView = (): View => { const v = localStorage.getItem(VIEW_KEY); return
 /** `ask`: open an event's panel, or New event (from a desktop app's menu bar); `onAsked` once done. */
 export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose, tools, ask, onAsked }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; showDay?: string | null; onCompose?: (to: string, subject: string) => void; tools?: HTMLElement | null;
   ask?: { n: number; open?: CalEvent; create?: boolean } | null; onAsked?: () => void }) {
+  const hint = useHints(); // re-rendered when Settings changes a shortcut
   const toast = useToast();
   const dialog = useDialog();
   const nc = useNc();
@@ -292,10 +293,10 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       { label: t("Open"), icon: "calendar", hint: "Enter", onClick: () => setSelected(e) },
       ...(meeting && live ? [{ label: t("Join meeting"), icon: "video" as const, onClick: () => openTalk(meeting, toast, e.title) }] : []),
       ...(online && live ? [{ label: t("Join meeting"), icon: "video" as const, onClick: () => openMeeting(online.url) }] : []),
-      ...(!e.readOnly ? [{ label: t("Edit"), icon: "edit" as const, hint: hintFor("calEdit"), onClick: () => setEditor({ event: e }) }] : []),
+      ...(!e.readOnly ? [{ label: t("Edit"), icon: "edit" as const, hint: hint("calEdit"), onClick: () => setEditor({ event: e }) }] : []),
       ...(onCompose && others.length ? [{ label: t("Email the attendees"), icon: "mail" as const, onClick: () => onCompose(others.join(", "), e.title) }] : []),
       { label: t("Export as .ics"), icon: "download" as const, onClick: () => exportEvent(e) },
-      ...(!e.readOnly ? [{ divider: true, label: "" }, { label: t("Delete…"), icon: "trash" as const, hint: hintFor("calDelete"), danger: true, onClick: () => remove(e) }] : []),
+      ...(!e.readOnly ? [{ divider: true, label: "" }, { label: t("Delete…"), icon: "trash" as const, hint: hint("calDelete"), danger: true, onClick: () => remove(e) }] : []),
     ];
   };
   /** Right-click: an event's actions, or a new event at the time (or on the day) clicked. Elsewhere the browser's own menu. */
@@ -310,8 +311,8 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     let start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9);
     if (!allDay && cell.dataset.month === undefined) { const half = Math.floor(x.nativeEvent.offsetY / (HOUR / 2)); start = new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(half / 2), (half % 2) * 30); }
     ctx(x, [
-      { label: allDay || cell.dataset.month !== undefined ? t("New event on {day}", { day: fmtLongDay(d) }) : t("New event at {time}", { time: fmtTime(start) }), icon: "plus", hint: hintFor("calNew"), disabled: !writable.length, onClick: () => newAt(start, allDay) },
-      { label: t("Go to today"), icon: "calendar", hint: hintFor("calToday"), onClick: () => setAnchor(sod(new Date())) },
+      { label: allDay || cell.dataset.month !== undefined ? t("New event on {day}", { day: fmtLongDay(d) }) : t("New event at {time}", { time: fmtTime(start) }), icon: "plus", hint: hint("calNew"), disabled: !writable.length, onClick: () => newAt(start, allDay) },
+      { label: t("Go to today"), icon: "calendar", hint: hint("calToday"), onClick: () => setAnchor(sod(new Date())) },
     ]);
   };
   // search: the events loaded for the range on screen, by title, place and notes; shown as a list while there is a query
@@ -364,7 +365,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     <>
       <nav className="nav cal-nav" aria-label={t("Calendars")}>
         {/* nothing to add to before a calendar is connected: the button waits until there is one */}
-        {(!calendars || calendars.length > 0) && <button className="btn primary new" title={withHint(t("New event"), hintFor("calNew"))} disabled={!writable.length} onClick={newEvent}>
+        {(!calendars || calendars.length > 0) && <button className="btn primary new" title={withHint(t("New event"), hint("calNew"))} disabled={!writable.length} onClick={newEvent}>
           <Icon name="plus" size={16} /> {t("New event")}
         </button>}
         <MiniMonth anchor={anchor} from={view === "day" || view === "week" ? from : anchor} to={view === "day" || view === "week" ? to : anchor} onPick={(d) => { setAnchor(d); onCloseNav(); }} />
@@ -676,6 +677,7 @@ function Agenda({ from, to, events, meet, onOpen, empty = t("Nothing in the next
 // ---- one event ----
 const ANSWERS: { value: "ACCEPTED" | "TENTATIVE" | "DECLINED"; label: string }[] = [{ value: "ACCEPTED", label: N_("Going") }, { value: "TENTATIVE", label: N_("Maybe") }, { value: "DECLINED", label: N_("Not going") }];
 function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onExport: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
+  const hint = useHints(); // re-rendered when Settings changes a shortcut
   const toast = useToast();
   const meeting = talkLinkIn(useNc().baseUrl, e.location, e.description); // a Talk meeting on the user's own Nextcloud
   const live = meeting && e.status !== "CANCELLED" ? meeting : null;
@@ -745,8 +747,8 @@ function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, o
       <div className="cal-panel-foot">
         {e.readOnly ? <span className="hint">{t("This calendar is read-only.")}</span> : (
           <>
-            <button className="btn" title={withHint(t("Edit"), hintFor("calEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>
-            <button className="btn danger" title={withHint(t("Delete"), hintFor("calDelete"))} onClick={onDelete}><Icon name="trash" size={15} /> {t("Delete…")}</button>
+            <button className="btn" title={withHint(t("Edit"), hint("calEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>
+            <button className="btn danger" title={withHint(t("Delete"), hint("calDelete"))} onClick={onDelete}><Icon name="trash" size={15} /> {t("Delete…")}</button>
           </>
         )}
         <span style={{ flex: 1 }} />

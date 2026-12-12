@@ -1071,19 +1071,40 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview:
 // ---- settings kept between starts (config.json in the data folder, the same file and keys as src/main.ts) ----
 
 fn read_config(app: &AppHandle) -> Value {
-    std::fs::read_to_string(data_dir(app).join("config.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+    read_config_at(&data_dir(app).join("config.json"))
+}
+
+fn read_config_at(path: &std::path::Path) -> Value {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 fn write_config(app: &AppHandle, key: &str, value: Value) {
-    let mut config = read_config(app);
-    config[key] = value;
-    let dir = data_dir(app);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Err(e) = std::fs::write(dir.join("config.json"), serde_json::to_string_pretty(&config).unwrap()) {
+    update_config(app, |config| {
+        config[key] = value;
+        true
+    });
+}
+
+/// Changes config.json: read, changed by `change` (which says whether to write), written. One change at a time
+/// (settings are saved from several threads: the window's bounds, the page's commands, the updater), so none is lost.
+fn update_config(app: &AppHandle, change: impl FnOnce(&mut Value) -> bool) {
+    update_config_at(&data_dir(app).join("config.json"), change);
+}
+
+fn update_config_at(path: &std::path::Path, change: impl FnOnce(&mut Value) -> bool) {
+    static CONFIG: Mutex<()> = Mutex::new(());
+    let _one = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let mut config = read_config_at(path);
+    if !change(&mut config) {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // written whole, then put in place: a reader never sees half a file
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::write(&tmp, serde_json::to_string_pretty(&config).unwrap()).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
         eprintln!("[spike] could not save settings: {e}");
     }
 }
@@ -1520,9 +1541,13 @@ fn menu_roles(app: &AppHandle) {
 #[tauri::command]
 fn set_language(app: AppHandle, lang: String) {
     let sv = lang::is_swedish(&lang);
-    if read_config(&app)["language"].as_str() != Some(lang.as_str()) {
-        write_config(&app, "language", json!(lang));
-    }
+    update_config(&app, |config| {
+        let changed = config["language"].as_str() != Some(lang.as_str());
+        if changed {
+            config["language"] = json!(lang);
+        }
+        changed
+    });
     if !lang::set_swedish(sv) {
         return;
     }
@@ -1689,6 +1714,8 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the Tauri app");
+    // before the app runs: a Spotlight result that started the app comes in as soon as it has launched
+    spotlight::install();
 
     app.run(|app, event| match event {
         RunEvent::Exit => {
@@ -1713,6 +1740,38 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// Settings saved at the same time from several threads all stay.
+    #[test]
+    fn config_changes_at_once_are_all_kept() {
+        let d = tempfile_dir();
+        let path = d.join("config.json");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        super::update_config_at(&path, |c| {
+                            c[format!("k{t}-{i}")] = serde_json::json!(i);
+                            true
+                        });
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let config = super::read_config_at(&path);
+        assert_eq!(config.as_object().unwrap().len(), 8 * 25);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("brevduva-config-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
     fn percent_decoding() {
         assert_eq!(super::percent_decode("12%3Aab%2Fc"), "12:ab/c");

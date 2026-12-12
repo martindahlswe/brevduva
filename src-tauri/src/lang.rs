@@ -43,8 +43,27 @@ pub fn trf(en: &'static str, args: &[&str]) -> String {
     fill(tr(en), args)
 }
 
+/// In one pass over `s`: a value that itself contains "{1}" is not filled again.
 fn fill(s: &str, args: &[&str]) -> String {
-    args.iter().enumerate().fold(s.to_string(), |s, (i, a)| s.replace(&format!("{{{i}}}"), a))
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let arg = after.find('}').and_then(|end| Some((after[..end].parse::<usize>().ok()?, end))).and_then(|(i, end)| Some((*args.get(i)?, end)));
+        match arg {
+            Some((a, end)) => {
+                out.push_str(a);
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// For a standard menu item (Undo, Quit…): its Swedish name in Swedish, otherwise the system's (None).
@@ -211,6 +230,15 @@ mod tests {
         }
         assert_eq!(fill(sv("{0} in {1} min").unwrap(), &["Standup", "12"]), "Standup om 12 min");
         assert_eq!(fill("You have version {0}, the latest.", &["1.2.0"]), "You have version 1.2.0, the latest.");
+    }
+
+    #[test]
+    fn a_value_is_never_filled_in_again() {
+        // a subject that says "{1}" stays as it is
+        assert_eq!(fill("{0} in {1} min", &["Plan {1} and {0}", "12"]), "Plan {1} and {0} in 12 min");
+        assert_eq!(fill("{0} — {1} unread", &["{x}", "3"]), "{x} — 3 unread");
+        assert_eq!(fill("{} {9} {0", &["a"]), "{} {9} {0");
+        assert_eq!(fill("å {0} ö", &["ä"]), "å ä ö");
         assert!(sv("Nothing like this").is_none());
     }
 

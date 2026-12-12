@@ -5,11 +5,18 @@
 //!
 //! Core Spotlight is reached through the Objective-C runtime (objc2's `msg_send!`), so no crate beyond what the app
 //! already uses is needed; the framework is linked here. Other systems have no such index: nothing runs there, and
-//! Settings hides the switch (the core says it isn't available).
+//! Settings hides the switch (the core offers it only once the indexer here says it runs).
 
 use tauri::AppHandle;
 
-/// Ready for results opened in Spotlight (the main thread, once the app's delegate is there).
+/// Takes results opened in Spotlight from the app's delegate: on the main thread, once the app is built (the delegate
+/// is there) and before it runs.
+pub fn install() {
+    #[cfg(target_os = "macos")]
+    mac::install();
+}
+
+/// Opens the results that came before the app was set up, and the rest as they come.
 pub fn setup(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     mac::setup(app);
@@ -42,7 +49,7 @@ fn message_of(item: &str) -> Option<&str> {
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ffi::CString;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
     use block2::RcBlock;
@@ -63,11 +70,18 @@ mod mac {
     }
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
+    /// Tao's own `application:continueUserActivity:restorationHandler:` (web links, Handoff), called for every other
+    /// kind of activity.
+    static TAO: OnceLock<Imp> = OnceLock::new();
+    /// Results opened before the app was set up (a click that started the app): opened once it is.
+    static EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// Teaches the app's delegate (tao's) `application:continueUserActivity:restorationHandler:`, which AppKit calls
-    /// for a Spotlight result of this app.
-    pub fn setup(app: &AppHandle) {
-        let _ = APP.set(app.clone());
+    type Continue = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject) -> Bool;
+
+    /// Puts this app's handling in front of the delegate's (tao's) `application:continueUserActivity:restorationHandler:`,
+    /// which AppKit calls for a Spotlight result of this app. Called as soon as the app is built, before it runs, so a
+    /// result that started the app is not missed; `setup` then opens what came early.
+    pub fn install() {
         unsafe {
             let Some(ns_app_class) = AnyClass::get(c"NSApplication") else { return };
             let ns_app: Option<Retained<AnyObject>> = msg_send![ns_app_class, sharedApplication];
@@ -77,37 +91,103 @@ mod mac {
                 crate::log("spotlight: the app has no delegate; results open the app only");
                 return;
             };
-            let class = delegate.class() as *const AnyClass as *mut AnyClass;
-            let types = CString::new(format!("{}@:@@@?", Bool::ENCODING)).unwrap_or_default();
-            type Continue = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject) -> Bool;
-            let imp: Imp = std::mem::transmute::<Continue, Imp>(continue_activity);
-            let added = objc2::ffi::class_addMethod(class, sel!(application:continueUserActivity:restorationHandler:), imp, types.as_ptr());
-            if !added.as_bool() {
-                crate::log("spotlight: the app's delegate already continues activities; Spotlight results may not open their message");
+            if !swap(delegate.class()) {
+                crate::log("spotlight: could not take over continuing activities; Spotlight results may not open their message");
             }
         }
     }
 
-    unsafe extern "C-unwind" fn continue_activity(_this: *mut AnyObject, _cmd: Sel, _app: *mut AnyObject, activity: *mut AnyObject, _handler: *mut AnyObject) -> Bool {
+    /// Replaces the class's implementation (keeping the old one in TAO, to pass other activities on to), or adds one
+    /// where there is none. False if neither worked, or it was done before.
+    pub(super) unsafe fn swap(class: &AnyClass) -> bool {
         unsafe {
-            let Some(activity) = activity.as_ref() else { return Bool::NO };
+            let sel = sel!(application:continueUserActivity:restorationHandler:);
+            let imp: Imp = std::mem::transmute::<Continue, Imp>(continue_activity);
+            match class.instance_method(sel) {
+                Some(method) => {
+                    if TAO.get().is_some() {
+                        return false;
+                    }
+                    let old = method.set_implementation(imp);
+                    let _ = TAO.set(old);
+                    true
+                }
+                None => {
+                    let types = CString::new(format!("{}@:@@@?", Bool::ENCODING)).unwrap_or_default();
+                    let class = class as *const AnyClass as *mut AnyClass;
+                    objc2::ffi::class_addMethod(class, sel, imp, types.as_ptr()).as_bool()
+                }
+            }
+        }
+    }
+
+    /// Spotlight results that came before setup are opened now.
+    pub fn setup(app: &AppHandle) {
+        let _ = APP.set(app.clone());
+        let early: Vec<String> = std::mem::take(&mut *EARLY.lock().unwrap_or_else(|e| e.into_inner()));
+        for message in early {
+            crate::navigate(app, json!({ "message": message }));
+        }
+    }
+
+    /// The message a Spotlight result names, or None for any other activity.
+    unsafe fn spotlight_message(activity: &AnyObject) -> Option<Option<String>> {
+        unsafe {
             let kind: Option<Retained<NSString>> = msg_send![activity, activityType];
             if kind.map(|k| k.to_string()) != Some(CSSearchableItemActionType.to_string()) {
-                return Bool::NO;
+                return None;
             }
             let info: Option<Retained<AnyObject>> = msg_send![activity, userInfo];
-            let Some(info) = info else { return Bool::NO };
+            let Some(info) = info else { return Some(None) };
             let key: &NSString = CSSearchableItemActivityIdentifier;
             let id: Option<Retained<AnyObject>> = msg_send![&*info, objectForKey: key];
-            let Some(id) = id.and_then(|id| id.downcast::<NSString>().ok()) else { return Bool::NO };
-            let id = id.to_string();
-            match (super::message_of(&id), APP.get()) {
-                (Some(message), Some(app)) => {
-                    crate::navigate(app, json!({ "message": message }));
+            let Some(id) = id.and_then(|id| id.downcast::<NSString>().ok()) else { return Some(None) };
+            Some(super::message_of(&id.to_string()).map(str::to_string))
+        }
+    }
+
+    unsafe extern "C-unwind" fn continue_activity(this: *mut AnyObject, cmd: Sel, app: *mut AnyObject, activity: *mut AnyObject, handler: *mut AnyObject) -> Bool {
+        unsafe {
+            let Some(found) = activity.as_ref() else { return Bool::NO };
+            match spotlight_message(found) {
+                // not Spotlight's: as tao would (a web link, say)
+                None => match TAO.get() {
+                    Some(&old) => std::mem::transmute::<Imp, Continue>(old)(this, cmd, app, activity, handler),
+                    None => Bool::NO,
+                },
+                Some(None) => Bool::NO,
+                Some(Some(message)) => {
+                    match APP.get() {
+                        Some(app) => crate::navigate(app, json!({ "message": message })),
+                        None => EARLY.lock().unwrap_or_else(|e| e.into_inner()).push(message),
+                    }
                     Bool::YES
                 }
-                _ => Bool::NO,
             }
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn early() -> Vec<String> {
+        EARLY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// An activity of the given type (Spotlight's when None), naming `item` as Spotlight does.
+    #[cfg(test)]
+    pub(super) unsafe fn activity(kind: Option<&str>, item: &str) -> Retained<AnyObject> {
+        unsafe {
+            let class = AnyClass::get(c"NSUserActivity").unwrap();
+            let kind = kind.map(NSString::from_str);
+            let kind: &NSString = kind.as_deref().unwrap_or(CSSearchableItemActionType);
+            let a: Allocated<AnyObject> = msg_send![class, alloc];
+            let a: Option<Retained<AnyObject>> = msg_send![a, initWithActivityType: kind];
+            let a = a.unwrap();
+            let dict = AnyClass::get(c"NSDictionary").unwrap();
+            let item = NSString::from_str(item);
+            let key: &NSString = CSSearchableItemActivityIdentifier;
+            let info: Option<Retained<AnyObject>> = msg_send![dict, dictionaryWithObject: &*item, forKey: key];
+            let _: () = msg_send![&*a, setUserInfo: &*info.unwrap()];
+            a
         }
     }
 
@@ -115,6 +195,8 @@ mod mac {
     pub async fn run(app: AppHandle) {
         let Some(adapter) = crate::service::adapter(&app) else { return };
         let core = adapter.core().clone();
+        // Settings offers the switch only now (the HTTP server alone fills no search)
+        core.spotlight_indexer_runs();
         let mut events = core.events();
         loop {
             catch_up(&core).await;
@@ -136,19 +218,9 @@ mod mac {
     async fn catch_up(core: &Core) {
         // at most 100 batches (20,000 messages) at a time; the rest after the next wake
         for _ in 0..100 {
-            let batch = match core.spotlight_batch(BATCH).await {
-                Ok(b) if !b.is_empty() => b,
-                Ok(_) => return,
-                Err(e) => return crate::log(&format!("spotlight: {e}")),
-            };
-            let (wipe, added, removed) = (batch.wipe, batch.add.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), batch.remove.clone());
-            match tokio::task::spawn_blocking(move || apply(&batch)).await {
-                Ok(Ok(())) => {
-                    if let Err(e) = core.spotlight_done(wipe, added, removed).await {
-                        return crate::log(&format!("spotlight: {e}"));
-                    }
-                }
-                Ok(Err(e)) => return crate::log(&format!("spotlight: {e}")),
+            match core.spotlight_step(BATCH, apply).await {
+                Ok(true) => {}
+                Ok(false) => return,
                 Err(e) => return crate::log(&format!("spotlight: {e}")),
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -274,6 +346,53 @@ mod tests {
             let item = unsafe { super::mac::item(&i) }.unwrap();
             let id: Option<objc2::rc::Retained<objc2_foundation::NSString>> = unsafe { objc2::msg_send![&*item, uniqueIdentifier] };
             assert_eq!(id.unwrap().to_string(), "message:7");
+        });
+    }
+
+    /// The handler goes in front of the delegate's own (tao defines one, so adding would fail): a Spotlight result is
+    /// taken (held until the app is set up, here for good), anything else goes on to the old one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn continuing_an_activity_is_taken_over_and_passed_on() {
+        use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+        use objc2::{msg_send, sel};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static OLD_CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C-unwind" fn old(_: *mut AnyObject, _: Sel, _: *mut AnyObject, _: *mut AnyObject, _: *mut AnyObject) -> Bool {
+            OLD_CALLS.fetch_add(1, Ordering::SeqCst);
+            Bool::YES
+        }
+        objc2::rc::autoreleasepool(|_| unsafe {
+            // a delegate class that already continues activities, as tao's does
+            let superclass = AnyClass::get(c"NSObject").unwrap();
+            let class = objc2::ffi::objc_allocateClassPair(superclass, c"BrevduvaTestDelegate".as_ptr(), 0);
+            assert!(!class.is_null());
+            type F = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject) -> Bool;
+            let imp = std::mem::transmute::<F, objc2::runtime::Imp>(old);
+            let types = std::ffi::CString::new(format!("{}@:@@@", <Bool as objc2::encode::Encode>::ENCODING)).unwrap();
+            assert!(objc2::ffi::class_addMethod(class, sel!(application:continueUserActivity:restorationHandler:), imp, types.as_ptr()).as_bool());
+            objc2::ffi::objc_registerClassPair(class);
+            let class = &*class;
+
+            assert!(super::mac::swap(class));
+            let delegate: objc2::rc::Retained<AnyObject> = msg_send![class, new];
+            let none = std::ptr::null_mut::<AnyObject>();
+
+            let web = super::mac::activity(Some("NSUserActivityTypeBrowsingWeb"), "message:1");
+            let r: Bool = msg_send![&*delegate, application: none, continueUserActivity: &*web, restorationHandler: none];
+            assert!(r.as_bool());
+            assert_eq!(OLD_CALLS.load(Ordering::SeqCst), 1, "another kind of activity goes on to the old handler");
+            assert!(super::mac::early().is_empty());
+
+            let found = super::mac::activity(None, "message:42");
+            let r: Bool = msg_send![&*delegate, application: none, continueUserActivity: &*found, restorationHandler: none];
+            assert!(r.as_bool());
+            assert_eq!(OLD_CALLS.load(Ordering::SeqCst), 1, "a Spotlight result is not passed on");
+            assert_eq!(super::mac::early(), vec!["42".to_string()], "held until the app is set up");
+
+            let stray = super::mac::activity(None, "event:1");
+            let r: Bool = msg_send![&*delegate, application: none, continueUserActivity: &*stray, restorationHandler: none];
+            assert!(!r.as_bool());
         });
     }
 
