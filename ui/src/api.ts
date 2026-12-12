@@ -1,11 +1,12 @@
 import { fmtMediumDate, fmtShortDate, fmtTime } from "./format.ts";
+import { N_, fmtNumber, lang, serverText, t } from "./i18n.ts";
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   // Only declare JSON when there is a body: Fastify rejects an empty body with a JSON content-type.
   const headers = init?.body != null ? { "content-type": "application/json" } : undefined;
   const r = await fetch(`/api${path}`, { ...init, headers });
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
-    throw new Error(body.error ?? r.statusText);
+    throw new Error(serverText(body.error ?? r.statusText));
   }
   return r.status === 204 ? (undefined as T) : r.json();
 }
@@ -80,9 +81,24 @@ export interface ListPage {
 }
 export interface SearchState { q: string; scope: "all" | "folder"; text: boolean; onScope: (s: "all" | "folder") => void; onText: (t: boolean) => void; onClear: () => void }
 
+/** The standard folders' names, as the app says them (translated: i18n.ts). */
+const SPECIAL_NAMES: Record<string, string> = {
+  "\\Inbox": N_("Inbox"), "\\Sent": N_("Sent"), "\\Drafts": N_("Drafts"), "\\Archive": N_("Archive"), "\\Junk": N_("Junk"), "\\Trash": N_("Trash"),
+};
+/** The English names servers give the standard folders: these show in the app's language; a name of the person's own stays. */
+const STANDARD = /^(inbox|sent|sent (items|messages|mail)|drafts?|archives?|junk|junk (e-?mail|mail)|spam|bulk mail|trash|deleted (items|messages))$/i;
+/** A folder's own name as shown: the standard folders in the app's language ("Inkorg"), any other as the server names it. */
+export const folderName = (f: { name: string; specialUse: string | null }) => {
+  const std = f.specialUse ? SPECIAL_NAMES[f.specialUse] : undefined;
+  return std && (f.specialUse === "\\Inbox" || STANDARD.test(f.name.trim())) ? t(std) : f.name;
+};
 /** "Clients/Acme": a folder's full path, shown the same way whatever separator the server uses. */
-export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null }) =>
-  f.specialUse === "\\Inbox" ? "Inbox" : f.path.split(f.delimiter || "/").filter(Boolean).join("/");
+export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null }) => {
+  if (f.specialUse === "\\Inbox") return t("Inbox");
+  const parts = f.path.split(f.delimiter || "/").filter(Boolean);
+  if (parts.length === 1 && f.specialUse && SPECIAL_NAMES[f.specialUse] && STANDARD.test(parts[0]!)) return t(SPECIAL_NAMES[f.specialUse]!);
+  return parts.join("/");
+};
 const SPECIAL = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 /** Folders in the order people expect: the standard ones first, then the rest by path, so subfolders sit under their parents. */
 const folderCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }); // (one collator: localeCompare with options builds a new one per comparison)
@@ -91,7 +107,12 @@ export const sortFolders = <T extends { path: string; delimiter: string | null; 
     .sort((a, b) => a.r - b.r || folderCollator.compare(a.p, b.p)).map((x) => x.f);
 
 export const fmtAddr = (a: Addr) => (a.name ? `${a.name} <${a.address}>` : a.address);
-export const fmtSize = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+/** "1.5 MB", "12 KB" ("1,5 MB", "12 kB" in Swedish). */
+export const fmtSize = (n: number) => {
+  const sv = lang() === "sv";
+  if (n > 1048576) { const mb = (n / 1048576).toFixed(1); return `${sv ? mb.replace(".", ",") : mb} MB`; }
+  return `${fmtNumber(Math.max(1, Math.round(n / 1024)))} ${sv ? "kB" : "KB"}`;
+};
 // Dates go through format.ts, which keeps one formatter per shape (one per list row would be slow).
 let today = { from: 0, to: -1, year: 0 }; // today's span in local time, worked out again once it has passed
 export function fmtDate(iso: string) {
@@ -122,8 +143,10 @@ export const htmlToPlain = (h: string) => new DOMParser().parseFromString(h, "te
 
 export type SortKey = "date_desc" | "date_asc" | "from" | "subject" | "size";
 export type FilterKey = "all" | "unread" | "starred" | "attachments";
-export const SORT_LABELS: Record<SortKey, string> = { date_desc: "Newest first", date_asc: "Oldest first", from: "Sender A–Z", subject: "Subject A–Z", size: "Largest first" };
-export const FILTER_LABELS: Record<FilterKey, string> = { all: "All", unread: "Unread", starred: "Starred", attachments: "Attachments" };
+/** Shown with t(SORT_LABELS[k]). */
+export const SORT_LABELS: Record<SortKey, string> = { date_desc: N_("Newest first"), date_asc: N_("Oldest first"), from: N_("Sender A–Z"), subject: N_("Subject A–Z"), size: N_("Largest first") };
+/** Shown with t(FILTER_LABELS[k]). */
+export const FILTER_LABELS: Record<FilterKey, string> = { all: N_("All"), unread: N_("Unread"), starred: N_("Starred"), attachments: N_("Attachments") };
 
 export interface UploadedFile { id: string; filename: string; contentType: string; size: number }
 /** A whole message attached to a new one ("forward as attachment") looks like an upload whose id names the message. */
@@ -142,11 +165,11 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
     xhr.onload = () => {
       try {
         const j = JSON.parse(xhr.responseText || "{}");
-        xhr.status >= 200 && xhr.status < 300 ? resolve(j) : reject(new Error(j.error ?? `Upload failed (${xhr.status})`));
-      } catch { reject(new Error("Upload failed")); }
+        xhr.status >= 200 && xhr.status < 300 ? resolve(j) : reject(new Error(j.error ? serverText(j.error) : t("Upload failed ({status})", { status: xhr.status })));
+      } catch { reject(new Error(t("Upload failed"))); }
     };
-    xhr.onerror = () => reject(new Error("Upload failed: network error"));
-    xhr.onabort = () => reject(new Error("Upload cancelled"));
+    xhr.onerror = () => reject(new Error(t("Upload failed: network error")));
+    xhr.onabort = () => reject(new Error(t("Upload cancelled")));
     const fd = new FormData(); fd.append("file", file, file.name);
     xhr.send(fd);
   });

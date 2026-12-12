@@ -47,6 +47,8 @@ type DesktopBridge = {
    * work in this Linux session.
    */
   quickCompose?: (pause?: boolean) => Promise<{ error: string | null; wayland: boolean }>;
+  /** The language the page speaks (Settings → Language, Automatic resolved): the app's menus, tray and notifications follow it. */
+  setLanguage?: (lang: "en" | "sv") => void;
 };
 export const desktop: DesktopBridge | undefined = (window as any).brevduvaDesktop;
 desktop?.onNavigate((open) => listeners.forEach((l) => l({ type: "brevduva:navigate", open })));

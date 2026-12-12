@@ -21,6 +21,7 @@ import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
+import { intlLocale, systemLang, t } from "./i18n.ts";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
 import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
@@ -253,10 +254,23 @@ function Privacy({ accounts }: { accounts: AccountSummary[] }) {
   );
 }
 
+function LanguageField() {
+  const [l, setL] = useSavedPref("lang");
+  return (
+    <Field label={t("Language")} hint={t("The app's menus, buttons and messages. Dates and times follow it too.")}>
+      <select className="w-auto" value={l} onChange={(e) => setL(e.target.value as typeof l)}>
+        <option value="auto">{t("Automatic ({language})", { language: systemLang() === "sv" ? "Svenska" : "English" })}</option>
+        <option value="en">English</option>
+        <option value="sv">Svenska</option>
+      </select>
+    </Field>
+  );
+}
+
 function DateStyleField() {
   const [style, setStyle] = useSavedPref("dateStyle");
   const sample = new Date(2026, 11, 7, 14, 30);
-  const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(v === "24h" ? "en-GB" : v === "12h" ? "en-US" : [], { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
+  const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(intlLocale() ?? (v === "24h" ? "en-GB" : v === "12h" ? "en-US" : []), { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
   return (
     <Field label="Dates and times" hint="Used everywhere: the message list, the reader, the calendar and contacts.">
       <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
@@ -327,6 +341,7 @@ function Look() {
             ? <>Automatic: accent colour, logo and dark mode follow your Nextcloud instance{theme.name ? <> (<b>{theme.name}</b>)</> : null}.</>
             : <>Automatic: a built-in blue accent, light or dark as your system is set.</>}
         </p>
+        <LanguageField />
         <DateStyleField />
       </section>
       <MessageListSettings />
