@@ -59,8 +59,12 @@ const ICONS: Record<Notice["kind"], string> = {
   updated: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z"/>',
 };
 
+/** Whether the page speaks Swedish (the app's Settings → Language sets the page's lang: ui/src/main.tsx). */
+const swedish = () => typeof document !== "undefined" && document.documentElement.lang === "sv";
+
 /** The words and buttons of each notice. */
 export function noticeContent(n: Notice): { pill: string; title: string; text?: string; list?: string[]; buttons: { action: NoticeAction; label: string; primary?: boolean }[]; dismiss: NoticeAction } {
+  if (swedish()) return noticeSv(n);
   if (n.kind === "available") return {
     pill: `Update to ${n.version}`, title: `Brevduva ${n.version} is available.`, text: `You have ${n.current}.`,
     buttons: [{ action: "download", label: "Download", primary: true }, { action: "notes", label: "Release notes" }, { action: "later", label: "Later" }], dismiss: "later",
@@ -72,6 +76,22 @@ export function noticeContent(n: Notice): { pill: string; title: string; text?: 
   return {
     pill: `What's new in ${n.version}`, title: `Updated to ${n.version}`, list: n.highlights,
     buttons: [{ action: "changes", label: "All changes" }], dismiss: "close",
+  };
+}
+
+/** The same in Swedish. */
+function noticeSv(n: Notice): ReturnType<typeof noticeContent> {
+  if (n.kind === "available") return {
+    pill: `Uppdatera till ${n.version}`, title: `Brevduva ${n.version} finns.`, text: `Du har ${n.current}.`,
+    buttons: [{ action: "download", label: "Ladda ner", primary: true }, { action: "notes", label: "Versionsinformation" }, { action: "later", label: "Senare" }], dismiss: "later",
+  };
+  if (n.kind === "ready") return {
+    pill: "Starta om och uppdatera", title: `Brevduva ${n.version} är klar.`, text: "Starta om för att uppdatera, annars installeras den när du avslutar.",
+    buttons: [{ action: "restart", label: "Starta om nu", primary: true }, { action: "later", label: "Senare" }], dismiss: "later",
+  };
+  return {
+    pill: `Nytt i ${n.version}`, title: `Uppdaterad till ${n.version}`, list: n.highlights,
+    buttons: [{ action: "changes", label: "Alla ändringar" }], dismiss: "close",
   };
 }
 
@@ -121,7 +141,7 @@ export function showNotice(doc: Document, n: Notice | null, act: (a: NoticeActio
   card.className = slot ? "card drop" : "card";
   card.id = "brevduva-notice-card";
   card.setAttribute("role", "region");
-  card.setAttribute("aria-label", "Brevduva update");
+  card.setAttribute("aria-label", swedish() ? "Uppdatering av Brevduva" : "Brevduva update");
 
   const head = doc.createElement("div");
   head.className = "head";
@@ -131,8 +151,8 @@ export function showNotice(doc: Document, n: Notice | null, act: (a: NoticeActio
   const close = doc.createElement("button");
   close.className = "close";
   close.type = "button";
-  close.setAttribute("aria-label", "Close");
-  close.title = "Close";
+  close.setAttribute("aria-label", swedish() ? "Stäng" : "Close");
+  close.title = swedish() ? "Stäng" : "Close";
   close.textContent = "×";
   close.addEventListener("click", () => act(c.dismiss));
   head.append(h, close);

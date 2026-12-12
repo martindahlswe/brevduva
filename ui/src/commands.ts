@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { getPref, setPref, usePref } from "./prefs.ts";
 import { isTyping } from "./ui.tsx";
 import { inFloat } from "./FloatWindow.tsx";
 import {
-  COMMAND, combosFromEvent, effectiveMap, formatShortcut, lookupEvent, parseCustom, worksInFields, type CustomMap, type KeyMap,
+  COMMAND, combosFromEvent, effectiveMap, hintOf, lookupEvent, parseCustom, worksInFields, type CustomMap, type KeyMap,
 } from "./shortcuts.ts";
 
 /**
@@ -63,9 +63,15 @@ export function setShortcuts(id: string, keys: string[] | null) {
 export function resetAllShortcuts() { setPref("shortcuts", ""); }
 /** A command's first shortcut as a tooltip writes it ("e", "⌘ K", "g then i"), or "" without one. */
 export function hintFor(id: string, map: KeyMap = keyMap()): string {
-  const d = COMMAND.get(id);
-  const k = map[id]?.[0] ?? d?.native?.[0];
-  return k ? formatShortcut(k) : "";
+  return hintOf(id, map);
+}
+/**
+ * hintFor for a view: the keys as they are now, and a new function when Settings changes them, so the tooltips and menus
+ * that show a key re-render with the new one.
+ */
+export function useHints(): (id: string) => string {
+  const map = useKeyMap();
+  return useCallback((id: string) => hintOf(id, map), [map]);
 }
 
 /** Not while a dialog or a menu has the keys. */

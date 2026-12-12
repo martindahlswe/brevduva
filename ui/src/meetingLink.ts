@@ -1,9 +1,10 @@
+import { N_ } from "./i18n.ts";
 /**
  * Online meetings of other services in an event or an invitation: Microsoft Teams and Google Meet. Only their real links count
  * (https, the service's own host, its meeting paths), so a "Join meeting" button never leads anywhere else, and what it opens is
  * shown next to it. The invitation's standard text (how to join, dial-in numbers, help links) is read for the meeting's
  * details and taken out of the notes, leaving the organizer's own text; text in a layout this does not know is left as it is.
- * Talk meetings are in talkLink.ts and come first. (No imports, so it can be tested on its own; another service, such as Zoom,
+ * Talk meetings are in talkLink.ts and come first. (Only the i18n marker is imported, so it can be tested on its own; another service, such as Zoom,
  * is one more entry in SERVICES.)
  */
 
@@ -30,7 +31,7 @@ const MEET = `https://meet\\.google\\.com/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:\\?[^\\
 const re = (src: string) => new RegExp(src, "i");
 
 const SERVICES: { service: OnlineMeeting["service"]; name: string; short: string; find: (t: string) => { url: string; shown: string } | null }[] = [
-  { service: "teams", name: "Microsoft Teams meeting", short: "Teams meeting", find: (t) => {
+  { service: "teams", name: N_("Microsoft Teams meeting"), short: N_("Teams meeting"), find: (t) => {
     const m = re(TEAMS).exec(t)?.[0];
     return m ? { url: m, shown: new URL(m).host } : null;
   } },
@@ -57,10 +58,10 @@ export function meetingIn(location: string | null | undefined, description: stri
       m.passcode = one(/^[ \t]*Passcode:[ \t]*(\S+)[ \t]*$/im, d);
       const tel = /^[ \t]*(\+\d[\d ()./-]{5,}?)(?:,,[\d#]*)?(?:<tel:[^>]*>)?(?:[ \t]{2,}|[ \t]+[A-Z(]|[ \t]*$)/m.exec(d);
       const conf = one(/^[ \t]*(?:Phone )?Conference ID:[ \t]*([\d ]+#?)[ \t]*$/im, d);
-      if (tel && conf) m.dialIn = { number: number(tel[1]!), label: "Conference ID", code: conf };
+      if (tel && conf) m.dialIn = { number: number(tel[1]!), label: N_("Conference ID"), code: conf };
     } else {
       const dial = /^[ \t]*Or dial:[ \t]*(?:\([A-Z]{2}\)[ \t]*)?(\+\d[\d ()./-]+?)[ \t]+PIN:[ \t]*([\d ]+#?)[ \t]*$/im.exec(d);
-      if (dial) m.dialIn = { number: number(dial[1]!), label: "PIN", code: dial[2]!.trim() };
+      if (dial) m.dialIn = { number: number(dial[1]!), label: N_("PIN"), code: dial[2]!.trim() };
     }
     return m;
   }

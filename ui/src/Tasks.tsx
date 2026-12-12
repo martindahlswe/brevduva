@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { hintFor } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
@@ -6,6 +8,7 @@ import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
 import { dueDay, dueLabel as dueLabelOf, priorityName, taskOrder } from "./extras.ts";
 import "./tasks.css";
+import { N_, fmtNumber, serverText, t, tn } from "./i18n.ts";
 
 /**
  * Tasks: the task lists of your Nextcloud (Tasks) or any CalDAV server, next to Mail, Calendar and Contacts. The lists
@@ -22,7 +25,7 @@ interface Answer { tasks: Task[]; errors: { listId: string; error: string; synce
 const pad = (n: number) => String(n).padStart(2, "0");
 const dueLabel = (due: string) => dueLabelOf(due, new Date(), { date: fmtShortDate, time: fmtTime });
 
-const PRIORITIES: [number, string][] = [[0, "None"], [1, "High"], [5, "Medium"], [9, "Low"]];
+const PRIORITIES: [number, string][] = [[0, N_("None")], [1, N_("High")], [5, N_("Medium")], [9, N_("Low")]];
 
 export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }: {
   tools?: HTMLElement | null; navOpen: boolean; onCloseNav: () => void; onManage: () => void; onOpenMessage: (id: string) => void;
@@ -49,7 +52,7 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
       const r = await api<Answer>(`/tasks${refresh ? "?refresh=1" : ""}`);
       if (n !== seq.current) return;
       setAnswer(r);
-      for (const f of r.failed) toast({ kind: "error", ttl: 15000, message: f });
+      for (const f of r.failed) toast({ kind: "error", ttl: 15000, message: serverText(f) });
     } catch (e: any) { if (n === seq.current) toast({ kind: "error", message: e.message }); }
     finally { if (n === seq.current) setLoading(false); }
   }, [toast]);
@@ -67,21 +70,21 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
   const target = list && !list.readOnly ? list : writable[0] ?? null;
   const pick = (id: string | null) => { setListId(id); if (id) localStorage.setItem("ncmail.tasks.list", id); else localStorage.removeItem("ncmail.tasks.list"); setOpenId(null); onCloseNav(); };
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const all = useMemo(() => (answer?.tasks ?? []).filter((t) => shownLists.some((l) => l.id === t.listId)), [answer, shownLists]);
+  const all = useMemo(() => (answer?.tasks ?? []).filter((tk) => shownLists.some((l) => l.id === tk.listId)), [answer, shownLists]);
   const rows = useMemo(() => all
-    .filter((t) => !list || t.listId === list.id)
-    .filter((t) => !words.length || words.every((w) => `${t.title} ${t.note} ${t.categories.join(" ")}`.toLowerCase().includes(w)))
+    .filter((tk) => !list || tk.listId === list.id)
+    .filter((tk) => !words.length || words.every((w) => `${tk.title} ${tk.note} ${tk.categories.join(" ")}`.toLowerCase().includes(w)))
     .sort(taskOrder), [all, list, words.join(" ")]); // eslint-disable-line react-hooks/exhaustive-deps
-  const open = rows.filter((t) => !t.done), done = rows.filter((t) => t.done);
-  const openTask = all.find((t) => t.id === openId) ?? null;
-  const counts = (id: string | null) => all.filter((t) => !t.done && (!id || t.listId === id)).length;
+  const open = rows.filter((tk) => !tk.done), done = rows.filter((tk) => tk.done);
+  const openTask = all.find((tk) => tk.id === openId) ?? null;
+  const counts = (id: string | null) => all.filter((tk) => !tk.done && (!id || tk.listId === id)).length;
 
   /** A change shown at once; the server's answer (or a queued change) follows. */
-  const change = async (t: Task, patch: Partial<Pick<Task, "title" | "note" | "due" | "priority" | "done">>) => {
-    setAnswer((a) => a && { ...a, tasks: a.tasks.map((x) => (x.id === t.id ? { ...x, ...patch } : x)) });
+  const change = async (tk: Task, patch: Partial<Pick<Task, "title" | "note" | "due" | "priority" | "done">>) => {
+    setAnswer((a) => a && { ...a, tasks: a.tasks.map((x) => (x.id === tk.id ? { ...x, ...patch } : x)) });
     try {
-      const r = await api<{ queued?: boolean }>(`/tasks/${t.id}`, { method: "PATCH", body: JSON.stringify(patch) });
-      if (r.queued) toast({ message: "Saved here. It goes to the server when it can be reached." });
+      const r = await api<{ queued?: boolean }>(`/tasks/${tk.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+      if (r.queued) toast({ message: t("Saved here. It goes to the server when it can be reached.") });
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
     loadTasks();
   };
@@ -91,13 +94,13 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
     setNewTitle("");
     try {
       const r = await api<{ id: string; queued?: boolean }>("/tasks", { method: "POST", body: JSON.stringify({ listId: target.id, title }) });
-      if (r.queued) toast({ message: "Saved here. It goes to the server when it can be reached." });
+      if (r.queued) toast({ message: t("Saved here. It goes to the server when it can be reached.") });
       await loadTasks();
     } catch (e: any) { setNewTitle(title); toast({ kind: "error", message: e.message }); }
   };
-  const remove = async (t: Task) => {
-    if (!(await dialog.confirm({ title: `Delete “${t.title || "this task"}”?`, message: "It is deleted from the task list on the server too.", confirmLabel: "Delete", danger: true }))) return;
-    try { await api(`/tasks/${t.id}`, { method: "DELETE" }); setOpenId(null); await loadTasks(); }
+  const remove = async (tk: Task) => {
+    if (!(await dialog.confirm({ title: tk.title ? t("Delete “{title}”?", { title: tk.title }) : t("Delete this task?"), message: t("It is deleted from the task list on the server too."), confirmLabel: t("Delete"), danger: true }))) return;
+    try { await api(`/tasks/${tk.id}`, { method: "DELETE" }); setOpenId(null); await loadTasks(); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const toggleList = async (l: TaskList, on: boolean) => {
@@ -108,8 +111,8 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
   // "c" adds a task, "/" searches (not while typing)
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (e.metaKey || e.ctrlKey || e.altKey || t?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".modal-backdrop, .ctx")) return;
+      const tk = e.target as HTMLElement | null;
+      if (e.metaKey || e.ctrlKey || e.altKey || tk?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".modal-backdrop, .ctx")) return;
       if (e.key === "c") { e.preventDefault(); addInput.current?.focus(); }
       else if (e.key === "/") { e.preventDefault(); document.querySelector<HTMLInputElement>(".view-search input")?.focus(); }
       else if (e.key === "Escape" && openId) { e.preventDefault(); setOpenId(null); }
@@ -118,73 +121,73 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
     return () => window.removeEventListener("keydown", h);
   }, [openId]);
 
-  const row = (t: Task) => {
-    const due = t.due ? dueLabel(t.due) : null;
+  const row = (tk: Task) => {
+    const due = tk.due ? dueLabel(tk.due) : null;
     return (
-      <div key={t.id} className={`task-row${t.done ? " done" : ""}${openId === t.id ? " active" : ""}`} role="listitem">
-        <input type="checkbox" className="task-check" checked={t.done} disabled={t.readOnly} aria-label={t.done ? "Mark as not done" : "Mark as done"}
-          style={{ accentColor: t.color || undefined }} onChange={(e) => change(t, { done: e.target.checked })} />
-        <button className="task-main" onClick={() => setOpenId(openId === t.id ? null : t.id)} aria-expanded={openId === t.id}>
-          <span className="task-title">{t.priority > 0 && t.priority <= 4 && !t.done && <span className="task-prio" title="High priority">!</span>}{t.title || "(untitled)"}</span>
+      <div key={tk.id} className={`task-row${tk.done ? " done" : ""}${openId === tk.id ? " active" : ""}`} role="listitem">
+        <input type="checkbox" className="task-check" checked={tk.done} disabled={tk.readOnly} aria-label={tk.done ? t("Mark as not done") : t("Mark as done")}
+          style={{ accentColor: tk.color || undefined }} onChange={(e) => change(tk, { done: e.target.checked })} />
+        <button className="task-main" onClick={() => setOpenId(openId === tk.id ? null : tk.id)} aria-expanded={openId === tk.id}>
+          <span className="task-title">{tk.priority > 0 && tk.priority <= 4 && !tk.done && <span className="task-prio" title={t("High priority")}>!</span>}{tk.title || t("(untitled)")}</span>
           <span className="task-meta">
-            {due && <span className={`task-due${due.late && !t.done ? " late" : ""}`}><Icon name="clock" size={12} />{due.text}</span>}
-            {t.repeats && <span title="Repeats"><Icon name="refresh" size={12} /></span>}
-            {!list && <span className="task-list-name"><span className="dot" style={{ background: t.color }} />{lists?.find((l) => l.id === t.listId)?.name}</span>}
-            {t.note && <span className="task-note-hint">{t.note.split("\n")[0]}</span>}
+            {due && <span className={`task-due${due.late && !tk.done ? " late" : ""}`}><Icon name="clock" size={12} />{due.text}</span>}
+            {tk.repeats && <span title={t("Repeats")}><Icon name="refresh" size={12} /></span>}
+            {!list && <span className="task-list-name"><span className="dot" style={{ background: tk.color }} />{lists?.find((l) => l.id === tk.listId)?.name}</span>}
+            {tk.note && <span className="task-note-hint">{tk.note.split("\n")[0]}</span>}
           </span>
         </button>
-        {t.messageId && <IconButton icon="mail" label="Open the message this task was made from" size={15} onClick={() => onOpenMessage(t.messageId!)} />}
+        {tk.messageId && <IconButton icon="mail" label={t("Open the message this task was made from")} size={15} onClick={() => onOpenMessage(tk.messageId!)} />}
       </div>
     );
   };
 
   return (
     <>
-      <nav className="nav task-nav" aria-label="Task lists">
-        <button className="btn primary new" disabled={!target} title={target ? "New task (c)" : "Connect a task list first"} onClick={() => addInput.current?.focus()}><Icon name="plus" size={16} /> New task</button>
+      <nav className="nav task-nav" aria-label={t("Task lists")}>
+        <button className="btn primary new" disabled={!target} title={target ? withHint(t("New task"), hintFor("taskNew")) : t("Connect a task list first")} onClick={() => addInput.current?.focus()}><Icon name="plus" size={16} /> {t("New task")}</button>
         <div className="nav-scroll">
-          <button className={`nav-item${!list ? " active" : ""}`} onClick={() => pick(null)}><Icon name="check" size={16} /><span className="nav-name">All tasks</span>{counts(null) > 0 && <span className="nav-count">{counts(null)}</span>}</button>
-          {(lists ?? []).length > 0 && <div className="nav-heading">Task lists</div>}
+          <button className={`nav-item${!list ? " active" : ""}`} onClick={() => pick(null)}><Icon name="check" size={16} /><span className="nav-name">{t("All tasks")}</span>{counts(null) > 0 && <span className="nav-count">{fmtNumber(counts(null))}</span>}</button>
+          {(lists ?? []).length > 0 && <div className="nav-heading">{t("Task lists")}</div>}
           {(lists ?? []).map((l) => (
             <div className="task-list-item" key={l.id}>
-              <label className="task-list-check" title={l.enabled ? "Shown: click to hide" : "Hidden: click to show"}><input type="checkbox" checked={l.enabled} aria-label={`Show ${l.name}`} style={{ accentColor: l.color || undefined }} onChange={(e) => toggleList(l, e.target.checked)} /></label>
-              <button className={`nav-item${list?.id === l.id ? " active" : ""}`} disabled={!l.enabled} onClick={() => pick(l.id)} title={`${l.name} · ${l.account}${l.readOnly ? " (read-only)" : ""}${l.alsoCalendar ? " · also a calendar" : ""}`}>
-                <span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span>{l.enabled && counts(l.id) > 0 && <span className="nav-count">{counts(l.id)}</span>}
+              <label className="task-list-check" title={l.enabled ? t("Shown: click to hide") : t("Hidden: click to show")}><input type="checkbox" checked={l.enabled} aria-label={t("Show {name}", { name: l.name })} style={{ accentColor: l.color || undefined }} onChange={(e) => toggleList(l, e.target.checked)} /></label>
+              <button className={`nav-item${list?.id === l.id ? " active" : ""}`} disabled={!l.enabled} onClick={() => pick(l.id)} title={[`${l.name} · ${l.account}${l.readOnly ? ` ${t("(read-only)")}` : ""}`, l.alsoCalendar ? t("also a calendar") : ""].filter(Boolean).join(" · ")}>
+                <span className="dot" style={{ background: l.color }} /><span className="nav-name">{l.name}</span>{l.enabled && counts(l.id) > 0 && <span className="nav-count">{fmtNumber(counts(l.id))}</span>}
               </button>
             </div>
           ))}
-          <label className="check-row task-show-done"><input type="checkbox" checked={showDone} onChange={(e) => { setShowDone(e.target.checked); localStorage.setItem("ncmail.tasks.done", e.target.checked ? "1" : "0"); }} /><span>Show completed</span></label>
-          <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">Calendars and contacts</span></button>
+          <label className="check-row task-show-done"><input type="checkbox" checked={showDone} onChange={(e) => { setShowDone(e.target.checked); localStorage.setItem("ncmail.tasks.done", e.target.checked ? "1" : "0"); }} /><span>{t("Show completed")}</span></label>
+          <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">{t("Calendars and contacts")}</span></button>
         </div>
       </nav>
-      <main className="task-main-pane" aria-label="Tasks">
+      <main className="task-main-pane" aria-label={t("Tasks")}>
         {lists && lists.length === 0 ? (
           <div className="task-empty-pane">
-            <EmptyState icon="check" title="Connect a task list" text="Your Nextcloud's task lists (Tasks), or any CalDAV server's, to see and change here. Connect the server under Calendars and contacts; if it is connected already, look again for its task lists."
-              action={<div className="row"><button className="btn primary" onClick={onManage}><Icon name="plus" size={15} /> Connect a server</button><button className="btn" onClick={() => loadLists(true).then(() => loadTasks(true))}>Look again</button></div>} />
+            <EmptyState icon="check" title={t("Connect a task list")} text={t("Your Nextcloud's task lists (Tasks), or any CalDAV server's, to see and change here. Connect the server under Calendars and contacts; if it is connected already, look again for its task lists.")}
+              action={<div className="row"><button className="btn primary" onClick={onManage}><Icon name="plus" size={15} /> {t("Connect a server")}</button><button className="btn" onClick={() => loadLists(true).then(() => loadTasks(true))}>{t("Look again")}</button></div>} />
           </div>
         ) : (
           <div className={`task-split${openTask ? " with-detail" : ""}`}>
-            <section className="task-list" aria-label="Task list">
+            <section className="task-list" aria-label={t("Task list")}>
               <div className="task-head">
-                <h2>{list ? list.name : "All tasks"}</h2>
-                {answer && answer.pending > 0 && <span className="chip" title="Changes made while the server could not be reached">{answer.pending} waiting to be sent</span>}
+                <h2>{list ? list.name : t("All tasks")}</h2>
+                {answer && answer.pending > 0 && <span className="chip" title={t("Changes made while the server could not be reached")}>{tn("{count} waiting to be sent", "{count} waiting to be sent", answer.pending)}</span>}
               </div>
-              {answer && answer.errors.length > 0 && <div className="note warning task-note" title={answer.errors.map((e) => e.error).join("\n")}>{answer.errors.length === 1 ? "A task list could not be brought up to date: showing it as it was last time." : "Some task lists could not be brought up to date: showing them as they were last time."}</div>}
+              {answer && answer.errors.length > 0 && <div className="note warning task-note" title={answer.errors.map((e) => serverText(e.error)).join("\n")}>{answer.errors.length === 1 ? t("A task list could not be brought up to date: showing it as it was last time.") : t("Some task lists could not be brought up to date: showing them as they were last time.")}</div>}
               {target && (
                 <form className="task-add" onSubmit={(e) => { e.preventDefault(); add(); }}>
                   <Icon name="plus" size={16} />
-                  <input ref={addInput} value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder={`Add a task to ${target.name}`} aria-label="New task"
+                  <input ref={addInput} value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder={t("Add a task to {list}", { list: target.name })} aria-label={t("New task")}
                     onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setNewTitle(""); e.currentTarget.blur(); } }} />
                 </form>
               )}
               <div className="task-rows" role="list">
-                {!answer ? <p className="hint task-empty">Loading…</p> : null}
-                {answer && open.length === 0 && (!showDone || done.length === 0) && <EmptyState small icon="check" title={words.length ? "No tasks match" : "Nothing to do"} text={words.length ? undefined : "Tasks you add here, in Nextcloud or on your phone show up in this list."} />}
+                {!answer ? <p className="hint task-empty">{t("Loading…")}</p> : null}
+                {answer && open.length === 0 && (!showDone || done.length === 0) && <EmptyState small icon="check" title={words.length ? t("No tasks match") : t("Nothing to do")} text={words.length ? undefined : t("Tasks you add here, in Nextcloud or on your phone show up in this list.")} />}
                 {open.map(row)}
-                {showDone && done.length > 0 && <div className="task-section">Completed ({done.length})</div>}
+                {showDone && done.length > 0 && <div className="task-section">{t("Completed ({count})", { count: fmtNumber(done.length) })}</div>}
                 {showDone && done.map(row)}
-                {!showDone && done.length > 0 && <button className="btn link task-more" onClick={() => { setShowDone(true); localStorage.setItem("ncmail.tasks.done", "1"); }}>Show {done.length} completed</button>}
+                {!showDone && done.length > 0 && <button className="btn link task-more" onClick={() => { setShowDone(true); localStorage.setItem("ncmail.tasks.done", "1"); }}>{tn("Show {count} completed", "Show {count} completed", done.length)}</button>}
               </div>
             </section>
             {openTask && <TaskDetail key={openTask.id} task={openTask} list={lists?.find((l) => l.id === openTask.listId)} onChange={(p) => change(openTask, p)} onDelete={() => remove(openTask)} onClose={() => setOpenId(null)} onOpenMessage={onOpenMessage} />}
@@ -195,11 +198,11 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
         <>
           <div className="search view-search">
             <Icon name="search" size={16} className="search-icon" />
-            <input type="search" value={q} spellCheck={false} onChange={(e) => setQ(e.target.value)} placeholder={list ? `Search ${list.name}` : "Search tasks"} aria-label="Search tasks"
+            <input type="search" value={q} spellCheck={false} onChange={(e) => setQ(e.target.value)} placeholder={list ? t("Search {name}", { name: list.name }) : t("Search tasks")} aria-label={t("Search tasks")}
               onKeyDown={(e) => { if (e.key === "Escape") { e.preventDefault(); setQ(""); e.currentTarget.blur(); } }} />
-            {q && <button className="search-clear" aria-label="Clear search" onMouseDown={(e) => e.preventDefault()} onClick={() => setQ("")}><Icon name="x" size={14} /></button>}
+            {q && <button className="search-clear" aria-label={t("Clear search")} onMouseDown={(e) => e.preventDefault()} onClick={() => setQ("")}><Icon name="x" size={14} /></button>}
           </div>
-          <IconButton icon="refresh" label="Refresh" className={loading ? "spin" : ""} disabled={loading} onClick={() => { loadLists(); loadTasks(true); }} />
+          <IconButton icon="refresh" label={t("Refresh")} className={loading ? "spin" : ""} disabled={loading} onClick={() => { loadLists(); loadTasks(true); }} />
         </>, tools)}
     </>
   );
@@ -215,37 +218,37 @@ function TaskDetail({ task, list, onChange, onDelete, onClose, onOpenMessage }: 
   const [dueDate, setDueDate] = useState(task.due ? dueDay(task.due) : "");
   const [dueTime, setDueTime] = useState(timed ? fmtHm(new Date(task.due!)) : "");
   const ro = task.readOnly;
-  const saveDue = (d: string, t: string) => onChange({ due: !d ? null : t ? new Date(`${d}T${t}`).toISOString() : d });
+  const saveDue = (d: string, tk: string) => onChange({ due: !d ? null : tk ? new Date(`${d}T${tk}`).toISOString() : d });
   return (
-    <aside className="task-detail" aria-label="Task details">
+    <aside className="task-detail" aria-label={t("Task details")}>
       <div className="row task-detail-head">
-        <label className="check-row"><input type="checkbox" checked={task.done} disabled={ro} onChange={(e) => onChange({ done: e.target.checked })} /><span>{task.done ? "Done" : "Not done"}</span></label>
+        <label className="check-row"><input type="checkbox" checked={task.done} disabled={ro} onChange={(e) => onChange({ done: e.target.checked })} /><span>{task.done ? t("Done") : t("Not done")}</span></label>
         <span style={{ flex: 1 }} />
-        {!ro && <IconButton icon="trash" label="Delete task…" danger onClick={onDelete} />}
-        <IconButton icon="x" label="Close" hint="Esc" onClick={onClose} />
+        {!ro && <IconButton icon="trash" label={t("Delete task…")} danger onClick={onDelete} />}
+        <IconButton icon="x" label={t("Close")} hint="Esc" onClick={onClose} />
       </div>
-      <label className="field"><span className="field-label">Title</span>
+      <label className="field"><span className="field-label">{t("Title")}</span>
         <input value={title} disabled={ro} onChange={(e) => setTitle(e.target.value)} onBlur={() => { if (title.trim() && title !== task.title) onChange({ title }); }}
           onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} /></label>
       <div className="row task-due-row">
-        <label className="field"><span className="field-label">Due</span>
+        <label className="field"><span className="field-label">{t("Due")}</span>
           <input type="date" value={dueDate} disabled={ro} onChange={(e) => { setDueDate(e.target.value); saveDue(e.target.value, dueTime); }} /></label>
-        <label className="field"><span className="field-label">Time <span className="field-hint">(optional)</span></span>
+        <label className="field"><span className="field-label">{t("Time")} <span className="field-hint">{t("(optional)")}</span></span>
           <input type="time" value={dueTime} disabled={ro || !dueDate} onChange={(e) => { setDueTime(e.target.value); saveDue(dueDate, e.target.value); }} /></label>
-        <label className="field"><span className="field-label">Priority</span>
+        <label className="field"><span className="field-label">{t("Priority")}</span>
           <select value={PRIORITIES.some(([p]) => p === task.priority) ? task.priority : task.priority <= 4 ? 1 : task.priority === 5 ? 5 : 9} disabled={ro} onChange={(e) => onChange({ priority: Number(e.target.value) })}>
-            {PRIORITIES.map(([p, n]) => <option key={p} value={p}>{n}</option>)}
+            {PRIORITIES.map(([p, n]) => <option key={p} value={p}>{t(n)}</option>)}
           </select></label>
       </div>
-      <label className="field"><span className="field-label">Notes</span>
+      <label className="field"><span className="field-label">{t("Notes")}</span>
         <textarea rows={8} value={note} disabled={ro} onChange={(e) => setNote(e.target.value)} onBlur={() => { if (note !== task.note) onChange({ note }); }} /></label>
       <div className="hint task-detail-foot">
-        {list && <span><span className="dot" style={{ background: list.color }} /> {list.name}{ro ? " (read-only)" : ""}</span>}
-        {task.priority > 0 && <span>{priorityName(task.priority)} priority</span>}
-        {task.repeats && <span>Repeats: change how in your task app</span>}
-        {task.completed && <span>Done {fmtShortDate(new Date(task.completed))}</span>}
+        {list && <span><span className="dot" style={{ background: list.color }} /> {ro ? t("{name} (read-only)", { name: list.name }) : list.name}</span>}
+        {task.priority > 0 && <span>{t("{priority} priority", { priority: priorityName(task.priority) })}</span>}
+        {task.repeats && <span>{t("Repeats: change how in your task app")}</span>}
+        {task.completed && <span>{t("Done {date}", { date: fmtShortDate(new Date(task.completed)) })}</span>}
       </div>
-      {task.messageId && <button className="btn" onClick={() => onOpenMessage(task.messageId!)}><Icon name="mail" size={15} /> Open the message</button>}
+      {task.messageId && <button className="btn" onClick={() => onOpenMessage(task.messageId!)}><Icon name="mail" size={15} /> {t("Open the message")}</button>}
       {!task.messageId && /^https?:\/\//.test(task.url) && <a className="btn link" href={task.url} target="_blank" rel="noreferrer noopener">{task.url}</a>}
     </aside>
   );

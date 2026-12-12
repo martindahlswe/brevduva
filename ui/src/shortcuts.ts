@@ -9,6 +9,8 @@
  * (which keyboard needs Shift for "#" or "?" differs), and named keys keep the browser's name ("Enter", "Delete", "ArrowUp").
  */
 
+import { N_, t } from "./i18n.ts";
+
 /** Where a command's keys work: everywhere in the main window, or only in one view (or the composer). */
 export type Scope = "app" | "mail" | "calendar" | "contacts" | "tasks" | "composer";
 
@@ -35,93 +37,93 @@ export interface CommandDef {
 }
 
 const c = (id: string, label: string, group: string, scope: Scope, keys: string[], more: Partial<CommandDef> = {}): CommandDef => ({ id, label, group, scope, keys, ...more });
-const MOVE = "Move around", ACT = "Act on messages", GO = "Go to", VIEW = "Views and windows", WRITE = "Writing";
+const MOVE = N_("Move around"), ACT = N_("Act on messages"), GO = N_("Go to"), VIEW = N_("Views and windows"), WRITE = N_("Writing");
 
 export const COMMANDS: CommandDef[] = [
-  c("palette", "Open the command palette", VIEW, "app", ["Mod+k"], { inFields: true, noPalette: true, icon: "search" }),
-  c("help", "Keyboard shortcuts", VIEW, "app", ["?"], { icon: "help", words: "help keys list" }),
-  c("search", "Search mail", MOVE, "mail", ["/"], { icon: "search", words: "find" }),
-  c("next", "Next message", MOVE, "mail", ["j", "ArrowDown"], { noPalette: true }),
-  c("prev", "Previous message", MOVE, "mail", ["k", "ArrowUp"], { noPalette: true }),
-  c("open", "Open the message", MOVE, "mail", ["Enter"], { noPalette: true }),
-  c("close", "Close the message, clear the selection or search", MOVE, "mail", ["Escape"], { noPalette: true }),
-  c("prevTab", "Previous Inbox tab (split inbox)", MOVE, "mail", ["["], { words: "important newsletters notifications screener" }),
-  c("nextTab", "Next Inbox tab (split inbox)", MOVE, "mail", ["]"], { words: "important newsletters notifications screener" }),
-  c("goInbox", "Go to Inbox", GO, "app", ["g i"], { icon: "inbox" }),
-  c("goSent", "Go to Sent", GO, "app", ["g s"], { icon: "send" }),
-  c("goDrafts", "Go to Drafts", GO, "app", ["g d"], { icon: "draft" }),
-  c("goArchive", "Go to Archive", GO, "app", ["g a"], { icon: "archive" }),
-  c("goTrash", "Go to Trash", GO, "app", ["g t"], { icon: "trash" }),
-  c("goJunk", "Go to Junk", GO, "app", ["g j"], { icon: "spam", words: "spam" }),
-  c("goMail", "Go to Mail", GO, "app", [], { native: ["Mod+1"], icon: "mail" }),
-  c("goCalendar", "Go to Calendar", GO, "app", [], { native: ["Mod+2"], icon: "calendar", words: "events" }),
-  c("goContacts", "Go to Contacts", GO, "app", [], { native: ["Mod+3"], icon: "users", words: "people address book" }),
-  c("goTasks", "Go to Tasks", GO, "app", [], { icon: "check", words: "todo to-do nextcloud tasks lists" }),
-  c("goSettings", "Open Settings", GO, "app", [], { native: ["Mod+,"], icon: "settings", words: "preferences options" }),
-  c("compose", "Write a new message", ACT, "mail", ["c"], { native: ["Mod+n"], icon: "compose", words: "new message compose" }),
-  c("reply", "Reply", ACT, "mail", ["r"], { icon: "reply" }),
-  c("replyAll", "Reply all", ACT, "mail", ["a"], { icon: "replyAll" }),
-  c("replyList", "Reply to the mailing list", ACT, "mail", ["l"], { icon: "thread" }),
-  c("forward", "Forward", ACT, "mail", ["f"], { icon: "forward" }),
-  c("archive", "Archive", ACT, "mail", ["e"], { icon: "archive" }),
-  c("delete", "Delete", ACT, "mail", ["#", "Delete", "Backspace"], { icon: "trash", words: "trash remove" }),
-  c("spam", "Report spam", ACT, "mail", ["!"], { icon: "spam", words: "junk not spam" }),
-  c("read", "Mark as read", ACT, "mail", ["Shift+i"], { icon: "mailOpen", words: "seen" }),
-  c("unread", "Mark as unread", ACT, "mail", ["u"], { icon: "mail", words: "unseen" }),
-  c("star", "Star or unstar", ACT, "mail", ["s"], { icon: "star", words: "flag" }),
-  c("snooze", "Snooze…", ACT, "mail", ["b"], { icon: "clock", words: "later remind" }),
-  c("mute", "Mute or unmute the conversation", ACT, "mail", ["m"], { icon: "bellOff", words: "ignore silence" }),
-  c("move", "Move to…", ACT, "mail", ["v"], { icon: "move", words: "folder file" }),
-  c("copy", "Copy to…", ACT, "mail", [], { icon: "copy", words: "folder" }),
-  c("label", "Label…", ACT, "mail", [], { icon: "tag", words: "tag" }),
-  c("select", "Select or deselect", ACT, "mail", ["x"], { noPalette: true }),
-  c("extendDown", "Extend the selection down", ACT, "mail", ["Shift+ArrowDown"], { noPalette: true }),
-  c("extendUp", "Extend the selection up", ACT, "mail", ["Shift+ArrowUp"], { noPalette: true }),
-  c("selectAll", "Select all loaded", ACT, "mail", ["Mod+a"], { icon: "check" }),
-  c("undo", "Undo the last action", ACT, "app", ["z"], { icon: "undo" }),
-  c("refresh", "Refresh the folder", VIEW, "mail", [], { icon: "refresh", words: "reload sync check mail" }),
-  c("readingPane", "Turn the reading pane on or off", VIEW, "app", [], { icon: "rows", words: "preview layout" }),
-  c("threads", "Group into conversations on or off", VIEW, "mail", [], { icon: "thread", words: "threads" }),
-  c("saveSearch", "Save this search…", VIEW, "mail", [], { icon: "plus" }),
-  c("source", "View source and headers", VIEW, "mail", [], { icon: "info", words: "raw headers" }),
-  c("makeFilter", "Make a filter from this message…", ACT, "mail", [], { icon: "filter", words: "rule sieve sort automatically" }),
+  c("palette", N_("Open the command palette"), VIEW, "app", ["Mod+k"], { inFields: true, noPalette: true, icon: "search" }),
+  c("help", N_("Keyboard shortcuts"), VIEW, "app", ["?"], { icon: "help", words: "help keys list" }),
+  c("search", N_("Search mail"), MOVE, "mail", ["/"], { icon: "search", words: "find" }),
+  c("next", N_("Next message"), MOVE, "mail", ["j", "ArrowDown"], { noPalette: true }),
+  c("prev", N_("Previous message"), MOVE, "mail", ["k", "ArrowUp"], { noPalette: true }),
+  c("open", N_("Open the message"), MOVE, "mail", ["Enter"], { noPalette: true }),
+  c("close", N_("Close the message, clear the selection or search"), MOVE, "mail", ["Escape"], { noPalette: true }),
+  c("prevTab", N_("Previous Inbox tab (split inbox)"), MOVE, "mail", ["["], { words: "important newsletters notifications screener" }),
+  c("nextTab", N_("Next Inbox tab (split inbox)"), MOVE, "mail", ["]"], { words: "important newsletters notifications screener" }),
+  c("goInbox", N_("Go to Inbox"), GO, "app", ["g i"], { icon: "inbox" }),
+  c("goSent", N_("Go to Sent"), GO, "app", ["g s"], { icon: "send" }),
+  c("goDrafts", N_("Go to Drafts"), GO, "app", ["g d"], { icon: "draft" }),
+  c("goArchive", N_("Go to Archive"), GO, "app", ["g a"], { icon: "archive" }),
+  c("goTrash", N_("Go to Trash"), GO, "app", ["g t"], { icon: "trash" }),
+  c("goJunk", N_("Go to Junk"), GO, "app", ["g j"], { icon: "spam", words: "spam" }),
+  c("goMail", N_("Go to Mail"), GO, "app", [], { native: ["Mod+1"], icon: "mail" }),
+  c("goCalendar", N_("Go to Calendar"), GO, "app", [], { native: ["Mod+2"], icon: "calendar", words: "events" }),
+  c("goContacts", N_("Go to Contacts"), GO, "app", [], { native: ["Mod+3"], icon: "users", words: "people address book" }),
+  c("goTasks", N_("Go to Tasks"), GO, "app", [], { icon: "check", words: "todo to-do nextcloud tasks lists" }),
+  c("goSettings", N_("Open Settings"), GO, "app", [], { native: ["Mod+,"], icon: "settings", words: "preferences options" }),
+  c("compose", N_("Write a new message"), ACT, "mail", ["c"], { native: ["Mod+n"], icon: "compose", words: "new message compose" }),
+  c("reply", N_("Reply"), ACT, "mail", ["r"], { icon: "reply" }),
+  c("replyAll", N_("Reply all"), ACT, "mail", ["a"], { icon: "replyAll" }),
+  c("replyList", N_("Reply to the mailing list"), ACT, "mail", ["l"], { icon: "thread" }),
+  c("forward", N_("Forward"), ACT, "mail", ["f"], { icon: "forward" }),
+  c("archive", N_("Archive"), ACT, "mail", ["e"], { icon: "archive" }),
+  c("delete", N_("Delete"), ACT, "mail", ["#", "Delete", "Backspace"], { icon: "trash", words: "trash remove" }),
+  c("spam", N_("Report spam"), ACT, "mail", ["!"], { icon: "spam", words: "junk not spam" }),
+  c("read", N_("Mark as read"), ACT, "mail", ["Shift+i"], { icon: "mailOpen", words: "seen" }),
+  c("unread", N_("Mark as unread"), ACT, "mail", ["u"], { icon: "mail", words: "unseen" }),
+  c("star", N_("Star or unstar"), ACT, "mail", ["s"], { icon: "star", words: "flag" }),
+  c("snooze", N_("Snooze…"), ACT, "mail", ["b"], { icon: "clock", words: "later remind" }),
+  c("mute", N_("Mute or unmute the conversation"), ACT, "mail", ["m"], { icon: "bellOff", words: "ignore silence" }),
+  c("move", N_("Move to…"), ACT, "mail", ["v"], { icon: "move", words: "folder file" }),
+  c("copy", N_("Copy to…"), ACT, "mail", [], { icon: "copy", words: "folder" }),
+  c("label", N_("Label…"), ACT, "mail", [], { icon: "tag", words: "tag" }),
+  c("select", N_("Select or deselect"), ACT, "mail", ["x"], { noPalette: true }),
+  c("extendDown", N_("Extend the selection down"), ACT, "mail", ["Shift+ArrowDown"], { noPalette: true }),
+  c("extendUp", N_("Extend the selection up"), ACT, "mail", ["Shift+ArrowUp"], { noPalette: true }),
+  c("selectAll", N_("Select all loaded"), ACT, "mail", ["Mod+a"], { icon: "check" }),
+  c("undo", N_("Undo the last action"), ACT, "app", ["z"], { icon: "undo" }),
+  c("refresh", N_("Refresh the folder"), VIEW, "mail", [], { icon: "refresh", words: "reload sync check mail" }),
+  c("readingPane", N_("Turn the reading pane on or off"), VIEW, "app", [], { icon: "rows", words: "preview layout" }),
+  c("threads", N_("Group into conversations on or off"), VIEW, "mail", [], { icon: "thread", words: "threads" }),
+  c("saveSearch", N_("Save this search…"), VIEW, "mail", [], { icon: "plus" }),
+  c("source", N_("View source and headers"), VIEW, "mail", [], { icon: "info", words: "raw headers" }),
+  c("makeFilter", N_("Make a filter from this message…"), ACT, "mail", [], { icon: "filter", words: "rule sieve sort automatically" }),
   // the smart features (SmartPanel.tsx, SmartSearch.tsx): offered only while they are on, with a model ready
-  c("summarize", "Summarize the conversation", ACT, "mail", [], { icon: "list", words: "smart summary tldr model" }),
-  c("whatToDo", "What do I need to do?", ACT, "mail", [], { icon: "check", words: "smart tasks todo action items model" }),
-  c("askSearch", "Ask in plain words…", MOVE, "mail", [], { icon: "search", words: "smart search question natural language model" }),
+  c("summarize", N_("Summarize the conversation"), ACT, "mail", [], { icon: "list", words: "smart summary tldr model" }),
+  c("whatToDo", N_("What do I need to do?"), ACT, "mail", [], { icon: "check", words: "smart tasks todo action items model" }),
+  c("askSearch", N_("Ask in plain words…"), MOVE, "mail", [], { icon: "search", words: "smart search question natural language model" }),
   // the composer's own keys (the editor handles them; ⌘K there inserts a link, the palette stays out of it)
-  c("send", "Send", WRITE, "composer", ["Mod+Enter"], { fixed: true, noPalette: true }),
-  c("saveDraft", "Save the draft", WRITE, "composer", ["Mod+s"], { fixed: true, noPalette: true }),
-  c("bold", "Bold", WRITE, "composer", ["Mod+b"], { fixed: true, noPalette: true }),
-  c("italic", "Italic", WRITE, "composer", ["Mod+i"], { fixed: true, noPalette: true }),
-  c("underline", "Underline", WRITE, "composer", ["Mod+u"], { fixed: true, noPalette: true }),
-  c("link", "Insert a link", WRITE, "composer", ["Mod+k"], { fixed: true, noPalette: true }),
-  c("numbered", "Numbered list", WRITE, "composer", ["Mod+Shift+7"], { fixed: true, noPalette: true }),
-  c("bullets", "Bulleted list", WRITE, "composer", ["Mod+Shift+8"], { fixed: true, noPalette: true }),
-  c("quote", "Quote", WRITE, "composer", ["Mod+Shift+b"], { fixed: true, noPalette: true }),
-  c("editorUndo", "Undo", WRITE, "composer", ["Mod+z"], { fixed: true, noPalette: true }),
-  c("composeClose", "Close (asks whether to save the draft)", WRITE, "composer", ["Escape"], { fixed: true, noPalette: true }),
+  c("send", N_("Send"), WRITE, "composer", ["Mod+Enter"], { fixed: true, noPalette: true }),
+  c("saveDraft", N_("Save the draft"), WRITE, "composer", ["Mod+s"], { fixed: true, noPalette: true }),
+  c("bold", N_("Bold"), WRITE, "composer", ["Mod+b"], { fixed: true, noPalette: true }),
+  c("italic", N_("Italic"), WRITE, "composer", ["Mod+i"], { fixed: true, noPalette: true }),
+  c("underline", N_("Underline"), WRITE, "composer", ["Mod+u"], { fixed: true, noPalette: true }),
+  c("link", N_("Insert a link"), WRITE, "composer", ["Mod+k"], { fixed: true, noPalette: true }),
+  c("numbered", N_("Numbered list"), WRITE, "composer", ["Mod+Shift+7"], { fixed: true, noPalette: true }),
+  c("bullets", N_("Bulleted list"), WRITE, "composer", ["Mod+Shift+8"], { fixed: true, noPalette: true }),
+  c("quote", N_("Quote"), WRITE, "composer", ["Mod+Shift+b"], { fixed: true, noPalette: true }),
+  c("editorUndo", N_("Undo"), WRITE, "composer", ["Mod+z"], { fixed: true, noPalette: true }),
+  c("composeClose", N_("Close (asks whether to save the draft)"), WRITE, "composer", ["Escape"], { fixed: true, noPalette: true }),
   // Calendar's and Contacts' own keys (handled there)
-  c("calToday", "Today", "Calendar", "calendar", ["t"], { fixed: true, noPalette: true }),
-  c("calNext", "Next period", "Calendar", "calendar", ["j", "ArrowRight"], { fixed: true, noPalette: true }),
-  c("calPrev", "Previous period", "Calendar", "calendar", ["k", "ArrowLeft"], { fixed: true, noPalette: true }),
-  c("calDay", "Day", "Calendar", "calendar", ["d"], { fixed: true, noPalette: true }),
-  c("calWeek", "Week", "Calendar", "calendar", ["w"], { fixed: true, noPalette: true }),
-  c("calMonth", "Month", "Calendar", "calendar", ["m"], { fixed: true, noPalette: true }),
-  c("calYear", "Year", "Calendar", "calendar", ["y"], { fixed: true, noPalette: true }),
-  c("calAgenda", "Agenda", "Calendar", "calendar", ["a"], { fixed: true, noPalette: true }),
-  c("calNew", "New event", "Calendar", "calendar", ["c"], { fixed: true, noPalette: true }),
-  c("calSearch", "Search events", "Calendar", "calendar", ["/"], { fixed: true, noPalette: true }),
-  c("calEdit", "Edit the open event", "Calendar", "calendar", ["e"], { fixed: true, noPalette: true }),
-  c("calDelete", "Delete the open event (asks first)", "Calendar", "calendar", ["#", "Delete", "Backspace"], { fixed: true, noPalette: true }),
-  c("conNext", "Next / previous contact", "Contacts", "contacts", ["ArrowDown", "ArrowUp"], { fixed: true, noPalette: true }),
-  c("conSearch", "Search contacts", "Contacts", "contacts", ["/"], { fixed: true, noPalette: true }),
-  c("conNew", "New contact", "Contacts", "contacts", ["c"], { fixed: true, noPalette: true }),
-  c("conEdit", "Edit the contact", "Contacts", "contacts", ["e"], { fixed: true, noPalette: true }),
-  c("conWrite", "Write to them", "Contacts", "contacts", ["Enter"], { fixed: true, noPalette: true }),
-  c("taskNew", "New task", "Tasks", "tasks", ["c"], { fixed: true, noPalette: true }),
-  c("taskSearch", "Search tasks", "Tasks", "tasks", ["/"], { fixed: true, noPalette: true }),
-  c("taskClose", "Close the open task", "Tasks", "tasks", ["Escape"], { fixed: true, noPalette: true }),
+  c("calToday", N_("Today"), N_("Calendar"), "calendar", ["t"], { fixed: true, noPalette: true }),
+  c("calNext", N_("Next period"), N_("Calendar"), "calendar", ["j", "ArrowRight"], { fixed: true, noPalette: true }),
+  c("calPrev", N_("Previous period"), N_("Calendar"), "calendar", ["k", "ArrowLeft"], { fixed: true, noPalette: true }),
+  c("calDay", N_("Day"), N_("Calendar"), "calendar", ["d"], { fixed: true, noPalette: true }),
+  c("calWeek", N_("Week"), N_("Calendar"), "calendar", ["w"], { fixed: true, noPalette: true }),
+  c("calMonth", N_("Month"), N_("Calendar"), "calendar", ["m"], { fixed: true, noPalette: true }),
+  c("calYear", N_("Year"), N_("Calendar"), "calendar", ["y"], { fixed: true, noPalette: true }),
+  c("calAgenda", N_("Agenda"), N_("Calendar"), "calendar", ["a"], { fixed: true, noPalette: true }),
+  c("calNew", N_("New event"), N_("Calendar"), "calendar", ["c"], { fixed: true, noPalette: true }),
+  c("calSearch", N_("Search events"), N_("Calendar"), "calendar", ["/"], { fixed: true, noPalette: true }),
+  c("calEdit", N_("Edit the open event"), N_("Calendar"), "calendar", ["e"], { fixed: true, noPalette: true }),
+  c("calDelete", N_("Delete the open event (asks first)"), N_("Calendar"), "calendar", ["#", "Delete", "Backspace"], { fixed: true, noPalette: true }),
+  c("conNext", N_("Next / previous contact"), N_("Contacts"), "contacts", ["ArrowDown", "ArrowUp"], { fixed: true, noPalette: true }),
+  c("conSearch", N_("Search contacts"), N_("Contacts"), "contacts", ["/"], { fixed: true, noPalette: true }),
+  c("conNew", N_("New contact"), N_("Contacts"), "contacts", ["c"], { fixed: true, noPalette: true }),
+  c("conEdit", N_("Edit the contact"), N_("Contacts"), "contacts", ["e"], { fixed: true, noPalette: true }),
+  c("conWrite", N_("Write to them"), N_("Contacts"), "contacts", ["Enter"], { fixed: true, noPalette: true }),
+  c("taskNew", N_("New task"), N_("Tasks"), "tasks", ["c"], { fixed: true, noPalette: true }),
+  c("taskSearch", N_("Search tasks"), N_("Tasks"), "tasks", ["/"], { fixed: true, noPalette: true }),
+  c("taskClose", N_("Close the open task"), N_("Tasks"), "tasks", ["Escape"], { fixed: true, noPalette: true }),
 ];
 export const COMMAND = new Map(COMMANDS.map((d) => [d.id, d]));
 /** The commands whose shortcuts can be changed in Settings. */
@@ -129,8 +131,8 @@ export const CUSTOMIZABLE = COMMANDS.filter((d) => !d.fixed);
 
 /** Shortcuts the system, the browser or the desktop app's menu take: never given to a command. */
 export const RESERVED: Record<string, string> = {
-  "Mod+c": "Copy", "Mod+v": "Paste", "Mod+x": "Cut", "Mod+z": "Undo typing", "Mod+q": "Quit", "Mod+w": "Close the window",
-  "Mod+r": "Reload", "Mod+f": "Find on the page", "Mod+p": "Print", "Tab": "Move the focus", "Shift+Tab": "Move the focus",
+  "Mod+c": N_("Copy"), "Mod+v": N_("Paste"), "Mod+x": N_("Cut"), "Mod+z": N_("Undo typing"), "Mod+q": N_("Quit"), "Mod+w": N_("Close the window"),
+  "Mod+r": N_("Reload"), "Mod+f": N_("Find on the page"), "Mod+p": N_("Print"), "Tab": N_("Move the focus"), "Shift+Tab": N_("Move the focus"),
 };
 for (const d of COMMANDS) for (const n of d.native ?? []) RESERVED[n] = d.label;
 
@@ -146,10 +148,10 @@ const isNamed = (k: string) => Object.values(NAMED).includes(k) || /^F([1-9]|1[0
 
 /** One key in the canonical form ("Mod+Shift+k"), or null when it is not one ("Mod+", "Ctrl+Foo"). */
 export function normalizeCombo(s: string): string | null {
-  const t = s.trim();
-  if (!t) return null;
+  const str = s.trim();
+  if (!str) return null;
   // a "+" key on its own or at the end ("Mod++")
-  const parts = t === "+" ? ["+"] : t.endsWith("++") ? [...t.slice(0, -2).split("+"), "+"] : t.split("+");
+  const parts = str === "+" ? ["+"] : str.endsWith("++") ? [...str.slice(0, -2).split("+"), "+"] : str.split("+");
   let key = parts.pop()!;
   const mods = new Set<string>();
   for (const p of parts) {
@@ -247,7 +249,20 @@ export function shortcutKeys(s: string, mac = isMac): string[][] {
 }
 /** A shortcut as words, as tooltips write them: "⌘ K", "Shift I", "g then i". */
 export function formatShortcut(s: string, mac = isMac): string {
-  return shortcutKeys(s, mac).map((k) => k.join(" ")).join(" then ");
+  return shortcutKeys(s, mac).map((k) => k.join(" ")).join(` ${t("then")} `);
+}
+
+/**
+ * A command's first shortcut as a tooltip writes it ("e", "⌘ K", "g then i"), from the keys as they are now (Settings may
+ * have changed or removed them), else the desktop menu's own; "" when it has none.
+ */
+export function hintOf(id: string, map: KeyMap, mac = isMac): string {
+  const k = map[id]?.[0] ?? COMMAND.get(id)?.native?.[0];
+  return k ? formatShortcut(k, mac) : "";
+}
+/** A label with its key after it, as a tooltip: "Archive (e)", or just "Archive" when the command has no key. */
+export function withHint(label: string, hint: string): string {
+  return hint ? `${label} (${hint})` : label;
 }
 
 // ------------------------------------------------------------------ custom shortcuts
@@ -317,10 +332,11 @@ export function allConflicts(map: KeyMap): Conflict[] {
 }
 /** Explain a clash in a sentence for Settings. */
 export function describeConflict(x: Conflict, mac = isMac): string {
-  if (x.reason === "reserved") return `${formatShortcut(x.keys, mac)} is taken by the system or the app's menu (${RESERVED[x.keys]}).`;
-  const other = COMMAND.get(x.other)?.label ?? x.other;
-  return x.reason === "same" ? `${formatShortcut(x.keys, mac)} is also “${other}”.`
-    : `${formatShortcut(x.keys, mac)} and ${formatShortcut(x.otherKeys, mac)} (“${other}”) start the same way, so one cannot be reached.`;
+  if (x.reason === "reserved") return t("{keys} is taken by the system or the app's menu ({what}).", { keys: formatShortcut(x.keys, mac), what: t(RESERVED[x.keys] ?? "") });
+  const label = COMMAND.get(x.other)?.label;
+  const other = label ? t(label) : x.other;
+  return x.reason === "same" ? t("{keys} is also “{other}”.", { keys: formatShortcut(x.keys, mac), other })
+    : t("{keys} and {otherKeys} (“{other}”) start the same way, so one cannot be reached.", { keys: formatShortcut(x.keys, mac), otherKeys: formatShortcut(x.otherKeys, mac), other });
 }
 
 /**

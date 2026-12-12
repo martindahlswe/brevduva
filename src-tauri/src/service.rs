@@ -106,7 +106,7 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
     log(&format!("data folder: {}", data.display()));
     #[cfg(unix)]
     if crate::folder_in_use(&data).is_some() {
-        return Err(format!("Brevduva is already open (its database in {} is running). Quit the other Brevduva, then open this one again.", data.display()));
+        return Err(crate::lang::trf("Brevduva is already open (its database in {0} is running). Quit the other Brevduva, then open this one again.", &[&data.display().to_string()]));
     }
     let (pg_bin, web) = parts(app);
     if !web.join("index.html").is_file() {
@@ -126,14 +126,14 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
         let moved = tauri::async_runtime::spawn_blocking(move || {
             brevduva_migrate::run(&d, &pg_bin, &|step| {
                 log(&format!("moving data: {step}"));
-                splash(&a, "Moving your settings to the new storage…");
+                splash(&a, crate::lang::tr("Moving your settings to the new storage…"));
             })
         })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| {
             log(&format!("moving the data over failed: {e}"));
-            format!("Your settings could not be moved to the new storage, and nothing was changed: {e}")
+            crate::lang::trf("Your settings could not be moved to the new storage, and nothing was changed: {0}", &[&e.to_string()])
         })?;
         if let Some(r) = moved {
             let rows: Vec<String> = r.copied.iter().filter(|(_, n)| *n > 0).map(|(t, n)| format!("{t} {n}")).collect();
@@ -172,6 +172,8 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
     core.start_background();
     let origin = brevduva_tauri_adapter::origin();
     *app.state::<Shared>().core.lock().unwrap() = Some(Running { adapter: Adapter::new(core, Some(web)) });
+    // mail in Spotlight, when switched on (spotlight.rs)
+    crate::spotlight::start(app);
 
     // "certs" from the window coming to the front: read the store again
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
@@ -264,7 +266,7 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
             let why = serde_json::from_slice::<serde_json::Value>(res.body()).ok().and_then(|v| v["error"].as_str().map(str::to_owned)).unwrap_or_else(|| res.status().to_string());
             log(&format!("could not download {}: {why}", url.path()));
             let _ = app.run_on_main_thread(move || {
-                rfd::MessageDialog::new().set_title("Download").set_description(format!("Brevduva could not download this: {why}")).show();
+                rfd::MessageDialog::new().set_title(crate::lang::tr("Download")).set_description(crate::lang::trf("Brevduva could not download this: {0}", &[&why.to_string()])).show();
             });
             return;
         }
@@ -281,7 +283,7 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
         }
         let a2 = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let mut dialog = rfd::FileDialog::new().set_title("Save").set_file_name(&name);
+            let mut dialog = rfd::FileDialog::new().set_title(crate::lang::tr("Save")).set_file_name(&name);
             if let Ok(dir) = a2.path().download_dir() {
                 dialog = dialog.set_directory(dir);
             }
@@ -293,7 +295,7 @@ pub fn download(app: &AppHandle, url: tauri::Url) {
                     Ok(()) => log(&format!("downloaded {name} to {}", to.display())),
                     Err(e) => {
                         log(&format!("could not save {name}: {e}"));
-                        rfd::MessageDialog::new().set_title("Download").set_description(format!("Brevduva could not save {name}: {e}")).show();
+                        rfd::MessageDialog::new().set_title(crate::lang::tr("Download")).set_description(crate::lang::trf("Brevduva could not save {0}: {1}", &[&name, &e.to_string()])).show();
                     }
                 }
             }

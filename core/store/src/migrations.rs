@@ -526,7 +526,10 @@ const MIGRATIONS: &[&str] = &[
     // 23 (1.2 review): the message is encrypted (its body structure says multipart/encrypted or S/MIME), so a reply
     // from a notification can refuse it when the body can't be read (offline). Mail mirrored before counts as not.
     "alter table messages add column encrypted integer not null default 0;",
-    // 24 (smart features): the answers of the language model on this computer (a conversation's summary, what to do),
+    // 24 (Spotlight): the messages handed to the system's search (core/src/spotlight.rs), by id. No reference to
+    // messages: a row whose message is gone is one to take back from Spotlight.
+    "create table spotlight (message_id integer primary key) strict;",
+    // 25 (smart features): the answers of the language model on this computer (a conversation's summary, what to do),
     // kept by kind, model and conversation (its first and newest message and how many), sealed with the data folder's
     // key as they may come from encrypted mail (smart.rs). Turning the features off empties it.
     "create table smart_cache (

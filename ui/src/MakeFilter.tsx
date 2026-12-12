@@ -5,6 +5,7 @@ import { IconButton } from "./ui.tsx";
 import { openSettingsWindow } from "./popout.ts";
 import type { FilterDraft } from "./FilterSettings.tsx";
 import type { SettingsPage } from "./Settings.tsx";
+import { t, tNode } from "./i18n.ts";
 
 /** Shows the filter editor (Settings > the account > Filters) with a new rule; in a window of its own where the app has those. */
 function openEditor(accountId: string, draft: FilterDraft) {
@@ -38,29 +39,29 @@ export function MakeFilter({ messageId, onClose }: { messageId: string; onClose:
   const chosen = picks.filter((p) => on.has(p.key));
   const go = () => {
     if (!hints || !chosen.length) return;
-    const name = chosen.some((p) => p.key === "list") ? `List ${hints.listId}` : hints.fromName || hints.from || chosen[0]!.value;
+    const name = chosen.some((p) => p.key === "list") ? t("List {list}", { list: hints.listId }) : hints.fromName || hints.from || chosen[0]!.value;
     openEditor(hints.accountId, { n: Date.now(), name, match: any ? "any" : "all", conditions: chosen.map((p) => ({ field: p.field, op: p.op, value: p.value })) });
     onClose();
   };
   return (
     <div className="modal-backdrop" style={{ zIndex: 130 }} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <form className="modal md" role="dialog" aria-label="Make a filter from this message" onSubmit={(e) => { e.preventDefault(); go(); }}>
-        <div className="modal-head"><b>Make a filter from this message</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={onClose} /></div>
+      <form className="modal md" role="dialog" aria-label={t("Make a filter from this message")} onSubmit={(e) => { e.preventDefault(); go(); }}>
+        <div className="modal-head"><b>{t("Make a filter from this message")}</b><span style={{ flex: 1 }} /><IconButton icon="x" label={t("Close")} hint="Esc" onClick={onClose} /></div>
         <div className="modal-body">
-          {!hints && !err && <span className="hint">Loading…</span>}
-          {hints && <p className="hint">Tick what new mail must match. You choose what happens to it, and can change the rule, in the filter editor next.</p>}
+          {!hints && !err && <span className="hint">{t("Loading…")}</span>}
+          {hints && <p className="hint">{t("Tick what new mail must match. You choose what happens to it, and can change the rule, in the filter editor next.")}</p>}
           {picks.map((p) => (
             <label className="check-row" key={p.key}>
               <input type="checkbox" checked={on.has(p.key)} onChange={(e) => setOn((s) => { const n = new Set(s); if (e.target.checked) n.add(p.key); else n.delete(p.key); return n; })} />
-              <span><b>{p.label}</b> {p.op === "address-is" ? "is" : "contains"} <span className="field-hint" style={{ display: "inline" }}>{p.value}</span></span>
+              <span>{tNode(p.op === "address-is" ? "{field} is {value}" : "{field} contains {value}", { field: <b>{t(p.label)}</b>, value: <span className="field-hint" style={{ display: "inline" }}>{p.value}</span> })}</span>
             </label>
           ))}
           {chosen.length > 1 && (
-            <label className="check-row"><input type="checkbox" checked={any} onChange={(e) => setAny(e.target.checked)} /><span>Any of these is enough<span className="field-hint">Otherwise mail must match all of them.</span></span></label>
+            <label className="check-row"><input type="checkbox" checked={any} onChange={(e) => setAny(e.target.checked)} /><span>{t("Any of these is enough")}<span className="field-hint">{t("Otherwise mail must match all of them.")}</span></span></label>
           )}
           {err && <div className="note error">{err}</div>}
         </div>
-        <div className="modal-foot"><span /><div className="row"><button type="button" className="btn" onClick={onClose}>Cancel</button><button className="btn primary" disabled={!chosen.length}>Continue in the filter editor</button></div></div>
+        <div className="modal-foot"><span /><div className="row"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={!chosen.length}>{t("Continue in the filter editor")}</button></div></div>
       </form>
     </div>
   );

@@ -7,15 +7,16 @@ import { whenLabel } from "./schedule.tsx";
 import { useToast } from "./ui.tsx";
 import type { ComposeInit } from "./Compose.tsx";
 import { openWindow, tellChanged, tellDone } from "./popout.ts";
+import { t } from "./i18n.ts";
 
 /** What an action did, in words (as the list says it). */
 function said(action: BulkAction, target: Folder | undefined, undo: string | null, extra: Record<string, unknown>) {
-  if (action === "move") return target?.specialUse === "\\Archive" ? "Archived" : `Moved to ${target ? folderPath(target) : "the folder"}`;
-  if (action === "copy") return `Copied to ${target ? folderPath(target) : "the folder"}`;
-  if (action === "delete") return undo ? "Moved to Trash" : "Deleted forever";
-  if (action === "spam") return "Reported as spam";
-  if (action === "notspam") return "Moved to Inbox";
-  if (action === "snooze") return `Snoozed until ${whenLabel(new Date(String(extra.until)))}`;
+  if (action === "move") return target?.specialUse === "\\Archive" ? t("Archived") : target ? t("Moved to {folder}", { folder: folderPath(target) }) : t("Moved to the folder");
+  if (action === "copy") return target ? t("Copied to {folder}", { folder: folderPath(target) }) : t("Copied to the folder");
+  if (action === "delete") return undo ? t("Moved to Trash") : t("Deleted forever");
+  if (action === "spam") return t("Reported as spam");
+  if (action === "notspam") return t("Moved to Inbox");
+  if (action === "snooze") return t("Snoozed until {when}", { when: whenLabel(new Date(String(extra.until))) });
   return "";
 }
 
@@ -38,8 +39,8 @@ export function MessageWindow({ id }: { id: string }) {
         const [acc, m] = await Promise.all([api<AccountSummary[]>("/accounts"), cload<MessageFull>(`/messages/${id}`)]);
         const lists = await Promise.all(acc.map((a) => cload<Folder[]>(`/accounts/${a.id}/folders`).catch(() => [] as Folder[])));
         setAccounts(acc); setFolders(lists.flat()); setMessage(m);
-        document.title = m.subject || "(no subject)";
-      } catch (e: any) { setErr(e.message || "This message could not be opened."); }
+        document.title = m.subject || t("(no subject)");
+      } catch (e: any) { setErr(e.message || t("This message could not be opened.")); }
     })();
   }, [id]);
   // Esc closes the window, as it closes the composer's
@@ -51,7 +52,7 @@ export function MessageWindow({ id }: { id: string }) {
 
   const onCompose = useCallback((init: ComposeInit) => {
     const w = openWindow({ w: 760, h: 640 });
-    if (!w || !w.show(init)) { w?.cancel(); toast({ kind: "error", message: "A window for the new message could not be opened." }); }
+    if (!w || !w.show(init)) { w?.cancel(); toast({ kind: "error", message: t("A window for the new message could not be opened.") }); }
   }, [toast]);
   // what leaves this message's folder closes the window; the app says what happened (with Undo) and reloads its list
   const act = useCallback(async (action: BulkAction, ids: string[], target?: Folder, extra: Record<string, unknown> = {}) => {
@@ -64,10 +65,10 @@ export function MessageWindow({ id }: { id: string }) {
   }, [toast]);
   const close = useCallback(() => window.close(), []);
 
-  if (err) return <div className="compose-solo-note"><p>{err}</p><button className="btn" onClick={close}>Close</button></div>;
+  if (err) return <div className="compose-solo-note"><p>{err}</p><button className="btn" onClick={close}>{t("Close")}</button></div>;
   if (!accounts || !message) return null;
   const folder = folders.find((f) => f.id === message.folderId);
-  if (!folder) return <div className="compose-solo-note"><p>This message is no longer in its folder.</p><button className="btn" onClick={close}>Close</button></div>;
+  if (!folder) return <div className="compose-solo-note"><p>{t("This message is no longer in its folder.")}</p><button className="btn" onClick={close}>{t("Close")}</button></div>;
   return (
     <main className="message-solo">
       <div className="message-solo-drag" data-tauri-drag-region aria-hidden="true" />

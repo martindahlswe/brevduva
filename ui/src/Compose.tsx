@@ -8,7 +8,9 @@ import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.
 import { EncryptSuggestion, useSecurityCaps } from "./encryptionHints.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
-import { settingsPath, withMod } from "./wording.ts";
+import { settingsPath } from "./wording.ts";
+import { hintFor } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { useNc } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
@@ -17,6 +19,7 @@ import { FOLLOW_UP_LABELS, followUpDue, type FollowUpChoice } from "./followUps.
 import { getPref } from "./prefs.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
 import { fmtTime } from "./format.ts";
+import { N_, serverText, t, useLang } from "./i18n.ts";
 import { FloatWindow, useNarrow } from "./FloatWindow.tsx";
 import { openWindow } from "./popout.ts";
 import { signaturePlain } from "./htmlSignature.ts";
@@ -63,7 +66,7 @@ const withoutSignature = (html: string) => {
 const writtenText = (html: string) => {
   const d = new DOMParser().parseFromString(`<body>${html.replace(/<\/(p|li|div|h\d)>|<br\s*\/?>/gi, "\n$&")}</body>`, "text/html");
   d.querySelectorAll("[data-signature], blockquote").forEach((n) => n.remove());
-  return (d.body.textContent ?? "").split("---------- Forwarded message ----------")[0]!;
+  return (d.body.textContent ?? "").split("---------- Forwarded message ----------")[0]!.split(t("---------- Forwarded message ----------"))[0]!;
 };
 export interface SecurityChoice { sign: boolean; encrypt: boolean; protocol: "pgp" | "smime" }
 const PNAME = { pgp: "PGP", smime: "S/MIME" } as const;
@@ -99,6 +102,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     senders.find((s) => s.identity.id === init.identityId) ??
     senders.find((s) => s.account.id === (init.accountId ?? accounts[0]?.id) && s.identity.isDefault) ??
     senders[0];
+  useLang();
   const dialog = useDialog();
   const toast = useToast();
   const fileInput = useRef<HTMLInputElement>(null);
@@ -133,8 +137,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     if (!plain) return "";
     if (init.html === undefined && (init.draftUid || init.signatureIn || init.plain)) return init.body ?? "";
     // the sender's plain signature where the rich one would be; a line to write on above a reply or forward
-    const t = htmlToPlainText(initialHtml, init.draftUid || init.signatureIn ? undefined : plainSignatureOf(initial?.identity) || undefined);
-    return initialHtml.startsWith("<p></p>") ? `\n\n${t}` : t;
+    const txt = htmlToPlainText(initialHtml, init.draftUid || init.signatureIn ? undefined : plainSignatureOf(initial?.identity) || undefined);
+    return initialHtml.startsWith("<p></p>") ? `\n\n${txt}` : txt;
   });
   const switched = useRef(false);
   const warnedPlain = useRef(false);
@@ -148,7 +152,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [status, setStatus] = useState(init.draftUid && !init.carried ? "Editing saved draft" : "");
+  const [status, setStatus] = useState(init.draftUid && !init.carried ? t("Editing saved draft") : "");
   const nc = useNc();
   const [picker, setPicker] = useState(false);
   const [pickSend, setPickSend] = useState(false);
@@ -205,16 +209,16 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       const l = latest.current;
       if (!dirty.current || !l.sender || !hasContent()) return;
       dirty.current = false;
-      setStatus("Saving draft…");
+      setStatus(t("Saving draft…"));
       try {
         const r = await postDraft(l, draftUid.current);
         draftUid.current = r.uid ?? undefined;
         draftAccount.current = l.sender.account.id;
-        setStatus(`Draft saved ${fmtTime(new Date())}`);
+        setStatus(t("Draft saved {time}", { time: fmtTime(new Date()) }));
         onChanged(); refresh();
       } catch (e: any) {
         dirty.current = true;
-        setStatus(`Draft not saved: ${e.message}`);
+        setStatus(t("Draft not saved: {error}", { error: e.message }));
       }
     });
     return chain.current;
@@ -225,9 +229,9 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   // Address fields: a chip can be moved between them from its menu, or dragged (Cc and Bcc show up while a chip is dragged).
   const chipDragging = useChipDragging();
   const fields = [
-    { label: "To", value: to, set: setTo },
-    { label: "Cc", value: cc, set: setCc },
-    { label: "Bcc", value: bcc, set: setBcc },
+    { label: N_("To"), value: to, set: setTo },
+    { label: N_("Cc"), value: cc, set: setCc },
+    { label: N_("Bcc"), value: bcc, set: setBcc },
   ];
   const fieldProps = (label: string) => {
     const f = fields.find((x) => x.label === label)!;
@@ -263,7 +267,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   // "Save draft" in the footer: saves now and stays open; that version is the one kept if later changes are discarded
   const saveNow = async () => {
     clearTimeout(timer.current);
-    if (!hasContent()) { setStatus("Nothing to save yet"); return; }
+    if (!hasContent()) { setStatus(t("Nothing to save yet")); return; }
     const l = latest.current;
     dirty.current = true; await saveDraft();
     if (!dirty.current && draftUid.current && draftAccount.current) { kept.current = { uid: draftUid.current, account: draftAccount.current, l }; edited.current = false; }
@@ -285,8 +289,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       if (asking.current) return;
       asking.current = true;
       const ok = await dialog.confirm(saved
-        ? { title: "Delete this draft?", message: "It is deleted from Drafts, with your changes. This cannot be undone.", confirmLabel: "Delete draft", danger: true }
-        : { title: "Delete this message?", message: "What you wrote is not kept.", confirmLabel: "Delete", danger: true }).finally(() => { asking.current = false; });
+        ? { title: t("Delete this draft?"), message: t("It is deleted from Drafts, with your changes. This cannot be undone."), confirmLabel: t("Delete draft"), danger: true }
+        : { title: t("Delete this message?"), message: t("What you wrote is not kept."), confirmLabel: t("Delete"), danger: true }).finally(() => { asking.current = false; });
       if (!ok) return;
     }
     clearTimeout(timer.current); dirty.current = false; atts.forEach((a) => a.abort?.()); await deleteServerDraft(); onClose();
@@ -300,9 +304,9 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     if (!kept.current && !hasContent()) { dirty.current = false; abortUploads(); await deleteServerDraft(); onClose(); return; }
     asking.current = true;
     const choice = await dialog.choose({
-      title: kept.current ? "Save your changes to this draft?" : "Save this draft?",
-      message: kept.current ? "If you discard them, the draft stays as it was last saved." : "If you discard it, the message is deleted.",
-      choices: [{ value: "save", label: "Save draft" }, { value: "discard", label: kept.current ? "Discard changes" : "Discard" }],
+      title: kept.current ? t("Save your changes to this draft?") : t("Save this draft?"),
+      message: kept.current ? t("If you discard them, the draft stays as it was last saved.") : t("If you discard it, the message is deleted."),
+      choices: [{ value: "save", label: t("Save draft") }, { value: "discard", label: kept.current ? t("Discard changes") : t("Discard") }],
     }).finally(() => { asking.current = false; });
     if (!choice) { if (dirty.current) timer.current = setTimeout(saveDraft, 4000); return; }
     abortUploads();
@@ -312,7 +316,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     } else {
       dirty.current = false;
       if (!kept.current) await deleteServerDraft();
-      else try { await restoreKept(); } catch (e: any) { setStatus(`Earlier version not restored: ${e.message}`); return; }
+      else try { await restoreKept(); } catch (e: any) { setStatus(t("Earlier version not restored: {error}", { error: e.message })); return; }
     }
     onClose();
   };
@@ -345,23 +349,23 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const [templates, setTemplates] = useState<Template[] | null>(null);
   const loadTemplates = () => api<Template[]>("/templates").then(setTemplates).catch(() => setTemplates([]));
   useEffect(() => { loadTemplates(); }, []);
-  const applyTemplate = (t: Template) => {
+  const applyTemplate = (tpl: Template) => {
     const ta = plainRef.current;
-    if (ta) { ta.setRangeText(htmlToPlainText(t.html), ta.selectionStart, ta.selectionEnd, "end"); ta.focus(); flushBody(); }
-    else editorRef.current?.insertHtml(t.html || "<p></p>");
-    if (t.subject && !subject.trim()) setSubject(t.subject);
+    if (ta) { ta.setRangeText(htmlToPlainText(tpl.html), ta.selectionStart, ta.selectionEnd, "end"); ta.focus(); flushBody(); }
+    else editorRef.current?.insertHtml(tpl.html || "<p></p>");
+    if (tpl.subject && !subject.trim()) setSubject(tpl.subject);
     touch();
   };
   const saveTemplate = async () => {
     const v = flushBody();
     const tpl = plainRef.current ? plainToHtml(withoutPlainSignature(v.text, plainSignatureOf(sender?.identity))) : withoutSignature(v.html);
-    if (tpl.length > 200_000) { setErr("This message is too big to keep as a template. Pictures take a lot of room; remove them and try again."); return; }
-    const name = await dialog.prompt({ title: "Save as a template", label: "Name", initial: subject.trim() || "Template", confirmLabel: "Save template" });
+    if (tpl.length > 200_000) { setErr(t("This message is too big to keep as a template. Pictures take a lot of room; remove them and try again.")); return; }
+    const name = await dialog.prompt({ title: t("Save as a template"), label: t("Name"), initial: subject.trim() || t("Template"), confirmLabel: t("Save template") });
     if (!name) return;
     try {
       await api("/templates", { method: "POST", body: JSON.stringify({ name, subject, html: tpl }) });
       loadTemplates();
-      toast({ kind: "success", message: `Saved template “${name}”` });
+      toast({ kind: "success", message: t("Saved template “{name}”", { name }) });
     } catch (e: any) { setErr(e.message); }
   };
   // a file of the kept version stays uploaded, so that version can still be saved again
@@ -377,8 +381,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const encOk = (p: "pgp" | "smime") => (caps?.recipients.length ?? 0) > 0 && missing(p).length === 0;
   const feasible = (p: "pgp" | "smime", c: SecurityChoice) => (!c.sign || signOk(p)) && (!c.encrypt || encOk(p));
   const secProblem = !wants || !caps ? null
-    : sec.sign && !signOk(sec.protocol) ? `You have no ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${caps.from}. Add one under ${settingsPath(sender?.account.name, "Encryption")}, or switch the type.`
-    : sec.encrypt && !encOk(sec.protocol) ? (caps.recipients.length === 0 ? "Add a recipient to encrypt." : `No ${PNAME[sec.protocol]} ${sec.protocol === "pgp" ? "key" : "certificate"} for ${missing(sec.protocol).join(", ")}. Add theirs under ${settingsPath(sender?.account.name, "Encryption")}, or switch the type.`)
+    : sec.sign && !signOk(sec.protocol) ? t(sec.protocol === "pgp" ? "You have no {type} key for {address}. Add one under {where}, or switch the type." : "You have no {type} certificate for {address}. Add one under {where}, or switch the type.", { type: PNAME[sec.protocol], address: caps.from, where: settingsPath(sender?.account.name, t("Encryption")) })
+    : sec.encrypt && !encOk(sec.protocol) ? (caps.recipients.length === 0 ? t("Add a recipient to encrypt.") : t(sec.protocol === "pgp" ? "No {type} key for {addresses}. Add theirs under {where}, or switch the type." : "No {type} certificate for {addresses}. Add theirs under {where}, or switch the type.", { type: PNAME[sec.protocol], addresses: missing(sec.protocol).join(", "), where: settingsPath(sender?.account.name, t("Encryption")) }))
     : null;
   const toggle = (what: "sign" | "encrypt") => {
     const next = { ...sec, [what]: !sec[what] };
@@ -392,14 +396,14 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
 
   const send = async (force = false, sendAt?: Date) => {
     if (!canSend) return;
-    if (invalid.length) { setErr(`"${invalid[0]!.raw}" is not a valid address. Fix or remove it before sending.`); return; }
+    if (invalid.length) { setErr(t("“{address}” is not a valid address. Fix or remove it before sending.", { address: invalid[0]!.raw })); return; }
     if (!force && !subject.trim()) {
-      const ok = await dialog.confirm({ title: "Send without a subject?", message: "This message has no subject.", confirmLabel: "Send anyway", cancelLabel: "Go back" });
+      const ok = await dialog.confirm({ title: t("Send without a subject?"), message: t("This message has no subject."), confirmLabel: t("Send anyway"), cancelLabel: t("Go back") });
       if (!ok) return;
     }
     const { html, text } = flushBody();
     if (!atts.some((a) => a.id) && mentionsAttachment(plain ? writtenPlain(text) : writtenText(html))) {
-      const ok = await dialog.confirm({ title: "Send without an attachment?", message: "You mention an attachment, but nothing is attached.", confirmLabel: "Send anyway", cancelLabel: "Go back" });
+      const ok = await dialog.confirm({ title: t("Send without an attachment?"), message: t("You mention an attachment, but nothing is attached."), confirmLabel: t("Send anyway"), cancelLabel: t("Go back") });
       if (!ok) return;
     }
     setBusy(true); setErr(""); clearTimeout(timer.current);
@@ -422,7 +426,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })), draftUid: draft, security: wants ? sec : undefined, readReceipt, followUp: followUp ?? undefined },
       });
       onClose();
-    } catch (e: any) { setErr(e.message?.includes("Invalid input") ? "Check the recipients: at least one valid address is required." : e.message); }
+    } catch (e: any) { setErr(e.message?.includes("Invalid input") || e.message?.includes(serverText("Invalid input")) ? t("Check the recipients: at least one valid address is required.") : e.message); }
     setBusy(false);
   };
 
@@ -435,13 +439,13 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       // asked once per message, and only when something of what was written would be lost
       if (!warnedPlain.current && hasFormatting(withoutSignature(cur.html))) { // the signature has a plain version of its own
         asking.current = true;
-        const ok = await dialog.confirm({ title: "Write as plain text?", message: "Fonts, colours, links, lists and pictures in the text are taken out. The words stay, and quoted mail becomes lines starting with “>”.", confirmLabel: "Use plain text" })
+        const ok = await dialog.confirm({ title: t("Write as plain text?"), message: t("Fonts, colours, links, lists and pictures in the text are taken out. The words stay, and quoted mail becomes lines starting with “>”."), confirmLabel: t("Use plain text") })
           .finally(() => { asking.current = false; });
         if (!ok) return;
       }
       warnedPlain.current = true;
-      const t = htmlToPlainText(cur.html, plainSignatureOf(id) || undefined);
-      const text = cur.html.startsWith("<p></p>") ? `\n\n${t}` : t;
+      const txt = htmlToPlainText(cur.html, plainSignatureOf(id) || undefined);
+      const text = cur.html.startsWith("<p></p>") ? `\n\n${txt}` : txt;
       body.current = { html: "", text };
       setPlainStart(text);
     } else {
@@ -472,10 +476,10 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const narrow = useNarrow();
   const popOutNow = async () => {
     if (busy || asking.current) return;
-    if (atts.some((a) => !a.id)) { setErr("Wait until the attachments are uploaded, then open the message in a new window."); return; }
+    if (atts.some((a) => !a.id)) { setErr(t("Wait until the attachments are uploaded, then open the message in a new window.")); return; }
     const r = document.querySelector(".compose-win")?.getBoundingClientRect();
     const win = openWindow({ w: Math.max(480, r?.width ?? 760), h: Math.max(360, r?.height ?? 640) });
-    if (!win) { setErr("The browser did not open the window. Allow pop-ups for this site, or go on writing here."); return; }
+    if (!win) { setErr(t("The browser did not open the window. Allow pop-ups for this site, or go on writing here.")); return; }
     clearTimeout(timer.current); setErr("");
     if (hasContent()) {
       dirty.current = true; await saveDraft();
@@ -489,12 +493,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       draftUid: draftUid.current, security: l.sec, readReceipt: l.readReceipt, followUp: followUp ?? undefined,
       carried: { kept: !!kept.current, edited: edited.current },
     });
-    if (!shown) { win.cancel(); setErr("The message could not be handed over to a new window. Go on writing here."); return; }
+    if (!shown) { win.cancel(); setErr(t("The message could not be handed over to a new window. Go on writing here.")); return; }
     onClose();
   };
 
   // ---- a window of its own: its title is the subject, and closing it keeps what was written as a draft ----
-  useEffect(() => { if (solo) document.title = subject.trim() || "New message"; }, [solo, subject]);
+  useEffect(() => { if (solo) document.title = subject.trim() || t("New message"); }, [solo, subject]);
   useEffect(() => {
     if (!solo) return;
     const unsaved = () => { flushBody(); return dirty.current && !!latest.current.sender && hasContent(); };
@@ -517,8 +521,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     // the rest of the app stays usable while composing: its keys are its own, unless another dialog has them
-    const t = e.target as Element | null;
-    if (t && t !== document.body && !t.closest?.(".compose-win")) return;
+    const target = e.target as Element | null;
+    if (target && target !== document.body && !target.closest?.(".compose-win")) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); send(); }
     // ⌘S / Ctrl+S saves the draft (instead of the browser saving the page)
     else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow(); }
@@ -534,52 +538,52 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   };
   const content = (
     <>
-        {pickFollowUp && <PickTime title="Remind me if no reply by" onPick={(d) => { setPickFollowUp(false); setFollowUp(d.toISOString()); }} onClose={() => setPickFollowUp(false)} />}
-        {pickSend && <PickTime title="Send at" onPick={(d) => { setPickSend(false); send(false, d); }} onClose={() => setPickSend(false)} />}
-        {picker && <NcFilePicker mode="files" title="Attach from Nextcloud" onPick={attachFromNc} onClose={() => setPicker(false)} />}
-        {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />Drop files to attach, or drop pictures on the text to put them in it</div>}
+        {pickFollowUp && <PickTime title={t("Remind me if no reply by")} onPick={(d) => { setPickFollowUp(false); setFollowUp(d.toISOString()); }} onClose={() => setPickFollowUp(false)} />}
+        {pickSend && <PickTime title={t("Send at")} onPick={(d) => { setPickSend(false); send(false, d); }} onClose={() => setPickSend(false)} />}
+        {picker && <NcFilePicker mode="files" title={t("Attach from Nextcloud")} onPick={attachFromNc} onClose={() => setPicker(false)} />}
+        {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />{t("Drop files to attach, or drop pictures on the text to put them in it")}</div>}
         <div className="modal-head" data-tauri-drag-region={solo ? "deep" : undefined}>
-          <b>{subject.trim() || "New message"}</b>
+          <b>{subject.trim() || t("New message")}</b>
           <span className="hint compose-status">{status}</span>
-          {popOut && !solo && !narrow && <IconButton icon="popOut" label="Open in a new window" onClick={popOutNow} disabled={busy} />}
-          <IconButton icon="x" label="Close" hint="Esc" onClick={close} />
+          {popOut && !solo && !narrow && <IconButton icon="popOut" label={t("Open in a new window")} onClick={popOutNow} disabled={busy} />}
+          <IconButton icon="x" label={t("Close")} hint={hintFor("composeClose")} onClick={close} />
         </div>
         <div className="modal-body">
           <div className="from-row">
-            <span className="hint">From</span>
+            <span className="hint">{t("From")}</span>
             {senders.length > 1 ? (
-              <select aria-label="From" value={identityId} onChange={(e) => changeSender(e.target.value)}>
+              <select aria-label={t("From")} value={identityId} onChange={(e) => changeSender(e.target.value)}>
                 {senders.map(({ account, identity }) => (
                   <option key={identity.id} value={identity.id}>
-                    {identity.name} &lt;{identity.email}&gt;{identity.isDefault ? " (default)" : ""}{accounts.length > 1 ? ` · ${account.name}` : ""}
+                    {identity.name} &lt;{identity.email}&gt;{identity.isDefault ? ` ${t("(default)")}` : ""}{accounts.length > 1 ? ` · ${account.name}` : ""}
                   </option>
                 ))}
               </select>
-            ) : <span>{sender ? `${sender.identity.name} <${sender.identity.email}>` : "No sender address configured"}</span>}
-            {sender?.identity.replyTo && <span className="hint compose-replyto" title={`Set under ${settingsPath(sender.account.name, "Sender addresses")}`}>Replies go to {sender.identity.replyTo}</span>}
+            ) : <span>{sender ? `${sender.identity.name} <${sender.identity.email}>` : t("No sender address configured")}</span>}
+            {sender?.identity.replyTo && <span className="hint compose-replyto" title={t("Set under {where}", { where: settingsPath(sender.account.name, t("Sender addresses")) })}>{t("Replies go to {address}", { address: sender.identity.replyTo })}</span>}
           </div>
           <div className="rcpt-row">
-            <span className="hint">To</span>
+            <span className="hint">{t("To")}</span>
             <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}>
               <div style={{ flex: 1, minWidth: 0 }}><RecipientInput {...fieldProps("To")} autoFocus={!init.to} /></div>
-              {!showCc && !chipDragging && <button type="button" className="btn sm ghost" onClick={() => setShowCc(true)}>Cc / Bcc</button>}
+              {!showCc && !chipDragging && <button type="button" className="btn sm ghost" onClick={() => setShowCc(true)}>{t("Cc / Bcc")}</button>}
             </div>
           </div>
           {(showCc || chipDragging) && (
             <>
-              <div className="rcpt-row"><span className="hint">Cc</span><RecipientInput {...fieldProps("Cc")} /></div>
-              <div className="rcpt-row"><span className="hint">Bcc</span><RecipientInput {...fieldProps("Bcc")} /></div>
+              <div className="rcpt-row"><span className="hint">{t("Cc")}</span><RecipientInput {...fieldProps("Cc")} /></div>
+              <div className="rcpt-row"><span className="hint">{t("Bcc")}</span><RecipientInput {...fieldProps("Bcc")} /></div>
             </>
           )}
-          <div className="rcpt-row"><span className="hint">Subject</span><input aria-label="Subject" value={subject} onChange={(e) => { setSubject(e.target.value); touch(); }} /></div>
+          <div className="rcpt-row"><span className="hint">{t("Subject")}</span><input aria-label={t("Subject")} value={subject} onChange={(e) => { setSubject(e.target.value); touch(); }} /></div>
           {plain ? (
             <div className="editor plain">
               <div className="plain-bar">
-                <span className="hint">Plain text: sent as you type it, without fonts, colours or pictures.</span>
+                <span className="hint">{t("Plain text: sent as you type it, without fonts, colours or pictures.")}</span>
                 <span className="tb-grow" />
-                <button type="button" className="btn sm ghost" onClick={() => switchFormat(false)}>Use rich text</button>
+                <button type="button" className="btn sm ghost" onClick={() => switchFormat(false)}>{t("Use rich text")}</button>
               </div>
-              <textarea ref={plainRef} className="plain-body" aria-label="Message" defaultValue={plainStart} spellCheck onInput={edit} />
+              <textarea ref={plainRef} className="plain-body" aria-label={t("Message")} defaultValue={plainStart} spellCheck onInput={edit} />
             </div>
           ) : (
             <RichEditor ref={editorRef} initialHtml={richStart} autofocus={init.to || switched.current ? "start" : false} pictures={MESSAGE_PICTURES} onError={setErr}
@@ -591,8 +595,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
                 <span className={`att${a.error ? " err" : ""}`} key={a.key} title={a.error ?? a.filename}>
                   <Icon name="paperclip" size={14} />
                   <span className="att-name">{a.filename}</span>
-                  <span className="hint">{a.error ? "failed" : fmtSize(a.size)}</span>
-                  <button type="button" className="btn icon sm ghost" aria-label={`Remove ${a.filename}`} onClick={() => removeAtt(a)}><Icon name="x" size={13} /></button>
+                  <span className="hint">{a.error ? t("failed") : fmtSize(a.size)}</span>
+                  <button type="button" className="btn icon sm ghost" aria-label={t("Remove {name}", { name: a.filename })} onClick={() => removeAtt(a)}><Icon name="x" size={13} /></button>
                   {!a.id && !a.error && <span className="att-bar" style={{ width: `${Math.round(a.progress * 100)}%` }} />}
                 </span>
               ))}
@@ -602,16 +606,16 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           {(secOpen || wants) && (
             <div className="sec-box">
               <div className="sec-opts">
-                <label className="check-row"><input type="checkbox" checked={sec.sign} onChange={() => toggle("sign")} /><span><b>Sign</b> <span className="hint">proves it is from you</span></span></label>
-                <label className="check-row"><input type="checkbox" checked={sec.encrypt} onChange={() => toggle("encrypt")} /><span><b>Encrypt</b> <span className="hint">only the recipients can read it</span></span></label>
-                <div className="seg" role="group" aria-label="Type" style={{ marginLeft: "auto" }}>
-                  {(["smime", "pgp"] as const).map((p) => <button key={p} type="button" className={sec.protocol === p ? "on" : ""} onClick={() => setSec({ ...sec, protocol: p })} title={`${caps ? (signOk(p) ? "You can sign with this" : "No key of this type for your address") : ""}`}>{PNAME[p]}</button>)}
+                <label className="check-row"><input type="checkbox" checked={sec.sign} onChange={() => toggle("sign")} /><span><b>{t("Sign")}</b> <span className="hint">{t("proves it is from you")}</span></span></label>
+                <label className="check-row"><input type="checkbox" checked={sec.encrypt} onChange={() => toggle("encrypt")} /><span><b>{t("Encrypt")}</b> <span className="hint">{t("only the recipients can read it")}</span></span></label>
+                <div className="seg" role="group" aria-label={t("Type")} style={{ marginLeft: "auto" }}>
+                  {(["smime", "pgp"] as const).map((p) => <button key={p} type="button" className={sec.protocol === p ? "on" : ""} onClick={() => setSec({ ...sec, protocol: p })} title={`${caps ? (signOk(p) ? t("You can sign with this") : t("No key of this type for your address")) : ""}`}>{PNAME[p]}</button>)}
                 </div>
               </div>
               {secProblem && <div className="note warning">{secProblem}</div>}
               {wants && !secProblem && caps && (
                 <div className="hint compose-note">
-                  {sec.sign && <>Signed as {caps.from} ({PNAME[sec.protocol]}). </>}{sec.encrypt && <>Encrypted for {caps.recipients.map((r) => r.email).join(", ")} and you. {caps.drafts?.[sec.protocol] ? "Drafts are saved encrypted to your own key." : "Drafts are saved on your mail server without encryption."}</>}
+                  {sec.sign && <>{t("Signed as {address} ({type}).", { address: caps.from, type: PNAME[sec.protocol] })} </>}{sec.encrypt && <>{t("Encrypted for {addresses} and you.", { addresses: caps.recipients.map((r) => r.email).join(", ") })} {caps.drafts?.[sec.protocol] ? t("Drafts are saved encrypted to your own key.") : t("Drafts are saved on your mail server without encryption.")}</>}
                 </div>
               )}
             </div>
@@ -619,57 +623,59 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           {init.note && <div className="hint compose-note" role="status">{init.note}</div>}
           {followUp && (
             <div className="hint compose-note" role="status">
-              <Icon name="bell" size={13} /> If nobody replies {FOLLOW_UP_LABELS[followUp] ? `${FOLLOW_UP_LABELS[followUp]!.toLowerCase()} after it is sent` : `by ${whenLabel(new Date(followUp))}`}, the message comes back to your Inbox.{" "}
-              <button type="button" className="btn link" onClick={() => setFollowUp(null)}>Don't remind me</button>
+              <Icon name="bell" size={13} /> {FOLLOW_UP_LABELS[followUp]
+                ? t("If nobody replies {when} after it is sent, the message comes back to your Inbox.", { when: t(FOLLOW_UP_LABELS[followUp]!).toLowerCase() })
+                : t("If nobody replies by {date}, the message comes back to your Inbox.", { date: whenLabel(new Date(followUp)) })}{" "}
+              <button type="button" className="btn link" onClick={() => setFollowUp(null)}>{t("Don't remind me")}</button>
             </div>
           )}
-          {readReceipt && <div className="hint compose-note">A read receipt is requested. The recipient's mail program may ask them first, or not send one.</div>}
+          {readReceipt && <div className="hint compose-note">{t("A read receipt is requested. The recipient's mail program may ask them first, or not send one.")}</div>}
           {err && <div className="note error">{err}</div>}
         </div>
         <div className="modal-foot">
           <div className="row">
             {/* Send, with sending later on its arrow */}
             <div className="split-btn">
-              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={`Send (${withMod("Enter")})`}>
-                <Icon name="send" size={15} />{busy ? "Sending…" : uploading ? "Uploading…" : "Send"}
+              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={withHint(t("Send"), hintFor("send"))}>
+                <Icon name="send" size={15} />{busy ? t("Sending…") : uploading ? t("Uploading…") : t("Send")}
               </button>
-              <Menu icon="chevronDown" iconOnly variant="primary" label="Send later" disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
+              <Menu icon="chevronDown" iconOnly variant="primary" label={t("Send later")} disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
             </div>
             <span className="foot-sep" />
             {/* attaching | how the message is written and protected: icons, each named in its tooltip */}
-            <button type="button" className="btn ghost icon" title="Attach files (or drop them here)" aria-label="Attach files" onClick={() => fileInput.current?.click()}><Icon name="paperclip" size={16} /></button>
+            <button type="button" className="btn ghost icon" title={t("Attach files (or drop them here)")} aria-label={t("Attach files")} onClick={() => fileInput.current?.click()}><Icon name="paperclip" size={16} /></button>
             <input ref={fileInput} type="file" multiple hidden tabIndex={-1} onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
-            {nc.connected && <button type="button" className="btn ghost icon" title="Attach from Nextcloud…" aria-label="Attach from Nextcloud…" onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
-            <Menu icon="file" iconOnly label="Templates" title="Templates: insert one, or save this message as one" filterable items={[
-              ...(templates ?? []).map((t) => ({ label: t.name, onClick: () => applyTemplate(t) })),
-              ...(templates && templates.length === 0 ? [{ label: "No templates yet", disabled: true }] : []),
+            {nc.connected && <button type="button" className="btn ghost icon" title={t("Attach from Nextcloud…")} aria-label={t("Attach from Nextcloud…")} onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
+            <Menu icon="file" iconOnly label={t("Templates")} title={t("Templates: insert one, or save this message as one")} filterable items={[
+              ...(templates ?? []).map((tpl) => ({ label: tpl.name, onClick: () => applyTemplate(tpl) })),
+              ...(templates && templates.length === 0 ? [{ label: t("No templates yet"), disabled: true }] : []),
               { label: "", divider: true },
-              { label: "Save this message as a template…", icon: "plus" as const, onClick: saveTemplate, disabled: !canTemplate },
+              { label: t("Save this message as a template…"), icon: "plus" as const, onClick: saveTemplate, disabled: !canTemplate },
             ]} />
-            <button type="button" className={`btn ghost${wants ? " on" : " icon"}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title="Sign or encrypt this message" aria-label={wants ? undefined : "Security"}>
-              <Icon name={sec.encrypt ? "lock" : "shield"} size={16} />{wants && <> {[sec.sign && "Signed", sec.encrypt && "Encrypted"].filter(Boolean).join(" + ")}</>}
+            <button type="button" className={`btn ghost${wants ? " on" : " icon"}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title={t("Sign or encrypt this message")} aria-label={wants ? undefined : t("Security")}>
+              <Icon name={sec.encrypt ? "lock" : "shield"} size={16} />{wants && <> {[sec.sign && t("Signed"), sec.encrypt && t("Encrypted")].filter(Boolean).join(" + ")}</>}
             </button>
-            <Menu icon="bell" iconOnly label="Remind me if no reply" items={[
-              { label: "Off", checked: !followUp, onClick: () => setFollowUp(null) },
-              ...Object.keys(FOLLOW_UP_LABELS).map((k) => ({ label: FOLLOW_UP_LABELS[k]!, checked: followUp === k, onClick: () => setFollowUp(k) })),
+            <Menu icon="bell" iconOnly label={t("Remind me if no reply")} items={[
+              { label: t("Off"), checked: !followUp, onClick: () => setFollowUp(null) },
+              ...Object.keys(FOLLOW_UP_LABELS).map((k) => ({ label: t(FOLLOW_UP_LABELS[k]!), checked: followUp === k, onClick: () => setFollowUp(k) })),
               { label: "", divider: true },
-              { label: followUp && !FOLLOW_UP_LABELS[followUp] ? `Pick a date… (${whenLabel(new Date(followUp))})` : "Pick a date…", icon: "calendar" as const, checked: !!followUp && !FOLLOW_UP_LABELS[followUp], onClick: () => setPickFollowUp(true) },
+              { label: followUp && !FOLLOW_UP_LABELS[followUp] ? t("Pick a date… ({date})", { date: whenLabel(new Date(followUp)) }) : t("Pick a date…"), icon: "calendar" as const, checked: !!followUp && !FOLLOW_UP_LABELS[followUp], onClick: () => setPickFollowUp(true) },
             ]} />
-            <Menu icon="more" iconOnly label="More" align="right" items={[
-              { label: "Plain text", checked: plain, onClick: () => switchFormat(!plain) },
-              { label: "Ask for a read receipt", checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
+            <Menu icon="more" iconOnly label={t("More")} align="right" items={[
+              { label: t("Plain text"), checked: plain, onClick: () => switchFormat(!plain) },
+              { label: t("Ask for a read receipt"), checked: readReceipt, onClick: () => { setReadReceipt(!readReceipt); touch(); } },
             ]} />
           </div>
           <div className="row">
-            <button type="button" className="btn ghost" title={`Save draft (${withMod("S")})`} onClick={saveNow}>Save draft</button>
-            <button type="button" className="btn ghost icon danger" onClick={discard} title="Delete draft…" aria-label="Delete draft…"><Icon name="trash" size={16} /></button>
+            <button type="button" className="btn ghost" title={withHint(t("Save draft"), hintFor("saveDraft"))} onClick={saveNow}>{t("Save draft")}</button>
+            <button type="button" className="btn ghost icon danger" onClick={discard} title={t("Delete draft…")} aria-label={t("Delete draft…")}><Icon name="trash" size={16} /></button>
           </div>
         </div>
     </>
   );
   return solo
     // the whole window: in the desktop app on a Mac its header is where the window is dragged, beside the window buttons
-    ? <main className="modal compose-win compose-solo" aria-label="New message" {...drops}>{content}</main>
+    ? <main className="modal compose-win compose-solo" aria-label={t("New message")} {...drops}>{content}</main>
     // a window of its own in the app: it moves and resizes, and the rest of the app stays usable while it is open
-    : <FloatWindow kind="compose" modal={false} width="min(760px, 100%)" label="New message" className="modal compose-win" {...drops}>{content}</FloatWindow>;
+    : <FloatWindow kind="compose" modal={false} width="min(760px, 100%)" label={t("New message")} className="modal compose-win" {...drops}>{content}</FloatWindow>;
 }

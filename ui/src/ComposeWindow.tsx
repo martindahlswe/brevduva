@@ -3,6 +3,7 @@ import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { Compose, type ComposeInit, type SentInfo } from "./Compose.tsx";
 import { usePref } from "./prefs.ts";
+import { t, useLang } from "./i18n.ts";
 import { useToast } from "./ui.tsx";
 import { sentToast, takeHandoff, tellChanged, tellSent } from "./popout.ts";
 
@@ -11,6 +12,7 @@ import { sentToast, takeHandoff, tellChanged, tellSent } from "./popout.ts";
  * window shows "Sending…" with Undo; when no app window is open, this one shows it, and closes when it is gone.
  */
 export function ComposeWindow({ token }: { token: string }) {
+  useLang();
   const toast = useToast();
   const [undoSend] = usePref("undoSend");
   const [accounts, setAccounts] = useState<AccountSummary[] | null>(null);
@@ -26,7 +28,7 @@ export function ComposeWindow({ token }: { token: string }) {
   useEffect(() => { document.documentElement.classList.add("compose-solo-page"); }, []);
 
   const onSent = async (s: SentInfo) => {
-    sent.current = true; setSending(true); document.title = "Sending…";
+    sent.current = true; setSending(true); document.title = t("Sending…");
     if (await tellSent(s)) { window.close(); return; }
     // no app window to show it: here, and the window closes once it has gone
     const ttl = sentToast(toast, s, (again) => { clearTimeout(closeTimer.current); sent.current = false; setSending(false); setInit({ ...again, signatureIn: true }); setRound((r) => r + 1); });
@@ -35,9 +37,9 @@ export function ComposeWindow({ token }: { token: string }) {
   const onClose = () => { if (!sent.current) window.close(); };
 
   if (init === undefined) return null;
-  if (!init) return <div className="compose-solo-note"><p>This message is no longer here. If it was saved, it is in Drafts.</p><button className="btn" onClick={() => window.close()}>Close</button></div>;
-  if (err) return <div className="compose-solo-note"><p>{err}</p><button className="btn" onClick={() => window.close()}>Close</button></div>;
+  if (!init) return <div className="compose-solo-note"><p>{t("This message is no longer here. If it was saved, it is in Drafts.")}</p><button className="btn" onClick={() => window.close()}>{t("Close")}</button></div>;
+  if (err) return <div className="compose-solo-note"><p>{err}</p><button className="btn" onClick={() => window.close()}>{t("Close")}</button></div>;
   if (!accounts) return null;
-  if (sending) return <div className="compose-solo-note"><p>Sending…</p></div>;
+  if (sending) return <div className="compose-solo-note"><p>{t("Sending…")}</p></div>;
   return <Compose key={round} solo accounts={accounts} init={init} undoSeconds={undoSend} onSent={onSent} onClose={onClose} onChanged={tellChanged} />;
 }

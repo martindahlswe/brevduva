@@ -2,6 +2,7 @@ import type { AccountSummary } from "@brevduva/shared";
 import { escapeHtml, messageAttachment, textToHtml, type MessageFull, type MessageItem } from "./api.ts";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
+import { t, tn } from "./i18n.ts";
 
 /** What the composer starts with when replying to or forwarding a message (used by the reader and the list's right-click menu). */
 const original = (m: MessageFull) => m.html ?? textToHtml(m.text);
@@ -32,7 +33,7 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
   return {
     accountId, identityId: identity?.id, to: targets.join(", "), cc: [...new Set(others)].join(", "),
     subject: /^re:/i.test(m.subject) ? m.subject : `Re: ${m.subject}`,
-    html: `<p></p><p>On ${escapeHtml(fmtDateTime(new Date(m.date)))}, ${escapeHtml(m.fromName || m.fromAddr)} wrote:</p><blockquote>${original(m)}</blockquote>`,
+    html: `<p></p><p>${escapeHtml(t("On {date}, {name} wrote:", { date: fmtDateTime(new Date(m.date)), name: m.fromName || m.fromAddr }))}</p><blockquote>${original(m)}</blockquote>`,
     inReplyTo: m.messageId ?? undefined, references: [...m.references, ...(m.messageId ? [m.messageId] : [])],
     originalPlain: !m.html,
     // an encrypted conversation stays encrypted
@@ -43,7 +44,7 @@ export function replyInit(m: MessageFull, accounts: AccountSummary[], accountId:
 export const forwardInit = (m: MessageFull, accounts: AccountSummary[], accountId: string): ComposeInit => ({
   accountId, identityId: senderFor(m, accounts, accountId).identity?.id,
   subject: /^fwd?:/i.test(m.subject) ? m.subject : `Fwd: ${m.subject}`,
-  html: `<p></p><p>---------- Forwarded message ----------<br>From: ${escapeHtml(`${m.fromName} <${m.fromAddr}>`)}<br>Date: ${escapeHtml(fmtDateTime(new Date(m.date)))}<br>Subject: ${escapeHtml(m.subject)}</p>${original(m)}`,
+  html: `<p></p><p>${escapeHtml(t("---------- Forwarded message ----------"))}<br>${escapeHtml(t("From: {sender}", { sender: `${m.fromName} <${m.fromAddr}>` }))}<br>${escapeHtml(t("Date: {date}", { date: fmtDateTime(new Date(m.date)) }))}<br>${escapeHtml(t("Subject: {subject}", { subject: m.subject }))}</p>${original(m)}`,
 });
 
 /** Reply to the mailing list a message came through (its List-Post address), with the usual subject and quote. */
@@ -56,7 +57,7 @@ export function forwardAsAttachmentInit(list: MessageItem[], accounts: AccountSu
   const one = list.length === 1 ? list[0]! : null;
   return {
     accountId, identityId: first ? senderFor(first, accounts, accountId).identity?.id : undefined,
-    subject: one ? (/^fwd?:/i.test(one.subject) ? one.subject : `Fwd: ${one.subject}`) : `Fwd: ${list.length} messages`,
+    subject: one ? (/^fwd?:/i.test(one.subject) ? one.subject : `Fwd: ${one.subject}`) : `Fwd: ${tn("{count} message", "{count} messages", list.length)}`,
     attachments: list.map(messageAttachment),
   };
 }

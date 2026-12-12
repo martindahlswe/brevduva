@@ -3,7 +3,10 @@
  * chosen weekdays; "the 2nd Tuesday", "the last weekday" or "the last day" of the month; ending never, on a day or after
  * a number of times. A rule this can't show (BYHOUR, several BYMONTHDAYs, BYWEEKNO and the like) reads as null: the
  * editor calls it "Custom repeat" and leaves it as it is. No DOM here, so the tests run it as it is (test/repeat.test.ts).
+ * The words are English or Swedish (i18n.ts): Swedish says the rule its own way ("Varannan vecka på måndag och onsdag"),
+ * so it has its own describer rather than translated pieces.
  */
+import { lang, t } from "./i18n.ts";
 
 export type Freq = "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY";
 export type Day = "MO" | "TU" | "WE" | "TH" | "FR" | "SA" | "SU";
@@ -11,6 +14,12 @@ export const DAYS: Day[] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
 const WEEKDAYS: Day[] = ["MO", "TU", "WE", "TH", "FR"];
 export const DAY_NAMES: Record<Day, string> = { MO: "Monday", TU: "Tuesday", WE: "Wednesday", TH: "Thursday", FR: "Friday", SA: "Saturday", SU: "Sunday" };
 export const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAY_NAMES_SV: Record<Day, string> = { MO: "måndag", TU: "tisdag", WE: "onsdag", TH: "torsdag", FR: "fredag", SA: "lördag", SU: "söndag" };
+const MONTH_NAMES_SV = ["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september", "oktober", "november", "december"];
+/** A weekday's name in the app's language ("Monday", "måndag"). */
+export const dayName = (d: Day) => (lang() === "sv" ? DAY_NAMES_SV[d] : DAY_NAMES[d]);
+/** A month's name in the app's language (0 is January). */
+export const monthName = (m: number) => (lang() === "sv" ? MONTH_NAMES_SV[m] : MONTH_NAMES[m])!;
 
 export interface RepeatForm {
   freq: Freq;
@@ -142,12 +151,40 @@ export function simpleOf(f: RepeatForm, start: Date): "daily" | "weekly" | "mont
   return f.on === "day" ? (f.freq === "MONTHLY" ? "monthly" : "yearly") : null;
 }
 
-export const ordinal = (n: number) => (n === -1 ? "last" : `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`);
+const ORDINALS_SV = ["första", "andra", "tredje", "fjärde", "femte"];
+/** "1st", "2nd", "last" ("första", "andra", "sista" in Swedish). */
+export const ordinal = (n: number) => (lang() === "sv" ? (n === -1 ? "sista" : ORDINALS_SV[n - 1] ?? `${n}:e`) : n === -1 ? "last" : `${n}${n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th"}`);
 const list = (l: string[]) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}`);
 const dayText = (s: string) => { const [y, m, d] = s.split("-").map(Number); return `${d} ${MONTH_NAMES[m! - 1]} ${y}`; };
 
+/** "Varannan", "Var 3:e" (an interval in Swedish; `neuter` for år: "Vartannat", "Vart 3:e"). */
+/** "2:a", "3:e", "21:a" (a number as an ordinal, as Swedish writes it with digits). */
+const numSv = (n: number) => `${n}:${(n % 10 === 1 || n % 10 === 2) && n % 100 !== 11 && n % 100 !== 12 ? "a" : "e"}`;
+const everySv = (n: number, neuter = false) =>
+  n === 1 ? "Varje" : n === 2 ? (neuter ? "Vartannat" : "Varannan") : `${neuter ? "Vart" : "Var"} ${numSv(n)}`;
+const listSv = (l: string[]) => (l.length < 2 ? l.join("") : `${l.slice(0, -1).join(", ")} och ${l[l.length - 1]}`);
+
+/** A form in Swedish: "Varannan vecka på måndag och onsdag, 10 gånger". */
+function describeSv(f: RepeatForm, start: Date): string {
+  let s: string;
+  if (f.freq === "DAILY") s = `${everySv(f.interval)} dag`;
+  else if (f.freq === "WEEKLY") {
+    const days = DAYS.filter((d) => f.days.includes(d));
+    s = f.interval === 1 && sameSet(days, WEEKDAYS) ? "Varje vardag" : f.interval === 1 && days.length === 7 ? "Varje dag" : `${everySv(f.interval)} vecka på ${listSv(days.map((d) => DAY_NAMES_SV[d]))}`;
+  } else {
+    const month = MONTH_NAMES_SV[start.getMonth()]!;
+    const which = f.on === "nth" ? `den ${ordinal(f.nth)} ${DAY_NAMES_SV[f.nthDay]}en` : f.on === "lastWeekday" ? "den sista vardagen" : f.on === "lastDay" ? "den sista dagen" : null;
+    if (f.freq === "MONTHLY") s = `${everySv(f.interval)} månad ${which ? `på ${which}` : `den ${numSv(start.getDate())}`}`;
+    else s = `${everySv(f.interval, true)} år ${which ? `på ${which} i ${month}` : `den ${start.getDate()} ${month}`}`;
+  }
+  if (f.end === "count") s += f.count === 1 ? ", en gång" : `, ${f.count} gånger`;
+  if (f.end === "until") { const [y, m, d] = f.until.split("-").map(Number); s += `, till och med ${d} ${MONTH_NAMES_SV[m! - 1]} ${y}`; }
+  return s;
+}
+
 /** A form in words: "Every 2 weeks on Monday and Wednesday, 10 times". */
 export function describe(f: RepeatForm, start: Date): string {
+  if (lang() === "sv") return describeSv(f, start);
   const every = (unit: string) => (f.interval === 1 ? `Every ${unit}` : `Every ${f.interval} ${unit}s`);
   let s: string;
   if (f.freq === "DAILY") s = every("day");
@@ -168,5 +205,5 @@ export function describe(f: RepeatForm, start: Date): string {
 /** An RRULE in words, or "Custom repeat" for one the form can't show. */
 export function describeRule(rule: string, start: Date): string {
   const f = rule ? parseRule(rule, start) : null;
-  return f ? describe(f, start) : "Custom repeat";
+  return f ? describe(f, start) : t("Custom repeat");
 }

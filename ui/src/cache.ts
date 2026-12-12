@@ -11,6 +11,7 @@
  */
 import { getPref } from "./prefs.ts";
 import { acrossAccounts, smartScope } from "./extras.ts";
+import { serverText } from "./i18n.ts";
 
 const PREFIX = "ncmail.cache.";
 const INDEX_KEY = PREFIX + "__keys";
@@ -73,7 +74,7 @@ export function load<T>(path: string): Promise<T> {
   const p: Promise<T> = fetch(`/api${path}`).then(async (r) => {
     if (!r.ok) {
       const body = await r.json().catch(() => ({}));
-      throw new Error(body.error ?? r.statusText);
+      throw new Error(serverText(body.error ?? r.statusText));
     }
     const v = await r.json();
     put(path, v);

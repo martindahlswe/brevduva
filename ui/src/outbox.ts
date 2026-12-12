@@ -1,4 +1,5 @@
 import { fmtTime } from "./format.ts";
+import { t } from "./i18n.ts";
 import { whenLabel } from "./schedule.tsx";
 
 /** A message in the outbox (`GET /api/outbox`): waiting for its send time, waiting to be tried again, or not sent. */
@@ -14,7 +15,7 @@ export const inOutbox = (o: ScheduledItem) => (o.status === "pending" && (!!o.sc
 
 /** "Will try again at 14:05" / "Waiting for the connection", for a message whose sending failed before. */
 export function retryLabel(o: ScheduledItem) {
-  if (o.retry === "offline") return "Waiting for the connection";
+  if (o.retry === "offline") return t("Waiting for the connection");
   const at = new Date(o.sendAt);
-  return `Will try again ${at.toDateString() === new Date().toDateString() ? `at ${fmtTime(at)}` : whenLabel(at)}`;
+  return at.toDateString() === new Date().toDateString() ? t("Will try again at {time}", { time: fmtTime(at) }) : t("Will try again {when}", { when: whenLabel(at) });
 }

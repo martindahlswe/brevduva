@@ -316,9 +316,9 @@ fn build_menu(app: &AppHandle, v: &menubar::View, from_page: bool) -> tauri::Res
         }
         items.push(Box::new(PredefinedMenuItem::separator(app)?));
     }
-    items.push(Box::new(MenuItem::with_id(app, OPEN, format!("Open {}", crate::APP_NAME), true, None::<&str>)?));
+    items.push(Box::new(MenuItem::with_id(app, OPEN, crate::lang::tr("Open Brevduva"), true, None::<&str>)?));
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
-    items.push(Box::new(MenuItem::with_id(app, QUIT, format!("Quit {}", crate::APP_NAME), true, None::<&str>)?));
+    items.push(Box::new(MenuItem::with_id(app, QUIT, crate::lang::tr("Quit Brevduva"), true, None::<&str>)?));
     *tray(app).actions.lock().unwrap() = actions;
     let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i.as_ref()).collect();
     Menu::with_items(app, &refs)

@@ -8,9 +8,13 @@
  * Everything here but htmlToPlainText is plain string work, so it is tested without a browser (test/composer.test.ts).
  */
 
+import { N_, t as tr } from "./i18n.ts";
+
 /** The line before a signature in plain text (RFC 3676: dash, dash, space). */
 export const SIG_LINE = "-- ";
-const FORWARDED = "---------- Forwarded message ----------";
+const FORWARDED = N_("---------- Forwarded message ----------");
+/** The forwarded message's first line, in English or the app's language (a forward written in Swedish says it in Swedish). */
+export const isForwardedLine = (l: string) => l === FORWARDED || l === tr(FORWARDED);
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 const lf = (s: string) => s.replace(/\r\n?/g, "\n");
@@ -53,7 +57,7 @@ export function findPlainSignature(text: string, known = ""): { start: number; e
 /** Where a signature goes when there is none: above the quoted or forwarded message (and the line introducing it), else at the end. */
 function signatureSpot(t: string): number {
   const lines = t.split("\n");
-  let q = lines.findIndex((l) => l.startsWith(">") || l === FORWARDED);
+  let q = lines.findIndex((l) => l.startsWith(">") || isForwardedLine(l));
   if (q < 0) return -1;
   if (lines[q]!.startsWith(">")) {
     // back over blank lines to the paragraph introducing the quote ("On …, Anna wrote:")
@@ -91,8 +95,8 @@ export function replacePlainSignature(text: string, prev: string, next: string, 
 /** What the person wrote themselves in plain text: without quoted lines, the signature or a forwarded message. */
 export function writtenPlain(text: string): string {
   let t = lf(text);
-  const fwd = t.indexOf(FORWARDED);
-  if (fwd >= 0) t = t.slice(0, fwd);
+  const fwd = [t.indexOf(FORWARDED), t.indexOf(tr(FORWARDED))].filter((i) => i >= 0);
+  if (fwd.length) t = t.slice(0, Math.min(...fwd));
   const sig = findPlainSignature(t);
   if (sig) t = t.slice(0, sig.start);
   return t.split("\n").filter((l) => !l.startsWith(">")).join("\n");
@@ -106,8 +110,8 @@ export const hasFormatting = (html: string) =>
 
 /** Fonts most computers have, each with fallbacks; "" leaves the font to the reader's mail program. */
 export const FONTS: { label: string; value: string }[] = [
-  { label: "Default font", value: "" },
-  { label: "System", value: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" },
+  { label: N_("Default font"), value: "" },
+  { label: N_("System"), value: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" },
   { label: "Arial", value: "Arial, Helvetica, sans-serif" },
   { label: "Verdana", value: "Verdana, Geneva, sans-serif" },
   { label: "Trebuchet", value: "'Trebuchet MS', Helvetica, sans-serif" },
@@ -117,23 +121,23 @@ export const FONTS: { label: string; value: string }[] = [
 ];
 
 export const SIZES: { label: string; value: string }[] = [
-  { label: "Small", value: "12px" },
-  { label: "Normal", value: "" },
-  { label: "Large", value: "18px" },
-  { label: "Larger", value: "24px" },
-  { label: "Huge", value: "32px" },
+  { label: N_("Small"), value: "12px" },
+  { label: N_("Normal"), value: "" },
+  { label: N_("Large"), value: "18px" },
+  { label: N_("Larger"), value: "24px" },
+  { label: N_("Huge"), value: "32px" },
 ];
 
 /** Colours that read on a light page and a dark one; "Automatic" (none) is the reader's own text colour. */
 export const COLORS: { label: string; value: string }[] = [
-  { label: "Red", value: "#c0392b" },
-  { label: "Orange", value: "#d35400" },
-  { label: "Yellow", value: "#b7950b" },
-  { label: "Green", value: "#1e8449" },
-  { label: "Teal", value: "#148f77" },
-  { label: "Blue", value: "#1f5fbf" },
-  { label: "Purple", value: "#7d3c98" },
-  { label: "Grey", value: "#707070" },
+  { label: N_("Red"), value: "#c0392b" },
+  { label: N_("Orange"), value: "#d35400" },
+  { label: N_("Yellow"), value: "#b7950b" },
+  { label: N_("Green"), value: "#1e8449" },
+  { label: N_("Teal"), value: "#148f77" },
+  { label: N_("Blue"), value: "#1f5fbf" },
+  { label: N_("Purple"), value: "#7d3c98" },
+  { label: N_("Grey"), value: "#707070" },
 ];
 
 const fontId = (v: string) => v.toLowerCase().replace(/["']/g, "").replace(/\s*,\s*/g, ",").trim();

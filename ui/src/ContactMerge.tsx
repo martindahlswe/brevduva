@@ -3,6 +3,7 @@ import { api, avatarColor, initials } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, Skeleton, useToast } from "./ui.tsx";
 import { refreshContactPhotos } from "./contactPhotos.ts";
+import { t, tn, tNode } from "./i18n.ts";
 
 /**
  * Duplicates: contacts that are likely the same person (the same email address, or the same name and a phone number in
@@ -20,26 +21,25 @@ interface Full {
 }
 
 export const dupKey = (s: DupSet) => s.cards.map((c) => c.id).join(" ");
-export const reasonText = (s: DupSet) => s.reasons.includes("email") ? (s.reasons.length > 1 ? "Same email address, and the same name and phone" : "Same email address") : "Same name and phone number";
+export const reasonText = (s: DupSet) => s.reasons.includes("email") ? (s.reasons.length > 1 ? t("Same email address, and the same name and phone") : t("Same email address")) : t("Same name and phone number");
 
 const phoneKey = (p: string) => { const d = p.replace(/\D/g, ""); return d.length < 5 ? p.trim() : d.slice(-9); };
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 const unique = <T,>(l: T[], key: (x: T) => string) => new Set(l.map(key)).size;
 
 /** The list of sets of duplicates, in the list column. */
 export function DuplicateList({ sets, active, bookName, onOpen }: { sets: DupSet[] | null; active: string | null; bookName: (id: string) => string | undefined; onOpen: (s: DupSet) => void }) {
-  if (!sets) return <div className="con-loading" aria-label="Looking for duplicates">{[0, 1, 2].map((i) => <div key={i} className="skeleton" />)}</div>;
-  if (!sets.length) return <EmptyState small icon="users" title="No duplicates found" text="No two contacts in an address book share an email address, or a name and a phone number." />;
+  if (!sets) return <div className="con-loading" aria-label={t("Looking for duplicates")}>{[0, 1, 2].map((i) => <div key={i} className="skeleton" />)}</div>;
+  if (!sets.length) return <EmptyState small icon="users" title={t("No duplicates found")} text={t("No two contacts in an address book share an email address, or a name and a phone number.")} />;
   const books = new Set(sets.map((s) => s.bookId)).size;
   return (
-    <div role="listbox" aria-label="Duplicates">
+    <div role="listbox" aria-label={t("Duplicates")}>
       {sets.map((s) => {
         const k = dupKey(s), first = s.cards[0]!;
         return (
           <button key={k} role="option" aria-selected={k === active} className={`con-row${k === active ? " active" : ""}`} onClick={() => onOpen(s)}>
             <span className="avatar sm" style={{ background: avatarColor(first.emails[0] || first.name) }} aria-hidden>{initials(first.name || first.emails[0] || "?")}</span>
             <span className="con-row-text">
-              <span className="con-row-name">{first.name || first.emails[0] || "No name"} <span className="hint">· {s.cards.length} cards</span></span>
+              <span className="con-row-name">{first.name || first.emails[0] || t("No name")} <span className="hint">· {tn("{count} card", "{count} cards", s.cards.length)}</span></span>
               <span className="con-row-sub">{reasonText(s)}{books > 1 ? ` · ${bookName(s.bookId) ?? ""}` : ""}</span>
             </span>
           </button>
@@ -103,12 +103,12 @@ export function MergePanel({ ids, title, onMerged, onSkip, onBack }: { ids: stri
       void refreshContactPhotos();
       const kept = used.find((c) => c.id === keep);
       toast(r.notDeleted
-        ? { kind: "error", ttl: 15000, message: `Merged into ${kept?.name || "one contact"}, but ${count(r.notDeleted, "card", "cards")} could not be deleted: ${r.error ?? ""}` }
-        : { kind: "success", message: `Merged ${used.length} cards into ${kept?.name || "one contact"}`, action: { label: "Undo", run: async () => {
+        ? { kind: "error", ttl: 15000, message: tn("Merged into {name}, but {count} card could not be deleted: {error}", "Merged into {name}, but {count} cards could not be deleted: {error}", r.notDeleted, { name: kept?.name || t("one contact"), error: r.error ?? "" }) }
+        : { kind: "success", message: tn("Merged {count} card into {name}", "Merged {count} cards into {name}", used.length, { name: kept?.name || t("one contact") }), action: { label: t("Undo"), run: async () => {
           try {
             await api("/addressbook/restore", { method: "POST", body: JSON.stringify({ cards: r.undo }) });
             void refreshContactPhotos();
-            toast({ message: "The cards are back as they were" });
+            toast({ message: t("The cards are back as they were") });
             window.dispatchEvent(new Event("brevduva:contacts-changed"));
           } catch (e: any) { toast({ kind: "error", message: e.message }); }
         } } });
@@ -119,22 +119,22 @@ export function MergePanel({ ids, title, onMerged, onSkip, onBack }: { ids: stri
 
   return (
     <div className="con-card con-merge">
-      <IconButton icon="left" label="Back to the list" className="con-back" onClick={onBack} />
+      <IconButton icon="left" label={t("Back to the list")} className="con-back" onClick={onBack} />
       <header className="con-merge-head">
         <h1 className="con-name">{title}</h1>
-        <div className="hint">Everything they hold is kept: every email address, phone number, address, website and group. Choose the name and the photo; the card whose name is kept is the one that stays, the others are deleted.</div>
+        <div className="hint">{t("Everything they hold is kept: every email address, phone number, address, website and group. Choose the name and the photo; the card whose name is kept is the one that stays, the others are deleted.")}</div>
       </header>
       {err && <div className="note error">{err}</div>}
-      {!cards ? (!err && <Skeleton label="Loading the contacts" />) : (
+      {!cards ? (!err && <Skeleton label={t("Loading the contacts")} />) : (
         <>
           <div className="con-merge-cols" style={{ gridTemplateColumns: `repeat(${cards.length}, minmax(200px, 1fr))` }}>
             {cards.map((c, i) => {
               const out = left.has(c.id);
               return (
-                <section key={c.id} className={`con-merge-col${out ? " left-out" : ""}${keep === c.id && !out ? " kept" : ""}`} aria-label={`Card ${i + 1}: ${c.name || "No name"}`}>
-                  <label className="con-merge-use"><input type="checkbox" checked={!out} disabled={!out && used.length <= 2} onChange={() => toggle(c.id)} /> Merge this card</label>
+                <section key={c.id} className={`con-merge-col${out ? " left-out" : ""}${keep === c.id && !out ? " kept" : ""}`} aria-label={t("Card {n}: {name}", { n: i + 1, name: c.name || t("No name") })}>
+                  <label className="con-merge-use"><input type="checkbox" checked={!out} disabled={!out && used.length <= 2} onChange={() => toggle(c.id)} /> {t("Merge this card")}</label>
                   {c.photo ? <img className="con-photo" src={c.photo} alt="" /> : <span className="avatar con-photo" style={{ background: avatarColor(c.emails[0]?.value || c.name) }} aria-hidden>{initials(c.name || "?")}</span>}
-                  <b className="con-merge-name">{c.name || "No name"}</b>
+                  <b className="con-merge-name">{c.name || t("No name")}</b>
                   {(c.title || c.org) && <span className="hint">{[c.title, c.org].filter(Boolean).join(", ")}</span>}
                   <ul className="con-merge-facts">
                     {c.emails.map((e, j) => <li key={`e${j}`}><Icon name="mail" size={13} /> {e.value}</li>)}
@@ -146,21 +146,26 @@ export function MergePanel({ ids, title, onMerged, onSkip, onBack }: { ids: stri
                     {c.note && <li><Icon name="file" size={13} /> <span className="con-pre">{c.note.length > 120 ? `${c.note.slice(0, 120)}…` : c.note}</span></li>}
                   </ul>
                   <fieldset className="con-merge-pick" disabled={out}>
-                    <label><input type="radio" name="merge-name" checked={keep === c.id} onChange={() => setKeep(c.id)} /> Keep this name</label>
-                    {c.photo && <label><input type="radio" name="merge-photo" checked={photo === c.id} onChange={() => setPhoto(c.id)} /> Use this photo</label>}
+                    <label><input type="radio" name="merge-name" checked={keep === c.id} onChange={() => setKeep(c.id)} /> {t("Keep this name")}</label>
+                    {c.photo && <label><input type="radio" name="merge-photo" checked={photo === c.id} onChange={() => setPhoto(c.id)} /> {t("Use this photo")}</label>}
                   </fieldset>
                 </section>
               );
             })}
           </div>
-          {cards.some((c) => c.photo) && <label className="con-merge-nophoto"><input type="radio" name="merge-photo" checked={photo === null} onChange={() => setPhoto(null)} /> No photo</label>}
+          {cards.some((c) => c.photo) && <label className="con-merge-nophoto"><input type="radio" name="merge-photo" checked={photo === null} onChange={() => setPhoto(null)} /> {t("No photo")}</label>}
           <p className="con-merge-sum">
-            The merged contact, <b>{used.find((c) => c.id === keep)?.name || "No name"}</b>, gets {count(sum.emails, "email address", "email addresses")}, {count(sum.phones, "phone number", "phone numbers")} and {count(sum.addresses, "address", "addresses")}.
-            {" "}{count(used.length - 1, "other card is", "other cards are")} deleted.
+            {tNode("The merged contact, {name}, gets {emails}, {phones} and {addresses}.", {
+              name: <b>{used.find((c) => c.id === keep)?.name || t("No name")}</b>,
+              emails: tn("{count} email address", "{count} email addresses", sum.emails),
+              phones: tn("{count} phone number", "{count} phone numbers", sum.phones),
+              addresses: tn("{count} address", "{count} addresses", sum.addresses),
+            })}
+            {" "}{tn("{count} other card is deleted.", "{count} other cards are deleted.", used.length - 1)}
           </p>
           <div className="con-actions">
-            <button className="btn primary" disabled={busy || used.length < 2} onClick={merge}><Icon name="users" size={15} /> {busy ? "Merging…" : `Merge ${used.length} cards`}</button>
-            {onSkip && <button className="btn" onClick={onSkip} title="Leave these as they are (until Contacts is opened again)">Not duplicates</button>}
+            <button className="btn primary" disabled={busy || used.length < 2} onClick={merge}><Icon name="users" size={15} /> {busy ? t("Merging…") : tn("Merge {count} card", "Merge {count} cards", used.length)}</button>
+            {onSkip && <button className="btn" onClick={onSkip} title={t("Leave these as they are (until Contacts is opened again)")}>{t("Not duplicates")}</button>}
           </div>
         </>
       )}

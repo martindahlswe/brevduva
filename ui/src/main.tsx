@@ -7,8 +7,22 @@ import { primeLastView } from "./cache.ts";
 import { DialogProvider, ToastProvider } from "./ui.tsx";
 import { ContextMenuProvider } from "./ContextMenu.tsx";
 import { installModalFocus } from "./modalFocus.ts";
+import { onLangChange } from "./i18n.ts";
+import { desktop } from "./embed.ts";
+import type { ReactNode } from "react";
+import { ErrorBoundary } from "./CrashReport.tsx";
 
 performance.mark("brevduva:start");
+
+/** Renders the window, and again whenever the language changes (Settings, here or in another window), so every text follows. */
+function show(tree: () => ReactNode) {
+  const root = createRoot(document.getElementById("root")!);
+  onLangChange((l) => {
+    document.documentElement.lang = l;
+    desktop?.setLanguage?.(l); // the desktop app's own menus, tray and notifications
+    root.render(tree());
+  });
+}
 installModalFocus();
 
 // "Open in a new window" (popout.ts): this page is the composer only, Settings only, or one message only
@@ -20,17 +34,17 @@ if (settingsPage) {
   installTheme();
   loadNextcloudTheme();
   const { SettingsWindow } = await import("./SettingsWindow.tsx");
-  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><SettingsWindow initial={settingsPage} /></ContextMenuProvider></DialogProvider></ToastProvider>);
+  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><SettingsWindow initial={settingsPage} /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else if (messageId) {
   installTheme();
   loadNextcloudTheme();
   const { MessageWindow } = await import("./MessageWindow.tsx");
-  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><MessageWindow id={messageId} /></ContextMenuProvider></DialogProvider></ToastProvider>);
+  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><MessageWindow id={messageId} /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else if (composeToken) {
   installTheme();
   loadNextcloudTheme();
   const { ComposeWindow } = await import("./ComposeWindow.tsx");
-  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><ComposeWindow token={composeToken} /></ContextMenuProvider></DialogProvider></ToastProvider>);
+  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><ComposeWindow token={composeToken} /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else {
   // Start the requests the first screen needs right away (accounts, folders and the list of the view you left), in parallel
   // with loading the app, instead of discovering them one after another after rendering.
@@ -38,5 +52,5 @@ if (settingsPage) {
   installTheme(); // the theme chosen in Settings, before the first paint
   loadNextcloudTheme(); // applies when it arrives; nothing waits for it
 
-  createRoot(document.getElementById("root")!).render(<ToastProvider><DialogProvider><ContextMenuProvider><App /></ContextMenuProvider></DialogProvider></ToastProvider>);
+  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><App /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 }

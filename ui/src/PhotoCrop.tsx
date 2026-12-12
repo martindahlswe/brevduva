@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { openPicture, squarePhoto } from "./pictures.ts";
+import { t } from "./i18n.ts";
 
 /** The square the picture is cropped in, in CSS pixels. */
 const VIEW = 288;
@@ -61,9 +62,9 @@ export function PhotoCrop({ file, onDone, onCancel }: { file: File; onDone: (pho
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Escape") { e.preventDefault(); onCancel(); } }}>
       <form className="modal dialog con-crop" role="dialog" aria-labelledby={`${ids}-t`} onSubmit={(e) => { e.preventDefault(); e.stopPropagation(); void use(); }}>
         <div className="modal-body">
-          <h2 className="dialog-title" id={`${ids}-t`}>Crop the photo</h2>
-          <div className="dialog-message hint">Drag to move it; zoom with the slider. The circle is what round photos show.</div>
-          <div ref={box} className="con-crop-box" tabIndex={0} role="img" aria-label="The picture, cropped to a square. Arrow keys move it, + and - zoom."
+          <h2 className="dialog-title" id={`${ids}-t`}>{t("Crop the photo")}</h2>
+          <div className="dialog-message hint">{t("Drag to move it; zoom with the slider. The circle is what round photos show.")}</div>
+          <div ref={box} className="con-crop-box" tabIndex={0} role="img" aria-label={t("The picture, cropped to a square. Arrow keys move it, + and - zoom.")}
             style={{ width: VIEW, height: VIEW }}
             onPointerDown={(e) => { if (e.button !== 0) return; e.currentTarget.setPointerCapture(e.pointerId); drag.current = { px: e.clientX, py: e.clientY, x: view.x, y: view.y }; }}
             onPointerMove={(e) => { const d = drag.current; if (d) setView((v) => fit({ ...v, x: d.x + e.clientX - d.px, y: d.y + e.clientY - d.py })); }}
@@ -77,13 +78,13 @@ export function PhotoCrop({ file, onDone, onCancel }: { file: File; onDone: (pho
             {pic && <img src={pic.url} alt="" draggable={false} style={{ width: w, height: h, transform: `translate(${view.x}px, ${view.y}px) scale(${scale})` }} />}
             <span className="con-crop-ring" aria-hidden />
           </div>
-          <label className="con-crop-zoom"><span className="hint">Zoom</span>
+          <label className="con-crop-zoom"><span className="hint">{t("Zoom")}</span>
             <input type="range" min={1} max={MAX_ZOOM} step={0.01} value={view.zoom} disabled={!pic} onChange={(e) => zoomTo(Number(e.target.value))} /></label>
           {err && <div className="note error">{err}</div>}
         </div>
         <div className="modal-foot dialog-foot">
-          <button type="button" className="btn" onClick={onCancel}>Cancel</button>
-          <button type="submit" className="btn primary" disabled={!pic || busy}>{busy ? "Making the photo…" : "Use photo"}</button>
+          <button type="button" className="btn" onClick={onCancel}>{t("Cancel")}</button>
+          <button type="submit" className="btn primary" disabled={!pic || busy}>{busy ? t("Making the photo…") : t("Use photo")}</button>
         </div>
       </form>
     </div>,

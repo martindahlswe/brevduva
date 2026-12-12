@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { N_, fmtNumber, t, useLang } from "./i18n.ts";
 import { api, type Folder } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { usePref } from "./prefs.ts";
@@ -12,8 +13,8 @@ export { acrossAccounts, smartScope } from "./extras.ts";
  * Settings > Reading can hide each.
  */
 const SMART: { scope: SmartScope; name: string; icon: IconName; pref: "smartStarred" | "smartUnread" }[] = [
-  { scope: "starred", name: "Starred", icon: "star", pref: "smartStarred" },
-  { scope: "unread", name: "Unread", icon: "mail", pref: "smartUnread" },
+  { scope: "starred", name: N_("Starred"), icon: "star", pref: "smartStarred" },
+  { scope: "unread", name: N_("Unread"), icon: "mail", pref: "smartUnread" },
 ];
 
 type Counts = Record<SmartScope, number>;
@@ -24,8 +25,8 @@ export function useSmartCounts(version: unknown): Counts | null {
   const [counts, setCounts] = useState<Counts | null>(lastCounts);
   useEffect(() => {
     let live = true;
-    const t = setTimeout(() => api<Counts>("/unified/counts").then((c) => { lastCounts = c; if (live) setCounts(c); }).catch(() => {}), 150);
-    return () => { live = false; clearTimeout(t); };
+    const tm = setTimeout(() => api<Counts>("/unified/counts").then((c) => { lastCounts = c; if (live) setCounts(c); }).catch(() => {}), 150);
+    return () => { live = false; clearTimeout(tm); };
   }, [version]);
   return counts;
 }
@@ -34,12 +35,13 @@ export function useSmartCounts(version: unknown): Counts | null {
 export function useSmartFolder(id: string | null, accountId: string, counts: Counts | null): Folder | undefined {
   const scope = smartScope(id);
   const n = scope ? counts?.[scope] ?? 0 : 0;
+  const lang = useLang();
   return useMemo(() => {
     if (!scope) return undefined;
     const d = SMART.find((s) => s.scope === scope)!;
-    return { id: id!, accountId, path: "", delimiter: null, name: d.name, specialUse: null, selectable: true, syncing: false, syncError: null,
+    return { id: id!, accountId, path: "", delimiter: null, name: t(d.name), specialUse: null, selectable: true, syncing: false, syncError: null,
       total: n, unseen: scope === "unread" ? n : 0 };
-  }, [scope, id, accountId, n]);
+  }, [scope, id, accountId, n, lang]);
 }
 
 /** The sidebar's entries for the smart folders that are switched on. */
@@ -49,13 +51,13 @@ export function SmartFolders({ activeId, counts, onOpen }: { activeId: string | 
   const shown = SMART.filter((s) => (s.pref === "smartStarred" ? starred : unread));
   if (!shown.length) return null;
   return (
-    <div className="nav-views" aria-label="Smart folders">
+    <div className="nav-views" aria-label={t("Smart folders")}>
       {shown.map((s) => {
         const id = `unified:${s.scope}`, n = counts?.[s.scope] ?? 0;
         return (
           <button key={s.scope} className={`nav-item${activeId === id ? " active" : ""}`} aria-current={activeId === id ? "page" : undefined} onClick={() => onOpen(id)}
-            title={s.scope === "starred" ? "Starred mail in every account" : "Unread mail in every account (not Junk, Trash, Sent or Drafts)"}>
-            <Icon name={s.icon} size={16} /><span className="nav-name">{s.name}</span>{n > 0 && <span className="nav-count">{n.toLocaleString()}</span>}
+            title={s.scope === "starred" ? t("Starred mail in every account") : t("Unread mail in every account (not Junk, Trash, Sent or Drafts)")}>
+            <Icon name={s.icon} size={16} /><span className="nav-name">{t(s.name)}</span>{n > 0 && <span className="nav-count">{fmtNumber(n)}</span>}
           </button>
         );
       })}

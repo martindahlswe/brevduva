@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import "./encryption.css";
+import { N_, t } from "./i18n.ts";
 
 /** One recipient as the composer's security check sees them. */
 export interface RecipientCaps {
@@ -39,7 +40,7 @@ const publish = (c: Caps | null, wanted: boolean) => {
 };
 const subscribe = (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; };
 
-const FROM: Record<string, string> = { wkd: "found at their mail provider", autocrypt: "sent along with their mail" };
+const FROM: Record<string, string> = { wkd: N_("{address} can get encrypted mail (key found at their mail provider)"), autocrypt: N_("{address} can get encrypted mail (key sent along with their mail)") };
 
 /** The lock on a recipient chip: closed when they can get encrypted mail, open when not, nothing while encryption isn't in play. */
 export function ChipLock({ address }: { address: string }) {
@@ -47,8 +48,8 @@ export function ChipLock({ address }: { address: string }) {
   const show = useSyncExternalStore(subscribe, () => relevant);
   if (!h || !show) return null;
   const title = h.has
-    ? `${address} can get encrypted mail${h.from && FROM[h.from] ? ` (key ${FROM[h.from]})` : ""}${h.stale ? ". Their recent mail came without their key, so it may be out of date." : ""}`
-    : h.looking ? `Looking for a key for ${address}…` : `No key for ${address}: they can't get encrypted mail yet`;
+    ? t(h.from && FROM[h.from] ? FROM[h.from]! : "{address} can get encrypted mail", { address }) + (h.stale ? ". " + t("Their recent mail came without their key, so it may be out of date.") : "")
+    : h.looking ? t("Looking for a key for {address}…", { address }) : t("No key for {address}: they can't get encrypted mail yet", { address });
   return (
     <span className={`chip-lock${h.has ? " has" : ""}${h.looking ? " looking" : ""}`} title={title} aria-label={title} role="img">
       <Icon name={h.has ? "lock" : "unlock"} size={12} />
@@ -68,10 +69,10 @@ export function useSecurityCaps(accountId: string | undefined, identityId: strin
   useEffect(() => {
     if (!accountId) return;
     let live = true;
-    const t = setTimeout(() => api<Caps>(`/accounts/${accountId}/security?identityId=${identityId}&to=${encodeURIComponent(allTo)}`)
+    const timer = setTimeout(() => api<Caps>(`/accounts/${accountId}/security?identityId=${identityId}&to=${encodeURIComponent(allTo)}`)
       .then((c) => { if (live) setCaps(c); })
       .catch(() => {}), round ? 1500 : 250);
-    return () => { live = false; clearTimeout(t); };
+    return () => { live = false; clearTimeout(timer); };
   }, [accountId, identityId, allTo, round]);
   // ask again while lookups run, at most 8 times for one set of recipients
   useEffect(() => { if (caps?.looking && tries.current < 8) { tries.current++; setRound((n) => n + 1); } }, [caps]);
@@ -94,8 +95,8 @@ export function EncryptSuggestion({ caps, encrypting, onEncrypt }: { caps: Caps 
   return (
     <div className="encrypt-suggest" role="status">
       <Icon name="lock" size={14} />
-      <span>{caps!.recipients.length === 1 ? `${caps!.recipients[0]!.email} can get encrypted mail` : "Everyone can get encrypted mail"}</span>
-      <button type="button" className="btn sm" onClick={() => onEncrypt(suggest)}>Encrypt</button>
+      <span>{caps!.recipients.length === 1 ? t("{address} can get encrypted mail", { address: caps!.recipients[0]!.email }) : t("Everyone can get encrypted mail")}</span>
+      <button type="button" className="btn sm" onClick={() => onEncrypt(suggest)}>{t("Encrypt")}</button>
     </div>
   );
 }

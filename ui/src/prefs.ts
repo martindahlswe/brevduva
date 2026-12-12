@@ -20,8 +20,12 @@ const DEFAULTS = {
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
   /** The smart folders in the sidebar: every account's starred mail, and every account's unread mail. */
   smartStarred: true, smartUnread: true,
+  /** At the start, offer the crash report the last run left (kept on this computer; nothing is sent by itself). */
+  offerCrashReports: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */
-  shortcuts: "" };
+  shortcuts: "",
+  /** The app's language (i18n.ts): "auto" follows the system (Swedish for sv*, otherwise English). */
+  lang: "auto" as "auto" | "en" | "sv" };
 export type Prefs = typeof DEFAULTS;
 
 const KEY = (k: string) => `ncmail.pref.${k}`;
@@ -37,6 +41,7 @@ export function getPref<K extends keyof Prefs>(k: K): Prefs[K] {
   if (typeof d === "number") return (Number.isFinite(Number(raw)) ? Number(raw) : d) as Prefs[K];
   if (k === "listLayout" && !["comfortable", "compact", "preview", "table"].includes(raw!)) return d as Prefs[K];
   if (k === "composeFormat" && raw !== "rich" && raw !== "plain") return d as Prefs[K];
+  if (k === "lang" && raw !== "auto" && raw !== "en" && raw !== "sv") return d as Prefs[K];
   return raw as Prefs[K];
 }
 export function setPref<K extends keyof Prefs>(k: K, v: Prefs[K]) {
@@ -45,7 +50,7 @@ export function setPref<K extends keyof Prefs>(k: K, v: Prefs[K]) {
   if (LEGACY[k]) localStorage.setItem(LEGACY[k]!, raw); // cache.ts reads the old keys at startup
   listeners.forEach((l) => l());
 }
-window.addEventListener("storage", () => listeners.forEach((l) => l()));
+if (typeof window !== "undefined") window.addEventListener("storage", () => listeners.forEach((l) => l()));
 /** Called whenever a setting changes, here or in another tab; returns a function that stops it. */
 export function onPrefChange(fn: () => void): () => void { listeners.add(fn); return () => { listeners.delete(fn); }; }
 
