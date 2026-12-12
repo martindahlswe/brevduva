@@ -164,9 +164,19 @@ fn record(kind: Kind, thread: Option<String>, message: String, location: Option<
         }
         path = dir.join(format!("crash-{stamp}-{n}.txt"));
     }
-    let ok = std::fs::write(&path, text).is_ok();
+    let ok = write_private(&path, &text).is_ok();
     prune(&dir);
     ok
+}
+
+/// Writes a new file that only this user can read (0600 on unix): a report holds a backtrace and the log's last lines.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path)?.write_all(text.as_bytes())
 }
 
 /// The last `n` lines of a file (only its last 256 KB are read).
@@ -510,6 +520,20 @@ fn split(text: &str) -> (String, Vec<&str>, Vec<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_is_written_for_this_user_only() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("crash-x.txt");
+        write_private(&p, "report").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "report");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(write_private(&p, "again").is_err(), "a report already there is never written over");
+    }
 
     fn report(log: Vec<String>, backtrace: String) -> Report {
         Report {
