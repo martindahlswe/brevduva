@@ -261,14 +261,24 @@ const PREVIEW_CHARS: usize = 200;
 
 /// A list row's preview of `text` (as the text index keeps it): the words before any quoted reply, forwarded message or
 /// signature, on one line, at most [`PREVIEW_CHARS`] characters.
+/// "Den tis 8 dec. 2026 kl. 10:00 skrev Bo Ek <bo@example.com>:", "8 dec. 2026 kl. 10:00 skrev Bo Ek:": the line
+/// before a quote in Swedish (a date or an address in it, so "Hon skrev så här:" is not taken for one).
+fn swedish_quote_line(lower: &str) -> bool {
+    lower.ends_with(':')
+        && lower.split(|c: char| !c.is_alphanumeric()).any(|w| w == "skrev")
+        && lower.chars().any(|c| c.is_ascii_digit() || c == '@')
+}
+
 pub(crate) fn preview_of(text: &str) -> String {
     let mut words: Vec<&str> = Vec::new();
     let mut len = 0;
     for line in text.lines() {
         let t = line.trim();
         let lower = t.to_lowercase();
-        if t == "--" || lower.starts_with("-----original message")
-            || lower.starts_with("---------- forwarded message") || (lower.starts_with("on ") && lower.ends_with("wrote:"))
+        if t == "--" || lower.starts_with("-----original message") || lower.starts_with("-----ursprungligt meddelande")
+            || lower.starts_with("---------- forwarded message") || lower.starts_with("---------- vidarebefordrat meddelande")
+            || (lower.starts_with("on ") && lower.ends_with("wrote:"))
+            || swedish_quote_line(&lower)
         {
             break;
         }
@@ -451,6 +461,11 @@ mod tests {
         assert_eq!(preview_of("Hi Lina,\n\nThe slides  are attached.\n\nOn Tue, 8 Dec 2026, Bo wrote:\n> old text"), "Hi Lina, The slides are attached.");
         assert_eq!(preview_of("> quoted first\nMy answer\n-- \nBo Ek\n070-123"), "My answer");
         assert_eq!(preview_of("Kort.\n---------- Forwarded message ---------\nFrom: x"), "Kort.");
+        // in Swedish
+        assert_eq!(preview_of("Hej!\n\nDen tis 8 dec. 2026 kl. 10:00 skrev Bo Ek <bo@example.com>:\n> gammalt"), "Hej!");
+        assert_eq!(preview_of("Ja.\n8 dec. 2026 kl. 10:00 skrev Bo Ek:\nnot quoted with >"), "Ja.");
+        assert_eq!(preview_of("Kort.\n---------- Vidarebefordrat meddelande ----------\nFrån: x"), "Kort.");
+        assert_eq!(preview_of("Hon skrev så här:\nVi ses."), "Hon skrev så här: Vi ses.");
         let long = "ord ".repeat(100);
         let p = preview_of(&long);
         assert!(p.ends_with('…') && p.chars().count() <= PREVIEW_CHARS, "{p}");
