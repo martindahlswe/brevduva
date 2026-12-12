@@ -199,6 +199,11 @@ impl Session {
     pub async fn select(&mut self, path: &str) -> Result<Selected, ImapError> {
         let condstore = self.has("CONDSTORE") || self.has("QRESYNC");
         let parameters = if condstore { vec![SelectParameter::CondStore] } else { Vec::new() };
+        Ok(self.open_folder(path, parameters).await?.0)
+    }
+
+    async fn open_folder(&mut self, path: &str, parameters: Vec<SelectParameter>) -> Result<(Selected, Vec<Data<'static>>), ImapError> {
+        self.untagged_codes.clear();
         let (data, ok) = self.run(CommandBody::Select { mailbox: mailbox(path), parameters }).await?;
         let mut s = Selected { exists: 0, uid_validity: 0, uid_next: 0, highest_modseq: None };
         let mut note = |c: &Code<'_>| match c {
@@ -219,7 +224,49 @@ impl Session {
         for c in self.untagged_codes.drain(..) {
             note(&c);
         }
-        Ok(s)
+        Ok((s, data))
+    }
+
+    /// Turns QRESYNC on for this connection (once); whether it is on. From then on the server reports deletions in the
+    /// open folder as VANISHED, which nothing here reads from EXPUNGE anyway.
+    pub async fn enable_qresync(&mut self) -> bool {
+        if self.qresync_on || !self.has("QRESYNC") {
+            return self.qresync_on;
+        }
+        let Ok(cap) = imap_next::imap_types::extensions::enable::CapabilityEnable::try_from("QRESYNC") else { return false };
+        if let Ok((data, _)) = self.run(CommandBody::Enable { capabilities: Vec1::from(cap.into_static()) }).await {
+            self.qresync_on = data.iter().any(|d| {
+                matches!(d, Data::Enabled { capabilities } if capabilities.iter().any(|c| c.to_string().eq_ignore_ascii_case("QRESYNC")))
+            });
+        }
+        self.qresync_on
+    }
+
+    /// Opens a folder with QRESYNC (RFC 7162): given what the last sync saw (its UIDVALIDITY and HIGHESTMODSEQ, and
+    /// the UIDs mirrored), the server answers with the messages deleted since (VANISHED) and the flags changed since,
+    /// in the same round trip. The second value is `None` when that didn't happen: the server has no QRESYNC, nothing
+    /// is known yet, the folder's UIDVALIDITY changed (everything must be fetched afresh) or it keeps no mod-sequences.
+    /// Then the caller does what it does without QRESYNC.
+    pub async fn select_qresync(
+        &mut self,
+        path: &str,
+        uid_validity: u32,
+        modseq: u64,
+        known: &[u32],
+    ) -> Result<(Selected, Option<Resync>), ImapError> {
+        let (Some(uv), Some(ms)) = (NonZeroU32::new(uid_validity), NonZeroU64::new(modseq)) else {
+            return Ok((self.select(path).await?, None));
+        };
+        let known_uids = (!known.is_empty()).then(|| SequenceSet::try_from(compact(known).as_str()).ok()).flatten();
+        if known_uids.is_none() || !self.enable_qresync().await {
+            return Ok((self.select(path).await?, None));
+        }
+        let parameters = vec![SelectParameter::QResync { uid_validity: uv, mod_sequence_value: ms, known_uids, seq_match_data: None }];
+        let (sel, data) = self.open_folder(path, parameters).await?;
+        if sel.uid_validity != uid_validity || sel.highest_modseq.is_none() {
+            return Ok((sel, None));
+        }
+        Ok((sel, Some(resync_of(data))))
     }
 
     /// Opens a folder read-only (EXAMINE): for watching it, and for checking someone else's folder can be opened.
@@ -602,6 +649,75 @@ impl Session {
     }
 }
 
+/// What a QRESYNC open reported since the last sync.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resync {
+    /// Messages deleted since (only ones among the UIDs given).
+    pub vanished: Vec<u32>,
+    /// Messages whose flags changed since, with all their flags now.
+    pub flags: Vec<(u32, Vec<String>)>,
+}
+
+/// The VANISHED (EARLIER) and FETCH answers of a QRESYNC open.
+pub fn resync_of(data: Vec<Data<'_>>) -> Resync {
+    let mut out = Resync::default();
+    for d in data {
+        match d {
+            Data::Vanished { known_uids, .. } => out.vanished.extend(expand(&known_uids)),
+            Data::Fetch { items, .. } => {
+                let (mut uid, mut flags) = (0, None);
+                for i in items.into_iter() {
+                    match i {
+                        MessageDataItem::Uid(u) => uid = u.get(),
+                        MessageDataItem::Flags(f) => flags = Some(f.iter().filter_map(fetch_flag).collect()),
+                        _ => {}
+                    }
+                }
+                if let (true, Some(flags)) = (uid > 0, flags) {
+                    out.flags.push((uid, flags));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// UIDs as a short set: "1:5,7,9:12" (any order in; duplicates and 0 ignored).
+pub fn compact(uids: &[u32]) -> String {
+    let mut v: Vec<u32> = uids.iter().copied().filter(|u| *u > 0).collect();
+    v.sort_unstable();
+    v.dedup();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let start = v[i];
+        while i + 1 < v.len() && v[i + 1] == v[i] + 1 {
+            i += 1;
+        }
+        out.push(if v[i] == start { start.to_string() } else { format!("{start}:{}", v[i]) });
+        i += 1;
+    }
+    out.join(",")
+}
+
+/// The UIDs of a set without "*" (which a server never sends in VANISHED).
+fn expand(set: &SequenceSet) -> Vec<u32> {
+    use imap_next::imap_types::sequence::{SeqOrUid, Sequence};
+    let mut out = Vec::new();
+    for s in set.0.as_ref() {
+        match s {
+            Sequence::Single(SeqOrUid::Value(v)) => out.push(v.get()),
+            Sequence::Range(SeqOrUid::Value(a), SeqOrUid::Value(b)) => {
+                let (lo, hi) = (a.get().min(b.get()), a.get().max(b.get()));
+                out.extend(lo..=hi);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn flag_name(f: &FlagNameAttribute<'_>) -> String {
     f.to_string()
 }
@@ -680,5 +796,91 @@ fn namespace_of(namespaces: &[(String, Option<char>, Namespace)], path: &str) ->
             Namespace::Other(rest.split(d).next().filter(|s| !s.is_empty() && path.len() > prefix.len()).map(str::to_string))
         }
         Some((_, _, ns)) => ns.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scripted::{scripted, server};
+
+    #[test]
+    fn uid_sets_are_compact() {
+        assert_eq!(compact(&[9, 1, 2, 3, 5, 3, 10, 11, 12, 0]), "1:3,5,9:12");
+        assert_eq!(compact(&[7]), "7");
+        assert_eq!(compact(&[]), "");
+        assert_eq!(expand(&SequenceSet::try_from("2:3,7,12:10").unwrap()), vec![2, 3, 7, 10, 11, 12]);
+    }
+
+    const SIGN_IN: [(&str, &[&str]); 2] = [
+        ("LOGIN", &["{tag} OK in"]),
+        ("CAPABILITY", &["* CAPABILITY IMAP4rev1 IDLE CONDSTORE QRESYNC UIDPLUS ENABLE", "{tag} OK done"]),
+    ];
+
+    fn script(rest: Vec<(&'static str, Vec<&'static str>)>) -> Vec<(&'static str, Vec<&'static str>)> {
+        SIGN_IN.iter().map(|(c, a)| (*c, a.to_vec())).chain(rest).collect()
+    }
+
+    /// Dovecot 2.3's answer after 2 of 10 messages were deleted and 2 changed flags (recorded).
+    #[tokio::test]
+    async fn qresync_open_reports_deletions_and_flag_changes() {
+        let port = scripted(script(vec![
+            ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
+            (
+                "SELECT QTest (QRESYNC (1796982001 11 1:10))",
+                vec![
+                    "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft $Work)",
+                    "* OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft $Work \\*)] Flags permitted.",
+                    "* 8 EXISTS",
+                    "* 0 RECENT",
+                    "* OK [UNSEEN 1] First unseen.",
+                    "* OK [UIDVALIDITY 1796982001] UIDs valid",
+                    "* OK [UIDNEXT 11] Predicted next UID",
+                    "* OK [HIGHESTMODSEQ 16] Highest",
+                    "* VANISHED (EARLIER) 2:3",
+                    "* 3 FETCH (UID 5 FLAGS (\\Seen) MODSEQ (14))",
+                    "* 5 FETCH (UID 7 FLAGS (\\Flagged $Work) MODSEQ (16))",
+                    "{tag} OK [READ-WRITE] Select completed",
+                ],
+            ),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let (sel, r) = s.select_qresync("QTest", 1796982001, 11, &(1..=10).collect::<Vec<_>>()).await.unwrap();
+        assert_eq!((sel.exists, sel.uid_next, sel.highest_modseq), (8, 11, Some(16)));
+        let r = r.expect("resynced");
+        assert_eq!(r.vanished, vec![2, 3]);
+        assert_eq!(r.flags, vec![(5, vec!["\\Seen".to_string()]), (7, vec!["\\Flagged".to_string(), "$Work".to_string()])]);
+    }
+
+    /// A new UIDVALIDITY: the server ignores what was known, so nothing of its answer may be trusted as a delta.
+    #[tokio::test]
+    async fn a_new_uidvalidity_means_no_delta() {
+        let port = scripted(script(vec![
+            ("ENABLE QRESYNC", vec!["* ENABLED QRESYNC", "{tag} OK Enabled"]),
+            (
+                "SELECT QTest (QRESYNC (1796982001 11 1:10))",
+                vec!["* 4 EXISTS", "* OK [UIDVALIDITY 1800000000] UIDs valid", "* OK [UIDNEXT 5] next", "* OK [HIGHESTMODSEQ 3] Highest", "{tag} OK Select completed"],
+            ),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let (sel, r) = s.select_qresync("QTest", 1796982001, 11, &(1..=10).collect::<Vec<_>>()).await.unwrap();
+        assert_eq!(sel.uid_validity, 1800000000);
+        assert!(r.is_none());
+    }
+
+    /// A server without QRESYNC (or one refusing ENABLE) gets a plain CONDSTORE open.
+    #[tokio::test]
+    async fn refused_enable_falls_back_to_condstore() {
+        let port = scripted(script(vec![
+            ("ENABLE QRESYNC", vec!["{tag} NO not now"]),
+            ("SELECT QTest (CONDSTORE)", vec!["* 8 EXISTS", "* OK [UIDVALIDITY 1796982001] ok", "* OK [HIGHESTMODSEQ 16] ok", "{tag} OK done"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let (sel, r) = s.select_qresync("QTest", 1796982001, 11, &[1, 2]).await.unwrap();
+        assert_eq!(sel.highest_modseq, Some(16));
+        assert!(r.is_none());
     }
 }

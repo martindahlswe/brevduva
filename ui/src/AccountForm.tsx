@@ -102,8 +102,9 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
     setImap({ ...imap, host: p.imap[0], port: p.imap[1], security: "tls" });
     setSmtp({ ...smtp, host: p.smtp[0], port: p.smtp[1], security: p.smtp[1] === 465 ? "tls" : "starttls" });
   };
-  // The servers for the address's domain, looked up as mail apps do (its autoconfig file, its DNS records, Thunderbird's list),
-  // when no server set up by the administrator applies and the servers are still empty.
+  // The servers for the address, looked up as mail apps do (the domain's autoconfig file, Thunderbird's list, its DNS records,
+  // its autodiscover file, then mail servers answering at the usual names), when no server set up by the administrator
+  // applies and the servers are still empty. The password is not sent anywhere for this.
   const [lookup, setLookup] = useState<{ state: "busy" | "found" | "none" | "error"; text: string } | null>(null);
   const lookUp = async (mail = email, force = false) => {
     if (mode !== "add" || chosen || !mail.includes("@") || (pre && !pre.allowCustom)) return;
@@ -115,8 +116,18 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       const f = r.found, login = f.username === "local" ? mail.split("@")[0]! : mail;
       setImap((v) => ({ ...v, host: f.imap.host, port: f.imap.port, security: f.imap.security, username: login }));
       setSmtp((v) => ({ ...v, host: f.smtp.host, port: f.smtp.port, security: f.smtp.security, username: login }));
-      const from = f.source === "autoconfig" ? `its own settings file (${f.from})` : f.source === "srv" ? "its DNS records" : "Thunderbird's list of mail providers";
-      setLookup({ state: "found", text: `Found the servers${f.name ? ` for ${f.name}` : ""} in ${from}.` });
+      const where = `${f.imap.host}:${f.imap.port} and ${f.smtp.host}:${f.smtp.port}`;
+      if (f.source === "guess") {
+        // nothing published: hosts that answered as mail servers. Shown, to be checked.
+        setManual(true);
+        setLookup({ state: "found", text: `No published settings for ${r.domain}, but mail servers answered at ${where}. Check them below before adding the account.` });
+        return;
+      }
+      const from = f.source === "autoconfig" ? `its own settings file (${f.from})`
+        : f.source === "srv" ? "its DNS records"
+        : f.source === "autodiscover" ? `its Microsoft autodiscover file (${f.from})`
+        : f.from || "Thunderbird's list of mail providers";
+      setLookup({ state: "found", text: `Found the servers${f.name ? ` for ${f.name}` : ""} (${where}) in ${from}.` });
     } catch (e: any) { setManual(true); setLookup({ state: "error", text: e.message }); }
   };
   const autofill = () => {
@@ -212,6 +223,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
           <div className={`lookup-line ${lookup.state}`} role="status">
             <Icon name={lookup.state === "found" ? "check" : lookup.state === "busy" ? "refresh" : "info"} size={14} />
             <span>{lookup.text}</span>
+            {lookup.state === "found" && !manual && <button className="btn sm" type="button" onClick={() => setManual(true)}>Check or change</button>}
           </div>
         )}
       </section>

@@ -22,10 +22,13 @@ pub mod inline_styles;
 pub mod listunsub;
 pub mod mailbox;
 pub mod mdn;
+pub mod notify;
 pub mod parts;
 pub mod sanitize;
 pub mod signature;
 pub mod smtp;
+#[cfg(test)]
+mod scripted;
 mod special_use;
 mod special_use_names;
 mod tls;

@@ -64,6 +64,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/prefs", get(routes::prefs).patch(routes::set_prefs))
         .route("/api/accounts/{id}/sync", post(routes::sync_account))
         .route("/api/accounts/{id}/sync-window", get(routes::sync_window).put(routes::set_sync_window))
+        .route("/api/accounts/{id}/watch", get(routes::watching).put(routes::set_watching))
         .route("/api/accounts/{id}/folders", get(routes::folders).post(routes::create_folder))
         .route("/api/folders/{id}", get(routes::folder).patch(routes::rename_folder).delete(routes::delete_folder))
         .route("/api/folders/{id}/acl", get(routes::folder_acl).put(routes::share_folder))

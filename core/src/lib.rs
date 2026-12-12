@@ -194,6 +194,9 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 }
 
 #[cfg(test)]
+mod live_sync;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
