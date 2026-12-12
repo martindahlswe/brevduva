@@ -65,3 +65,33 @@ export async function preparePicture(file: File, l: PictureLimits): Promise<Pict
 
 /** The picture files among pasted or dropped data. */
 export const picturesIn = (dt: DataTransfer | null) => Array.from(dt?.files ?? []).filter((f) => f.type.startsWith("image/"));
+
+/** Contact photos: square, at most this many pixels a side, JPEG. */
+export const CONTACT_PHOTO_EDGE = 512;
+
+/** A chosen picture file, loaded so it can be cropped. The caller revokes `url` when done. */
+export async function openPicture(file: File): Promise<{ img: HTMLImageElement; url: string }> {
+  if (!file.type.startsWith("image/")) throw new Error("Choose a picture (PNG, JPEG, GIF or WebP).");
+  const url = URL.createObjectURL(file);
+  try { return { img: await loadImage(url), url }; } catch (e) { URL.revokeObjectURL(url); throw e; }
+}
+
+/**
+ * A square part of a picture as a contact photo: `x`, `y` and `size` in the picture's own pixels; scaled down to at most
+ * CONTACT_PHOTO_EDGE a side and made a JPEG (on white, for transparent pictures), as a data: URL.
+ */
+export async function squarePhoto(img: HTMLImageElement, x: number, y: number, size: number): Promise<string> {
+  const edge = Math.max(1, Math.min(CONTACT_PHOTO_EDGE, Math.round(size)));
+  const c = document.createElement("canvas");
+  c.width = edge; c.height = edge;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, edge, edge);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, x, y, size, size, 0, 0, edge, edge);
+  // a photo of 512 by 512 is well under the 512 KB a card's photo may have; less quality if it is not
+  for (const q of [0.85, 0.7, 0.5]) {
+    const blob = await toBlob(c, "image/jpeg", q);
+    if (blob && blob.size <= 400_000) return readDataUrl(blob);
+  }
+  throw new Error("This picture could not be made small enough.");
+}
