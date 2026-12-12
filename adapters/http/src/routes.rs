@@ -569,10 +569,19 @@ pub(crate) struct UnifiedQuery {
     filter: Option<String>,
     sort: Option<String>,
     category: Option<String>,
+    /// A smart folder ("starred", "unread") instead of the inboxes.
+    scope: Option<String>,
 }
 
 pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
-    answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref(), q.category.as_deref()).await)
+    match q.scope.as_deref().filter(|s| *s != "inbox") {
+        Some(scope) => answer(app.core.smart_folder(scope, q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await),
+        None => answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref(), q.category.as_deref()).await),
+    }
+}
+
+pub(crate) async fn smart_counts(State(app): Shared) -> Response {
+    answer(app.core.smart_counts().await)
 }
 
 #[derive(Deserialize)]
@@ -1127,6 +1136,10 @@ pub(crate) async fn talk_meeting_change(State(app): Shared, Path(token): Path<St
 
 pub(crate) async fn talk_meeting_delete(State(app): Shared, Path(token): Path<String>) -> Response {
     answer(app.core.talk_meeting_delete(&token).await)
+}
+
+pub(crate) async fn filter_hints(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.filter_hints(&id).await)
 }
 
 pub(crate) async fn message_task(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {

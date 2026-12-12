@@ -29,6 +29,7 @@ import { joinable } from "./menuBarState.ts";
 import { openTalk } from "./talk.ts";
 import { openMeeting } from "./meetingLink.ts";
 import type { CalEvent } from "./Calendar.tsx";
+import { SmartFolders, acrossAccounts, useSmartCounts, useSmartFolder } from "./SmartFolders.tsx";
 
 // The rich-text editor (ProseMirror) is most of the bundle but is not needed to show the inbox, so these load on demand: when
 // someone shows they are about to use them (a pointer on or focus in "New message", Reply, Forward or "Account & settings", or the
@@ -84,7 +85,7 @@ function MailApp() {
     const accs = peek<AccountSummary[]>("/accounts");
     const aid = accs?.some((a) => a.id === l.accountId) ? l.accountId! : accs?.[0]?.id ?? null;
     const fl = (aid ? peek<Folder[]>(`/accounts/${aid}/folders`) : undefined) ?? [];
-    const fid = l.folderId === "unified" || fl.some((f) => f.id === l.folderId) ? l.folderId! : fl.find((f) => f.specialUse === "\\Inbox")?.id ?? null;
+    const fid = acrossAccounts(l.folderId) || fl.some((f) => f.id === l.folderId) ? l.folderId! : fl.find((f) => f.specialUse === "\\Inbox")?.id ?? null;
     return { accs: accs ?? [], aid, fl, fid, known: !!accs };
   });
   const toast = useToast();
@@ -156,7 +157,7 @@ function MailApp() {
     setFolders((prev) => (sameFolders(prev, f) ? prev : f));
     const want = wantFolder.current && f.some((x) => x.id === wantFolder.current) ? wantFolder.current : null;
     if (want) wantFolder.current = null;
-    setFolderId((cur) => want ?? (cur === "unified" || (cur && f.some((x) => x.id === cur)) ? cur : f.find((x) => x.specialUse === "\\Inbox")?.id ?? f[0]?.id ?? null));
+    setFolderId((cur) => want ?? (acrossAccounts(cur) || (cur && f.some((x) => x.id === cur)) ? cur : f.find((x) => x.specialUse === "\\Inbox")?.id ?? f[0]?.id ?? null));
   }, [accountId]);
   const firstRun = useRef(true);
   useEffect(() => {
@@ -253,7 +254,7 @@ function MailApp() {
         window.dispatchEvent(new CustomEvent("brevduva:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("brevduva:search-done", { detail: e })); return; } // the open results may grow
-        if (cur.folderId === "unified") { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
+        if (acrossAccounts(cur.folderId)) { clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => { live.current.loadFolders(); live.current.loadAll(); }, 300); refreshSoon(); return; }
         if (e.accountId === cur.accountId) {
           clearTimeout(sseTimer.current); sseTimer.current = setTimeout(() => live.current.loadFolders(), 300); // counts / folder list (bursts coalesce)
           if (!e.folderId || e.folderId === cur.folderId) refreshSoon(); // the open list (bursts coalesce too)
@@ -283,7 +284,7 @@ function MailApp() {
     try {
       reconnectEvents.current();
       await api(`/accounts/${acct}/sync`, { method: "POST" }).catch(() => {});
-      if (fid && fid !== "unified") {
+      if (fid && !acrossAccounts(fid)) {
         await api(`/folders/${fid}/sync`, { method: "POST" }).catch(() => {});
         const until = Date.now() + 20_000; // wait for that sync to finish (or give up waiting) before showing its outcome
         while (Date.now() < until) {
@@ -324,7 +325,10 @@ function MailApp() {
     total: unifiedTotal, unseen: unifiedUnseen }), [unifiedAccount, unifiedTotal, unifiedUnseen]);
   const unifiedOn = folderId === "unified" && accounts.length > 1;
   useEffect(() => { if (folderId === "unified" && loaded && accounts.length < 2) setFolderId(folders.find((f) => f.specialUse === "\\Inbox")?.id ?? null); }, [folderId, accounts.length, loaded, folders]);
-  const folder = unifiedOn ? unifiedFolder : folders.find((f) => f.id === folderId);
+  // the smart folders (Starred, Unread across every account): their counts follow the folders' counts
+  const smartCounts = useSmartCounts(accounts.length > 1 ? allFolders : folders);
+  const smartFolder = useSmartFolder(folderId, unifiedAccount, smartCounts);
+  const folder = unifiedOn ? unifiedFolder : smartFolder ?? folders.find((f) => f.id === folderId);
   const account = accounts.find((a) => a.id === accountId);
 
   // "Find messages from this sender" and similar ask the search box to run a query
@@ -530,6 +534,7 @@ function MailApp() {
               {followUps.length > 0 && <button className="nav-item" onClick={() => { setWaitingOpen(true); setNavOpen(false); }}><Icon name="bell" size={16} /><span className="nav-name">Waiting for reply</span><span className="nav-count">{followUps.length}</span></button>}
             </div>
           )}
+          <SmartFolders activeId={folderId} counts={smartCounts} onOpen={(id) => { openFolder(id); setNavOpen(false); }} />
           {accounts.length > 1 && (
             <select aria-label="Account" value={accountId ?? ""} onChange={(e) => { setAccountId(e.target.value); setView("mail"); }}>
               {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -561,7 +566,7 @@ function MailApp() {
         {!folder ? (
           <main className="content"><div className="content-inner"><Skeleton label={loaded ? "Loading folders" : "Loading"} lines={4} /></div></main>
         ) : (
-          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
+          <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn || (smartFolder && allFolders.length) ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />
         )}
       </div>
       )}

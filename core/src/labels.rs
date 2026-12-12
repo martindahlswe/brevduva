@@ -155,6 +155,33 @@ impl Core {
     /// `GET /api/unified/messages`: the Inbox of every account in one list, newest first (or oldest, `sort=date_asc`).
     /// `category` keeps one of the split inbox's tabs (screener.rs).
     pub async fn unified(&self, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>, category: Option<&str>) -> Result<Value, Error> {
+        self.listing("f.special_use = '\\Inbox'", limit, cursor, filter, sort, category).await
+    }
+
+    /// `GET /api/unified/messages?scope=starred|unread`: the smart folders, every account's starred (or unread) mail
+    /// in one list, newest first. Trash and Junk are left out, and for unread also Sent and Drafts; only your own
+    /// folders (not those shared with you).
+    pub async fn smart_folder(&self, scope: &str, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>) -> Result<Value, Error> {
+        let Some(sql) = smart_sql(scope) else { return Err(Error::Refused(Refusal::NotFound, "No such list".into())) };
+        self.listing(sql, limit, cursor, filter, sort, None).await
+    }
+
+    /// `GET /api/unified/counts`: how many messages each smart folder holds.
+    pub async fn smart_counts(&self) -> Result<Value, Error> {
+        let (starred, unread) = self
+            .read(|c| {
+                let n = |scope: &str| -> rusqlite::Result<i64> {
+                    c.query_row(&format!("select count(*) from messages m join folders f on f.id = m.folder_id where {}", smart_sql(scope).unwrap_or("0")), [], |r| r.get(0))
+                };
+                Ok((n("starred")?, n("unread")?))
+            })
+            .await?;
+        Ok(json!({ "starred": starred, "unread": unread }))
+    }
+
+    /// One list from the messages of several folders (`place`, on `m` and `f`), newest first.
+    async fn listing(&self, place: &str, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>, category: Option<&str>) -> Result<Value, Error> {
+        let place = place.to_string();
         let limit = limit.and_then(|l| l.parse::<f64>().ok()).map_or(50, |l| l as i64).min(300);
         let asc = sort == Some("date_asc");
         let mut cond = match filter {
@@ -183,7 +210,7 @@ impl Core {
                 let sql = format!(
                     "select {LIST_COLS}, f.id as fid, f.name as fname, a.id as aid, a.name as aname, {muted} as muted from messages m
                      join folders f on f.id = m.folder_id join accounts a on a.id = f.account_id
-                     where f.special_use = '\\Inbox' {cond} {after} and ?2 = ?2 and ?3 = ?3
+                     where {place} {cond} {after} and ?2 = ?2 and ?3 = ?3
                      order by m.date {dir}, m.id {dir} limit ?1"
                 );
                 c.prepare(&sql)?
@@ -220,6 +247,15 @@ impl Core {
     }
 }
 
+/// Which messages a smart folder holds (on `m` and `f`).
+fn smart_sql(scope: &str) -> Option<&'static str> {
+    Some(match scope {
+        "starred" => "m.flagged and coalesce(f.namespace, 'personal') = 'personal' and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')",
+        "unread" => "not m.seen and coalesce(f.namespace, 'personal') = 'personal' and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\Sent', '\\Drafts')",
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +281,43 @@ mod tests {
         let list = core.unified(None, None, None, None, None).await.unwrap();
         let flags: Vec<(String, bool)> = list["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["muted"].as_bool().unwrap_or(false))).collect();
         assert_eq!(flags, vec![(other.to_string(), false), (muted.to_string(), true)]);
+    }
+
+    #[tokio::test]
+    async fn smart_folders_gather_starred_and_unread_mail() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let ids = core.store.with(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', 'h', 993, 'tls', 'u', 'p', 'h', 465, 'tls', 'u', 'p', 0),
+                        ('b', 'Work', 'me@w.test', 'h', 993, 'tls', 'u', 'p', 'h', 465, 'tls', 'u', 'p', 0);
+                 insert into folders (id, account_id, path, name, special_use) values (1, 'a', 'INBOX', 'Inbox', '\\Inbox'), (2, 'a', 'Trash', 'Trash', '\\Trash'),
+                   (3, 'b', 'Projects', 'Projects', null), (4, 'b', 'Sent', 'Sent', '\\Sent');",
+            )
+            .unwrap();
+            let read_starred = add(c, 1, 1, "<1@x>", "", &[], "a@y.test", 1_000);
+            let unread = add(c, 3, 1, "<2@x>", "", &[], "b@y.test", 2_000);
+            let trashed = add(c, 2, 1, "<3@x>", "", &[], "c@y.test", 3_000);
+            let sent = add(c, 4, 1, "<4@x>", "", &[], "me@w.test", 4_000);
+            let unread_starred = add(c, 3, 2, "<5@x>", "", &[], "d@y.test", 5_000);
+            c.execute("update messages set seen = 1", []).unwrap();
+            c.execute("update messages set seen = 0 where id in (?1, ?2, ?3, ?4)", params![unread, trashed, sent, unread_starred]).unwrap();
+            c.execute("update messages set flagged = 1 where id in (?1, ?2, ?3)", params![read_starred, trashed, unread_starred]).unwrap();
+            [read_starred, unread, unread_starred]
+        });
+        let ids_of = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().parse::<i64>().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids_of(&core.smart_folder("starred", None, None, None, None).await.unwrap()), vec![ids[2], ids[0]]);
+        assert_eq!(ids_of(&core.smart_folder("unread", None, None, None, None).await.unwrap()), vec![ids[2], ids[1]]);
+        // with the list's own filters, and a page at a time
+        assert_eq!(ids_of(&core.smart_folder("starred", None, None, Some("unread"), None).await.unwrap()), vec![ids[2]]);
+        let first = core.smart_folder("unread", Some("1"), None, None, None).await.unwrap();
+        assert_eq!(ids_of(&first), vec![ids[2]]);
+        let next = core.smart_folder("unread", Some("1"), Some(&first["next"].to_string()), None, None).await.unwrap();
+        assert_eq!(ids_of(&next), vec![ids[1]]);
+        assert_eq!(core.smart_counts().await.unwrap(), json!({ "starred": 2, "unread": 2 }));
+        assert!(core.smart_folder("drafts", None, None, None, None).await.is_err());
+        assert_eq!(core.smart_folder("starred", None, None, None, None).await.unwrap()["items"][0]["accountName"], "Work");
     }
 }

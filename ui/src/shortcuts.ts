@@ -83,6 +83,7 @@ export const COMMANDS: CommandDef[] = [
   c("threads", "Group into conversations on or off", VIEW, "mail", [], { icon: "thread", words: "threads" }),
   c("saveSearch", "Save this search…", VIEW, "mail", [], { icon: "plus" }),
   c("source", "View source and headers", VIEW, "mail", [], { icon: "info", words: "raw headers" }),
+  c("makeFilter", "Make a filter from this message…", ACT, "mail", [], { icon: "filter", words: "rule sieve sort automatically" }),
   // the composer's own keys (the editor handles them; ⌘K there inserts a link, the palette stays out of it)
   c("send", "Send", WRITE, "composer", ["Mod+Enter"], { fixed: true, noPalette: true }),
   c("saveDraft", "Save the draft", WRITE, "composer", ["Mod+s"], { fixed: true, noPalette: true }),

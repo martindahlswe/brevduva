@@ -135,6 +135,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/follow-ups/{id}", delete(routes::cancel_follow_up))
         .route("/api/pending", get(routes::pending))
         .route("/api/unified/messages", get(routes::unified))
+        .route("/api/unified/counts", get(routes::smart_counts))
         // the split inbox: its tabs' counts, the senders in the Screener, and what you decide about them
         .route("/api/screener", get(routes::screener).post(routes::decide).patch(routes::set_split_inbox))
         .route("/api/screener/{address}", delete(routes::undecide))
@@ -147,6 +148,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/messages/{id}/attachments/{idx}", get(routes::message_attachment))
         .route("/api/messages/{id}/attachments/{idx}/save-to-nextcloud", post(routes::save_to_nextcloud))
         .route("/api/messages/{id}/task", post(routes::message_task))
+        .route("/api/messages/{id}/filter", get(routes::filter_hints))
         .route("/api/messages/{id}/event", post(routes::message_event))
         .route("/api/messages/{id}/talk", post(routes::message_talk))
         .route("/api/nextcloud", get(routes::nextcloud_status).delete(routes::nextcloud_disconnect))

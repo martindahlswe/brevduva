@@ -97,6 +97,14 @@ pub struct ManageSieve {
     io: Conn,
     buf: Vec<u8>,
     closed: Option<SieveError>,
+    /// The Sieve extensions the server has (its "SIEVE" capability), lowercase.
+    extensions: Vec<String>,
+}
+
+/// The extensions named in a capability listing.
+fn extensions_of(lines: &[Vec<String>]) -> Option<Vec<String>> {
+    let l = lines.iter().find(|l| l.first().is_some_and(|k| k.eq_ignore_ascii_case("SIEVE")))?;
+    Some(l.get(1).map(|v| v.split_ascii_whitespace().map(str::to_ascii_lowercase).collect()).unwrap_or_default())
 }
 
 /// Node's name for a connection failure ("ECONNREFUSED"), as NCMail reports it.
@@ -129,18 +137,23 @@ impl ManageSieve {
         };
         let secure = |e: brevduva_mail::imap::ImapError| err(format!("Could not secure the connection ({e})"));
         let mut m = match c.security {
-            Security::Tls => ManageSieve { io: Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?)), buf: Vec::new(), closed: None },
-            _ => ManageSieve { io: Conn::Plain(tcp), buf: Vec::new(), closed: None },
+            Security::Tls => ManageSieve { io: Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?)), buf: Vec::new(), closed: None, extensions: Vec::new() },
+            _ => ManageSieve { io: Conn::Plain(tcp), buf: Vec::new(), closed: None, extensions: Vec::new() },
         };
         // the greeting, with the capabilities
-        m.read().await?;
+        let hello = m.read().await?;
+        m.extensions = extensions_of(&hello.lines).unwrap_or_default();
         if c.security == Security::Starttls {
             m.cmd("STARTTLS", false).await?;
             // nothing may follow the OK before the handshake: the plain stream is taken back as it is
             let Conn::Plain(tcp) = std::mem::replace(&mut m.io, Conn::Gone) else { return Err(err("Could not secure the connection")) };
             m.io = Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?));
             m.buf.clear();
-            m.read().await?;
+            // the capabilities again, now over TLS (they may be more than before)
+            let hello = m.read().await?;
+            if let Some(x) = extensions_of(&hello.lines) {
+                m.extensions = x;
+            }
         }
         let token = base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", c.username, c.password));
         let r = m.cmd(&format!("AUTHENTICATE \"PLAIN\" \"{token}\""), true).await?;
@@ -297,6 +310,11 @@ impl ManageSieve {
         Ok(r)
     }
 
+    /// The Sieve extensions the server has ("fileinto", "body"…), lowercase.
+    pub fn extensions(&self) -> &[String] {
+        &self.extensions
+    }
+
     /// The scripts, and which is active.
     pub async fn list(&mut self) -> Result<Vec<(String, bool)>, SieveError> {
         let r = self.cmd("LISTSCRIPTS", false).await?;
@@ -336,5 +354,20 @@ impl ManageSieve {
     pub async fn close(mut self) {
         let _ = tokio::time::timeout(Duration::from_secs(2), self.send(b"LOGOUT\r\n")).await;
         self.io.shutdown().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_the_extensions() {
+        let lines = vec![
+            vec!["IMPLEMENTATION".to_string(), "Dovecot Pigeonhole".to_string()],
+            vec!["SIEVE".to_string(), "fileinto reject envelope Body imap4flags".to_string()],
+        ];
+        assert_eq!(extensions_of(&lines).unwrap(), ["fileinto", "reject", "envelope", "body", "imap4flags"]);
+        assert_eq!(extensions_of(&lines[..1]), None);
     }
 }
