@@ -302,7 +302,8 @@ fn autodiscover_request(email: &str) -> String {
     )
 }
 
-/// The `<Protocol>` blocks of an autodiscover answer of type `kind` (IMAP, SMTP): the best usable one, and its login.
+/// The `<Protocol>` blocks of an autodiscover answer of type `kind` (IMAP, SMTP): the best usable one (encrypted), and
+/// its login.
 fn autodiscover_server(xml: &str, kind: &str) -> Option<(Found, String)> {
     let lower = xml.to_ascii_lowercase();
     let mut out = Vec::new();
@@ -328,7 +329,8 @@ fn autodiscover_server(xml: &str, kind: &str) -> Option<(Found, String)> {
                 (_, false) => Security::Starttls,
             },
         };
-        if !public_host(&host) || !(1..65536).contains(&port) {
+        // unencrypted (SSL off, Encryption None): never offered, the password would cross the network readable
+        if security == Security::None || !public_host(&host) || !(1..65536).contains(&port) {
             continue;
         }
         out.push((Found { host, port: port as u16, security }, unescape(tag(body, "LoginName"))));
@@ -473,6 +475,13 @@ mod tests {
         assert_eq!(s.smtp, Found { host: "smtp.contoso.com".into(), port: 587, security: Security::Starttls });
         assert_eq!(s.username, Username::Local);
         assert_eq!(s.name.as_deref(), Some("Kim Akers"));
+        // only unencrypted servers: none offered (the form asks for them by hand)
+        let plain = AUTODISCOVER
+            .replace("<Port>993</Port><LoginName>kim</LoginName><SSL>on</SSL>", "<Port>143</Port><LoginName>kim</LoginName><SSL>off</SSL>")
+            .replace("<SSL>on</SSL><Encryption>TLS</Encryption>", "<SSL>on</SSL><Encryption>None</Encryption>");
+        assert!(parse_autodiscover(&plain, "kim@contoso.com").is_none());
+        let smtp_plain = AUTODISCOVER.replace("<SSL>on</SSL><Encryption>Auto</Encryption>", "<SSL>off</SSL>");
+        assert!(parse_autodiscover(&smtp_plain, "kim@contoso.com").is_none());
         // a redirect has no servers
         assert!(parse_autodiscover("<Autodiscover><Response><Account><Action>redirectAddr</Action><RedirectAddr>a@b.com</RedirectAddr></Account></Response></Autodiscover>", "kim@contoso.com").is_none());
         // the request carries the address, and nothing else of the person's
