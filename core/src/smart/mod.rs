@@ -50,6 +50,17 @@ const PREFILL: Duration = Duration::from_secs(120);
 /// Loading the model, besides: the page's patience is the sum ([`JobView::max_seconds`]).
 const LOAD: Duration = Duration::from_secs(60);
 const CACHE_ROWS: i64 = 500;
+/// The prompts' and the parser's version, in the keys of the answers kept: bump it when either changes how an answer
+/// comes out, so answers kept by an earlier version are asked again rather than shown.
+const ANSWERS_VERSION: u32 = 1;
+
+/// Where an answer is kept: the prompts' version, what was asked, the model, and the conversation (its first and
+/// newest message and how many were read).
+fn cache_key(kind: Kind, model: &str, ids: &[String]) -> String {
+    let kind = serde_json::to_value(kind).unwrap_or_default().as_str().unwrap_or("").to_string();
+    let (first, last) = (ids.first().map_or("", String::as_str), ids.last().map_or("", String::as_str));
+    format!("v{ANSWERS_VERSION}:{kind}:{model}:{first}:{last}:{}", ids.len())
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -451,7 +462,7 @@ impl Core {
         let chosen = self.chosen().await?;
         // the newest messages count most; the conversation's first one says what it's about
         let ids: Vec<String> = if ids.len() > MAX_MESSAGES { [&ids[..1], &ids[ids.len() - (MAX_MESSAGES - 1)..]].concat() } else { ids };
-        let key = format!("{}:{}:{}:{}:{}", serde_json::to_value(kind).unwrap_or_default().as_str().unwrap_or(""), chosen.id, ids.first().cloned().unwrap_or_default(), ids.last().cloned().unwrap_or_default(), ids.len());
+        let key = cache_key(kind, &chosen.id, &ids);
         let id = store::new_id();
         let limits = limits(kind);
         let max_seconds = (LOAD + PREFILL + limits.time).as_secs();
@@ -637,41 +648,48 @@ impl Core {
         if !self.going_on(cancel).await {
             return Ok(None);
         }
-        // what's asked, and how the answer is read
-        let (system, mut user, grammar, lang, owner) = match read {
-            Some((mails, lang, me, owner)) => {
-                self.set_status(id, "reading");
-                let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
-                let count = |s: &str| model.count_tokens(s);
-                let text = prompts::conversation(&mails, budget, &count);
-                let (s, u) = if kind == Kind::Summary { prompts::summary_prompt(lang, &me, &text) } else { prompts::actions_prompt(lang, &me, &today, &text) };
-                (s, u, if kind == Kind::Summary { prompts::summary_grammar() } else { prompts::actions_grammar() }, lang, owner)
-            }
-            None => {
-                let lang = prompts::language(question);
-                let (s, u) = prompts::query_prompt(lang, &today, question);
-                (s, u, prompts::query_grammar(), lang, String::new())
-            }
-        };
-        if chosen.thinks {
-            user.push(brevduva_llm::Part::text(" /no_think"));
+        if read.is_some() {
+            self.set_status(id, "reading");
         }
-        self.set_status(id, "writing");
         let (smart, job) = (self.smart().clone(), id.to_string());
         let stop = cancel.clone();
+        let (thinks, question_owned) = (chosen.thinks, question.to_string());
+        // the prompt (counting the mail's tokens, a while on a long conversation) and the answer, off the async threads
         let out = crate::blocking(move || {
+            let question = question_owned.as_str();
+            // what's asked, and how the answer is read
+            let (system, mut user, grammar, lang, owner) = match read {
+                Some((mails, lang, me, owner)) => {
+                    let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
+                    let count = |s: &str| model.count_tokens(s);
+                    let text = prompts::conversation(&mails, budget, &count);
+                    let (s, u) = if kind == Kind::Summary { prompts::summary_prompt(lang, &me, &text) } else { prompts::actions_prompt(lang, &me, &today, &text) };
+                    (s, u, if kind == Kind::Summary { prompts::summary_grammar() } else { prompts::actions_grammar() }, lang, owner)
+                }
+                None => {
+                    let lang = prompts::language(question);
+                    let (s, u) = prompts::query_prompt(lang, &today, question);
+                    (s, u, prompts::query_grammar(), lang, String::new())
+                }
+            };
+            if thinks {
+                user.push(brevduva_llm::Part::text(" /no_think"));
+            }
+            if let Some(j) = lock(&smart.jobs).get_mut(&job) {
+                j.view.status = "writing";
+            }
             let req = Request { system: &system, user: &user, grammar: Some(&grammar), max_tokens: l.tokens, max_prefill: PREFILL, max_time: l.time, temperature: l.temperature };
             let mut progress = |n: usize| {
                 if let Some(j) = lock(&smart.jobs).get_mut(&job) {
                     j.view.tokens = n;
                 }
             };
-            model.generate(&req, &stop, &mut progress)
+            model.generate(&req, &stop, &mut progress).map(|out| (out, lang, owner))
         })
         .await;
         // the idle timer starts whatever happened
         self.unload_when_idle();
-        let out = out?.map_err(|e| match e {
+        let (out, lang, owner) = out?.map_err(|e| match e {
             brevduva_llm::LlmError::TooLong { .. } => refuse(Refusal::TooLarge, "The conversation is too long for the model."),
             brevduva_llm::LlmError::TooSlow { .. } => refuse(Refusal::Unavailable, TOO_SLOW),
             brevduva_llm::LlmError::Unsupported => refuse(Refusal::Unavailable, UNSUPPORTED),
@@ -728,6 +746,29 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answers_kept_are_known_by_the_prompts_version() {
+        let ids = ["7".to_string(), "9".to_string(), "12".to_string()];
+        assert_eq!(cache_key(Kind::Summary, "qwen2.5-1.5b", &ids), format!("v{ANSWERS_VERSION}:summary:qwen2.5-1.5b:7:12:3"));
+        assert_eq!(cache_key(Kind::Actions, "file-ab", &ids[..1]), format!("v{ANSWERS_VERSION}:actions:file-ab:7:7:1"));
+        // a key from before the version was in it (1.2.0) is never asked for
+        assert!(!cache_key(Kind::Summary, "qwen2.5-1.5b", &ids).starts_with("summary:"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_kept_by_another_version_is_not_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        account(&core, "a").await;
+        let ids = ["1".to_string(), "2".to_string()];
+        let old = format!("v{}:summary:m:1:2:2", ANSWERS_VERSION - 1);
+        core.keep(&old, "a", &json!({ "x": 1 })).await.unwrap();
+        core.keep("summary:m:1:2:2", "a", &json!({ "x": 1 })).await.unwrap();
+        assert!(core.cached(&cache_key(Kind::Summary, "m", &ids)).await.unwrap().is_none());
+        core.keep(&cache_key(Kind::Summary, "m", &ids), "a", &json!({ "x": 2 })).await.unwrap();
+        assert_eq!(core.cached(&cache_key(Kind::Summary, "m", &ids)).await.unwrap().unwrap()["x"], json!(2));
+    }
 
     #[test]
     fn a_question_as_plain_words() {
