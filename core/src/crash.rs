@@ -257,35 +257,61 @@ pub fn format(r: &Report) -> String {
 
 struct Patterns {
     url: Regex,
+    secret: Regex,
+    scheme: Regex,
+    login: Regex,
+    named: Regex,
     email: Regex,
     subject: Regex,
     quoted: Regex,
     curly: Regex,
+    ticked: Regex,
     ip: Regex,
+    ipv6: Regex,
     host: Regex,
 }
+
+/// A mail address's characters, any script ("åsa@brevlåda.se").
+const ADDRESS: &str = r"[\p{L}\p{M}\p{N}._%+\-]+@[\p{L}\p{M}\p{N}\-]+(?:\.[\p{L}\p{M}\p{N}\-]+)*";
 
 fn patterns() -> &'static Patterns {
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| Patterns {
         url: Regex::new(r#"\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s"'<>()\[\]{}]+"#).unwrap(),
-        email: Regex::new(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*").unwrap(),
+        secret: Regex::new(r"(?i)\b(password|passwd|pwd|pass|token|secret|api[_\-]?key)(\s*[:=]\s*)\S+").unwrap(),
+        scheme: Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=\-]+").unwrap(),
+        // IMAP's LOGIN command (upper case, or after a command tag): everything after it is the user name and password
+        login: Regex::new(r"\b(LOGIN|[A-Za-z]*\d+[A-Za-z0-9.]*\s+(?i:login))\s+\S+.*").unwrap(),
+        // "Anna Berg <anna@example.com>", "\"Berg, Anna\" <anna@example.com>": the name goes with the address
+        named: Regex::new(&format!(r#"(?:"[^"\n]*"\s*|(?:\p{{Lu}}[\p{{L}}\p{{M}}'.\-]*\s+){{1,4}})?<\s*{ADDRESS}\s*>"#)).unwrap(),
+        email: Regex::new(ADDRESS).unwrap(),
         subject: Regex::new(r"(?i)\b(subject|title|summary)(\s*[:=]\s*).*").unwrap(),
         quoted: Regex::new(r#""[^"\n]*""#).unwrap(),
         curly: Regex::new(r"[“”][^“”\n]*[“”]").unwrap(),
-        ip: Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\[[0-9A-Fa-f:]{2,}\]").unwrap(),
-        host: Regex::new(r"\b(?:[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?\.)+([A-Za-z]{2,63})\b").unwrap(),
+        ticked: Regex::new(r"`([^`\n]*)`").unwrap(),
+        ip: Regex::new(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\[[0-9A-Fa-f:]{2,}(?:%[A-Za-z0-9]+)?\]").unwrap(),
+        // full (eight groups) or with "::" (checked further in redact: it has a digit, and isn't part of a word)
+        ipv6: Regex::new(r"(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4})*)?(?:%[A-Za-z0-9]+)?").unwrap(),
+        host: Regex::new(r"\b(?:[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}\-]{0,61}[\p{L}\p{M}\p{N}])?\.)+(\p{L}{2,63})\b").unwrap(),
     })
 }
 
-/// Endings that make a word a file, not a server ("sync.rs", "service.log").
+/// Endings that make a word a file, not a server ("service.log").
 const FILE_ENDINGS: &[&str] = &[
-    "rs", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "log", "txt", "toml", "lock", "html", "css", "so", "dylib", "dll",
-    "exe", "app", "pem", "db", "sqlite", "plist", "framework", "wasm", "map", "eml", "ics", "vcf", "png", "jpg", "svg",
+    "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "log", "txt", "toml", "lock", "html", "css", "dylib", "dll", "exe", "pem",
+    "db", "sqlite", "plist", "framework", "wasm", "map", "eml", "ics", "vcf", "png", "jpg", "svg",
 ];
+/// Endings that are also real top-level domains (Serbia, Somalia, Google's .app): a file only in a path ("src/sync.rs",
+/// "/usr/lib/libssl.so") or with a line number ("sync.rs:12"); otherwise a server.
+const FILE_OR_SERVER: &[&str] = &["rs", "so", "app"];
 
-/// Takes out what could say who the person is or whom they write with: mail addresses, links, subjects (and quoted
-/// text, as the log quotes subjects and names), IP addresses and server names. The home folder becomes "~".
+/// Backtick-quoted text is code ("`Option::unwrap()`"), unless it is long, has spaces or non-ASCII letters: then it
+/// came from the data (a panic about a string quotes the string: "… of `Hej på dig`").
+const CODE_MAX: usize = 40;
+
+/// Takes out what could say who the person is or whom they write with: mail addresses (with the name before them),
+/// links, subjects (and quoted text, as the log quotes subjects and names), passwords and tokens, IP addresses and
+/// server names. The home folder becomes "~".
 pub fn redact(s: &str) -> String {
     let p = patterns();
     let mut out = s.to_owned();
@@ -295,16 +321,48 @@ pub fn redact(s: &str) -> String {
         }
     }
     out = p.url.replace_all(&out, "<link>").into_owned();
+    out = p.login.replace_all(&out, "$1 <removed>").into_owned();
+    out = p.scheme.replace_all(&out, "$1 <removed>").into_owned();
+    out = p.secret.replace_all(&out, "$1$2<removed>").into_owned();
+    out = p.named.replace_all(&out, "<address>").into_owned();
     out = p.email.replace_all(&out, "<address>").into_owned();
     out = p.subject.replace_all(&out, "$1$2<removed>").into_owned();
     out = p.quoted.replace_all(&out, "\"…\"").into_owned();
     out = p.curly.replace_all(&out, "“…”").into_owned();
+    out = p
+        .ticked
+        .replace_all(&out, |c: &regex::Captures| {
+            let inner = &c[1];
+            let data = inner.chars().count() > CODE_MAX || inner.chars().any(|ch| ch.is_whitespace() || !ch.is_ascii());
+            if data { "`…`".to_owned() } else { c[0].to_owned() }
+        })
+        .into_owned();
     out = p.ip.replace_all(&out, "<server>").into_owned();
+    let src = out.clone();
+    out = p
+        .ipv6
+        .replace_all(&src, |c: &regex::Captures| {
+            let m = c.get(0).unwrap();
+            let word = |ch: char| ch.is_alphanumeric() || ch == '_' || ch == ':';
+            let alone = !src[..m.start()].chars().next_back().is_some_and(word) && !src[m.end()..].chars().next().is_some_and(word);
+            let address = m.as_str().chars().any(|ch| ch.is_ascii_digit()) && (m.as_str().contains("::") || m.as_str().matches(':').count() == 7);
+            if alone && address { "<server>".to_owned() } else { m.as_str().to_owned() }
+        })
+        .into_owned();
+    let src = out.clone();
     out = p
         .host
-        .replace_all(&out, |c: &regex::Captures| {
-            let end = c[1].to_ascii_lowercase();
-            if FILE_ENDINGS.contains(&end.as_str()) { c[0].to_owned() } else { "<server>".to_owned() }
+        .replace_all(&src, |c: &regex::Captures| {
+            let m = c.get(0).unwrap();
+            let end = c[1].to_lowercase();
+            let file = FILE_ENDINGS.contains(&end.as_str())
+                || (FILE_OR_SERVER.contains(&end.as_str()) && {
+                    let in_path = src[..m.start()].ends_with(['/', '\\']);
+                    let after = &src[m.end()..];
+                    let line = after.strip_prefix(':').is_some_and(|a| a.starts_with(|ch: char| ch.is_ascii_digit()));
+                    in_path || line
+                });
+            if file { m.as_str().to_owned() } else { "<server>".to_owned() }
         })
         .into_owned();
     out
@@ -413,7 +471,7 @@ mod tests {
         let r = redact(
             "2026-12-12T10:00:00Z background sync failed: connecting to imap.example.com:993 for Anna <anna.b@mail.example.org>: timed out",
         );
-        assert_eq!(r, "2026-12-12T10:00:00Z background sync failed: connecting to <server>:993 for Anna <<address>>: timed out");
+        assert_eq!(r, "2026-12-12T10:00:00Z background sync failed: connecting to <server>:993 for <address>: timed out");
         assert_eq!(redact("queued message 12 \"Lunch on Friday?\" could not be sent"), "queued message 12 \"…\" could not be sent");
         assert_eq!(redact("Subject: Salary review 2027"), "Subject: <removed>");
         assert_eq!(redact("the event “Dentist” was moved"), "the event “…” was moved");
@@ -425,6 +483,56 @@ mod tests {
         if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
             assert_eq!(redact(&format!("{home}/Library/x.rs")), "~/Library/x.rs");
         }
+    }
+
+    #[test]
+    fn text_quoted_in_backticks_is_taken_out_when_it_is_not_code() {
+        // Rust's message for a string cut inside a letter quotes the whole string
+        let m = "byte index 7 is not a char boundary; it is inside 'å' (bytes 6..8) of `Hej Anna, vi ses på fredag`";
+        assert_eq!(redact(m), "byte index 7 is not a char boundary; it is inside 'å' (bytes 6..8) of `…`");
+        assert_eq!(redact("of `Lönesamtal`"), "of `…`");
+        assert_eq!(redact(&format!("of `{}`", "x".repeat(41))), "of `…`");
+        assert_eq!(redact("called `Option::unwrap()` on a `None` value"), "called `Option::unwrap()` on a `None` value");
+    }
+
+    #[test]
+    fn addresses_in_any_script_go_whole_with_their_names() {
+        assert_eq!(redact("from åsa@exempel.se today"), "from <address> today");
+        assert_eq!(redact("to björn.öberg@brevlåda.se"), "to <address>");
+        assert_eq!(redact("server brevlåda.se refused"), "server <server> refused");
+        assert_eq!(redact("from Anna Berg <anna@example.com>: ok"), "from <address>: ok");
+        assert_eq!(redact("from \"Berg, Anna\" <anna@example.com>"), "from <address>");
+        assert_eq!(redact("from Åsa Öberg <asa@example.com>"), "from <address>");
+    }
+
+    #[test]
+    fn ipv6_addresses_go_but_times_and_paths_stay() {
+        assert_eq!(redact("connect to 2001:db8::1 failed"), "connect to <server> failed");
+        assert_eq!(redact("connect to fe80::1%en0 failed"), "connect to <server> failed");
+        assert_eq!(redact("listening on ::1 port 3000"), "listening on <server> port 3000");
+        assert_eq!(redact("peer 2001:0db8:0000:0000:0000:ff00:0042:8329"), "peer <server>");
+        assert_eq!(redact("at 10:00:00.000Z in f64::NAN and Bad::Thing"), "at 10:00:00.000Z in f64::NAN and Bad::Thing");
+    }
+
+    #[test]
+    fn rs_so_and_app_are_files_only_in_paths_or_with_a_line() {
+        assert_eq!(redact("at core/src/sync.rs:12:5"), "at core/src/sync.rs:12:5");
+        assert_eq!(redact("in sync.rs:12"), "in sync.rs:12");
+        assert_eq!(redact("loading /usr/lib/libssl.so"), "loading /usr/lib/libssl.so");
+        assert_eq!(redact("/Applications/Brevduva.app/Contents"), "/Applications/Brevduva.app/Contents");
+        assert_eq!(redact("connecting to mail.example.rs"), "connecting to <server>");
+        assert_eq!(redact("connecting to posta.so and calendar.app"), "connecting to <server> and <server>");
+    }
+
+    #[test]
+    fn passwords_tokens_and_logins_go() {
+        assert_eq!(redact("Authorization: Bearer eyJhbGciOi.abc-123"), "Authorization: Bearer <removed>");
+        assert_eq!(redact("header Basic YW5uYTpodW50ZXIy sent"), "header Basic <removed> sent");
+        assert_eq!(redact("url had password=hunter2&x=1"), "url had password=<removed>");
+        assert_eq!(redact("token: abc123"), "token: <removed>");
+        assert_eq!(redact("C: a1 LOGIN anna hunter2"), "C: a1 LOGIN <removed>");
+        assert_eq!(redact("a1 login \"anna\" \"hunter 2\""), "a1 login <removed>");
+        assert_eq!(redact("Login failed: the server did not accept the LOGIN"), "Login failed: the server did not accept the LOGIN");
     }
 
     #[test]
