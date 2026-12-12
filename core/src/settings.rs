@@ -129,7 +129,8 @@ impl Core {
         }
     }
 
-    /// The servers for the domain of `email`, from its autoconfig file, its DNS records or Thunderbird's list.
+    /// The servers for `email`, from its domain's autoconfig file, Thunderbird's list, its DNS records, its autodiscover
+    /// file or, failing those, mail servers that answer at the usual names (discover.rs).
     pub async fn lookup_servers(&self, email: &str) -> Result<Lookup, Error> {
         let email = email.trim().to_lowercase();
         let domain = match email.rsplit_once('@') {
@@ -152,7 +153,7 @@ impl Core {
             }
             l.recent.push(Instant::now());
         }
-        let found = discover(&domain, true).await.map_err(|e| Error::Refused(Refusal::BadInput, e.to_string()))?;
+        let found = discover(&domain, Some(&email), true).await.map_err(|e| Error::Refused(Refusal::BadInput, e.to_string()))?;
         let mut l = self.lookups.lock().unwrap_or_else(|p| p.into_inner());
         if l.found.len() > 5000 {
             l.found.retain(|_, (at, _)| at.elapsed() < KEEP_FOUND);
