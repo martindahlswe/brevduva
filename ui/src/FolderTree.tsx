@@ -1,11 +1,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { api, bulk, can, folderPath, isShared, undoMove, type Folder } from "./api.ts";
+import { api, bulk, can, folderName, folderPath, isShared, undoMove, type Folder } from "./api.ts";
+import { t, tn, fmtNumber, useLang } from "./i18n.ts";
 import { settingsPath } from "./wording.ts";
 import { ShareFolder } from "./modals.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { prefetch, openingListPath } from "./cache.ts";
 import { Icon, folderIcon } from "./icons.tsx";
 import { IconButton, useDialog, useToast, type MenuItem } from "./ui.tsx";
+import { VipNavItem, VIP_FOLDER } from "./vips.tsx";
 const bulkMove = bulk;
 const SPECIAL_ORDER = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 
@@ -47,7 +49,7 @@ export function buildTree(folders: Folder[]): Node[] {
 
 /** The top of someone else's folders: "Shared with you" for other users' folders, "Public folders" for a public namespace. */
 const rootLabel = (f: Folder | undefined, selectable: boolean) =>
-  !f || selectable || !isShared(f) ? null : f.namespace === "other" && !f.sharedOwner ? "Shared with you" : f.namespace === "shared" && !f.path.includes(f.delimiter || "/") ? "Public folders" : null;
+  !f || selectable || !isShared(f) ? null : f.namespace === "other" && !f.sharedOwner ? t("Shared with you") : f.namespace === "shared" && !f.path.includes(f.delimiter || "/") ? t("Public folders") : null;
 
 const unseenTotal = (n: Node): number => (n.folder?.unseen ?? 0) + n.children.reduce((s, c) => s + unseenTotal(c), 0);
 /** The branches above a folder, outermost first. */
@@ -79,6 +81,7 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   /** Opens this account's settings (from the right-click menu on its name). */
   onAccountSettings?: () => void;
 }) {
+  useLang(); // memo: redraw when the language changes
   const [sharing, setSharing] = useState<Folder | null>(null);
   const storeKey = `ncmail.expanded.${accountId}`;
   const [open, setOpen] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(storeKey) ?? "[]")));
@@ -88,12 +91,12 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   const toast = useToast();
   const dialog = useDialog();
   const ctx = useContextMenu();
-  const msgs = (n: number) => `${n.toLocaleString()} ${n === 1 ? "message" : "messages"}`;
+  const msgs = (n: number) => tn("{count} message", "{count} messages", n, { count: fmtNumber(n) });
   /** Said as the message list says it: "Archived 3 messages", "Moved 1 message to Clients/Acme", with Undo. */
-  const moved = (n: number, to: Folder, token: string | null, what = to.specialUse === "\\Archive" ? `Archived ${msgs(n)}` : `Moved ${msgs(n)} to ${to.specialUse === "\\Inbox" ? "Inbox" : folderPath(to)}`) => {
-    toast({ message: what, action: token ? { label: "Undo", run: () => undoMove(token).then(() => { window.dispatchEvent(new Event("brevduva:bulkmoved")); onMoved(); }).catch((e) => toast({ message: e.message, kind: "error" })) } : undefined });
+  const moved = (n: number, to: Folder, token: string | null, what = to.specialUse === "\\Archive" ? tn("Archived {count} message", "Archived {count} messages", n) : tn("Moved {count} message to {folder}", "Moved {count} messages to {folder}", n, { folder: folderPath(to) })) => {
+    toast({ message: what, action: token ? { label: t("Undo"), run: () => undoMove(token).then(() => { window.dispatchEvent(new Event("brevduva:bulkmoved")); onMoved(); }).catch((e) => toast({ message: e.message, kind: "error" })) } : undefined });
   };
-  const filtersPage = settingsPath(heading, "Filters and vacation");
+  const filtersPage = settingsPath(heading, t("Filters and vacation"));
 
   const toggle = (key: string) => setOpen((cur) => {
     const next = new Set(cur);
@@ -127,19 +130,19 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
 
   /** New folder at the top of the account, or inside `parent`. */
   const createFolder = async (parent?: Folder) => {
-    const name = await dialog.prompt({ title: parent ? `New folder in ${parent.name}` : "New folder", label: "Name", confirmLabel: "Create",
-      message: parent ? undefined : "The folder is created on your mail server, so it shows in your other mail apps too." });
+    const name = await dialog.prompt({ title: parent ? t("New folder in {folder}", { folder: folderName(parent) }) : t("New folder"), label: t("Name"), confirmLabel: t("Create"),
+      message: parent ? undefined : t("The folder is created on your mail server, so it shows in your other mail apps too.") });
     if (!name) return;
     try {
       await api(`/accounts/${accountId}/folders`, { method: "POST", body: JSON.stringify({ name, parentId: parent?.id ?? null }) });
       if (parent) expandKeys([parent.path]);
-      toast({ kind: "success", message: `Created ${name}` });
+      toast({ kind: "success", message: t("Created {name}", { name }) });
       changed();
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
 
   const renameFolder = async (f: Folder) => {
-    const name = await dialog.prompt({ title: `Rename ${f.name}`, label: "New name", initial: f.name, confirmLabel: "Rename" });
+    const name = await dialog.prompt({ title: t("Rename {folder}", { folder: folderName(f) }), label: t("New name"), initial: f.name, confirmLabel: t("Rename") });
     if (!name || name === f.name) return;
     try {
       const r = await api<{ path: string; filtersUpdated: number; filtersNotUpdated?: number; filtersPending?: boolean; filtersFailed?: boolean }>(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
@@ -150,12 +153,12 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
         localStorage.setItem(storeKey, JSON.stringify([...next]));
         return next;
       });
-      const filters = r.filtersUpdated ? ` ${r.filtersUpdated === 1 ? "1 filter now files" : `${r.filtersUpdated} filters now file`} into the new name.` : "";
-      const left = r.filtersNotUpdated ? ` ${r.filtersNotUpdated === 1 ? "1 filter still files" : `${r.filtersNotUpdated} filters still file`} into the old name, because the new folder path is too long for a filter: change ${r.filtersNotUpdated === 1 ? "it" : "them"} in ${filtersPage}.` : "";
-      const later = r.filtersPending ? " Your filters that file into it are being updated to the new name." : "";
-      const failed = r.filtersFailed ? ` Your filters could not be updated to the new name: check them in ${filtersPage}.` : "";
+      const filters = r.filtersUpdated ? tn("{count} filter now files into the new name.", "{count} filters now file into the new name.", r.filtersUpdated) : "";
+      const left = r.filtersNotUpdated ? tn("{count} filter still files into the old name, because the new folder path is too long for a filter: change it in {page}.", "{count} filters still file into the old name, because the new folder path is too long for a filter: change them in {page}.", r.filtersNotUpdated, { page: filtersPage }) : "";
+      const later = r.filtersPending ? t("Your filters that file into it are being updated to the new name.") : "";
+      const failed = r.filtersFailed ? t("Your filters could not be updated to the new name: check them in {page}.", { page: filtersPage }) : "";
       const note = !!(left || failed);
-      toast({ kind: note ? "info" : "success", message: `Renamed to ${name}.${filters}${later}${left}${failed}`, ttl: note ? 12000 : undefined });
+      toast({ kind: note ? "info" : "success", message: [t("Renamed to {name}.", { name }), filters, later, left, failed].filter(Boolean).join(" "), ttl: note ? 12000 : undefined });
       changed();
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
@@ -164,23 +167,26 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     const delim = f.delimiter || "/";
     const below = folders.filter((x) => x.id !== f.id && inside(x.path, f.path, delim));
     const count = [f, ...below].reduce((s, x) => s + (x.total ?? 0), 0);
-    const parts = [below.length ? `its ${below.length === 1 ? "subfolder" : `${below.length} subfolders`}` : "", count ? `${count === 1 ? "1 message" : `${count.toLocaleString()} messages`}` : ""].filter(Boolean);
-    const what = parts.length ? `${f.name}, with ${parts.join(" and ")},` : f.name;
+    const name = folderName(f);
+    const subs = below.length ? tn("its subfolder", "its {count} subfolders", below.length) : "";
+    const n = count ? msgs(count) : "";
+    const what = subs && n ? t("{folder}, with {subfolders} and {messages},", { folder: name, subfolders: subs, messages: n })
+      : subs || n ? t("{folder}, with {contents},", { folder: name, contents: subs || n }) : name;
     const ok = await dialog.confirm(permanent
-      ? { title: `Delete ${f.name} forever?`, message: `${what} is deleted from your mail server. This cannot be undone.`, confirmLabel: "Delete forever", danger: true }
-      : { title: `Delete ${f.name}?`, message: `${what} is moved to Trash, where you can delete it forever.`, confirmLabel: "Move to Trash", danger: true });
+      ? { title: t("Delete {folder} forever?", { folder: name }), message: t("{what} is deleted from your mail server. This cannot be undone.", { what }), confirmLabel: t("Delete forever"), danger: true }
+      : { title: t("Delete {folder}?", { folder: name }), message: t("{what} is moved to Trash, where you can delete it forever.", { what }), confirmLabel: t("Move to Trash"), danger: true });
     if (!ok) return;
     try {
       const r = await api<{ movedToTrash: boolean; filtersStillUsing: number }>(`/folders/${f.id}${permanent ? "?permanent=1" : ""}`, { method: "DELETE" });
       const gone = !r.movedToTrash && activeId && (activeId === f.id || below.some((x) => x.id === activeId));
       if (gone) { const inbox = folders.find(isInbox); if (inbox) onSelect(inbox.id); }
-      const filters = r.filtersStillUsing ? ` ${r.filtersStillUsing === 1 ? "A filter still files" : `${r.filtersStillUsing} filters still file`} mail into it and would create it again: change ${r.filtersStillUsing === 1 ? "it" : "them"} in ${filtersPage}.` : "";
+      const filters = r.filtersStillUsing ? tn("A filter still files mail into it and would create it again: change it in {page}.", "{count} filters still file mail into it and would create it again: change them in {page}.", r.filtersStillUsing, { page: filtersPage }) : "";
       // Undo puts it back where it was, under its old name
       const cut = f.path.lastIndexOf(delim);
       const parent = cut < 0 ? null : folders.find((x) => x.path === f.path.slice(0, cut));
-      const undo = r.movedToTrash && (cut < 0 || parent) ? { label: "Undo", run: () => api(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name: f.name, parentId: parent?.id ?? null }) })
-        .then(() => { toast({ kind: "success", message: `Restored ${f.name}` }); changed(); }).catch((e: any) => toast({ kind: "error", message: e.message })) } : undefined;
-      toast({ kind: r.filtersStillUsing ? "info" : "success", message: `${r.movedToTrash ? `Moved ${f.name} to Trash` : `Deleted ${f.name}`}.${filters}`, action: undo, ttl: r.filtersStillUsing ? 12000 : undefined });
+      const undo = r.movedToTrash && (cut < 0 || parent) ? { label: t("Undo"), run: () => api(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name: f.name, parentId: parent?.id ?? null }) })
+        .then(() => { toast({ kind: "success", message: t("Restored {folder}", { folder: name }) }); changed(); }).catch((e: any) => toast({ kind: "error", message: e.message })) } : undefined;
+      toast({ kind: r.filtersStillUsing ? "info" : "success", message: [r.movedToTrash ? t("Moved {folder} to Trash.", { folder: name }) : t("Deleted {folder}.", { folder: name }), filters].filter(Boolean).join(" "), action: undo, ttl: r.filtersStillUsing ? 12000 : undefined });
       changed();
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
@@ -188,23 +194,23 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   const menuFor = (n: Node, f: Folder | undefined): MenuItem[] => {
     const items: MenuItem[] = [];
     if (f?.selectable) {
-      items.push({ label: "Open", icon: "folderOpen", hint: GO_HINT[f.specialUse ?? ""], onClick: () => onSelect(f.id) });
-      items.push({ label: "Refresh", icon: "refresh", onClick: async () => { await api(`/folders/${f.id}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }, 800); } });
-      if (f.unseen > 0) items.push({ label: `Mark all ${f.unseen.toLocaleString()} as read`, icon: "mailOpen", onClick: async () => {
-        try { await bulk({ action: "read", scope: "folder", folderId: f.id, unreadOnly: true }); toast({ kind: "success", message: `Marked everything in ${f.name} as read` }); onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }
+      items.push({ label: t("Open"), icon: "folderOpen", hint: GO_HINT[f.specialUse ?? ""], onClick: () => onSelect(f.id) });
+      items.push({ label: t("Refresh"), icon: "refresh", onClick: async () => { await api(`/folders/${f.id}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }, 800); } });
+      if (f.unseen > 0) items.push({ label: t("Mark all {count} as read", { count: fmtNumber(f.unseen) }), icon: "mailOpen", onClick: async () => {
+        try { await bulk({ action: "read", scope: "folder", folderId: f.id, unreadOnly: true }); toast({ kind: "success", message: t("Marked everything in {folder} as read", { folder: folderName(f) }) }); onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }
         catch (e: any) { toast({ kind: "error", message: e.message }); } } });
       if ((f.specialUse === "\\Trash" || f.specialUse === "\\Junk") && f.total > 0) {
         const trash = f.specialUse === "\\Trash";
         // emptying Trash deletes forever; junk goes to Trash, with Undo like any other move there
-        items.push({ divider: true, label: "" }, { label: trash ? `Empty Trash (${f.total.toLocaleString()})…` : `Move all junk to Trash (${f.total.toLocaleString()})…`, icon: "trash", danger: true, onClick: async () => {
+        items.push({ divider: true, label: "" }, { label: trash ? t("Empty Trash ({count})…", { count: fmtNumber(f.total) }) : t("Move all junk to Trash ({count})…", { count: fmtNumber(f.total) }), icon: "trash", danger: true, onClick: async () => {
           const ok = await dialog.confirm(trash
-            ? { title: `Empty ${f.name}?`, message: `All ${msgs(f.total)} in it are deleted forever. This cannot be undone.`, confirmLabel: "Empty Trash", danger: true }
-            : { title: "Move all junk to Trash?", message: `All ${msgs(f.total)} in ${f.name} are moved to Trash.`, confirmLabel: "Move to Trash", danger: true });
+            ? { title: t("Empty {folder}?", { folder: folderName(f) }), message: tn("The {count} message in it is deleted forever. This cannot be undone.", "All {count} messages in it are deleted forever. This cannot be undone.", f.total), confirmLabel: t("Empty Trash"), danger: true }
+            : { title: t("Move all junk to Trash?"), message: tn("The {count} message in {folder} is moved to Trash.", "All {count} messages in {folder} are moved to Trash.", f.total, { folder: folderName(f) }), confirmLabel: t("Move to Trash"), danger: true });
           if (!ok) return;
           try {
             const r = await bulk({ action: "delete", scope: "folder", folderId: f.id });
-            if (trash) toast({ kind: "success", message: `Emptied Trash: deleted ${msgs(r.affected)} forever` });
-            else moved(r.affected, f, r.undo, `Moved ${msgs(r.affected)} to Trash`);
+            if (trash) toast({ kind: "success", message: tn("Emptied Trash: deleted {count} message forever", "Emptied Trash: deleted {count} messages forever", r.affected) });
+            else moved(r.affected, f, r.undo, tn("Moved {count} message to Trash", "Moved {count} messages to Trash", r.affected));
             onMoved(); window.dispatchEvent(new Event("brevduva:bulkmoved"));
           } catch (e: any) { toast({ kind: "error", message: e.message }); } } });
       }
@@ -212,23 +218,23 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     // making, renaming and deleting folders, where the server allows it
     if (f && !(isShared(f) && !f.selectable && !(f.rights ?? "").includes("k"))) {
       const manage: MenuItem[] = [];
-      if (mayCreateIn(f)) manage.push({ label: "New folder inside…", icon: "plus", onClick: () => createFolder(f) });
+      if (mayCreateIn(f)) manage.push({ label: t("New folder inside…"), icon: "plus", onClick: () => createFolder(f) });
       if (mayManage(f)) {
         const trash = folders.find((x) => x.specialUse === "\\Trash" && own(x));
         const permanent = !own(f) || !trash || inside(f.path, trash.path, trash.delimiter || f.delimiter || "/");
-        manage.push({ label: "Rename…", icon: "edit", onClick: () => renameFolder(f) },
-          { label: permanent ? "Delete forever…" : "Delete folder…", icon: "trash", danger: true, onClick: () => deleteFolder(f, permanent) });
+        manage.push({ label: t("Rename…"), icon: "edit", onClick: () => renameFolder(f) },
+          { label: permanent ? t("Delete forever…") : t("Delete folder…"), icon: "trash", danger: true, onClick: () => deleteFolder(f, permanent) });
       }
       if (manage.length) { if (items.length) items.push({ divider: true, label: "" }); items.push(...manage); }
     }
     // who may use the folder: your own (when the server can share), or any where the server lets you manage access
-    if (f?.selectable && canShare && (!isShared(f) || (f.rights ?? "").includes("a"))) items.push({ divider: true, label: "" }, { label: "Sharing…", icon: "user", onClick: () => setSharing(f) });
+    if (f?.selectable && canShare && (!isShared(f) || (f.rights ?? "").includes("a"))) items.push({ divider: true, label: "" }, { label: t("Sharing…"), icon: "user", onClick: () => setSharing(f) });
     if (f && isShared(f) && f.selectable) {
-      const how = !can(f, "r") ? "no access" : can(f, "te") ? "you can read and change it" : "read only";
-      const whose = f.namespace === "shared" ? "Public folder" : f.sharedOwner ? `Shared by ${f.sharedOwner}` : "Shared folder";
-      items.unshift({ label: `${whose}: ${how}`, icon: "user", disabled: true }, { divider: true, label: "" });
+      const how = !can(f, "r") ? t("no access") : can(f, "te") ? t("you can read and change it") : t("read only");
+      const whose = f.namespace === "shared" ? t("Public folder") : f.sharedOwner ? t("Shared by {owner}", { owner: f.sharedOwner }) : t("Shared folder");
+      items.unshift({ label: t("{whose}: {how}", { whose, how }), icon: "user", disabled: true }, { divider: true, label: "" });
     }
-    if (n.children.length) { if (items.length) items.push({ divider: true, label: "" }); items.push({ label: "Expand all subfolders", icon: "chevronDown", onClick: () => setBranch(n, true) }, { label: "Collapse all subfolders", icon: "chevronRight", onClick: () => setBranch(n, false) }); }
+    if (n.children.length) { if (items.length) items.push({ divider: true, label: "" }); items.push({ label: t("Expand all subfolders"), icon: "chevronDown", onClick: () => setBranch(n, true) }, { label: t("Collapse all subfolders"), icon: "chevronRight", onClick: () => setBranch(n, false) }); }
     return items;
   };
 
@@ -243,14 +249,14 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     return (
       <div key={n.key}>
         <div className={`nav-row${dropTarget === f?.id ? " drop" : ""}`} style={{ paddingLeft: depth * 14 }} onContextMenu={(e) => { const m = menuFor(n, f); if (m.length) ctx(e, m); }}>
-          <button className="twisty" aria-label={expanded ? `Collapse ${n.name}` : `Expand ${n.name}`} aria-expanded={hasKids ? expanded : undefined}
+          <button className="twisty" aria-label={expanded ? t("Collapse {folder}", { folder: f ? folderName(f) : n.name }) : t("Expand {folder}", { folder: f ? folderName(f) : n.name })} aria-expanded={hasKids ? expanded : undefined}
             style={{ visibility: hasKids ? "visible" : "hidden" }} onClick={() => toggle(n.key)}><Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} /></button>
           <button className={`nav-item${f && f.id === activeId ? " active" : ""}`} style={{ flex: 1, minWidth: 0 }}
             onClick={() => (selectable ? onSelect(f!.id) : toggle(n.key))}
             onMouseEnter={() => { if (selectable) { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => prefetch(openingListPath(f!.id)), 150); } }}
             onMouseLeave={() => clearTimeout(hoverTimer.current)}
             onDragOver={(e) => { if (selectable && can(f, "i") && f!.id !== activeId && (e.dataTransfer.types.includes("text/ncmail-message") || e.dataTransfer.types.includes("text/ncmail-bulk"))) { e.preventDefault(); setDropTarget(f!.id); } }}
-            onDragLeave={() => setDropTarget((t) => (t === f?.id ? null : t))}
+            onDragLeave={() => setDropTarget((d) => (d === f?.id ? null : d))}
             onDrop={async (e) => {
               e.preventDefault(); setDropTarget(null);
               const bulk = e.dataTransfer.getData("text/ncmail-bulk");
@@ -265,9 +271,9 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
               if (r) { moved(1, f!, r.undo); window.dispatchEvent(new CustomEvent("brevduva:moved", { detail: id })); onMoved(); }
             }}>
             <Icon name={isShared(f) && !selectable ? "user" : !f?.specialUse && n.name === "Snoozed" ? "clock" : folderIcon(f?.specialUse ?? null)} size={16} />
-            <span className={`nav-name${selectable ? "" : " dim"}`}>{f?.specialUse === "\\Inbox" ? "Inbox" : rootLabel(f, selectable) ?? n.name}</span>
-            {own > 0 && <span className={`nav-count`}>{own.toLocaleString()}</span>}
-            {hidden > 0 && <span className="nav-count" title="Unread in subfolders">({hidden.toLocaleString()})</span>}
+            <span className={`nav-name${selectable ? "" : " dim"}`}>{f?.specialUse ? folderName(f) : rootLabel(f, selectable) ?? n.name}</span>
+            {own > 0 && <span className={`nav-count`}>{fmtNumber(own)}</span>}
+            {hidden > 0 && <span className="nav-count" title={t("Unread in subfolders")}>({fmtNumber(hidden)})</span>}
           </button>
         </div>
         {hasKids && expanded && n.children.map((c) => render(c, depth + 1))}
@@ -276,17 +282,18 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   };
 
   const newFolderMenu: MenuItem[] = [
-    { label: "New folder…", icon: "plus", onClick: () => createFolder() },
-    { label: "Refresh all folders", icon: "refresh", onClick: async () => { await api(`/accounts/${accountId}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }, 1500); } },
-    ...(onAccountSettings ? [{ divider: true, label: "" }, { label: "Account settings", icon: "settings" as const, onClick: onAccountSettings }] : []),
+    { label: t("New folder…"), icon: "plus", onClick: () => createFolder() },
+    { label: t("Refresh all folders"), icon: "refresh", onClick: async () => { await api(`/accounts/${accountId}/sync`, { method: "POST" }).catch(() => {}); setTimeout(() => { onMoved(); window.dispatchEvent(new Event("brevduva:refresh")); }, 1500); } },
+    ...(onAccountSettings ? [{ divider: true, label: "" }, { label: t("Account settings"), icon: "settings" as const, onClick: onAccountSettings }] : []),
   ];
   return <>
     {heading && (
       <div className="nav-heading-row" onContextMenu={(e) => ctx(e, newFolderMenu)}>
         <div className="nav-heading" title={headingTitle}>{heading}</div>
-        <IconButton icon="plus" label="New folder" size={14} className="nav-heading-add" onClick={() => createFolder()} />
+        <IconButton icon="plus" label={t("New folder")} size={14} className="nav-heading-add" onClick={() => createFolder()} />
       </div>
     )}
+    <VipNavItem active={activeId === VIP_FOLDER} onSelect={onSelect} />
     {tree.map((n) => render(n, 0))}{sharing && <ShareFolder folder={sharing} onClose={() => setSharing(null)} />}
   </>;
 }

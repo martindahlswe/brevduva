@@ -54,7 +54,7 @@ pub(crate) struct DavAccount {
     pub addressbook_home: String,
 }
 
-const ACCOUNT_COLS: &str = "a.id, a.name, a.base_url, a.username, a.password_enc, a.use_nextcloud, a.calendar_home, a.addressbook_home";
+pub(crate) const ACCOUNT_COLS: &str = "a.id, a.name, a.base_url, a.username, a.password_enc, a.use_nextcloud, a.calendar_home, a.addressbook_home";
 
 pub(crate) fn account_of(r: &rusqlite::Row, at: usize) -> rusqlite::Result<DavAccount> {
     Ok(DavAccount {
@@ -134,11 +134,11 @@ pub(crate) fn inside(col_url: &str, name: &str, not_found: &str) -> Result<Strin
     Ok(u.to_string())
 }
 
-fn card_id(book_id: &str, book_url: &str, href: &str) -> String {
+pub(crate) fn card_id(book_id: &str, book_url: &str, href: &str) -> String {
     b64(&json!([book_id, name_in(book_url, href)]))
 }
 
-fn parse_card_id(id: &str) -> Result<(String, String), Error> {
+pub(crate) fn parse_card_id(id: &str) -> Result<(String, String), Error> {
     if let Some(v) = unb64(id)
         && let [Value::String(b), Value::String(n), ..] = v.as_slice()
         && !n.is_empty()
@@ -148,7 +148,7 @@ fn parse_card_id(id: &str) -> Result<(String, String), Error> {
     Err(refuse(Refusal::NotFound, "That contact was not found."))
 }
 
-fn list(v: &str) -> Vec<String> {
+pub(crate) fn list(v: &str) -> Vec<String> {
     serde_json::from_str(v).unwrap_or_default()
 }
 
@@ -210,6 +210,16 @@ fn fields_input(v: &Value, i: &mut In) -> ContactFields {
     }
     if v.get("categories").is_some() {
         f.categories = Some(i.strings("categories"));
+    }
+    // absent: the photo stays as it is; null: it's taken off
+    match v.get("photo") {
+        None => {}
+        Some(Value::Null) => f.photo = Some(None),
+        Some(Value::String(p)) => match vcard::clean_photo(p) {
+            Some(p) => f.photo = Some(Some(p)),
+            None => i.issue(&["photo"], "The picture must be a PNG, JPEG, GIF or WebP picture of at most 512 KB."),
+        },
+        Some(_) => i.issue(&["photo"], "Expected string"),
     }
     f
 }
@@ -284,9 +294,9 @@ impl Core {
             for (kind, x) in &items {
                 let color = if *kind == "calendar" { if x.color.is_empty() { pick() } else { x.color.clone() } } else { String::new() };
                 tx.execute(
-                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only",
-                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only],
+                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only, components) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only, components = excluded.components",
+                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only, x.components.join(",")],
                 )?;
             }
             // a collection missing from one listing may be a passing hiccup of the server: one with changes made offline
@@ -365,7 +375,10 @@ impl Core {
             }
             tx.commit()
         })
-        .await
+        .await?;
+        // a sender you said No to in the Screener may be in an address book now
+        self.forgive_known_later();
+        Ok(())
     }
 
     /// Copies the cards of the account's switched-on address books. How many cards there are. A book that can't be read
@@ -441,13 +454,13 @@ impl Core {
         self.read(|c| {
             let accounts: Vec<DavAccount> = c.prepare(&format!("select {ACCOUNT_COLS} from dav_accounts a order by a.created_at, a.rowid"))?.query_map([], |r| account_of(r, 0))?.collect::<Result<_, _>>()?;
             #[allow(clippy::type_complexity)]
-            let cols: Vec<(String, String, String, String, String, bool, bool, i64, Option<String>)> = c
+            let cols: Vec<(String, String, String, String, String, bool, bool, i64, Option<String>, String)> = c
                 .prepare(
                     "select c.id, c.dav_account_id, c.kind, c.name, c.color, c.enabled, c.read_only,
-                       (select count(*) from dav_contacts k where k.collection_id = c.id), c.last_error
+                       (select count(*) from dav_contacts k where k.collection_id = c.id), c.last_error, c.components
                      from dav_collections c order by c.kind, c.name collate text",
                 )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))?
                 .collect::<Result<_, _>>()?;
             let links: Vec<(String, String)> = c
                 .prepare("select l.collection_id, m.name from calendar_links l join accounts m on m.id = l.account_id where l.collection_id is not null order by m.created_at")?
@@ -461,6 +474,7 @@ impl Core {
                         .filter(|x| x.1 == a.id && x.2 == "calendar")
                         .map(|x| {
                             json!({ "id": x.0, "name": x.3, "color": x.4, "enabled": x.5, "readOnly": x.6,
+                                "tasks": x.9.contains("VTODO"), "events": x.9.is_empty() || x.9.contains("VEVENT"),
                                 "invitationsFor": links.iter().filter(|l| l.0 == x.0).map(|l| l.1.clone()).collect::<Vec<_>>() })
                         })
                         .collect();
@@ -611,6 +625,7 @@ impl Core {
         i.done()?;
         let (cid, color) = (col.id.clone(), color.map(|c| c.to_lowercase()));
         let book = col.kind == "addressbook";
+        let new_color = color.clone().filter(|_| col.kind == "calendar");
         self.read(move |c| {
             c.execute("update dav_collections set enabled = coalesce(?2, enabled), color = coalesce(?3, color) where id = ?1", params![cid, enabled, color])?;
             if book && enabled == Some(false) {
@@ -620,6 +635,11 @@ impl Core {
             Ok(())
         })
         .await?;
+        if let Some(c) = new_color {
+            // other apps show it too, where the server keeps it (calendar.rs)
+            let (core, col) = (self.clone(), col.clone());
+            tokio::spawn(async move { core.color_to_server(&col, &c).await });
+        }
         if book && let Some(on) = enabled {
             // a copy that's running may still be reading this book (or not): the next one reads the books as they are now
             let (core, a) = (self.clone(), col.account.clone());
@@ -731,7 +751,7 @@ impl Core {
 
     // ---- the Contacts view ----
 
-    async fn book(&self, id: &str, write: bool) -> Result<Col, Error> {
+    pub(crate) async fn book(&self, id: &str, write: bool) -> Result<Col, Error> {
         let b = self.collection(id, Some("addressbook")).await.map_err(|_| refuse(Refusal::NotFound, "That address book was not found."))?;
         if !b.enabled {
             return Err(refuse(Refusal::BadInput, &format!("The address book \"{}\" is switched off under Settings > Calendars and contacts.", b.name)));
@@ -743,14 +763,16 @@ impl Core {
     }
 
     /// Keeps the copy as the server has the card now (the server may have tidied it up, and it gives the new ETag).
-    async fn store_card(&self, book_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
+    pub(crate) async fn store_card(&self, book_id: &str, url: &str, etag: &str, data: &str) -> Result<(), Error> {
         let s = vcard::summary_of(data);
         let sealed = self.secrets.seal_for("card", data.as_bytes(), url)?;
         let (b, u, e) = (book_id.to_string(), url.to_string(), etag.to_string());
-        self.read(move |c| upsert_card(c, &b, &u, &e, &sealed, &s)).await
+        self.read(move |c| upsert_card(c, &b, &u, &e, &sealed, &s)).await?;
+        self.forgive_known_later();
+        Ok(())
     }
 
-    async fn written(&self, c: &Creds, book_id: &str, url: &str, sent: &str, etag: &str) -> Result<(), Error> {
+    pub(crate) async fn written(&self, c: &Creds, book_id: &str, url: &str, sent: &str, etag: &str) -> Result<(), Error> {
         let back = client::get_object(c, url).await.ok().flatten();
         let e = back.as_ref().map(|b| b.etag.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| etag.to_string());
         self.store_card(book_id, url, &e, back.as_ref().map_or(sent, |b| b.data.as_str())).await
@@ -831,14 +853,14 @@ impl Core {
             }
         }
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(String, String, String, String, String, String, String, String, String, String, String, String)> = self
+        let rows: Vec<(String, String, String, String, String, String, String, String, String, String, String, String, String)> = self
             .read(|c| {
                 c.prepare(
-                    "select k.collection_id, c.dav_account_id, c.url, k.href, k.name, k.emails, k.phones, k.org, k.uid, k.categories, k.kind, k.members
+                    "select k.collection_id, c.dav_account_id, c.url, k.href, k.name, k.emails, k.phones, k.org, k.uid, k.categories, k.kind, k.members, k.photo
                      from dav_contacts k join dav_collections c on c.id = k.collection_id
                      where c.enabled order by k.name collate text, k.href",
                 )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?)))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)))?
                 .collect()
             })
             .await?;
@@ -852,7 +874,8 @@ impl Core {
             .iter()
             .filter(|r| r.10 != "group")
             .map(|r| {
-                json!({ "id": card_id(&r.0, &r.2, &r.3), "bookId": r.0, "name": r.4, "emails": list(&r.5), "phones": list(&r.6), "org": r.7, "categories": list(&r.9) })
+                json!({ "id": card_id(&r.0, &r.2, &r.3), "bookId": r.0, "name": r.4, "emails": list(&r.5), "phones": list(&r.6), "org": r.7, "categories": list(&r.9),
+                    "photo": (!r.12.is_empty()).then_some(&r.12) })
             })
             .collect();
         let groups: Vec<Value> = rows
@@ -885,6 +908,18 @@ impl Core {
             self.read(move |c| c.query_row("select etag, sealed from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
         let mut etag = row.as_ref().map(|r| r.0.clone()).unwrap_or_default();
         let mut data = row.and_then(|r| r.1).and_then(|s| self.secrets.open_for("card", &s, &url).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+        if data.is_some() && etag.is_empty() {
+            // a copy whose ETag isn't known (forgotten by migration 18 until the next sync, or a server that gives none)
+            // may be older than the server's: read it again, so an edit starts from the card as it is now and the
+            // version opened is known. Offline, the copy is shown as it is.
+            if let Ok(c) = self.dav_creds(&b.account).await
+                && let Ok(Some(o)) = client::get_object(&c, &url).await
+            {
+                self.store_card(&b.id, &url, &o.etag, &o.data).await?;
+                etag = o.etag;
+                data = Some(o.data);
+            }
+        }
         if data.is_none() {
             // not copied yet: ask the server
             let c = self.dav_creds(&b.account).await?;
@@ -940,12 +975,23 @@ impl Core {
         let o = client::get_object(&c, &url).await.map_err(dav_refused)?;
         let Some(o) = o else { return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")) };
         // the version that was opened for editing: a change made since in another app isn't overwritten
-        if let Some(e) = etag.filter(|e| !e.is_empty())
+        if let Some(e) = etag.as_deref().filter(|e| !e.is_empty())
             && !o.etag.is_empty()
             && e != o.etag
         {
             self.store_card(&b.id, &url, &o.etag, &o.data).await?;
             return Err(refuse(Refusal::Conflict, "This contact was changed in another app while you edited it. Open it again to see that change, then make yours."));
+        }
+        // opened without a known version (a copy whose ETag was forgotten, read while offline): the copy is what was
+        // shown, so a server card that differs from it was changed elsewhere
+        if etag.as_deref().unwrap_or_default().is_empty() && !o.etag.is_empty() {
+            let (bid, u) = (b.id.clone(), url.clone());
+            let sealed: Option<Vec<u8>> = self.read(move |c| c.query_row("select sealed from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| r.get(0)).optional()).await?;
+            let copy = sealed.and_then(|s| self.secrets.open_for("card", &s, &url).ok());
+            if copy.is_some_and(|c| c != o.data.as_bytes()) {
+                self.store_card(&b.id, &url, &o.etag, &o.data).await?;
+                return Err(refuse(Refusal::Conflict, "This contact was changed in another app while you edited it. Open it again to see that change, then make yours."));
+            }
         }
         let data = vcard::build_card(&f, Some(&o.data), "", store::now_ms());
         let etag = client::put_object(&c, &url, &data, false, Some(&o.etag), "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
@@ -1134,10 +1180,106 @@ impl Core {
 
 fn upsert_card(c: &rusqlite::Connection, book: &str, href: &str, etag: &str, sealed: &[u8], s: &vcard::Summary) -> rusqlite::Result<()> {
     c.execute(
-        "insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members, photo) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones, etag = excluded.etag,
-           sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members",
-        params![book, href, s.name, jlist(&s.emails), s.org, jlist(&s.phones), etag, sealed, s.uid, jlist(&s.categories), s.kind, jlist(&s.members)],
+           sealed = excluded.sealed, uid = excluded.uid, categories = excluded.categories, kind = excluded.kind, members = excluded.members, photo = excluded.photo",
+        params![book, href, s.name, jlist(&s.emails), s.org, jlist(&s.phones), etag, sealed, s.uid, jlist(&s.categories), s.kind, jlist(&s.members), s.photo],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A tiny CardDAV server holding one card: GET gives it with its ETag, PUT is counted (and changes nothing).
+    async fn one_card_server(data: &'static str, etag: &'static str) -> (u16, Arc<AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let puts = Arc::new(AtomicUsize::new(0));
+        let p = puts.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // the head, then as much body as it announces
+                let head_end = loop {
+                    let n = tcp.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(i + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                while buf.len() < head_end + len {
+                    let n = tcp.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let answer = if head.starts_with("get ") {
+                    format!("HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Type: text/vcard\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len())
+                } else if head.starts_with("put ") {
+                    p.fetch_add(1, Ordering::SeqCst);
+                    "HTTP/1.1 204 No Content\r\nETag: \"v3\"\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = tcp.write_all(answer.as_bytes()).await;
+            }
+        });
+        (port, puts)
+    }
+
+    /// A copy whose ETag migration 18 forgot (until the next sync) is read again when opened, so an edit starts from
+    /// the card as the server has it, with its version. Saved without a known version, an edit of a copy that the
+    /// server's card no longer matches is refused rather than overwriting the change made elsewhere.
+    #[tokio::test]
+    async fn a_copy_without_its_etag_is_read_again_before_an_edit() {
+        const OLD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Old Name\r\nEMAIL:old@example.test\r\nEND:VCARD\r\n";
+        const NEW: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Phone Name\r\nEMAIL:new@example.test\r\nEND:VCARD\r\n";
+        let (port, puts) = one_card_server(NEW, "\"v2\"").await;
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let book = "00000000-0000-4000-8000-000000000002";
+        let base = format!("http://127.0.0.1:{port}/b/");
+        let b = base.clone();
+        core.read(move |c| {
+            c.execute("insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', ?1, 0)", [&b])?;
+            c.execute("insert into dav_collections (id, dav_account_id, url, kind, name, enabled) values (?1, 'd', ?2, 'addressbook', 'B', 1)", [book, &b])
+        })
+        .await
+        .unwrap();
+        let url = format!("{base}a.vcf");
+        let id = card_id(book, &base, &url);
+        core.store_card(book, &url, "", OLD).await.unwrap();
+
+        let card = core.address_card(&id).await.unwrap();
+        assert_eq!((card["etag"].as_str(), card["name"].as_str()), (Some("\"v2\""), Some("Phone Name")));
+        let u = url.clone();
+        let kept: String = core.read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0))).await.unwrap();
+        assert_eq!(kept, "\"v2\"");
+
+        // the copy the old one and no version known (opened while offline): the save is refused
+        core.store_card(book, &url, "", OLD).await.unwrap();
+        let r = core.update_card(&id, json!({ "etag": "", "name": "Old Name, edited" })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::Conflict, _))), "{r:?}");
+        assert_eq!(puts.load(Ordering::SeqCst), 0);
+        // and the server's card became the copy, so opening it again shows that change
+        let u = url.clone();
+        let kept: String = core.read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0))).await.unwrap();
+        assert_eq!(kept, "\"v2\"");
+        // opened as it is now, the edit goes
+        core.update_card(&id, json!({ "etag": "\"v2\"", "name": "Phone Name, edited" })).await.unwrap();
+        assert_eq!(puts.load(Ordering::SeqCst), 1);
+    }
 }

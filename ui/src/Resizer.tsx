@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { t } from "./i18n.ts";
 
 /**
  * A draggable divider between two columns (or, with axis "y", two rows). It resizes the element just before it by setting
@@ -22,7 +23,7 @@ export function Resizer({ cssVar, storageKey, min, max, label, axis = "x" }: { c
   const save = () => { const v = parseInt(document.documentElement.style.getPropertyValue(cssVar)); if (v) localStorage.setItem(storageKey, String(v)); };
   return (
     <div ref={ref} className="resizer" role="separator" aria-orientation={y ? "horizontal" : "vertical"} aria-label={label} tabIndex={0}
-      aria-valuemin={min} aria-valuemax={max} aria-valuenow={now} aria-valuetext={`${now} pixels ${y ? "high" : "wide"}`} title="Drag to resize, double-click to reset"
+      aria-valuemin={min} aria-valuemax={max} aria-valuenow={now} aria-valuetext={y ? t("{n} pixels high", { n: now }) : t("{n} pixels wide", { n: now })} title={t("Drag to resize, double-click to reset")}
       onPointerDown={(e) => {
         const prev = ref.current?.previousElementSibling as HTMLElement | null;
         if (!prev) return;

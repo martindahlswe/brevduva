@@ -19,10 +19,14 @@ mod menubar;
 mod notify;
 mod pagemove;
 mod keystore;
+mod lang;
 mod leftovers;
 mod pagestore;
 mod proxy;
+mod quick;
 mod service;
+mod smart;
+mod spotlight;
 mod tray;
 mod updater;
 
@@ -63,6 +67,8 @@ struct Shared {
     nav: Mutex<Nav>,
     /// The menu bar / tray icon and the dock badge (tray.rs).
     tray: tray::Tray,
+    /// The system-wide New Message shortcut (quick.rs).
+    quick: quick::Quick,
     /// Where the main window is, written to config.json when it closes (note_bounds).
     bounds: Mutex<Option<Value>>,
     /// The page's windows by the name it gave them (window.open's target) → their labels.
@@ -137,8 +143,14 @@ fn bridge_script() -> String {
     include_str!("bridge.js").replace("__NATIVE__", &native.to_string())
 }
 
-/// Ask the page to open something: held until the page is ready.
+/// Ask the page to open something, and show the main window.
 fn navigate(app: &AppHandle, open: Value) {
+    ask(app, open);
+    show(app);
+}
+
+/// Ask the page to open something, leaving the windows as they are: held until the page is ready.
+fn ask(app: &AppHandle, open: Value) {
     let shared = app.state::<Shared>();
     let mut nav = shared.nav.lock().unwrap();
     if cfg!(debug_assertions) {
@@ -151,8 +163,6 @@ fn navigate(app: &AppHandle, open: Value) {
     } else {
         nav.pending.push(open);
     }
-    drop(nav);
-    show(app);
 }
 
 fn show(app: &AppHandle) {
@@ -510,7 +520,7 @@ async fn start_launcher(app: &AppHandle, token: &str) -> Result<String, String> 
     eprintln!("[spike] data folder: {}", data.display());
     #[cfg(unix)]
     if folder_in_use(&data).is_some() {
-        return Err(format!("Brevduva is already open (its database in {} is running). Quit the other Brevduva, then open this one again.", data.display()));
+        return Err(lang::trf("Brevduva is already open (its database in {0} is running). Quit the other Brevduva, then open this one again.", &[&data.display().to_string()]));
     }
     let mut cmd = Command::new(node);
     // Windows: Node is a console program, and one started from a window-only app gets a console window of its own
@@ -603,13 +613,14 @@ async fn start(app: AppHandle) {
                 let _ = w.navigate(url);
             }
             tray::start(&app, service);
+            quick::refresh(&app).await;
             let data = data_dir(&app);
             tauri::async_runtime::spawn_blocking(move || leftovers::after_clean_start(&data));
         }
         Err(e) => {
             eprintln!("[spike] could not start: {e}");
             if let Some(w) = app.get_webview_window(MAIN) {
-                let msg = serde_json::to_string(&format!("Brevduva could not start: {e}")).unwrap();
+                let msg = serde_json::to_string(&lang::trf("Brevduva could not start: {0}", &[&e.to_string()])).unwrap();
                 let _ = w.eval(format!("document.getElementById('t').textContent = {msg}"));
             }
         }
@@ -633,6 +644,8 @@ fn open_link(app: &AppHandle, link: &str) -> bool {
                 return false;
             }
             Some((action @ ("reply" | "join"), id)) => notify::acted(app, &percent_decode(id), action),
+            // a toast's Send this run no longer holds (after a restart): what was typed is lost, the composer opens
+            Some(("send", id)) => notify::acted(app, &percent_decode(id), "reply"),
             _ => show(app),
         }
     }
@@ -773,15 +786,15 @@ fn dirs_home() -> PathBuf {
 const OPENS_LINKS: &str = "Brevduva now opens mail links.";
 
 /// How making the app the default went, as in src/main.ts.
-fn default_said(ok: bool, title: &str, how: &str) {
+fn default_said(ok: bool, title: &'static str, how: &'static str) {
     rfd::MessageDialog::new()
         .set_level(if ok { rfd::MessageLevel::Info } else { rfd::MessageLevel::Warning })
-        .set_title(if ok { title } else { "Brevduva could not be made the default mail app." })
-        .set_description(if ok {
+        .set_title(lang::tr(if ok { title } else { "Brevduva could not be made the default mail app." }))
+        .set_description(lang::tr(if ok {
             how
         } else {
             "Choose it in your system's default apps settings instead."
-        })
+        }))
         .show();
 }
 
@@ -898,6 +911,7 @@ fn build_app_window(app: &AppHandle, url: Url, name: &str, size: Option<(f64, f6
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
     let window = builder.build()?;
+    quick::window_made(&window);
     traffic_lights_for(&window.as_ref().window());
     trim_context_menu(&window);
     // Windows, Linux: the menu bar out of the way until Alt (toggle_menu), as Electron's autoHideMenuBar
@@ -1057,19 +1071,40 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview:
 // ---- settings kept between starts (config.json in the data folder, the same file and keys as src/main.ts) ----
 
 fn read_config(app: &AppHandle) -> Value {
-    std::fs::read_to_string(data_dir(app).join("config.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+    read_config_at(&data_dir(app).join("config.json"))
+}
+
+fn read_config_at(path: &std::path::Path) -> Value {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
 fn write_config(app: &AppHandle, key: &str, value: Value) {
-    let mut config = read_config(app);
-    config[key] = value;
-    let dir = data_dir(app);
-    let _ = std::fs::create_dir_all(&dir);
-    if let Err(e) = std::fs::write(dir.join("config.json"), serde_json::to_string_pretty(&config).unwrap()) {
+    update_config(app, |config| {
+        config[key] = value;
+        true
+    });
+}
+
+/// Changes config.json: read, changed by `change` (which says whether to write), written. One change at a time
+/// (settings are saved from several threads: the window's bounds, the page's commands, the updater), so none is lost.
+fn update_config(app: &AppHandle, change: impl FnOnce(&mut Value) -> bool) {
+    update_config_at(&data_dir(app).join("config.json"), change);
+}
+
+fn update_config_at(path: &std::path::Path, change: impl FnOnce(&mut Value) -> bool) {
+    static CONFIG: Mutex<()> = Mutex::new(());
+    let _one = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let mut config = read_config_at(path);
+    if !change(&mut config) {
+        return;
+    }
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // written whole, then put in place: a reader never sees half a file
+    let tmp = path.with_extension("json.tmp");
+    let written = std::fs::write(&tmp, serde_json::to_string_pretty(&config).unwrap()).and_then(|()| std::fs::rename(&tmp, path));
+    if let Err(e) = written {
         eprintln!("[spike] could not save settings: {e}");
     }
 }
@@ -1200,6 +1235,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .initialization_script(page_memory(app))
         // the update notice, drawn by Brevduva over the page (updater.rs, src/noticeview.ts)
         .initialization_script(include_str!("notice.js"))
+        .initialization_script(splash_words())
         .on_navigation(move |url| allow_navigation(&nav, url))
         .on_new_window(move |url, features| open_window(&opener, url, features))
         .on_download({
@@ -1375,27 +1411,29 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
 
 fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let mac = cfg!(target_os = "macos");
-    let item = |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
+    let item = |id: &str, label: &'static str, accel: Option<&str>| MenuItem::with_id(app, id, lang::tr(label), true, accel);
+    // the standard items: the system's names in English, the app's own in Swedish (lang.rs)
+    let sys = lang::system;
     let settings = item("settings", if mac { "Settings…" } else { "Settings" }, Some("CmdOrCtrl+,"))?;
     let new_message = item("new-message", "New Message", Some("CmdOrCtrl+N"))?;
-    let file = Submenu::with_items(app, "File", true, &[&new_message, &PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::close_window(app, None)?])?;
+    let file = Submenu::with_items(app, lang::tr("File"), true, &[&new_message, &PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::close_window(app, sys("Close Window"))?])?;
     let edit = Submenu::with_items(
         app,
-        "Edit",
+        lang::tr("Edit"),
         true,
         &[
-            &PredefinedMenuItem::undo(app, None)?,
-            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::undo(app, sys("Undo"))?,
+            &PredefinedMenuItem::redo(app, sys("Redo"))?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
+            &PredefinedMenuItem::cut(app, sys("Cut"))?,
+            &PredefinedMenuItem::copy(app, sys("Copy"))?,
+            &PredefinedMenuItem::paste(app, sys("Paste"))?,
+            &PredefinedMenuItem::select_all(app, sys("Select All"))?,
         ],
     )?;
     let view = Submenu::with_items(
         app,
-        "View",
+        lang::tr("View"),
         true,
         &[
             &item("view-mail", "Mail", Some("CmdOrCtrl+1"))?,
@@ -1405,13 +1443,13 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item("reload", "Reload", Some("CmdOrCtrl+R"))?,
             &item("devtools", "Toggle Developer Tools", Some("Alt+CmdOrCtrl+I"))?,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::fullscreen(app, None)?,
+            &PredefinedMenuItem::fullscreen(app, sys("Toggle Full Screen"))?,
         ],
     )?;
     let menu_bar = CheckMenuItem::with_id(
         app,
         tray::TOGGLE,
-        if mac { "Show in Menu Bar" } else { "Show in System Tray" },
+        lang::tr(if mac { "Show in Menu Bar" } else { "Show in System Tray" }),
         true,
         tray::wanted(app),
         None::<&str>,
@@ -1419,13 +1457,13 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     if !mac {
         view.insert(&menu_bar, 4)?;
     }
-    let window = Submenu::with_id_and_items(app, "window-menu", "Window", true, &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?])?;
+    let window = Submenu::with_id_and_items(app, "window-menu", lang::tr("Window"), true, &[&PredefinedMenuItem::minimize(app, sys("Minimize"))?, &PredefinedMenuItem::maximize(app, sys("Maximize"))?])?;
     let (update_action, update_auto) = updater::menu_items(app)?;
     // as src/main.ts: the logs and the data folder, for when something needs looking into
     let help = Submenu::with_id_and_items(
         app,
         "help-menu",
-        "Help",
+        lang::tr("Help"),
         true,
         &[
             &item("open-logs", "Open Logs Folder", None)?,
@@ -1440,7 +1478,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             APP_NAME,
             true,
             &[
-                &PredefinedMenuItem::about(app, None, None)?,
+                &PredefinedMenuItem::about(app, sys("About Brevduva"), None)?,
                 &PredefinedMenuItem::separator(app)?,
                 &settings,
                 &PredefinedMenuItem::separator(app)?,
@@ -1450,11 +1488,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
                 &menu_bar,
                 &item("make-default", "Make Brevduva the Default Mail App", None)?,
                 &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::hide(app, None)?,
-                &PredefinedMenuItem::hide_others(app, None)?,
-                &PredefinedMenuItem::show_all(app, None)?,
+                &PredefinedMenuItem::hide(app, sys("Hide Brevduva"))?,
+                &PredefinedMenuItem::hide_others(app, sys("Hide Others"))?,
+                &PredefinedMenuItem::show_all(app, sys("Show All"))?,
                 &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::quit(app, None)?,
+                &PredefinedMenuItem::quit(app, sys("Quit Brevduva"))?,
             ],
         )?;
         Menu::with_items(app, &[&app_menu, &file, &edit, &view, &window, &help])
@@ -1467,9 +1505,64 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         file.append(&settings)?;
         file.append(&item("make-default", "Make Brevduva the Default Mail App", None)?)?;
         file.append(&PredefinedMenuItem::separator(app)?)?;
-        file.append(&PredefinedMenuItem::quit(app, None)?)?;
+        file.append(&PredefinedMenuItem::quit(app, sys("Quit"))?)?;
         Menu::with_items(app, &[&file, &edit, &view, &window, &help])
     }
+}
+
+/// The splash page's words in the app's language (splash/index.html is written in English).
+fn splash_words() -> String {
+    if !lang::swedish() {
+        return String::new();
+    }
+    let (en, sv) = ("Starting Mail…", lang::tr("Starting Mail…"));
+    format!(
+        "document.addEventListener('DOMContentLoaded', () => {{ const t = document.getElementById('t'); if (t && t.textContent === {}) t.textContent = {}; }});",
+        serde_json::to_string(en).unwrap(),
+        serde_json::to_string(sv).unwrap()
+    )
+}
+
+/// macOS: the Help menu gets the menu search field, the Window menu the list of windows.
+fn menu_roles(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    if let Some(menu) = app.menu() {
+        for (id, help) in [("help-menu", true), ("window-menu", false)] {
+            if let Some(sub) = menu.get(id).and_then(|i| i.as_submenu().cloned()) {
+                let _ = if help { sub.set_as_help_menu_for_nsapp() } else { sub.set_as_windows_menu_for_nsapp() };
+            }
+        }
+    }
+    let _ = app;
+}
+
+/// The page's language changed (Settings → Language, ui/src/i18n.ts): the app's menus, the tray and the notifications'
+/// buttons follow it, and the next start begins in it.
+#[tauri::command]
+fn set_language(app: AppHandle, lang: String) {
+    let sv = lang::is_swedish(&lang);
+    update_config(&app, |config| {
+        let changed = config["language"].as_str() != Some(lang.as_str());
+        if changed {
+            config["language"] = json!(lang);
+        }
+        changed
+    });
+    if !lang::set_swedish(sv) {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        match build_menu(&handle) {
+            Ok(menu) => {
+                let _ = handle.set_menu(menu);
+                menu_roles(&handle);
+            }
+            Err(e) => eprintln!("[shell] could not remake the menu: {e}"),
+        }
+        tray::draw(&handle);
+        notify::relabel();
+    });
 }
 
 fn on_menu(app: &AppHandle, id: &str) {
@@ -1529,6 +1622,9 @@ fn stop_backend(app: &AppHandle) {
 }
 
 fn main() {
+    // a panic anywhere (this thread or a background task) leaves a crash report in logs/crashes, offered at the next
+    // start (core/src/crash.rs); nothing is ever sent
+    brevduva_core::crash::install(env!("CARGO_PKG_VERSION"));
     // HTTPS (the tray's reads, the updater, the proxy) uses rustls with ring, as the core does: no OpenSSL to link to
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -1551,10 +1647,16 @@ fn main() {
         .manage(Shared::default())
         .manage(updater::Updates::default())
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory])
+        // the system-wide New Message shortcut (quick.rs), registered once the service is up
+        .plugin(quick::plugin())
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_language, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, quick::quick_compose, smart::pick_model_file])
         // the core's routes, for the page on the app's own scheme (adapters/tauri)
         .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| service::answer(ctx.app_handle(), req, responder))
-        .menu(build_menu)
+        .menu(|app| {
+            // the language the page last chose, so the menus are in it from the start (lang.rs)
+            lang::set_swedish(lang::is_swedish(read_config(app)["language"].as_str().unwrap_or("")));
+            build_menu(app)
+        })
         .on_menu_event(|app, event| on_menu(app, event.id().as_ref()))
         .on_window_event(|window, event| {
             // AppKit puts the traffic lights back where it wants them on these
@@ -1596,19 +1698,13 @@ fn main() {
         })
         .setup(|app| {
             let _ = LOGS.set(data_dir(app.handle()).join("logs"));
+            brevduva_core::crash::set_dir(data_dir(app.handle()).join("logs").join("crashes"));
             updater::start(app.handle());
             build_window(app.handle())?;
-            // macOS: the Help menu gets the menu search field, the Window menu the list of windows
-            #[cfg(target_os = "macos")]
-            if let Some(menu) = app.menu() {
-                for (id, help) in [("help-menu", true), ("window-menu", false)] {
-                    if let Some(sub) = menu.get(id).and_then(|i| i.as_submenu().cloned()) {
-                        let _ = if help { sub.set_as_help_menu_for_nsapp() } else { sub.set_as_windows_menu_for_nsapp() };
-                    }
-                }
-            }
+            menu_roles(app.handle());
             accent::watch(app.handle());
             notify::setup(app.handle());
+            spotlight::setup(app.handle());
             // started for a mailto: link (Windows, Linux; macOS sends it as an Opened event)
             for a in std::env::args().skip(1) {
                 let _ = open_link(app.handle(), &a);
@@ -1618,6 +1714,8 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("the Tauri app");
+    // before the app runs: a Spotlight result that started the app comes in as soon as it has launched
+    spotlight::install();
 
     app.run(|app, event| match event {
         RunEvent::Exit => {
@@ -1642,6 +1740,38 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// Settings saved at the same time from several threads all stay.
+    #[test]
+    fn config_changes_at_once_are_all_kept() {
+        let d = tempfile_dir();
+        let path = d.join("config.json");
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..25 {
+                        super::update_config_at(&path, |c| {
+                            c[format!("k{t}-{i}")] = serde_json::json!(i);
+                            true
+                        });
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        let config = super::read_config_at(&path);
+        assert_eq!(config.as_object().unwrap().len(), 8 * 25);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("brevduva-config-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
     #[test]
     fn percent_decoding() {
         assert_eq!(super::percent_decode("12%3Aab%2Fc"), "12:ab/c");

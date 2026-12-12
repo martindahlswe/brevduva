@@ -678,6 +678,19 @@ impl Core {
         format!("{}/index.php/apps/ncmail/?message={id}", l.base.strip_suffix('/').unwrap_or(&l.base))
     }
 
+    /// What a task made from message `id` carries besides its title (the Tasks view, `POST /api/tasks` with
+    /// `messageId`): `note` with the message's sender, date and subject, and with Nextcloud connected the link back to
+    /// the message (which the Tasks view opens).
+    pub(crate) async fn task_from_message(&self, id: &str, note: &str) -> Result<(String, Option<String>), Error> {
+        let m = self.load_message(id).await?;
+        let link = self.nc_link().await.ok().flatten().map(|l| Self::message_link(&l, m.id));
+        let mut text = Self::describe(&m, link.as_deref().unwrap_or(""), note);
+        if link.is_none() {
+            text = text.lines().filter(|l| !l.starts_with("Open in Mail: ")).collect::<Vec<_>>().join("\n");
+        }
+        Ok((text, link))
+    }
+
     fn describe(m: &crate::reading::Msg, link: &str, note: &str) -> String {
         let from = if m.from_name.is_empty() { m.from_addr.clone() } else { format!("{} <{}>", m.from_name, m.from_addr) };
         let date = chrono::DateTime::from_timestamp_millis(m.date).unwrap_or_default().format("%a, %d %b %Y %H:%M:%S GMT");

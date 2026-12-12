@@ -6,6 +6,7 @@ import { confirmDiscard } from "./settingsKit.tsx";
 import { useDialog } from "./ui.tsx";
 import { desktop } from "./embed.ts";
 import { settingsChannel, type SettingsNote } from "./popout.ts";
+import { t, useLang } from "./i18n.ts";
 
 /**
  * Settings as a window of its own (the desktop app: popout.ts openSettingsWindow). The page is Settings and nothing else;
@@ -14,6 +15,7 @@ import { settingsChannel, type SettingsNote } from "./popout.ts";
  */
 export function SettingsWindow({ initial }: { initial: SettingsPage }) {
   const dialog = useDialog();
+  const lang = useLang();
   const [page, setPage] = useState<SettingsPage>(initial);
   const [accounts, setAccounts] = useState<AccountSummary[] | null>(null);
   const [err, setErr] = useState("");
@@ -21,7 +23,7 @@ export function SettingsWindow({ initial }: { initial: SettingsPage }) {
   const tell = (n: SettingsNote) => { const ch = settingsChannel(); ch.postMessage(n); ch.close(); };
 
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { document.documentElement.classList.add("settings-solo-page"); document.title = "Settings"; }, []);
+  useEffect(() => { document.documentElement.classList.add("settings-solo-page"); document.title = t("Settings"); }, [lang]);
   // the app asks for another page: show it, and come to the front
   useEffect(() => {
     const ch = settingsChannel();
@@ -35,10 +37,10 @@ export function SettingsWindow({ initial }: { initial: SettingsPage }) {
     return () => window.removeEventListener("keydown", h);
   }, [dialog]);
 
-  if (err) return <div className="compose-solo-note"><p>{err}</p><button className="btn" onClick={() => window.close()}>Close</button></div>;
+  if (err) return <div className="compose-solo-note"><p>{err}</p><button className="btn" onClick={() => window.close()}>{t("Close")}</button></div>;
   if (!accounts) return null;
   return (
-    <main className="modal settings-modal settings-solo" aria-label="Settings">
+    <main className="modal settings-modal settings-solo" aria-label={t("Settings")}>
       <div className="settings-solo-drag" data-tauri-drag-region aria-hidden="true" />
       <Settings accounts={accounts} page={page} onPage={setPage}
         onChanged={() => { load(); tell({ type: "changed" }); }}

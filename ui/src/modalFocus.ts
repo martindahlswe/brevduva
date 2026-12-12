@@ -34,7 +34,7 @@ export function installModalFocus() {
     // after the dialog's own effects ran, so a field it focuses itself keeps the focus
     requestAnimationFrame(() => {
       if (!document.contains(dialog) || dialog.contains(document.activeElement)) return;
-      const target = dialog.querySelector<HTMLElement>("[autofocus]") ?? focusables(dialog).find((el) => !el.matches(".settings-close, [aria-label^='Close']")) ?? focusables(dialog)[0];
+      const target = dialog.querySelector<HTMLElement>("[autofocus]") ?? focusables(dialog).find((el) => !el.matches(".settings-close, [aria-label='Close'], [aria-label='Stäng']")) ?? focusables(dialog)[0];
       if (target) target.focus();
       else { if (!dialog.hasAttribute("tabindex")) dialog.setAttribute("tabindex", "-1"); dialog.focus(); }
     });

@@ -104,6 +104,8 @@ pub struct Session {
     next_tag: u32,
     /// Response codes of untagged OKs (SELECT's UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ), until read.
     pub(crate) untagged_codes: Vec<Code<'static>>,
+    /// ENABLE QRESYNC was accepted (from then on the server reports deletions as VANISHED).
+    pub(crate) qresync_on: bool,
 }
 
 /// Signs in and says what the server supports, then signs out.
@@ -161,7 +163,7 @@ impl Session {
         options.crlf_relaxed = true;
         options.discard_greeting = discard_greeting;
         let client = Client::new(options);
-        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new() }
+        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new(), qresync_on: false }
     }
 
     /// What the server supports.
@@ -224,9 +226,16 @@ impl Session {
         self.next_tag += 1;
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
         let mut data = Vec::new();
+        let codes_from = self.untagged_codes.len();
         loop {
             match self.stream.next(&mut self.client).await.map_err(lost)? {
                 Event::DataReceived { data: d } => data.push(d),
+                // opening a folder while another was open (RFC 7162 3.2.11): what came before CLOSED was about the
+                // folder left (its deletions, flag changes, counts), never about the one opened
+                Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(Code::Closed), .. }) } => {
+                    data.clear();
+                    self.untagged_codes.truncate(codes_from);
+                }
                 Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(c), .. }) } => self.untagged_codes.push(c),
                 Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => {
                     return Ok(match t.body.kind {

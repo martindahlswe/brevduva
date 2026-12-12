@@ -439,18 +439,20 @@ async function refresh() {
   const { unread } = await service_<{ unread: number }>("/api/desktop/unread");
   app.setBadgeCount(unread);
   if (unread !== totalUnread) { totalUnread = unread; refreshTray(); }
-  const n = await service_<{ new: { id: string; subject: string; from: string; account: string }[]; done: string[] }>("/api/desktop/notifications", { method: "POST" });
+  const n = await service_<{ new: { id: string; subject: string; from: string; account: string; quiet?: boolean }[]; done: string[] }>("/api/desktop/notifications", { method: "POST" });
   for (const id of n.done) { shown.get(id)?.close(); shown.delete(id); }
   if (n.new.length || n.done.length) log(`new mail: ${n.new.length} to announce, ${n.done.length} read since; ${unread} unread in the inboxes`);
   if (!Notification.isSupported()) return;
-  const fresh = n.new.slice(0, 5);
+  // (in quiet hours: none shown, as on Linux; the badge still counts them)
+  const loud = n.new.filter((m) => !m.quiet);
+  const fresh = loud.slice(0, 5);
   for (const m of fresh) {
     const note = new Notification({ title: m.from || "New mail", subtitle: m.account, body: m.subject || "(no subject)" });
     note.on("click", () => { navigate({ message: m.id }); shown.delete(m.id); });
     note.show();
     shown.set(m.id, note);
   }
-  if (n.new.length > fresh.length) new Notification({ title: "New mail", body: `${n.new.length - fresh.length} more new messages` }).show();
+  if (loud.length > fresh.length) new Notification({ title: "New mail", body: `${loud.length - fresh.length} more new messages` }).show();
 }
 /** Follows the service's live event stream (the same one the page uses); reconnects when it drops. */
 function watchMail() {

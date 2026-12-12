@@ -11,12 +11,12 @@ use crate::{CONNECT_TIMEOUT, Security, Server, utf7};
 
 const WHAT: &str = "mail server";
 
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 pub struct AclSession {
-    io: BufReader<Box<dyn Io>>,
-    next_tag: u32,
+    pub(crate) io: BufReader<Box<dyn Io>>,
+    pub(crate) next_tag: u32,
 }
 
 /// One answer line, with its literals put in place (as quoted strings would be).
@@ -91,7 +91,7 @@ impl AclSession {
     }
 
     /// One answer line, literals included.
-    async fn line(&mut self) -> Result<Line, ImapError> {
+    pub(crate) async fn line(&mut self) -> Result<Line, ImapError> {
         let mut out = String::new();
         loop {
             let mut raw = Vec::new();
@@ -217,7 +217,7 @@ impl AclSession {
 }
 
 /// The words of an answer line: atoms, and quoted strings (literals arrive as those) unquoted.
-fn words(line: &str) -> Vec<String> {
+pub(crate) fn words(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut chars = line.chars().peekable();
     while let Some(&c) = chars.peek() {

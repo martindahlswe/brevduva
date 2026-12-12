@@ -1,0 +1,19 @@
+[package]
+name = "brevduva-llm"
+description = "Brevduva: a language model on this computer (llama.cpp), for the smart features"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# llama.cpp, built from source with CMake (and its headers read by bindgen, so libclang is needed). Without the default
+# features: no OpenMP (one less library to ship). Metal comes on by itself on Apple silicon (the crate turns it on
+# there); everywhere else it runs on the CPU. CUDA, Vulkan and the rest stay off. "common" is on: llama.cpp's common
+# library and the crate's wrappers that catch C++ exceptions (a grammar that rejects a token throws one) and turn them
+# into errors, rather than letting them unwind into Rust and abort the app. No more crates; the app grows by ~32 KB.
+llama-cpp-2 = { workspace = true, features = ["common"] }
+thiserror = { workspace = true }

@@ -172,6 +172,11 @@ function check(what, ok, detail) {
   if (!ok) { failed++; if (detail) console.log(detail); }
 }
 
+// fields only Brevduva's own answers have (1.2: a key's backup, a scheduled mail's retries): left out of the comparison
+const NEWER_FIELDS = new Set(["hasBackup", "retry", "attempts"]);
+const newer = (a) => JSON.parse(JSON.stringify(a ?? null), (k, v) =>
+  (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).filter(([f]) => !NEWER_FIELDS.has(f))) : v));
+
 // ---- --app: the app itself opens the folder (a debug build: cargo build --offline -p brevduva), and its page asks
 // the same questions through the app's own proxy
 if (process.argv.includes("--app")) {
@@ -202,7 +207,7 @@ if (process.argv.includes("--app")) {
   check("the app quit by itself", exited && /\[test main\] done/.test(app.log), app.log.split("\n").slice(-40).join("\n"));
   check("postgres/ renamed postgres-before-1.0/", !existsSync(join(data, "postgres")) && existsSync(join(data, "postgres-before-1.0", "PG_VERSION")));
   // contact counts come back with the address books' sync, which the page didn't wait for
-  const noCounts = (a) => JSON.parse(JSON.stringify(a ?? null), (k, v) => (k === "contacts" ? "(synced later)" : v));
+  const noCounts = (a) => JSON.parse(JSON.stringify(newer(a)), (k, v) => (k === "contacts" ? "(synced later)" : v));
   for (const p of GETS) check(`GET ${p} (in the app)`, isDeepStrictEqual(noCounts(answers?.[p]), noCounts(before[p])), `  NCMail: ${JSON.stringify(before[p])}\n  app:    ${JSON.stringify(answers?.[p])}`);
   const fa = folderList(answers?.[`/api/accounts/${acct}/folders`]?.body);
   check("the folder list (in the app)", isDeepStrictEqual(fa, before.folders), `  NCMail: ${JSON.stringify(before.folders)}\n  app:    ${JSON.stringify(fa)}`);
@@ -226,8 +231,8 @@ check("postgres/ renamed postgres-before-1.0/", !existsSync(join(data, "postgres
 const SYNCED = new Set(["/api/dav/accounts"]);
 await ask(RUST, "/api/contacts?q=a");
 for (const p of GETS) {
-  const after = SYNCED.has(p) ? await until(p, async () => { const a = await ask(RUST, p); return isDeepStrictEqual(a, before[p]) && a; }, 300).catch(() => ask(RUST, p)) : await ask(RUST, p);
-  check(`GET ${p}`, isDeepStrictEqual(after, before[p]), `  NCMail: ${JSON.stringify(before[p])}\n  Rust:   ${JSON.stringify(after)}`);
+  const after = SYNCED.has(p) ? await until(p, async () => { const a = await ask(RUST, p); return isDeepStrictEqual(newer(a), before[p]) && a; }, 300).catch(() => ask(RUST, p)) : await ask(RUST, p);
+  check(`GET ${p}`, isDeepStrictEqual(newer(after), before[p]), `  NCMail: ${JSON.stringify(before[p])}\n  Rust:   ${JSON.stringify(after)}`);
 }
 const fa = folderList((await ask(RUST, `/api/accounts/${acct}/folders`)).body);
 check("the folder list (ids kept)", isDeepStrictEqual(fa, before.folders), `  NCMail: ${JSON.stringify(before.folders)}\n  Rust:   ${JSON.stringify(fa)}`);

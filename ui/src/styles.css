@@ -185,6 +185,13 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .check-row input { margin-top: 2px; }
 /* choices under a check-row that only count when it is on (new mail per account) */
 .check-sub { display: grid; gap: 8px; margin: 10px 0 12px 28px; }
+/* new mail of one account: all or only VIPs, and which folders (NotifySettings.tsx) */
+.notify-account-more { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; margin: 4px 0 0 28px; }
+.notify-folders summary { list-style: none; cursor: pointer; }
+.notify-folders summary::-webkit-details-marker { display: none; }
+.notify-folders[open] { flex-basis: 100%; }
+.notify-folders .check-sub { margin-left: 0; }
+.notify-quiet .seg { margin: 4px 0; }
 
 /* menus & toasts */
 .menu { position: relative; display: inline-flex; }
@@ -214,6 +221,12 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .toast-msg { flex: 1; }
 .toast-action { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+/* the crash report the last run left (CrashReport.tsx), and the page an error blanked */
+.crash-notice { position: fixed; right: 16px; bottom: 16px; z-index: 150; width: min(420px, calc(100vw - 32px)); display: grid; gap: 10px; padding: 14px; border: 1px solid var(--c-border); border-radius: var(--r-lg); background: var(--c-bg); box-shadow: var(--shadow-lg); animation: rise .18s ease-out; }
+.crash-notice-text { display: grid; gap: 4px; }
+.crash-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.crash-text { max-height: 60vh; overflow: auto; margin: 0; padding: 10px; border: 1px solid var(--c-border); border-radius: var(--r); font-size: 12px; white-space: pre-wrap; word-break: break-word; user-select: text; }
+.crash-page { display: grid; place-content: center; justify-items: center; gap: 12px; height: 100%; padding: 24px; text-align: center; }
 
 /* ---- 5. App shell ---- */
 .app { display: flex; flex-direction: column; height: 100%; }
@@ -524,6 +537,18 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 .tb-sep { width: 1px; height: 18px; margin: 0 6px; background: var(--c-border-strong); opacity: .6; }
 .link-row { display: flex; gap: 6px; padding: 6px; border-bottom: 1px solid var(--c-border); }
 .link-row input { flex: 1; height: 30px; } .link-row .btn { height: 30px; flex: 0 0 auto; }
+.tb-select { height: 28px; max-width: 120px; padding: 0 4px; border: 0; border-radius: var(--r-sm); background: none; color: var(--c-text); font-size: 13px; cursor: pointer; }
+.tb-select:hover { background: var(--c-press); }
+.tb-color { display: inline-flex; flex-direction: column; align-items: center; line-height: 1; font-weight: 600; }
+.tb-color-bar { display: block; width: 14px; height: 3px; margin-top: 2px; border-radius: 1px; }
+.color-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; border-bottom: 1px solid var(--c-border); }
+.swatch { width: 22px; height: 22px; padding: 0; border: 2px solid transparent; border-radius: 50%; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
+.swatch.on { border-color: var(--c-text); }
+.swatch-custom { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.swatch-custom input[type="color"] { width: 28px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; }
+.plain-bar { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 10px; border-bottom: 1px solid var(--c-border); background: var(--c-surface); font-size: 12.5px; }
+.plain-body { display: block; width: 100%; min-height: 260px; max-height: 46vh; padding: 12px 14px; border: 0; border-radius: 0; outline: none; resize: none; background: var(--c-bg); color: var(--c-text); font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plain-body:focus { box-shadow: none; }
 .editor-body { min-height: 260px; max-height: 46vh; overflow-y: auto; padding: 12px 14px; outline: none; line-height: 1.55; }
 .editor-body p { margin: 0 0 .6em; }
 .editor-body blockquote { margin: 0 0 .6em; padding-left: 12px; border-left: 3px solid var(--c-border-strong); color: var(--c-muted); }
@@ -608,6 +633,37 @@ pre.source.card { overflow: auto; }
 .help-intro { margin: 14px 22px 0; }
 .help-note { margin: 8px 0 0; font-size: 12.5px; }
 .help-divider { border-top: 1px solid var(--c-border); margin: 0 22px; }
+
+/* the command palette (Palette.tsx): near the top, like a search, so the list grows downwards */
+.modal-backdrop.palette-layer { align-items: flex-start; padding-top: min(14vh, 120px); }
+.modal.palette { width: min(640px, 100%); max-height: min(560px, calc(100vh - 32px)); overflow: hidden; }
+.palette-field { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--c-border); color: var(--c-muted); }
+.palette-field input:hover, .palette-field input:focus { border: 0; box-shadow: none; }
+.palette-field input { flex: 1; min-width: 0; height: 52px; border: 0; outline: 0; background: none; color: var(--c-text); font-size: 16px; padding: 0; box-shadow: none; }
+.palette-list { list-style: none; margin: 0; padding: 6px; overflow-y: auto; flex: 1; min-height: 0; }
+.palette-item { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 4px 10px; border-radius: var(--r-sm); cursor: pointer; color: var(--c-text); }
+.palette-item > .icon { color: var(--c-muted); flex: none; }
+.palette-item.on { background: var(--c-accent-soft); box-shadow: inset 0 0 0 1px var(--c-accent-border); }
+.palette-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-title mark { background: none; color: var(--c-primary); font-weight: 700; }
+.palette-keys { display: flex; gap: 3px; align-items: center; flex: none; }
+.palette-keys .hint { font-size: 11.5px; margin: 0 2px; }
+.palette-kind { flex: none; min-width: 64px; text-align: right; font-size: 11.5px; color: var(--c-muted); }
+.palette-empty { padding: 14px 10px; }
+.palette-foot { display: flex; gap: 16px; flex-wrap: wrap; padding: 8px 14px; border-top: 1px solid var(--c-border); font-size: 12px; }
+@media (max-width: 560px) { .palette-kind, .palette-foot span:last-child { display: none; } }
+
+/* Settings › Appearance and keyboard: the shortcuts (ShortcutSettings.tsx) */
+.shortcut-settings { display: grid; gap: 14px; }
+.sc-group h4 { margin: 0 0 4px; color: var(--c-muted); font-size: 11.5px; letter-spacing: .05em; text-transform: uppercase; }
+.sc-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.sc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 12px; padding: 6px 8px; border-radius: var(--r-sm); }
+.sc-row:nth-child(odd) { background: var(--c-surface); }
+.sc-row.recording { box-shadow: inset 0 0 0 2px var(--c-focus); }
+.sc-keys { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; justify-content: flex-end; }
+.sc-actions { display: flex; gap: 6px; justify-content: flex-end; min-width: 150px; }
+.sc-clash { grid-column: 1 / -1; color: var(--c-warning); font-size: 12.5px; }
+@media (max-width: 640px) { .sc-row { grid-template-columns: 1fr auto; } .sc-actions { grid-column: 1 / -1; justify-content: flex-start; min-width: 0; } }
 .help-cols + .help-divider + .help-cols { padding-top: 16px; }
 .person { border-radius: 3px; } .person:hover { text-decoration: underline dotted; }
 
@@ -748,6 +804,31 @@ body.resizing iframe { pointer-events: none; }
 .nav-views { display: grid; gap: 1px; padding-bottom: 10px; border-bottom: 1px solid var(--c-border); }
 .nav-views .nav-item { font-weight: 500; }
 .nav .nav-account-label { margin: 2px 8px -4px; }
+/* the split inbox: tabs by the kind of mail, the Screener's senders, and the Newsletters rows' Unsubscribe */
+.inbox-tabs { display: flex; gap: 2px; padding: 0 12px 8px 14px; overflow-x: auto; scrollbar-width: none; }
+.inbox-tabs button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--c-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.inbox-tabs button:hover { color: var(--c-text); }
+.inbox-tabs button.on { color: var(--c-text); border-bottom-color: var(--c-primary); }
+.inbox-tabs .tab-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--c-hover); color: var(--c-text); font-size: 11.5px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.inbox-tabs button.on .tab-count { background: var(--c-accent-soft); }
+.split-hint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 12px 8px; font-size: 13px; }
+.split-hint > span:first-child { flex: 1 1 260px; }
+.screener-list { list-style: none; margin: 0; padding: 0; }
+.screener-row { position: relative; padding: 10px 14px 12px 64px; border-bottom: 1px solid var(--c-border); }
+.screener-row .msg-av { top: 14px; margin-top: 0; }
+.screener-row.active { background: var(--c-accent-soft); }
+.screener-main { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.screener-main:hover .screener-subject { text-decoration: underline; }
+.screener-who { display: flex; gap: 6px; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; }
+.screener-who .hint { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.screener-date { grid-column: 2; grid-row: 1; color: var(--c-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.screener-subject { grid-column: 1 / -1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--c-muted); font-size: 13px; }
+.screener-main.unseen .screener-subject { color: var(--c-text); }
+.screener-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 12.5px; }
+.screener-ask .row { display: flex; gap: 6px; }
+.msg-row .row-unsub { position: absolute; right: 12px; bottom: 6px; z-index: 2; opacity: 0; }
+.msg-row:hover .row-unsub, .msg-row .row-unsub:focus-visible { opacity: 1; }
+@media (hover: none) { .msg-row .row-unsub { opacity: 1; } }
 .older-footer { display: flex; gap: 10px; align-items: center; padding: 14px 14px 18px; border-top: 1px solid var(--c-border); background: var(--c-surface); font-size: 13px; }
 
 /* the "1." of the numbered-list button: drawn, so it is not part of the text a screen reader compares with the name */
@@ -819,6 +900,13 @@ html.native-chrome .settings-solo-drag { display: block; position: absolute; ins
 html.native-chrome[data-platform=darwin] .settings-solo .settings-nav { padding-top: 52px; }
 html.native-chrome[data-platform=darwin] .settings-solo .settings-panel { padding-top: 44px; }
 .compose-solo { width: 100%; height: 100vh; height: 100dvh; max-height: none; border-radius: 0; box-shadow: none; }
+/* a message as a window of its own (MessageWindow.tsx): the reader fills it; on a Mac a strip at the top, under the
+   window buttons, moves the window */
+html.message-solo-page, html.message-solo-page body { height: 100%; overflow: hidden; }
+.message-solo { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+.message-solo > .reader { flex: 1; min-height: 0; }
+.message-solo-drag { display: none; }
+html.native-chrome[data-platform=darwin] .message-solo-drag { display: block; flex: none; height: 36px; -webkit-app-region: drag; app-region: drag; }
 .compose-solo-note { height: 100vh; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; color: var(--c-muted); }
 /* the desktop app on a Mac draws its window buttons over the page (at 18, 18): the header leaves room for them and moves the window */
 html.native-chrome .compose-solo .modal-head { -webkit-app-region: drag; app-region: drag; }
@@ -829,7 +917,7 @@ html.native-chrome .compose-solo .modal-head :is(button, a, input, select, label
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor { flex: 1 1 0; display: flex; flex-direction: column; min-height: 150px; }
 :is(.float-frame.placed > .compose-win, .compose-solo) > .modal-body > .editor > :last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-:is(.float-frame.placed > .compose-win, .compose-solo) .editor-body { flex: 1; min-height: 90px; max-height: none; }
+:is(.float-frame.placed > .compose-win, .compose-solo) :is(.editor-body, .plain-body) { flex: 1; min-height: 90px; max-height: none; }
 
 /* ---- the desktop app on a Mac: the header is the window's title bar in every theme ----
    The window has an inset title bar: its traffic lights (at about 20, 19) sit at the start of the header, then the app's

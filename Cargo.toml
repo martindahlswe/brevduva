@@ -11,6 +11,7 @@ members = [
   "core/secure",
   "core/sieve",
   "core/nextcloud",
+  "core/llm",
   "adapters/http",
   "adapters/tauri",
   "migrate",
@@ -32,6 +33,7 @@ brevduva-dav = { path = "core/dav" }
 brevduva-secure = { path = "core/secure" }
 brevduva-sieve = { path = "core/sieve" }
 brevduva-nextcloud = { path = "core/nextcloud" }
+brevduva-llm = { path = "core/llm" }
 brevduva-core = { path = "core" }
 brevduva-migrate = { path = "migrate" }
 brevduva-http = { path = "adapters/http" }
@@ -89,6 +91,8 @@ webpki-root-certs = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] }
 url = "2"
 roxmltree = "0.21"
+# the smart features: a language model run on this computer (llama.cpp through its Rust binding, core/llm)
+llama-cpp-2 = { version = "0.1.161", default-features = false }
 
 # the app's release build: small and fast (profiles only count here, at the workspace root)
 [profile.release]

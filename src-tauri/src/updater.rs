@@ -268,7 +268,7 @@ pub async fn check(app: AppHandle, manual: bool) {
         }
         return;
     }
-    set(&app, State::Busy("Checking for Updates…".into()));
+    set(&app, State::Busy(crate::lang::tr("Checking for Updates…").into()));
     let current = current_version(&app);
     let found = async {
         let updater = app.updater_builder().endpoints(vec![url.parse().map_err(|e| format!("{e}"))?]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
@@ -280,7 +280,7 @@ pub async fn check(app: AppHandle, manual: bool) {
             crate::log(&format!("update check failed: {e}"));
             set(&app, State::Idle);
             if manual {
-                dialog(&app, true, "Could not check for updates.", &e);
+                dialog(&app, true, crate::lang::tr("Could not check for updates."), &e);
             }
             return;
         }
@@ -288,7 +288,7 @@ pub async fn check(app: AppHandle, manual: bool) {
             crate::log(&format!("update check: {current} is the latest"));
             set(&app, State::Idle);
             if manual {
-                dialog(&app, false, "Brevduva is up to date.", &format!("You have version {current}, the latest."));
+                dialog(&app, false, crate::lang::tr("Brevduva is up to date."), &crate::lang::trf("You have version {0}, the latest.", &[&current.to_string()]));
             }
             return;
         }
@@ -298,22 +298,22 @@ pub async fn check(app: AppHandle, manual: bool) {
     if let Some(why) = cannot_install() {
         crate::log(&format!("update check: {version} is newer than {current}, and this copy cannot install it: {why}"));
         set(&app, State::Available { version: version.clone() });
-        if manual { reveal(&app) } else { notify(&app, &format!("Brevduva {version} is available"), "Click to download it.") }
+        if manual { reveal(&app) } else { notify(&app, &crate::lang::trf("Brevduva {0} is available", &[&version]), crate::lang::tr("Click to download it.")) }
         return;
     }
     crate::log(&format!("update check: {version} is newer than {current}: downloading"));
-    set(&app, State::Busy(format!("Downloading Brevduva {version}…")));
+    set(&app, State::Busy(crate::lang::trf("Downloading Brevduva {0}…", &[&version])));
     match update.download(|_, _| {}, || {}).await {
         Ok(bytes) => {
             crate::log(&format!("update: downloaded and checked {version} ({} bytes)", bytes.len()));
             set(&app, State::Ready { version: version.clone(), update: Box::new(update), bytes });
-            if manual { reveal(&app) } else { notify(&app, &format!("Brevduva {version} is ready"), "It is installed when you quit. Click to restart now.") }
+            if manual { reveal(&app) } else { notify(&app, &crate::lang::trf("Brevduva {0} is ready", &[&version]), crate::lang::tr("It is installed when you quit. Click to restart now.")) }
         }
         Err(e) => {
             crate::log(&format!("update: the download of {version} failed: {e}"));
             set(&app, State::Idle);
             if manual {
-                dialog(&app, true, "Could not download the update.", &e.to_string());
+                dialog(&app, true, crate::lang::tr("Could not download the update."), &e.to_string());
             }
         }
     }
@@ -471,9 +471,9 @@ pub fn update_notice_action(app: AppHandle, webview: tauri::WebviewWindow, actio
 fn action_label(app: &AppHandle) -> (String, bool) {
     match &*app.state::<Updates>().state.lock().unwrap() {
         State::Busy(what) => (what.clone(), false),
-        State::Ready { version, .. } => (format!("Restart to Install Brevduva {version}"), true),
-        State::Available { version } => (format!("Download Brevduva {version}…"), true),
-        State::Idle => ("Check for Updates…".into(), true),
+        State::Ready { version, .. } => (crate::lang::trf("Restart to Install Brevduva {0}", &[version]), true),
+        State::Available { version } => (crate::lang::trf("Download Brevduva {0}…", &[version]), true),
+        State::Idle => (crate::lang::tr("Check for Updates…").into(), true),
     }
 }
 
@@ -481,7 +481,7 @@ fn action_label(app: &AppHandle) -> (String, bool) {
 pub fn menu_items(app: &AppHandle) -> tauri::Result<(MenuItem<tauri::Wry>, CheckMenuItem<tauri::Wry>)> {
     let (label, enabled) = action_label(app);
     let action = MenuItem::with_id(app, ACTION, label, enabled, None::<&str>)?;
-    let auto = CheckMenuItem::with_id(app, AUTO, "Check for Updates Automatically", true, auto(app), None::<&str>)?;
+    let auto = CheckMenuItem::with_id(app, AUTO, crate::lang::tr("Check for Updates Automatically"), true, auto(app), None::<&str>)?;
     *app.state::<Updates>().items.lock().unwrap() = Some((action.clone(), auto.clone()));
     Ok((action, auto))
 }

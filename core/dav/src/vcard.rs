@@ -52,6 +52,8 @@ pub struct ContactFields {
     pub note: String,
     /// CATEGORIES: the groups the contact is in. None: the card's stay as they are.
     pub categories: Option<Vec<String>>,
+    /// PHOTO, as a data: URL (see [`clean_photo`]). None: the card's photo stays as it is; Some(None): it is taken off.
+    pub photo: Option<Option<String>>,
 }
 
 /// A card as read.
@@ -438,6 +440,15 @@ pub struct Summary {
     pub categories: Vec<String>,
     pub kind: String,
     pub members: Vec<String>,
+    /// A short fingerprint of the photo ("" when there is none): the list asks for the picture by it, so a changed one
+    /// is fetched anew and an unchanged one comes from the cache.
+    pub photo: String,
+}
+
+/// 16 hex digits of SHA-256: enough to tell one photo from another.
+pub fn fingerprint(s: &str) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(s.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn summary_of(text: &str) -> Summary {
@@ -450,7 +461,8 @@ pub fn summary_of(text: &str) -> Summary {
             emails.push(e);
         }
     }
-    Summary { name: c.name, emails, org: c.org, phones: c.phones.into_iter().map(|p| p.value).collect(), uid: c.uid, categories: c.categories, kind: c.kind, members: c.members }
+    let photo = c.photo.as_deref().map(fingerprint).unwrap_or_default();
+    Summary { name: c.name, emails, org: c.org, phones: c.phones.into_iter().map(|p| p.value).collect(), uid: c.uid, categories: c.categories, kind: c.kind, members: c.members, photo }
 }
 
 // ---- writing ----
@@ -579,7 +591,34 @@ pub fn clean(f: &ContactFields) -> ContactFields {
         birthday: if birthday_ok(&b) { b } else { String::new() },
         note: trim_max(&f.note, 20_000),
         categories: f.categories.as_ref().map(|c| clean_groups(c)),
+        // a picture that isn't one this app can show is taken off rather than written
+        photo: f.photo.as_ref().map(|p| p.as_deref().and_then(clean_photo)),
     }
+}
+
+/// A photo as it may be written: a data: URL of a PNG, JPEG, GIF or WebP picture in base64, at most 512 KB. None when
+/// it isn't one.
+pub fn clean_photo(p: &str) -> Option<String> {
+    let v: String = p.chars().filter(|c| !c.is_whitespace()).collect();
+    let (head, data) = v.split_once(',')?;
+    let mime = head.strip_prefix("data:")?.strip_suffix(";base64")?.to_ascii_lowercase();
+    if !["image/png", "image/jpeg", "image/gif", "image/webp"].contains(&mime.as_str()) || data.is_empty() || v.len() > MAX_PHOTO {
+        return None;
+    }
+    let ok = data.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=');
+    ok.then(|| format!("data:{mime};base64,{data}"))
+}
+
+/// The PHOTO line for a data: URL, in the card's own version: vCard 4.0 takes the URL as it is, 3.0 the base64 with
+/// ENCODING=b and the type.
+fn photo_line(photo: &str, v4: bool) -> Option<String> {
+    let p = clean_photo(photo)?;
+    if v4 {
+        return Some(format!("PHOTO:{p}"));
+    }
+    let (head, data) = p.split_once(',')?;
+    let t = head.trim_start_matches("data:image/").trim_end_matches(";base64").to_uppercase();
+    Some(format!("PHOTO;ENCODING=b;TYPE={t}:{data}"))
 }
 
 /// A REV value for now.
@@ -597,7 +636,7 @@ pub fn build_card(fields: &ContactFields, existing: Option<&str>, uid: &str, now
     let v4 = version.starts_with('4');
     // groups (Apple's item1.EMAIL with its item1.X-ABLabel) whose edited property goes: their label goes with it
     let dropped: HashSet<String> = old.iter().filter(|l| EDITED.contains(&l.name.as_str()) && !l.group.is_empty()).map(|l| l.group.clone()).collect();
-    let edited = |l: &Line| EDITED.contains(&l.name.as_str()) || (f.categories.is_some() && l.name == "CATEGORIES");
+    let edited = |l: &Line| EDITED.contains(&l.name.as_str()) || (f.categories.is_some() && l.name == "CATEGORIES") || (f.photo.is_some() && l.name == "PHOTO");
     let kept: Vec<&Line> =
         old.iter().filter(|l| !["BEGIN", "END", "VERSION"].contains(&l.name.as_str()) && !edited(l) && !(!l.group.is_empty() && dropped.contains(&l.group))).collect();
     let both = [f.given.as_str(), f.family.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ");
@@ -680,6 +719,11 @@ pub fn build_card(fields: &ContactFields, existing: Option<&str>, uid: &str, now
         && !c.is_empty()
     {
         out.push(format!("CATEGORIES:{}", join_list(c)));
+    }
+    if let Some(Some(p)) = &f.photo
+        && let Some(line) = photo_line(p, v4)
+    {
+        out.push(line);
     }
     out.push(rev_now(now_ms));
     out.push("END:VCARD".into());
@@ -782,6 +826,242 @@ pub fn new_group_card(uid: &str, name: &str, members: &[String], now_ms: i64) ->
     out.iter().map(|l| fold(l)).collect::<Vec<_>>().join("\r\n") + "\r\n"
 }
 
+// ---- .vcf files: many cards in one, read in and written out ----
+
+/// The cards of a .vcf file, each from its BEGIN:VCARD to its END:VCARD, as written (lines folded, every line ending in
+/// CRLF). Text outside a card is left out; a card without its END is left out too, as it may have been cut short.
+pub fn split_cards(text: &str) -> Vec<String> {
+    let t = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let (mut out, mut cur, mut depth) = (Vec::new(), Vec::<&str>::new(), 0usize);
+    for l in t.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
+        let word = l.trim().to_ascii_uppercase();
+        if word == "BEGIN:VCARD" {
+            depth += 1;
+        }
+        if depth > 0 && !l.trim().is_empty() {
+            cur.push(l);
+        }
+        // a card inside a card (vCard 2.1's AGENT) closes with its own END: the outer one goes on
+        if word == "END:VCARD" && depth > 0 {
+            depth -= 1;
+            if depth == 0 {
+                out.push(cur.join("\r\n") + "\r\n");
+                cur.clear();
+            }
+        }
+    }
+    out
+}
+
+/// A card read from a file, made ready for a server: it gets a VERSION (3.0) when it has none, the UID given when it
+/// has none, and an FN (its name as shown) when it has none, as servers refuse cards without them. Every other line is
+/// kept as it was. The card's UID (the one it had, or the new one).
+pub fn prepare_import(card: &str, new_uid: &str) -> (String, String) {
+    let ls = lines(card);
+    let has = |n: &str| ls.iter().any(|l| l.name == n);
+    let parsed = parse_card(card);
+    let mut phys: Vec<String> = card.split("\r\n").filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let starts = |l: &str, p: &str| l.len() >= p.len() && l.is_char_boundary(p.len()) && l[..p.len()].eq_ignore_ascii_case(p);
+    // VERSION comes right after BEGIN; what's added goes after VERSION
+    if !has("VERSION") {
+        phys.insert(1.min(phys.len()), "VERSION:3.0".into());
+    }
+    let at = phys.iter().position(|l| starts(l, "VERSION:")).map_or(1, |i| i + 1).min(phys.len());
+    let uid = if parsed.uid.is_empty() { new_uid.to_string() } else { parsed.uid.clone() };
+    let mut extra = Vec::new();
+    if parsed.uid.is_empty() {
+        extra.push(format!("UID:{uid}"));
+    }
+    if !has("FN") {
+        let name = if parsed.name.is_empty() { "No name".to_string() } else { parsed.name.clone() };
+        extra.push(fold(&format!("FN:{}", esc(&name))));
+    }
+    for (n, l) in extra.into_iter().enumerate() {
+        phys.insert(at + n, l);
+    }
+    (phys.join("\r\n") + "\r\n", uid)
+}
+
+/// Cards as one .vcf file.
+pub fn join_cards(cards: &[String]) -> String {
+    let mut out = String::new();
+    for c in cards {
+        let c = c.replace("\r\n", "\n").replace('\n', "\r\n");
+        out.push_str(c.trim_end_matches("\r\n"));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+// ---- duplicates ----
+
+/// A name as compared when looking for the same person twice: lower case, the words in order (so "Berg, Åsa" is "Åsa
+/// Berg"), commas and dots left out.
+pub fn name_key(name: &str) -> String {
+    let lower = name.to_lowercase().replace([',', '.', '"', '\''], " ");
+    let mut words: Vec<&str> = lower.split_whitespace().collect();
+    words.sort_unstable();
+    words.join(" ")
+}
+
+/// A phone number as compared: its digits, the last nine of them, so "+46 70-123 45 67" and "070 123 45 67" are one.
+/// "" when it has fewer than five digits.
+pub fn phone_key(phone: &str) -> String {
+    let d: String = phone.chars().filter(char::is_ascii_digit).collect();
+    if d.len() < 5 {
+        return String::new();
+    }
+    d[d.len().saturating_sub(9)..].to_string()
+}
+
+/// One contact as the search for duplicates sees it.
+#[derive(Debug, Clone, Default)]
+pub struct DupItem {
+    pub name: String,
+    pub emails: Vec<String>,
+    pub phones: Vec<String>,
+}
+
+/// Why contacts were found to be the same person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DupReason {
+    /// They share an email address.
+    Email,
+    /// The same name, and a phone number in common.
+    NamePhone,
+}
+
+/// Contacts that are likely the same person: those that share an email address, or have the same name and a phone
+/// number in common (and so on, through each other: A like B and B like C are one set). Each set is the items' indexes
+/// in order, with why they were put together; the sets come in the order of their first item.
+pub fn find_duplicates(items: &[DupItem]) -> Vec<(Vec<usize>, Vec<DupReason>)> {
+    let mut parent: Vec<usize> = (0..items.len()).collect();
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i {
+            p[i] = p[p[i]];
+            i = p[i];
+        }
+        i
+    }
+    let mut reasons: Vec<Vec<DupReason>> = vec![Vec::new(); items.len()];
+    let join = |p: &mut Vec<usize>, a: usize, b: usize, why: DupReason, reasons: &mut Vec<Vec<DupReason>>| {
+        let (ra, rb) = (root(p, a), root(p, b));
+        let mut all = std::mem::take(&mut reasons[ra]);
+        if ra != rb {
+            all.extend(std::mem::take(&mut reasons[rb]));
+        }
+        if !all.contains(&why) {
+            all.push(why);
+        }
+        let r = ra.min(rb);
+        p[ra.max(rb)] = r;
+        reasons[r] = all;
+    };
+    let mut by_email: HashMap<String, usize> = HashMap::new();
+    let mut by_name_phone: HashMap<(String, String), usize> = HashMap::new();
+    for (i, it) in items.iter().enumerate() {
+        let mut emails: Vec<String> = it.emails.iter().map(|e| e.trim().to_lowercase()).filter(|e| e.contains('@')).collect();
+        emails.sort();
+        emails.dedup();
+        for e in emails {
+            match by_email.get(&e) {
+                Some(&j) => join(&mut parent, j, i, DupReason::Email, &mut reasons),
+                None => {
+                    by_email.insert(e, i);
+                }
+            }
+        }
+        let name = name_key(&it.name);
+        if name.is_empty() || name.contains('@') {
+            continue;
+        }
+        for p in it.phones.iter().map(|p| phone_key(p)).filter(|p| !p.is_empty()) {
+            match by_name_phone.get(&(name.clone(), p.clone())) {
+                Some(&j) => join(&mut parent, j, i, DupReason::NamePhone, &mut reasons),
+                None => {
+                    by_name_phone.insert((name.clone(), p), i);
+                }
+            }
+        }
+    }
+    let mut sets: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..items.len() {
+        let r = root(&mut parent, i);
+        sets.entry(r).or_default().push(i);
+    }
+    let mut out: Vec<(Vec<usize>, Vec<DupReason>)> = sets.into_iter().filter(|(_, v)| v.len() > 1).map(|(r, v)| (v, reasons[r].clone())).collect();
+    out.sort_by_key(|(v, _)| v[0]);
+    out
+}
+
+// ---- merging ----
+
+/// The fields of one card made from several: `keep` gives the name (and the lines this view doesn't edit, as the card
+/// that's written), every email address, phone number, address, website and group of all of them is kept once, the
+/// other single fields come from `keep` or else the first card that has them, and different notes are put one after
+/// the other. `photo`: the card whose photo is used (None: no photo).
+pub fn merge(cards: &[&str], keep: usize, photo: Option<usize>) -> ContactFields {
+    let parsed: Vec<Card> = cards.iter().map(|c| parse_card(c)).collect();
+    let Some(k) = parsed.get(keep) else { return ContactFields::default() };
+    // the kept card first, then the others in their order
+    let order: Vec<&Card> = std::iter::once(k).chain(parsed.iter().enumerate().filter(|(i, _)| *i != keep).map(|(_, c)| c)).collect();
+    let first = |f: fn(&Card) -> &String| order.iter().map(|c| f(c)).find(|v| !v.is_empty()).cloned().unwrap_or_default();
+    fn add_typed(out: &mut Vec<Typed>, x: &Typed, key: impl Fn(&str) -> String) {
+        let kx = key(&x.value);
+        match out.iter_mut().find(|y| key(&y.value) == kx) {
+            Some(y) if y.kind.is_empty() => y.kind = x.kind.clone(),
+            Some(_) => {}
+            None => out.push(x.clone()),
+        }
+    }
+    let (mut emails, mut phones, mut urls, mut addresses, mut categories, mut notes) = (Vec::new(), Vec::new(), Vec::new(), Vec::<Address>::new(), Vec::new(), Vec::<String>::new());
+    for c in &order {
+        for e in &c.emails {
+            add_typed(&mut emails, e, |v| v.trim().to_lowercase());
+        }
+        for p in &c.phones {
+            add_typed(&mut phones, p, |v| {
+                let k = phone_key(v);
+                if k.is_empty() { v.trim().to_string() } else { k }
+            });
+        }
+        for u in &c.urls {
+            add_typed(&mut urls, u, |v| v.trim().trim_end_matches('/').to_lowercase());
+        }
+        for a in &c.addresses {
+            let key = |a: &Address| [&a.street, &a.city, &a.region, &a.postcode, &a.country].iter().map(|x| x.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()).collect::<Vec<_>>();
+            if !addresses.iter().any(|b| key(b) == key(a)) {
+                addresses.push(a.clone());
+            }
+        }
+        for g in &c.categories {
+            if !categories.contains(g) {
+                categories.push(g.clone());
+            }
+        }
+        if !c.note.is_empty() && !notes.iter().any(|n| n.contains(&c.note)) {
+            notes.push(c.note.clone());
+        }
+    }
+    ContactFields {
+        name: k.name.clone(),
+        given: k.given.clone(),
+        family: k.family.clone(),
+        nickname: first(|c| &c.nickname),
+        org: first(|c| &c.org),
+        title: first(|c| &c.title),
+        emails,
+        phones,
+        addresses,
+        urls,
+        birthday: first(|c| &c.birthday),
+        note: notes.join("\n\n"),
+        categories: Some(categories),
+        photo: if photo == Some(keep) { None } else { Some(photo.and_then(|i| parsed.get(i)).and_then(|c| c.photo.clone())) },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,5 +1107,130 @@ mod tests {
         let (_, m, _) = patch_group_card(&grp, &["c".into()], &["a".into()], Some("Laget"), 0).unwrap();
         assert_eq!(m, vec!["b".to_string(), "c".into()]);
         assert_eq!(fold(&"é".repeat(40)).split("\r\n").next().unwrap().len(), 74);
+    }
+
+    const JPEG: &str = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/";
+
+    #[test]
+    fn photos_keep_the_cards_version() {
+        let v3 = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:A\r\nPHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo=\r\nEND:VCARD\r\n";
+        let f = ContactFields { name: "A".into(), photo: Some(Some(JPEG.into())), ..ContactFields::default() };
+        let out = build_card(&f, Some(v3), "", 0);
+        assert!(!out.contains("iVBORw0KGgo="), "{out}");
+        let unfolded = unfold(&out);
+        assert!(unfolded.contains("PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ"), "{unfolded}");
+        assert_eq!(parse_card(&out).photo.as_deref(), Some(JPEG));
+        assert!(out.split("\r\n").all(|l| l.len() <= 75));
+
+        let v4 = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u2\r\nFN:B\r\nEND:VCARD\r\n";
+        let out = build_card(&ContactFields { name: "B".into(), photo: Some(Some(JPEG.into())), ..ContactFields::default() }, Some(v4), "", 0);
+        assert!(unfold(&out).contains(&format!("PHOTO:{JPEG}")));
+        assert!(out.starts_with("BEGIN:VCARD\r\nVERSION:4.0\r\n"));
+        assert_eq!(parse_card(&out).photo.as_deref(), Some(JPEG));
+
+        // None keeps it; Some(None) takes it off
+        let kept = build_card(&ContactFields { name: "A".into(), ..ContactFields::default() }, Some(v3), "", 0);
+        assert!(kept.contains("PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo="));
+        let gone = build_card(&ContactFields { name: "A".into(), photo: Some(None), ..ContactFields::default() }, Some(v3), "", 0);
+        assert!(!gone.contains("PHOTO"));
+        assert_eq!(summary_of(v3).photo.len(), 16);
+        assert_eq!(summary_of(&gone).photo, "");
+
+        // only pictures carried in the card, and not too big
+        assert_eq!(clean_photo("https://example.com/a.jpg"), None);
+        assert_eq!(clean_photo("data:text/html;base64,PGI+"), None);
+        assert_eq!(clean_photo("data:image/svg+xml;base64,PGI+"), None);
+        assert_eq!(clean_photo("data:image/png;base64,ab<c"), None);
+        assert_eq!(clean_photo(&format!("data:image/png;base64,{}", "A".repeat(MAX_PHOTO))), None);
+        assert_eq!(clean_photo("data:IMAGE/PNG;base64,iVBO\r\n Rw0K").as_deref(), Some("data:image/png;base64,iVBORw0K"));
+    }
+
+    #[test]
+    fn files_with_many_cards() {
+        let file = "\u{feff}BEGIN:VCARD\nVERSION:3.0\nFN:One\nNOTE:a long\n  folded note\nEND:VCARD\nnoise between\r\nbegin:vcard\r\nVERSION:4.0\r\nUID:two\r\nFN:Two\r\nAGENT:BEGIN:VCARD\r\nEND:VCARD\r\n\r\nBEGIN:VCARD\r\nN:Three;Anna;;;\r\nEMAIL:anna@x.test\r\nEND:VCARD\r\nBEGIN:VCARD\r\nFN:cut short\r\n";
+        let cards = split_cards(file);
+        assert_eq!(cards.len(), 3, "{cards:?}");
+        assert!(cards.iter().all(|c| c.ends_with("END:VCARD\r\n") && !c.contains("\n\n") && !c.contains("noise")));
+        assert_eq!(parse_card(&cards[0]).note, "a long folded note");
+        assert_eq!(parse_card(&cards[1]).uid, "two");
+
+        let (one, uid) = prepare_import(&cards[0], "new-1");
+        assert_eq!(uid, "new-1");
+        assert!(one.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:new-1\r\nFN:One\r\n"), "{one}");
+        let (two, uid) = prepare_import(&cards[1], "new-2");
+        assert_eq!((two.as_str(), uid.as_str()), (cards[1].as_str(), "two"));
+        let (three, _) = prepare_import(&cards[2], "new-3");
+        assert!(three.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:new-3\r\nFN:Anna Three\r\nN:Three;Anna;;;\r\n"), "{three}");
+
+        // written out and read in again, the cards are the same
+        let out = join_cards(&[one.clone(), two.clone(), three.clone()]);
+        let again = split_cards(&out);
+        assert_eq!(again, vec![one, two, three]);
+        for (a, b) in again.iter().zip(split_cards(&out)) {
+            assert_eq!(parse_card(a), parse_card(&b));
+        }
+        // a card written here goes through a file unchanged
+        let f = ContactFields { name: "Åsa Berg".into(), emails: vec![Typed { kind: "work".into(), value: "a@b.test".into() }], note: "x\ny".into(), photo: Some(Some(JPEG.into())), ..ContactFields::default() };
+        let built = build_card(&f, None, "u9", 0);
+        let back = split_cards(&join_cards(std::slice::from_ref(&built)));
+        assert_eq!(back, vec![built.clone()]);
+        assert_eq!(parse_card(&back[0]), parse_card(&built));
+        assert!(split_cards("no cards here").is_empty());
+    }
+
+    #[test]
+    fn finding_duplicates() {
+        let it = |name: &str, emails: &[&str], phones: &[&str]| DupItem { name: name.into(), emails: emails.iter().map(|x| x.to_string()).collect(), phones: phones.iter().map(|x| x.to_string()).collect() };
+        let items = vec![
+            it("Åsa Berg", &["asa@x.test"], &[]),
+            it("Bo Ek", &[], &["+46 70-123 45 67"]),
+            it("Berg, Åsa", &["ASA@x.test "], &[]),
+            it("bo  ek", &["bo@y.test"], &["070 123 45 67"]),
+            it("Bo Ek", &[], &["08 555 0000"]),
+            it("Cecilia", &["c@z.test"], &["070 123 45 67"]),
+            it("Dan", &["d@z.test"], &[]),
+            it("Dana", &["c@z.test", "d@z.test"], &[]),
+            it("", &[], &["070 123 45 67"]),
+        ];
+        let d = find_duplicates(&items);
+        assert_eq!(d, vec![(vec![0, 2], vec![DupReason::Email]), (vec![1, 3], vec![DupReason::NamePhone]), (vec![5, 6, 7], vec![DupReason::Email])]);
+        assert_eq!(name_key("Berg, Åsa"), name_key("åsa  berg"));
+        assert_eq!(phone_key("+46 (0)70-123 45 67"), "701234567");
+        assert_eq!(phone_key("112"), "");
+        assert!(find_duplicates(&[]).is_empty());
+    }
+
+    #[test]
+    fn merging_cards() {
+        let a = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:a\r\nFN:Åsa Berg\r\nN:Berg;Åsa;;;\r\nX-KEEP:yes\r\nEMAIL:asa@x.test\r\nTEL:070 123 45 67\r\nNOTE:met at work\r\nCATEGORIES:Work\r\nEND:VCARD\r\n";
+        let b = format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:b\r\nFN:Asa B.\r\nORG:Acme\r\nEMAIL;TYPE=HOME:ASA@x.test\r\nEMAIL:asa@home.test\r\nTEL;TYPE=CELL:+46 70 123 45 67\r\nTEL:08 555 00 00\r\nADR;TYPE=HOME:;;Gatan 1;Ort;;111 22;Sverige\r\nBDAY:1980-02-03\r\nNOTE:met at work\r\nCATEGORIES:Family\r\nPHOTO;ENCODING=b;TYPE=JPEG:{}\r\nEND:VCARD\r\n",
+            JPEG.split_once(',').unwrap().1
+        );
+        let c = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c\r\nFN:Åsa\r\nADR:;;gatan  1;ort;;111 22;sverige\r\nURL:https://asa.test/\r\nURL:https://ASA.test\r\nNOTE:likes tea\r\nEND:VCARD\r\n";
+        let f = merge(&[a, &b, c], 0, Some(1));
+        assert_eq!((f.name.as_str(), f.given.as_str(), f.family.as_str()), ("Åsa Berg", "Åsa", "Berg"));
+        assert_eq!(f.emails, vec![Typed { kind: "home".into(), value: "asa@x.test".into() }, Typed { kind: String::new(), value: "asa@home.test".into() }]);
+        assert_eq!(f.phones.iter().map(|p| p.value.as_str()).collect::<Vec<_>>(), vec!["070 123 45 67", "08 555 00 00"]);
+        assert_eq!(f.phones[0].kind, "mobile");
+        assert_eq!(f.addresses.len(), 1);
+        assert_eq!(f.urls.len(), 1);
+        assert_eq!((f.org.as_str(), f.birthday.as_str()), ("Acme", "1980-02-03"));
+        assert_eq!(f.note, "met at work\n\nlikes tea");
+        assert_eq!(f.categories, Some(vec!["Work".to_string(), "Family".into()]));
+        assert_eq!(f.photo, Some(Some(JPEG.to_string())));
+
+        // written over the kept card: its UID, version and other lines stay, the photo in its version
+        let out = build_card(&f, Some(a), "", 0);
+        let back = parse_card(&out);
+        assert_eq!((back.uid.as_str(), back.version.as_str()), ("a", "4.0"));
+        assert!(out.contains("X-KEEP:yes"));
+        assert_eq!(back.emails.len(), 2);
+        assert_eq!(back.photo.as_deref(), Some(JPEG));
+
+        // the kept card's own photo stays as it is; none chosen takes it off
+        assert_eq!(merge(&[&b, a], 0, Some(0)).photo, None);
+        assert_eq!(merge(&[&b, a], 0, None).photo, Some(None));
+        assert_eq!(merge(&[a], 5, None), ContactFields::default());
     }
 }

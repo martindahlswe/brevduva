@@ -1,7 +1,12 @@
-//! Finds the mail servers of an email domain, in the order mail apps use (NCMail's `discover`):
+//! Finds the mail servers of an email address, in the order mail apps use (Thunderbird's, NCMail's `discover`):
 //!  1. the domain's own autoconfig file (autoconfig.<domain>, then <domain>/.well-known/autoconfig);
-//!  2. DNS SRV records (RFC 6186 for IMAP and submission, RFC 5804 for ManageSieve);
-//!  3. Thunderbird's public list of mail providers (autoconfig.thunderbird.net). Only the domain is sent there.
+//!  2. Thunderbird's public list of mail providers (autoconfig.thunderbird.net), for the domain and then for the
+//!     provider its mail goes to (its MX record: a domain hosted by a big provider). Only domains are sent there;
+//!  3. DNS SRV records (RFC 6186 for IMAP and submission, RFC 5804 for ManageSieve);
+//!  4. Microsoft's autodiscover file (the plain XML one, autodiscover.<domain>; no sign-in), which is sent the address;
+//!  5. a guess: imap., mail. and smtp. hosts of the domain that answer as mail servers on their usual ports.
+//!
+//! The password is never sent anywhere here; the account form tests the servers with it afterwards.
 
 use std::time::Duration;
 
@@ -23,8 +28,11 @@ pub struct Found {
 #[serde(rename_all = "lowercase")]
 pub enum Source {
     Autoconfig,
-    Srv,
     Ispdb,
+    Srv,
+    Autodiscover,
+    /// Hosts that answered as mail servers: likely, not published (check them).
+    Guess,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -85,8 +93,9 @@ pub fn public_host(h: &str) -> bool {
 #[error("Enter a domain such as example.com.")]
 pub struct BadDomain;
 
-/// Looks the domain up. `ispdb`: also ask Thunderbird's list.
-pub async fn discover(domain: &str, ispdb: bool) -> Result<Option<Discovery>, BadDomain> {
+/// Looks the domain up. `email`: the whole address, for autodiscover (which is the only step that is sent it).
+/// `ispdb`: also ask Thunderbird's list.
+pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<Option<Discovery>, BadDomain> {
     let domain = domain.trim().to_lowercase();
     let domain = domain.trim_start_matches('@').trim_end_matches('.').to_string();
     if !valid_domain(&domain) {
@@ -98,6 +107,7 @@ pub async fn discover(domain: &str, ispdb: bool) -> Result<Option<Discovery>, Ba
         .timeout(FETCH_TIMEOUT)
         .build()
         .ok();
+    // 1) the domain's own file
     if let Some(client) = &client {
         for (url, from) in [
             (
@@ -106,21 +116,69 @@ pub async fn discover(domain: &str, ispdb: bool) -> Result<Option<Discovery>, Ba
             ),
             (format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"), domain.clone()),
         ] {
-            if let Some(found) = fetch_xml(client, &url).await.and_then(|x| parse_autoconfig(&x, &domain)) {
+            if let Some(found) = fetch_xml(client, &url, None, "<clientconfig").await.and_then(|x| parse_autoconfig(&x, &domain)) {
                 return Ok(Some(found.with(Source::Autoconfig, from)));
             }
         }
     }
+    // 2) Thunderbird's list: the domain, then the provider that takes its mail
+    if ispdb && let Some(client) = &client {
+        if let Some(found) = ispdb_lookup(client, &domain, &domain).await {
+            return Ok(Some(found.with(Source::Ispdb, "Thunderbird's list of mail providers".into())));
+        }
+        if let Some(provider) = mx_provider(&domain).await
+            && provider != domain
+            && let Some(found) = ispdb_lookup(client, &provider, &domain).await
+        {
+            return Ok(Some(found.with(Source::Ispdb, format!("Thunderbird's list of mail providers ({provider}, which takes mail for {domain})"))));
+        }
+    }
+    // 3) DNS
     if let Some(found) = from_srv(&domain).await {
         return Ok(Some(found.with(Source::Srv, format!("DNS records of {domain}"))));
     }
-    if ispdb && let Some(client) = &client {
-        let url = format!("https://autoconfig.thunderbird.net/v1.1/{domain}");
-        if let Some(found) = fetch_xml(client, &url).await.and_then(|x| parse_autoconfig(&x, &domain)) {
-            return Ok(Some(found.with(Source::Ispdb, "Thunderbird's list of mail providers".into())));
+    // 4) autodiscover
+    if let (Some(client), Some(email)) = (&client, email) {
+        let body = autodiscover_request(email);
+        for host in [format!("autodiscover.{domain}"), domain.clone()] {
+            let url = format!("https://{host}/autodiscover/autodiscover.xml");
+            if let Some(found) = fetch_xml(client, &url, Some(&body), "<autodiscover").await.and_then(|x| parse_autodiscover(&x, email)) {
+                return Ok(Some(found.with(Source::Autodiscover, host)));
+            }
         }
     }
+    // 5) a guess
+    if let Some(found) = guess(&domain).await {
+        return Ok(Some(found.with(Source::Guess, format!("mail servers that answered at {domain}"))));
+    }
     Ok(None)
+}
+
+async fn ispdb_lookup(client: &reqwest::Client, provider: &str, domain: &str) -> Option<Servers> {
+    let url = format!("https://autoconfig.thunderbird.net/v1.1/{provider}");
+    fetch_xml(client, &url, None, "<clientconfig").await.and_then(|x| parse_autoconfig(&x, domain))
+}
+
+/// The provider a domain's mail goes to: the base domain of its most preferred MX host (google.com for
+/// aspmx.l.google.com).
+async fn mx_provider(domain: &str) -> Option<String> {
+    let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+    let mut mx: Vec<_> = tokio::time::timeout(FETCH_TIMEOUT, resolver.mx_lookup(format!("{domain}."))).await.ok()?.ok()?.into_iter().collect();
+    mx.sort_by_key(|m| m.preference());
+    let host = mx.first()?.exchange().to_utf8().trim_end_matches('.').to_lowercase();
+    public_host(&host).then(|| base_domain(&host))
+}
+
+/// The registrable part of a host name, near enough without the public suffix list: the last two labels, or three
+/// under a two-level country suffix (example.co.uk, example.com.au).
+pub fn base_domain(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').collect();
+    let n = labels.len();
+    if n <= 2 {
+        return host.to_string();
+    }
+    let take = if labels[n - 1].len() == 2 && ["co", "com", "net", "org", "ac", "gov", "edu", "ne", "or"].contains(&labels[n - 2]) { 3 } else { 2 };
+    labels[n - take.min(n)..].join(".")
 }
 
 /// Found servers, before saying where.
@@ -139,8 +197,13 @@ impl Servers {
     }
 }
 
-async fn fetch_xml(client: &reqwest::Client, url: &str) -> Option<String> {
-    let mut r = client.get(url).header("accept", "application/xml, text/xml").send().await.ok()?;
+/// A document from `url` (POSTed `body` when given) that has `marker` in it (lower case), at most [`MAX_BYTES`].
+async fn fetch_xml(client: &reqwest::Client, url: &str, body: Option<&str>, marker: &str) -> Option<String> {
+    let req = match body {
+        Some(b) => client.post(url).header("content-type", "text/xml; charset=utf-8").body(b.to_string()),
+        None => client.get(url),
+    };
+    let mut r = req.header("accept", "application/xml, text/xml").send().await.ok()?;
     if !r.status().is_success() {
         return None;
     }
@@ -152,7 +215,7 @@ async fn fetch_xml(client: &reqwest::Client, url: &str) -> Option<String> {
         }
     }
     let text = String::from_utf8_lossy(&body).into_owned();
-    text.to_ascii_lowercase().contains("<clientconfig").then_some(text)
+    text.to_ascii_lowercase().contains(marker).then_some(text)
 }
 
 /// The text of the first `<name>` element in `xml` (trimmed; empty when there's none).
@@ -221,6 +284,129 @@ pub fn parse_autoconfig(xml: &str, domain: &str) -> Option<Servers> {
     })
 }
 
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// Outlook's plain autodiscover request (no sign-in): the address only.
+fn autodiscover_request(email: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/requestschema/2006">
+  <Request>
+    <EMailAddress>{}</EMailAddress>
+    <AcceptableResponseSchema>http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a</AcceptableResponseSchema>
+  </Request>
+</Autodiscover>"#,
+        escape(email)
+    )
+}
+
+/// The `<Protocol>` blocks of an autodiscover answer of type `kind` (IMAP, SMTP): the best usable one (encrypted), and
+/// its login.
+fn autodiscover_server(xml: &str, kind: &str) -> Option<(Found, String)> {
+    let lower = xml.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<protocol>").map(|i| i + at) {
+        let Some(end) = lower[i..].find("</protocol>").map(|e| e + i) else { break };
+        at = end + "</protocol>".len();
+        let body = &xml[i + "<protocol>".len()..end];
+        if !tag(body, "Type").eq_ignore_ascii_case(kind) {
+            continue;
+        }
+        let host = unescape(tag(body, "Server")).to_lowercase();
+        let port: u32 = tag(body, "Port").parse().unwrap_or(0);
+        let implicit = matches!(port, 993 | 465);
+        let security = match tag(body, "Encryption").to_ascii_lowercase().as_str() {
+            "ssl" => Security::Tls,
+            "tls" => Security::Starttls,
+            "none" => Security::None,
+            // "auto" or not said: SSL on/off, and the port
+            _ => match (tag(body, "SSL").to_ascii_lowercase().as_str(), implicit) {
+                ("off", _) => Security::None,
+                (_, true) => Security::Tls,
+                (_, false) => Security::Starttls,
+            },
+        };
+        // unencrypted (SSL off, Encryption None): never offered, the password would cross the network readable
+        if security == Security::None || !public_host(&host) || !(1..65536).contains(&port) {
+            continue;
+        }
+        out.push((Found { host, port: port as u16, security }, unescape(tag(body, "LoginName"))));
+    }
+    out.sort_by_key(|(f, _)| match f.security {
+        Security::Tls => 0,
+        Security::Starttls => 1,
+        Security::None => 2,
+    });
+    out.into_iter().next()
+}
+
+/// A Microsoft autodiscover answer (the 2006a Outlook schema). A redirect to another address or URL isn't followed.
+pub fn parse_autodiscover(xml: &str, email: &str) -> Option<Servers> {
+    let (imap, login) = autodiscover_server(xml, "IMAP")?;
+    let (smtp, _) = autodiscover_server(xml, "SMTP")?;
+    let local = email.split('@').next().unwrap_or("");
+    let name = unescape(tag(xml, "DisplayName"));
+    Some(Servers {
+        imap,
+        smtp,
+        sieve: None,
+        username: if !login.is_empty() && login.eq_ignore_ascii_case(local) { Username::Local } else { Username::Email },
+        name: (!name.is_empty()).then_some(name),
+    })
+}
+
+/// The hosts tried when nothing is published, best first.
+pub fn guesses(domain: &str) -> (Vec<Found>, Vec<Found>) {
+    let f = |host: String, port, security| Found { host, port, security };
+    let imap = vec![
+        f(format!("imap.{domain}"), 993, Security::Tls),
+        f(format!("mail.{domain}"), 993, Security::Tls),
+        f(format!("imap.{domain}"), 143, Security::Starttls),
+        f(format!("mail.{domain}"), 143, Security::Starttls),
+    ];
+    let smtp = vec![
+        f(format!("smtp.{domain}"), 465, Security::Tls),
+        f(format!("mail.{domain}"), 465, Security::Tls),
+        f(format!("smtp.{domain}"), 587, Security::Starttls),
+        f(format!("mail.{domain}"), 587, Security::Starttls),
+    ];
+    (imap, smtp)
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Whether a mail server answers at `f` with a greeting that starts with `hello` ("* OK" for IMAP, "220" for SMTP).
+/// Only connects (with TLS on implicit-TLS ports, checking the certificate) and reads the greeting: nothing is sent.
+pub async fn answers(f: &Found, hello: &str) -> bool {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let run = async {
+        let tcp = tokio::net::TcpStream::connect((f.host.as_str(), f.port)).await.ok()?;
+        let mut line = String::new();
+        match f.security {
+            Security::Tls => {
+                let tls = crate::imap::upgrade(tcp, &f.host).await.ok()?;
+                BufReader::new(tls).read_line(&mut line).await.ok()?;
+            }
+            Security::Starttls | Security::None => {
+                BufReader::new(tcp).read_line(&mut line).await.ok()?;
+            }
+        }
+        Some(line.to_ascii_uppercase().starts_with(hello))
+    };
+    tokio::time::timeout(PROBE_TIMEOUT, run).await.ok().flatten().unwrap_or(false)
+}
+
+async fn guess(domain: &str) -> Option<Servers> {
+    let (imap, smtp) = guesses(domain);
+    use futures_util::future::join_all;
+    let (imap_ok, smtp_ok) = tokio::join!(join_all(imap.iter().map(|f| answers(f, "* OK"))), join_all(smtp.iter().map(|f| answers(f, "220"))));
+    let pick = |all: Vec<Found>, ok: Vec<bool>| all.into_iter().zip(ok).find(|(_, ok)| *ok).map(|(f, _)| f);
+    Some(Servers { imap: pick(imap, imap_ok)?, smtp: pick(smtp, smtp_ok)?, sieve: None, username: Username::Email, name: None })
+}
+
 async fn from_srv(domain: &str) -> Option<Servers> {
     let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
     let srv = |name: String| {
@@ -269,10 +455,99 @@ mod tests {
         assert_eq!(s.name.as_deref(), Some("Example & Co"));
     }
 
+    /// As Microsoft's documentation shows a POP/IMAP answer (2006a schema), with an SMTP block on 587.
+    const AUTODISCOVER: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<Autodiscover xmlns="http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006">
+<Response xmlns="http://schemas.microsoft.com/exchange/autodiscover/outlook/responseschema/2006a">
+<User><DisplayName>Kim Akers</DisplayName></User>
+<Account><AccountType>email</AccountType><Action>settings</Action>
+<Protocol><Type>POP3</Type><Server>pop.contoso.com</Server><Port>995</Port><SSL>on</SSL></Protocol>
+<Protocol><Type>IMAP</Type><Server>imap.contoso.com</Server><Port>143</Port><LoginName>kim</LoginName><SSL>on</SSL><Encryption>TLS</Encryption></Protocol>
+<Protocol><Type>IMAP</Type><Server>imap.contoso.com</Server><Port>993</Port><LoginName>kim</LoginName><SSL>on</SSL></Protocol>
+<Protocol><Type>SMTP</Type><Server>10.0.0.1</Server><Port>25</Port><SSL>off</SSL></Protocol>
+<Protocol><Type>SMTP</Type><Server>smtp.contoso.com</Server><Port>587</Port><SSL>on</SSL><Encryption>Auto</Encryption></Protocol>
+</Account></Response></Autodiscover>"#;
+
+    #[test]
+    fn reads_autodiscover() {
+        let s = parse_autodiscover(AUTODISCOVER, "kim@contoso.com").unwrap();
+        assert_eq!(s.imap, Found { host: "imap.contoso.com".into(), port: 993, security: Security::Tls });
+        assert_eq!(s.smtp, Found { host: "smtp.contoso.com".into(), port: 587, security: Security::Starttls });
+        assert_eq!(s.username, Username::Local);
+        assert_eq!(s.name.as_deref(), Some("Kim Akers"));
+        // only unencrypted servers: none offered (the form asks for them by hand)
+        let plain = AUTODISCOVER
+            .replace("<Port>993</Port><LoginName>kim</LoginName><SSL>on</SSL>", "<Port>143</Port><LoginName>kim</LoginName><SSL>off</SSL>")
+            .replace("<SSL>on</SSL><Encryption>TLS</Encryption>", "<SSL>on</SSL><Encryption>None</Encryption>");
+        assert!(parse_autodiscover(&plain, "kim@contoso.com").is_none());
+        let smtp_plain = AUTODISCOVER.replace("<SSL>on</SSL><Encryption>Auto</Encryption>", "<SSL>off</SSL>");
+        assert!(parse_autodiscover(&smtp_plain, "kim@contoso.com").is_none());
+        // a redirect has no servers
+        assert!(parse_autodiscover("<Autodiscover><Response><Account><Action>redirectAddr</Action><RedirectAddr>a@b.com</RedirectAddr></Account></Response></Autodiscover>", "kim@contoso.com").is_none());
+        // the request carries the address, and nothing else of the person's
+        let req = autodiscover_request("kim&co@contoso.com");
+        assert!(req.contains("<EMailAddress>kim&amp;co@contoso.com</EMailAddress>") && !req.to_lowercase().contains("password"));
+    }
+
+    #[test]
+    fn guesses_and_providers() {
+        let (imap, smtp) = guesses("example.org");
+        assert_eq!(imap[0], Found { host: "imap.example.org".into(), port: 993, security: Security::Tls });
+        assert_eq!(smtp.last().unwrap(), &Found { host: "mail.example.org".into(), port: 587, security: Security::Starttls });
+        assert_eq!(base_domain("aspmx.l.google.com"), "google.com");
+        assert_eq!(base_domain("mx1.mail.example.co.uk"), "example.co.uk");
+        assert_eq!(base_domain("example.com"), "example.com");
+    }
+
+    #[tokio::test]
+    async fn a_guess_only_counts_a_mail_greeting() {
+        use tokio::io::AsyncWriteExt;
+        async fn greeter(hello: &'static [u8]) -> u16 {
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let (mut t, _) = l.accept().await.unwrap();
+                let _ = t.write_all(hello).await;
+            });
+            port
+        }
+        let at = |port| Found { host: "127.0.0.1".into(), port, security: Security::Starttls };
+        assert!(answers(&at(greeter(b"* OK [CAPABILITY IMAP4rev1 STARTTLS] ready\r\n").await), "* OK").await);
+        assert!(!answers(&at(greeter(b"HTTP/1.1 400 Bad Request\r\n").await), "* OK").await);
+        assert!(answers(&at(greeter(b"220 mail.example.org ESMTP\r\n").await), "220").await);
+        // nothing listening
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        assert!(!answers(&at(closed), "220").await);
+    }
+
     #[test]
     fn domains_and_hosts() {
         assert!(valid_domain("example.com") && valid_domain("mail.example.co.uk"));
         assert!(!valid_domain("localhost") && !valid_domain("-x.com") && !valid_domain("a..com"));
         assert!(public_host("imap.example.com") && !public_host("127.0.0.1") && !public_host("localhost"));
+    }
+}
+
+/// Against the real internet: `cargo test -p brevduva-mail --lib discover::live -- --ignored --nocapture`.
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs the internet"]
+    async fn lookups() {
+        let extra = std::env::var("BREVDUVA_DOMAINS").unwrap_or_default();
+        let mut domains = vec!["gmail.com", "fastmail.com", "posteo.de", "riseup.net", "kth.se", "nosuchdomain-brevduva.example"];
+        if !extra.is_empty() {
+            domains = extra.split(',').collect();
+        }
+        for d in domains {
+            let t = std::time::Instant::now();
+            let found = discover(d, Some(&format!("someone@{d}")), true).await;
+            match found {
+                Ok(Some(f)) => println!("{d}: {:?} ({}) imap {}:{} {:?}, smtp {}:{} {:?} in {:?}", f.source, f.from, f.imap.host, f.imap.port, f.imap.security, f.smtp.host, f.smtp.port, f.smtp.security, t.elapsed()),
+                other => println!("{d}: {other:?} in {:?}", t.elapsed()),
+            }
+        }
     }
 }
