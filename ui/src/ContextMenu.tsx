@@ -66,6 +66,8 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
   const ref = useRef<HTMLDivElement>(null);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const [hi, setHi] = useState(-1);
+  /** in a row of icons (`row`): the icon highlighted */
+  const [col, setCol] = useState(0);
   const [child, setChild] = useState(-1);
   const [childFocus, setChildFocus] = useState(false);
   const openChild = (i: number, keyboard: boolean) => { setChild(i); setChildFocus(keyboard); };
@@ -103,7 +105,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
     if (a && a !== document.body && !el.closest(".ctx")?.contains(a)) return;
     if (el.querySelector(".ctx-sub")?.contains(a)) return; // the focus is in a submenu of this one
     buttons.current[hi]?.focus();
-  }, [hi]);
+  }, [hi, col]);
   // and on closing, the focus goes back to where it was, unless the chosen entry put it somewhere
   useEffect(() => {
     if (!root) return;
@@ -118,8 +120,10 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
     const focused = buttons.current.indexOf(document.activeElement as HTMLButtonElement);
     const at = live.findIndex((r) => r.i === (focused >= 0 ? focused : hi));
     const next = d === "first" ? 0 : d === "last" ? live.length - 1 : (at + d + live.length) % live.length;
-    setHi(live[next]!.i); setChild(-1);
+    setHi(live[next]!.i); setChild(-1); setCol(0);
   };
+  /** Left / Right in a row of icons: the next one, round and round. */
+  const across = (d: number) => { const row = shown[hi]?.row?.filter((x) => !x.disabled); if (!row?.length) return; setCol((c) => (c + d + row.length) % row.length); };
 
   return (
     <div ref={ref} className={`ctx-panel${root ? "" : " ctx-sub"}${flip ? " flip" : ""}`} role="menu" tabIndex={-1}
@@ -133,16 +137,29 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
         else if (e.key === "ArrowUp") { handled(); move(-1); }
         else if (e.key === "Home" && !typing) { handled(); move("first"); }
         else if (e.key === "End" && !typing) { handled(); move("last"); }
+        else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && shown[hi]?.row) { handled(); across(e.key === "ArrowRight" ? 1 : -1); }
         else if (e.key === "ArrowRight" && shown[hi]?.children && !shown[hi]?.disabled) { handled(); openChild(hi, true); }
         else if (e.key === "ArrowLeft" && onLeft) { handled(); onLeft(); }
         else if (e.key === "Enter" || (e.key === " " && !typing)) {
           handled(); const it = (hi >= 0 ? shown[hi] : needle ? live[0]?.it : undefined); if (!it) return;
+          if (it.row) { const r = it.row.filter((x) => !x.disabled)[col]; if (r) choose(r); return; }
           if (it.children) openChild(shown.indexOf(it), true); else choose(it);
         }
       }}>
       {filter && <input className="menu-filter" autoFocus={!root} placeholder={t("Type to filter…")} aria-label={t("Filter the list")} value={q} onChange={(e) => { setQ(e.target.value); setHi(-1); }} />}
       {needle && shown.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>Nothing matches “{q}”</div>}
-      {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : (
+      {shown.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.row ? (
+        <div key={i} className="ctx-iconrow" role="group" aria-label={it.label} onMouseEnter={() => { setHi(i); openChild(-1, false); }}>
+          {it.row.filter((r) => !r.disabled).map((r, j) => (
+            <button key={j} ref={(b) => { if (j === col) buttons.current[i] = b; }} role="menuitem" tabIndex={-1} aria-label={r.label}
+              title={r.hint ? `${r.label} (${r.hint})` : r.label}
+              className={`menu-item menu-icon${r.danger ? " danger" : ""}${hi === i && col === j ? " hi" : ""}`}
+              onMouseEnter={() => setCol(j)} onClick={() => choose(r)}>
+              {r.icon && <Icon name={r.icon} size={17} />}
+            </button>
+          ))}
+        </div>
+      ) : (
         <div key={i} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
           <button ref={(b) => { buttons.current[i] = b; }} {...itemRole(it)} tabIndex={-1} aria-haspopup={it.children ? "menu" : undefined} aria-expanded={it.children ? child === i : undefined} disabled={it.disabled}
             className={`menu-item${it.danger ? " danger" : ""}${hi === i || child === i ? " hi" : ""}`}
