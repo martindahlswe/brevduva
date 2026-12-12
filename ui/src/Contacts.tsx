@@ -10,6 +10,7 @@ import { fmtLongDate } from "./format.ts";
 import { PhotoCrop } from "./PhotoCrop.tsx";
 import { contactPhotoUrl, refreshContactPhotos } from "./contactPhotos.ts";
 import { DuplicateList, MergePanel, dupKey, type DupSet } from "./ContactMerge.tsx";
+import { contactKey } from "./contactKeys.ts";
 
 /**
  * Contacts: the people in the address books connected under Settings > Calendars and contacts (Nextcloud or any CardDAV
@@ -384,12 +385,19 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
 
   // keyboard: up and down move through the list while it has the focus
   const list = useRef<HTMLDivElement>(null);
+  /** Up or down from the open contact (several chosen: that choice is let go of first, contactKeys.ts). */
+  const step = (d: 1 | -1, clearChosen: boolean) => {
+    if (clearChosen) setSelected(new Set());
+    const i = shown.findIndex((r) => r.id === selectedId);
+    const next = shown[Math.max(0, Math.min(shown.length - 1, i + d))];
+    if (next) { openCard(next.id); list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(next.id)}"]`)?.focus(); }
+  };
+  const keyState = () => ({ many, dupView, merging: !!mergeIds });
   const onListKey = (e: React.KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    const i = shown.findIndex((r) => r.id === selectedId);
-    const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-    if (next) { openCard(next.id); list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(next.id)}"]`)?.focus(); }
+    const k = contactKey(e.key, keyState());
+    if (k) step(k.act === "down" ? 1 : -1, k.clearChosen);
   };
 
   /** "Name" <address>, as the To field takes it. */
@@ -449,15 +457,14 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     // Enter on the open contact writes to it; on another row it just opens that one (the button's own click)
     const onRow = !el || el === document.body || (focusedRow ? focusedRow.dataset.id === selectedId : !!el.closest(".con-rows"));
     const row = shown.find((r) => r.id === selectedId);
-    if (e.key === "/") search.current?.focus();
-    else if (e.key === "c") newContact();
-    else if (e.key === "e" && row && !readOnly(row)) edit(row.id);
-    else if (e.key === "Enter" && onRow && row?.emails[0]) writeTo(row.name, row.emails[0]);
-    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && (!el || el === document.body)) {
-      const i = shown.findIndex((r) => r.id === selectedId);
-      const next = shown[Math.max(0, Math.min(shown.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-      if (next) { openCard(next.id); list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(next.id)}"]`)?.focus(); }
-    } else return;
+    const k = contactKey(e.key, keyState());
+    if (!k) return;
+    if (k.act === "search") search.current?.focus();
+    else if (k.act === "new") newContact();
+    else if (k.act === "edit" && row && !readOnly(row)) edit(row.id);
+    else if (k.act === "write" && onRow && row?.emails[0]) writeTo(row.name, row.emails[0]);
+    else if ((k.act === "down" || k.act === "up") && (!el || el === document.body)) step(k.act === "down" ? 1 : -1, k.clearChosen);
+    else return;
     e.preventDefault();
   };
   useEffect(() => { const h = (e: KeyboardEvent) => keyLive.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
