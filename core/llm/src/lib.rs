@@ -70,7 +70,8 @@ fn cpu_has_what_the_build_uses() -> bool {
     true
 }
 
-/// llama.cpp is set up once per process (a second `init` is refused), with its own logging silenced.
+/// llama.cpp is set up once per process (a second `init` is refused), with its own logging silenced from before it's
+/// set up (so what it says while setting up stays quiet too).
 fn backend() -> Result<&'static LlamaBackend, LlmError> {
     // before anything of llama.cpp is touched, its setting up included
     if !cpu_supported() {
@@ -79,9 +80,9 @@ fn backend() -> Result<&'static LlamaBackend, LlmError> {
     static BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
     BACKEND
         .get_or_init(|| {
-            let mut b = LlamaBackend::init().map_err(|e| e.to_string())?;
-            b.void_logs();
-            Ok(b)
+            // llama.cpp's and ggml's logs, both, to a handler that drops them
+            llama_cpp_2::send_logs_to_tracing(llama_cpp_2::LogOptions::default().with_logs_enabled(false));
+            LlamaBackend::init().map_err(|e| e.to_string())
         })
         .as_ref()
         .map_err(|e| LlmError::Backend(e.clone()))
@@ -228,12 +229,29 @@ pub struct Output {
 pub struct Model {
     model: LlamaModel,
     path: PathBuf,
+    /// The most tokens the model was trained to read at once (read and checked when it's loaded).
+    context: usize,
 }
 
 impl std::fmt::Debug for Model {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Model").field("path", &self.path).finish()
     }
+}
+
+/// The most tokens a model was trained to read at once: its file's `<architecture>.context_length`, the value llama.cpp
+/// reads it from. (The binding's `n_ctx_train` panics on a value that doesn't fit an `i32`; a damaged file gets
+/// [`LlmError::Load`] here instead.)
+fn trained_context(model: &LlamaModel) -> Result<usize, LlmError> {
+    let bad = |why: &str| LlmError::Load(format!("the model file's context length {why}"));
+    let arch = model.meta_val_str("general.architecture").map_err(|_| bad("can't be read (no architecture)"))?;
+    let value = model.meta_val_str(&format!("{arch}.context_length")).map_err(|_| bad("is missing"))?;
+    context_from(&value).ok_or_else(|| bad(&format!("is not a usable number ({value:.40})")))
+}
+
+/// A context length as the file writes it: a whole number from 1 up to what llama.cpp's own API can hand back (`i32`).
+fn context_from(value: &str) -> Option<usize> {
+    value.trim().parse::<u32>().ok().filter(|n| *n > 0 && i32::try_from(*n).is_ok()).map(|n| n as usize)
 }
 
 /// The threads for the CPU's share of the work: all but one core (left for the app), at most 8.
@@ -254,7 +272,8 @@ impl Model {
         // every layer on the GPU where there is one (Metal on Apple silicon); with none, this changes nothing
         let params = LlamaModelParams::default().with_n_gpu_layers(999);
         let model = LlamaModel::load_from_file(backend, path, &params).map_err(|e| LlmError::Load(e.to_string()))?;
-        Ok(Model { model, path: path.to_path_buf() })
+        let context = trained_context(&model)?;
+        Ok(Model { model, path: path.to_path_buf(), context })
     }
 
     pub fn path(&self) -> &Path {
@@ -263,7 +282,7 @@ impl Model {
 
     /// The most tokens the model was trained to read at once.
     pub fn context_size(&self) -> usize {
-        self.model.n_ctx_train() as usize
+        self.context
     }
 
     /// How many tokens `text` is.
@@ -427,6 +446,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_context_length_must_be_a_usable_number() {
+        assert_eq!(context_from("32768"), Some(32_768));
+        assert_eq!(context_from(" 4096 "), Some(4_096));
+        assert_eq!(context_from("0"), None);
+        assert_eq!(context_from("-1"), None);
+        assert_eq!(context_from("3000000000"), None, "past i32: llama.cpp hands it back negative");
+        assert_eq!(context_from("lots"), None);
+        assert_eq!(context_from(""), None);
+    }
+
+    #[test]
     fn knows_a_gguf_file_by_its_start() {
         let dir = std::env::temp_dir().join(format!("brevduva-llm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -481,6 +511,7 @@ mod tests {
         let t = Instant::now();
         let model = Model::load(Path::new(&path)).unwrap();
         eprintln!("loaded in {:?}", t.elapsed());
+        assert_eq!(model.context_size(), model.model.n_ctx_train() as usize, "the context length read is llama.cpp's own");
         model
     }
 
