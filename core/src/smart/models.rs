@@ -34,7 +34,9 @@ pub struct CatalogModel {
 }
 
 /// The models offered: Apache-2.0 multilingual instruct models from Qwen (they read and write Swedish and English),
-/// quantised to 4 bits (Q4_K_M) by Qwen themselves.
+/// quantised to 4 bits (Q4_K_M) by Qwen themselves. Each address names the repository's commit the file was checked
+/// at (`resolve/<commit>/`, not `resolve/main/`), so the size and SHA-256 here stay the file's whatever the repository
+/// does later.
 pub const CATALOG: &[CatalogModel] = &[
     CatalogModel {
         id: "qwen2.5-1.5b",
@@ -45,7 +47,7 @@ pub const CATALOG: &[CatalogModel] = &[
         sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
         licence: "Apache-2.0",
         page: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF",
-        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
         thinks: false,
     },
     CatalogModel {
@@ -57,7 +59,7 @@ pub const CATALOG: &[CatalogModel] = &[
         sha256: "7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5",
         licence: "Apache-2.0",
         page: "https://huggingface.co/Qwen/Qwen3-4B-GGUF",
-        url: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+        url: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/bc640142c66e1fdd12af0bd68f40445458f3869b/Qwen3-4B-Q4_K_M.gguf",
         thinks: true,
     },
     CatalogModel {
@@ -69,7 +71,7 @@ pub const CATALOG: &[CatalogModel] = &[
         sha256: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
         licence: "Apache-2.0",
         page: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-        url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf",
         thinks: false,
     },
 ];
@@ -468,6 +470,9 @@ mod tests {
         for m in CATALOG {
             assert_eq!(m.sha256.len(), 64, "{}", m.id);
             assert!(m.url.starts_with("https://huggingface.co/Qwen/") && m.url.ends_with(m.file), "{}", m.id);
+            // pinned to a commit (40 hex digits), not a branch that can move
+            let commit = m.url.strip_prefix(m.page).and_then(|r| r.strip_prefix("/resolve/")).and_then(|r| r.split('/').next()).unwrap_or("");
+            assert!(commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()), "{}: {commit}", m.id);
             assert!(m.page.starts_with("https://huggingface.co/Qwen/") && m.url.starts_with(m.page));
             assert_eq!(m.licence, "Apache-2.0");
             assert!(m.file.ends_with(".gguf"));
