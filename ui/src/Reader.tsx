@@ -25,6 +25,7 @@ import { AttachmentPreview, NcFilePicker, PickTime, SourceModal, ToNextcloud } f
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
 import { usePref } from "./prefs.ts";
+import { unsubscribeFrom } from "./unsubscribe.ts";
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
@@ -311,21 +312,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       body: d.text, html: d.html ?? undefined, inReplyTo: d.inReplyTo ?? undefined, references: d.references, attachments: d.attachments, draftUid: d.uid, security: d.security ?? undefined, readReceipt: !!d.readReceipt });
   };
 
-  const unsubscribe = async () => {
-    const u = m.unsubscribe;
-    if (!u) return;
-    const who = m.fromName || m.fromAddr;
-    const question = u.method === "one-click" ? `${u.target} will be asked to stop sending to you.`
-      : u.method === "mail" ? `A message asking to be removed is sent from your address to ${u.target}.`
-      : `The list's own page opens in a new tab (${new URL(u.target).hostname}), where you confirm it.`;
-    if (!(await dialog.confirm({ title: `Unsubscribe from ${who}?`, message: question, confirmLabel: "Unsubscribe" }))) return;
-    if (u.method === "link") { window.open(u.target, "_blank", "noopener,noreferrer"); return; }
-    try {
-      await api(`/messages/${m.id}/unsubscribe`, { method: "POST" });
-      setUnsubscribed(true);
-      toast({ kind: "success", message: `Unsubscribed from ${who}. It can take a few days before the mail stops.` });
-    } catch (e: any) { toast({ kind: "error", message: e.message }); }
-  };
+  const unsubscribe = async () => { if (m.unsubscribe && (await unsubscribeFrom(m, dialog, toast)) && m.unsubscribe.method !== "link") setUnsubscribed(true); };
   const reply = (all: boolean) => c.onCompose(replyInit(m, c.accounts, folder.accountId, all));
   const forward = () => c.onCompose(forwardInit(m, c.accounts, folder.accountId));
   const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId));

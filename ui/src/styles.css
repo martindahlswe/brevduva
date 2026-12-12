@@ -748,6 +748,31 @@ body.resizing iframe { pointer-events: none; }
 .nav-views { display: grid; gap: 1px; padding-bottom: 10px; border-bottom: 1px solid var(--c-border); }
 .nav-views .nav-item { font-weight: 500; }
 .nav .nav-account-label { margin: 2px 8px -4px; }
+/* the split inbox: tabs by the kind of mail, the Screener's senders, and the Newsletters rows' Unsubscribe */
+.inbox-tabs { display: flex; gap: 2px; padding: 0 12px 8px 14px; overflow-x: auto; scrollbar-width: none; }
+.inbox-tabs button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--c-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.inbox-tabs button:hover { color: var(--c-text); }
+.inbox-tabs button.on { color: var(--c-text); border-bottom-color: var(--c-primary); }
+.inbox-tabs .tab-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--c-hover); color: var(--c-text); font-size: 11.5px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+.inbox-tabs button.on .tab-count { background: var(--c-accent-soft); }
+.split-hint { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 12px 8px; font-size: 13px; }
+.split-hint > span:first-child { flex: 1 1 260px; }
+.screener-list { list-style: none; margin: 0; padding: 0; }
+.screener-row { position: relative; padding: 10px 14px 12px 64px; border-bottom: 1px solid var(--c-border); }
+.screener-row .msg-av { top: 14px; margin-top: 0; }
+.screener-row.active { background: var(--c-accent-soft); }
+.screener-main { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.screener-main:hover .screener-subject { text-decoration: underline; }
+.screener-who { display: flex; gap: 6px; align-items: baseline; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; }
+.screener-who .hint { overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.screener-date { grid-column: 2; grid-row: 1; color: var(--c-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.screener-subject { grid-column: 1 / -1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--c-muted); font-size: 13px; }
+.screener-main.unseen .screener-subject { color: var(--c-text); }
+.screener-ask { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 8px; font-size: 12.5px; }
+.screener-ask .row { display: flex; gap: 6px; }
+.msg-row .row-unsub { position: absolute; right: 12px; bottom: 6px; z-index: 2; opacity: 0; }
+.msg-row:hover .row-unsub, .msg-row .row-unsub:focus-visible { opacity: 1; }
+@media (hover: none) { .msg-row .row-unsub { opacity: 1; } }
 .older-footer { display: flex; gap: 10px; align-items: center; padding: 14px 14px 18px; border-top: 1px solid var(--c-border); background: var(--c-surface); font-size: 13px; }
 
 /* the "1." of the numbered-list button: drawn, so it is not part of the text a screen reader compares with the name */

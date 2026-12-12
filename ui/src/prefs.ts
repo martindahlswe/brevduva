@@ -9,6 +9,8 @@ const DEFAULTS = {
   listLayout: "comfortable" as ListLayout, listPictures: true, listGroupDates: false, listPreviewLines: 2 as 1 | 2,
   /** Where an opened message is shown: beside the list, under it, or over it (Back returns to the list). */
   readingPane: "right" as "right" | "below" | "off",
+  /** The Inbox's offer to switch the split inbox on was answered or put away. */
+  splitHintDone: false,
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h" };
 export type Prefs = typeof DEFAULTS;
 

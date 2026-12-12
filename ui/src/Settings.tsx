@@ -15,6 +15,7 @@ import { FilterSettings } from "./FilterSettings.tsx";
 import { useNc } from "./nc.ts";
 import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
+import { useSplitInbox } from "./screener.ts";
 import { LIST_LAYOUTS, LayoutIcon } from "./listLayout.tsx";
 import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
@@ -26,7 +27,7 @@ type PrefPage = "reading" | "writing" | "privacy" | "look";
 export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
-  { id: "reading", label: "Reading", blurb: "How messages are listed and what happens when a sender asks for a read receipt." },
+  { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
   { id: "writing", label: "Writing", blurb: "Sending, read receipts you ask for, templates and signatures." },
   { id: "privacy", label: "Notifications and privacy", blurb: "Notifications for new mail and calendar events, what is kept on this computer, and whose images load by themselves." },
   { id: "look", label: "Appearance and keyboard", blurb: "Theme, message list, dates and times, and keyboard shortcuts." },
@@ -185,6 +186,22 @@ function ImageSenders() {
   );
 }
 
+/** The split inbox: the Inbox as tabs by the kind of mail, with a Screener for first-time senders. */
+function SplitInboxSetting() {
+  const [split, setSplit] = useSplitInbox();
+  const { run, busy, note } = useRun();
+  return (
+    <>
+      <label className="check-row">
+        <input type="checkbox" checked={split} disabled={busy} onChange={(e) => { const on = e.target.checked; run(() => setSplit(on), "Saved"); }} />
+        <span><b>Split inbox: Important, Newsletters, Notifications, Screener</b>
+          <span className="field-hint">The Inbox shows tabs by the kind of mail. People writing to you for the first time wait in the Screener until you let them in. New-mail notifications and the unread count are only for Important mail.</span></span>
+      </label>
+      {note}
+    </>
+  );
+}
+
 function Reading() {
   const [threads, setThreads] = useSavedPref("threads");
   return (
@@ -195,6 +212,7 @@ function Reading() {
           <input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} />
           <span><b>Group messages into conversations</b><span className="field-hint">Replies are shown together as one row. You can switch this from the list header too.</span></span>
         </label>
+        <SplitInboxSetting />
         <ReadReceipts />
       </section>
     </div>

@@ -9,7 +9,8 @@ const MAIL: Group[] = [
   { title: "Move around", rows: [
     [<><K>j</K> <K>k</K></>, "Next / previous message"], [<K>Enter</K>, "Open the message"], [<K>Esc</K>, "Close the message, clear the selection or search"],
     [<K>/</K>, "Search"], [<><K>g</K> then <K>i</K></>, "Go to Inbox"], [<><K>g</K> then <K>s</K></>, "Go to Sent"], [<><K>g</K> then <K>d</K></>, "Go to Drafts"],
-    [<><K>g</K> then <K>a</K></>, "Go to Archive"], [<><K>g</K> then <K>t</K></>, "Go to Trash"], [<><K>g</K> then <K>j</K></>, "Go to Junk"], [<K>?</K>, "This list"],
+    [<><K>g</K> then <K>a</K></>, "Go to Archive"], [<><K>g</K> then <K>t</K></>, "Go to Trash"], [<><K>g</K> then <K>j</K></>, "Go to Junk"],
+    [<><K>[</K> <K>]</K></>, "Previous / next Inbox tab (split inbox)"], [<K>?</K>, "This list"],
   ] },
   { title: "Act on messages", note: "With messages selected, these act on the selection.", rows: [
     [<K>c</K>, "Write a new message"], [<><K>r</K> <K>a</K></>, "Reply, reply all"], [<K>l</K>, "Reply to the mailing list"], [<K>f</K>, "Forward"],
