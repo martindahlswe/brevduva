@@ -350,6 +350,7 @@ impl Session {
         for d in data {
             if let Data::Fetch { items, .. } = d {
                 let (mut uid, mut flags, mut size, mut att, mut invite, mut date, mut block) = (0, Vec::new(), 0, false, false, None, Vec::new());
+                let mut encrypted = false;
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => uid = u.get(),
@@ -358,6 +359,7 @@ impl Session {
                         MessageDataItem::BodyStructure(b) | MessageDataItem::Body(b) => {
                             att = has_attachment(&b);
                             invite = has_invite(&b);
+                            encrypted = is_encrypted(&b);
                         }
                         MessageDataItem::InternalDate(d) => date = Some(d.as_ref().timestamp_millis()),
                         MessageDataItem::BodyExt { data, .. } => block = data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default(),
@@ -365,7 +367,9 @@ impl Session {
                     }
                 }
                 if uid > 0 {
-                    rows.push(to_row(Fetched { uid, flags, size, has_attachments: att, invite, internal_date: date, header_block: &block }));
+                    let mut row = to_row(Fetched { uid, flags, size, has_attachments: att, invite, internal_date: date, header_block: &block });
+                    row.encrypted = encrypted;
+                    rows.push(row);
                 }
             }
         }
@@ -763,6 +767,21 @@ fn has_attachment(b: &BodyStructure<'_>) -> bool {
     }
 }
 
+/// The message as a whole is encrypted: OpenPGP/MIME (multipart/encrypted) or S/MIME (application/pkcs7-mime, which
+/// also covers the rarer opaque-signed kind: treated as encrypted, the safe side). Inline OpenPGP isn't seen here.
+fn is_encrypted(b: &BodyStructure<'_>) -> bool {
+    use imap_next::imap_types::body::SpecificFields;
+    match b {
+        BodyStructure::Multi { subtype, .. } => istr(subtype).eq_ignore_ascii_case("encrypted"),
+        BodyStructure::Single { body, .. } => match &body.specific {
+            SpecificFields::Basic { r#type, subtype } => {
+                istr(r#type).eq_ignore_ascii_case("application") && matches!(istr(subtype).to_ascii_lowercase().as_str(), "pkcs7-mime" | "x-pkcs7-mime")
+            }
+            _ => false,
+        },
+    }
+}
+
 /// A part (or one inside an attached message) may hold a calendar invitation, by its type or file name (NCMail's
 /// hasInvite: the disposition's filename, else the type's name parameter).
 fn has_invite(b: &BodyStructure<'_>) -> bool {
@@ -862,6 +881,24 @@ mod tests {
         assert!(compact(&known).len() > KNOWN_UIDS_CAP);
         let (_, r) = s.select_qresync("QTest", 1796982001, 11, &known).await.unwrap();
         assert_eq!(r.expect("resynced").vanished, known);
+    }
+
+    /// Encrypted mail is told by its body structure, for the mirror (OpenPGP/MIME, S/MIME; not a plain message).
+    #[tokio::test]
+    async fn encrypted_mail_is_marked_in_the_mirror() {
+        let port = scripted(script(vec![(
+            "UID FETCH 7:9",
+            vec![
+                r#"* 1 FETCH (UID 7 FLAGS () RFC822.SIZE 100 BODYSTRUCTURE (("application" "pgp-encrypted" NIL NIL NIL "7bit" 12)("application" "octet-stream" NIL NIL NIL "7bit" 300) "encrypted") BODY[HEADER.FIELDS (DATE)] "")"#,
+                r#"* 2 FETCH (UID 8 FLAGS () RFC822.SIZE 100 BODYSTRUCTURE ("application" "pkcs7-mime" ("smime-type" "enveloped-data") NIL NIL "base64" 300) BODY[HEADER.FIELDS (DATE)] "")"#,
+                r#"* 3 FETCH (UID 9 FLAGS () RFC822.SIZE 100 BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 10 1) BODY[HEADER.FIELDS (DATE)] "")"#,
+                "{tag} OK done",
+            ],
+        )]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let rows = s.fetch_rows(&[7, 8, 9]).await.unwrap();
+        assert_eq!(rows.iter().map(|r| (r.uid, r.encrypted)).collect::<Vec<_>>(), vec![(7, true), (8, true), (9, false)]);
     }
 
     /// A refused QRESYNC open (Dovecot: BAD "Too long argument") is followed by the older one, not by an error.

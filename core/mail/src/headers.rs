@@ -44,6 +44,8 @@ pub struct Row {
     pub search_text: String,
     /// The kind of mail its headers say it is (before what only the mirror knows, as your own mail, is applied).
     pub category: Category,
+    /// The body structure says the message is encrypted (set by the fetch; the headers alone don't tell).
+    pub encrypted: bool,
 }
 
 /// Cut to at most `max` UTF-8 bytes, on a character boundary.
@@ -177,6 +179,7 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         invite: f.invite,
         search_text,
         category,
+        encrypted: false,
     }
 }
 

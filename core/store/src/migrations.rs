@@ -523,6 +523,9 @@ const MIGRATIONS: &[&str] = &[
     // "VEVENT,VTODO"; '' when the server doesn't say), so task lists (VTODO) are found for the Tasks view and lists that
     // hold only tasks stay out of the calendar. Filled in when the collections are next listed.
     "alter table dav_collections add column components text not null default '';",
+    // 23 (1.2 review): the message is encrypted (its body structure says multipart/encrypted or S/MIME), so a reply
+    // from a notification can refuse it when the body can't be read (offline). Mail mirrored before counts as not.
+    "alter table messages add column encrypted integer not null default 0;",
 ];
 
 pub(crate) const fn latest() -> i64 {

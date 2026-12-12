@@ -1031,8 +1031,8 @@ impl Core {
             {
                 let mut q = tx.prepare(
                     "insert into messages (folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr,
-                       to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text, category)
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                       to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text, category, encrypted)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                      on conflict (folder_id, uid) do update set flags = excluded.flags, seen = excluded.seen, flagged = excluded.flagged",
                 )?;
                 for r in rows {
@@ -1056,6 +1056,7 @@ impl Core {
                         r.has_attachments,
                         r.search_text,
                         r.category.as_str(),
+                        r.encrypted,
                     ])?;
                 }
             }

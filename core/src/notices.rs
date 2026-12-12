@@ -452,7 +452,44 @@ struct Answered {
     date: i64,
     message_id: Option<String>,
     references: Vec<String>,
+    /// Every address it went to or was delivered to, lower case: which of yours it came to.
     to: Vec<String>,
+    /// Its To recipients (name, address): whom your own sent mail is answered to.
+    sent_to: Vec<(String, String)>,
+    /// Its body structure says it is encrypted.
+    encrypted: bool,
+}
+
+/// The addresses of a mirrored or parsed address list ([{name, address}], or plain strings).
+fn addresses(json: &str) -> Vec<(String, String)> {
+    serde_json::from_str::<Vec<Value>>(json)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|v| {
+            let address = v["address"].as_str().or(v.as_str())?;
+            (!address.is_empty()).then(|| (v["name"].as_str().unwrap_or("").to_string(), address.to_string()))
+        })
+        .collect()
+}
+
+/// Whom a quick reply goes to, as the composer's Reply: your own sent mail continues with its To recipients (other
+/// than yourself); other mail goes to every Reply-To address, else to the sender.
+fn reply_targets(a: &Answered, sent_by_me: bool, reply_to: &[(String, String)], mine: &[String]) -> Vec<(String, String)> {
+    let sender = || vec![(a.from_name.clone(), a.from_addr.clone())];
+    if sent_by_me {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (n, addr) in &a.sent_to {
+            let l = addr.to_lowercase();
+            if !mine.contains(&l) && !out.iter().any(|(_, o)| o.eq_ignore_ascii_case(addr)) {
+                out.push((n.clone(), addr.clone()));
+            }
+        }
+        return if out.is_empty() { sender() } else { out };
+    }
+    if reply_to.is_empty() {
+        return sender();
+    }
+    reply_to.iter().map(|(n, addr)| (if n.is_empty() && addr.eq_ignore_ascii_case(&a.from_addr) { a.from_name.clone() } else { n.clone() }, addr.clone())).collect()
 }
 
 /// An identity of the account, to answer from, with its signature.
@@ -511,9 +548,11 @@ fn reply_body(typed: &str, me: &Identity, who: &str, when: &str, quoted: Option<
 
 impl Core {
     /// `POST /api/desktop/notifications/reply` `{ id, text }`: a reply typed into a new-mail notification, sent as the
-    /// composer sends one: to the sender (or their Reply-To), from the address the mail came to, with the signature and
-    /// the message quoted, after the undo-send delay (the outbox, so it can be undone there). The message is then read.
-    /// An encrypted conversation is not answered unencrypted: that one is refused, to be answered in the app.
+    /// composer sends one: to the sender (or every Reply-To address; your own sent mail to its recipients), from the
+    /// address the mail came to, with the signature and the message quoted, after the undo-send delay (the outbox, so it
+    /// can be undone there). The message is then read. An encrypted conversation (whether it could be read or not), and
+    /// a reply the composer would encrypt by itself (the account's "encrypt automatically"), are not answered
+    /// unencrypted: those are refused, to be answered in the app, and the message stays unread.
     pub async fn quick_reply(&self, input: Value) -> Result<Value, Error> {
         let mut i = In::new(&input);
         let id = i.string("id").unwrap_or_default();
@@ -528,15 +567,13 @@ impl Core {
         let a: Option<Answered> = self
             .read(move |c| {
                 c.query_row(
-                    "select f.account_id, m.folder_id, m.from_name, m.from_addr, m.subject, m.date, m.message_id, m.refs, m.to_addrs, m.cc_addrs
+                    "select f.account_id, m.folder_id, m.from_name, m.from_addr, m.subject, m.date, m.message_id, m.refs, m.to_addrs, m.cc_addrs, m.encrypted
                        from messages m join folders f on f.id = m.folder_id where m.id = ?1",
                     [n],
                     |r| {
-                        let addrs = |s: String| -> Vec<String> {
-                            serde_json::from_str::<Vec<Value>>(&s).unwrap_or_default().iter().filter_map(|v| v["address"].as_str().or(v.as_str()).map(str::to_lowercase)).collect()
-                        };
-                        let mut to = addrs(r.get(8)?);
-                        to.extend(addrs(r.get(9)?));
+                        let sent_to = addresses(&r.get::<_, String>(8)?);
+                        let mut to: Vec<String> = sent_to.iter().map(|(_, a)| a.to_lowercase()).collect();
+                        to.extend(addresses(&r.get::<_, String>(9)?).into_iter().map(|(_, a)| a.to_lowercase()));
                         Ok(Answered {
                             account_id: r.get(0)?,
                             folder_id: r.get(1)?,
@@ -547,6 +584,8 @@ impl Core {
                             message_id: r.get(6)?,
                             references: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
                             to,
+                            sent_to,
+                            encrypted: r.get(10)?,
                         })
                     },
                 )
@@ -554,21 +593,29 @@ impl Core {
             })
             .await?;
         let Some(mut a) = a else { return Err(Error::Refused(Refusal::NotFound, "That message could not be found.".into())) };
+        let encrypted = || Error::Refused(Refusal::BadInput, "This conversation is encrypted: answer it in Brevduva, so your reply is encrypted too.".into());
         // the whole message: its Reply-To, where it was delivered, and what to quote; offline, the mirror's headers do
-        let mut reply_to = None;
+        let mut reply_to: Vec<(String, String)> = Vec::new();
         let mut quoted: Option<(Option<String>, String)> = None;
-        if let Ok(v) = self.message(&id).await {
-            if v.security["encryption"]["status"] == "decrypted" {
-                return Err(Error::Refused(Refusal::BadInput, "This conversation is encrypted: answer it in Brevduva, so your reply is encrypted too.".into()));
+        match self.message(&id).await {
+            Ok(v) => {
+                // encrypted in any way (read, or not: no key, failed) is never answered unencrypted
+                if !v.security["encryption"].is_null() {
+                    return Err(encrypted());
+                }
+                reply_to = v.reply_to.iter().filter(|r| !r.address.is_empty()).map(|r| (r.name.clone(), r.address.clone())).collect();
+                a.references = v.references.clone();
+                a.message_id = v.message_id.clone().or(a.message_id);
+                a.to.extend(v.delivered_to.iter().map(|d| d.to_lowercase()));
+                a.sent_to = addresses(&v.to.to_string());
+                quoted = Some((v.html.clone(), v.text.clone()));
             }
-            reply_to = v.reply_to.first().map(|r| r.address.clone()).filter(|r| !r.is_empty());
-            a.references = v.references.clone();
-            a.message_id = v.message_id.clone().or(a.message_id);
-            a.to.extend(v.delivered_to.iter().map(|d| d.to_lowercase()));
-            quoted = Some((v.html.clone(), v.text.clone()));
+            // unread (offline): what the mirror saw of its structure
+            Err(_) if a.encrypted => return Err(encrypted()),
+            Err(_) => {}
         }
         let account = a.account_id.clone();
-        let (ids, delay) = self
+        let (ids, mine, delay) = self
             .read(move |c| {
                 let ids: Vec<Identity> = c
                     .prepare("select id, lower(email), is_default, signature_html, signature_text, signature_is_html from identities where account_id = ?1")?
@@ -576,18 +623,36 @@ impl Core {
                         Ok(Identity { id: r.get(0)?, email: r.get(1)?, default: r.get(2)?, signature_html: r.get(3)?, signature_text: r.get(4)?, signature_is_html: r.get(5)? })
                     })?
                     .collect::<Result<_, _>>()?;
-                Ok((ids, reply_delay(c)?))
+                let mine: Vec<String> = c.prepare("select lower(email) from identities")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+                Ok((ids, mine, reply_delay(c)?))
             })
             .await?;
-        // from the address it came to, else the account's default (as the reader's Reply)
-        let Some(me) = ids.iter().find(|i| a.to.contains(&i.email)).or_else(|| ids.iter().find(|i| i.default)).or(ids.first()) else {
+        // as the reader's Reply: from the address that sent it (your own mail), else the one it came to, else the
+        // account's default
+        let from = a.from_addr.to_lowercase();
+        let own = ids.iter().find(|i| i.email == from);
+        let Some(me) = own.or_else(|| ids.iter().find(|i| a.to.contains(&i.email))).or_else(|| ids.iter().find(|i| i.default)).or(ids.first()) else {
             return Err(Error::Refused(Refusal::BadInput, "This account has no address to send from.".into()));
         };
         let who = if a.from_name.is_empty() { a.from_addr.clone() } else { a.from_name.clone() };
         let when = chrono::DateTime::from_timestamp_millis(a.date).map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y at %H:%M").to_string()).unwrap_or_default();
         let (html, text) = reply_body(&typed, me, &who, &when, quoted.as_ref().map(|(h, t)| (h.as_deref(), t.as_str())));
-        let to = reply_to.unwrap_or_else(|| a.from_addr.clone());
-        let to = crate::mail::compose::format_recipient(&crate::mail::compose::Recipient { name: if to.eq_ignore_ascii_case(&a.from_addr) { a.from_name.clone() } else { String::new() }, address: to });
+        let targets = reply_targets(&a, own.is_some(), &reply_to, &mine);
+        // the composer encrypts a reply by itself when the account says so and every recipient has a key: a reply
+        // from a notification, which can't, is answered in the app instead
+        if self.encryption_settings(&a.account_id).await?.auto_encrypt {
+            let list = targets.iter().map(|(_, a)| a.as_str()).collect::<Vec<_>>().join(",");
+            if !self.security(&a.account_id, Some(&me.id), Some(&list)).await?["suggest"].is_null() {
+                return Err(Error::Refused(
+                    Refusal::BadInput,
+                    "Your mail to them is encrypted automatically: answer it in Brevduva, so this reply is encrypted too.".into(),
+                ));
+            }
+        }
+        let to: Vec<String> = targets
+            .into_iter()
+            .map(|(name, address)| crate::mail::compose::format_recipient(&crate::mail::compose::Recipient { name, address }))
+            .collect();
         let subject = if a.subject.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("re:")) { a.subject.clone() } else { format!("Re: {}", a.subject) };
         let mut references = a.references.clone();
         if let Some(m) = &a.message_id
@@ -595,7 +660,7 @@ impl Core {
         {
             references.push(m.clone());
         }
-        let mut body = json!({ "identityId": me.id, "to": [to], "subject": subject, "references": references, "delaySeconds": delay });
+        let mut body = json!({ "identityId": me.id, "to": to, "subject": subject, "references": references, "delaySeconds": delay });
         if let Some(m) = &a.message_id {
             body["inReplyTo"] = m.clone().into();
         }
@@ -946,6 +1011,82 @@ mod tests {
         // offline (nothing to quote): rich text, signature only
         let bare = Identity { signature_html: String::new(), signature_text: String::new(), ..me };
         assert_eq!(reply_body("ok", &bare, "Bo", "", None).0.unwrap(), "<p>ok</p>");
+    }
+
+    /// An account whose server isn't there (offline), with an Inbox.
+    async fn offline_account() -> (Core, String, tempfile::TempDir) {
+        use crate::accounts::{AccountInput, ServerInput};
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let server = |port: i64| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: "me".into(), password: "pw".into() };
+        let a = core
+            .add_account(AccountInput { name: "Work".into(), sender_name: Some("Me".into()), email: "me@example.com".into(), imap: server(1), smtp: server(1), sync_months: None })
+            .await
+            .unwrap();
+        core.store.with(|c| c.execute("insert into folders (id, account_id, path, name, special_use) values (10, ?1, 'INBOX', 'Inbox', '\\Inbox')", [&a.id]).unwrap());
+        (core, a.id, dir)
+    }
+
+    fn waiting_to(core: &Core) -> impl std::future::Future<Output = Vec<String>> + '_ {
+        async move {
+            let w = serde_json::to_value(core.outbox().await.unwrap()).unwrap();
+            w.as_array().unwrap().iter().map(|m| m["to"].to_string()).collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quick_reply_never_answers_encrypted_mail_unencrypted() {
+        let (core, _, _dir) = offline_account().await;
+        // offline, the body can't be read: the mirror says it is encrypted
+        core.store.with(|c| {
+            c.execute(
+                "insert into messages (id, folder_id, uid, subject, from_name, from_addr, date, seen, to_addrs, encrypted)
+                 values (1, 10, 1, '...', 'Bo', 'bo@example.com', 0, 0, '[{\"name\":\"\",\"address\":\"me@example.com\"}]', 1)",
+                [],
+            )
+            .unwrap()
+        });
+        let r = core.quick_reply(json!({ "id": "1", "text": "Yes" })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("encrypted")), "{r:?}");
+        assert!(waiting_to(&core).await.is_empty());
+        let seen: bool = core.store.with(|c| c.query_row("select seen from messages where id = 1", [], |r| r.get(0)).unwrap());
+        assert!(!seen, "a refused reply leaves it unread");
+    }
+
+    #[tokio::test]
+    async fn a_quick_reply_goes_where_the_composers_reply_goes() {
+        let (core, account, _dir) = offline_account().await;
+        core.store.with(|c| {
+            // your own sent mail: to its recipients, not to yourself
+            c.execute(
+                "insert into messages (id, folder_id, uid, subject, from_name, from_addr, date, seen, to_addrs, cc_addrs)
+                 values (1, 10, 1, 'Plans', 'Me', 'me@example.com', 0, 0,
+                         '[{\"name\":\"Bo\",\"address\":\"bo@example.com\"},{\"name\":\"\",\"address\":\"Me@example.com\"}]',
+                         '[{\"name\":\"\",\"address\":\"cy@example.com\"}]')",
+                [],
+            )
+            .unwrap();
+            c.execute("insert into messages (id, folder_id, uid, subject, from_name, from_addr, date, seen) values (2, 10, 2, 'Hi', 'Ann', 'ann@example.com', 0, 0)", [])
+                .unwrap();
+        });
+        core.quick_reply(json!({ "id": "1", "text": "Yes" })).await.unwrap();
+        assert_eq!(waiting_to(&core).await, vec![json!(["bo@example.com"]).to_string()]);
+        // every Reply-To address (the body read from the cache)
+        let raw = b"From: Ann <ann@example.com>\r\nTo: me@example.com\r\nReply-To: Team <team@example.com>, boss@example.com\r\nSubject: Hi\r\nMessage-ID: <h@example.com>\r\n\r\nHello\r\n";
+        let body = crate::mail::body::parse(raw);
+        core.store_body(2, crate::reading::Cached { body, safe: None }).await.unwrap();
+        core.quick_reply(json!({ "id": "2", "text": "Yes" })).await.unwrap();
+        let to = waiting_to(&core).await;
+        assert!(to.contains(&json!(["team@example.com", "boss@example.com"]).to_string()), "{to:?}");
+        // "encrypt automatically" and a recipient with a key: answered in the app
+        core.set_encryption(&account, json!({ "autoEncrypt": true })).await.unwrap();
+        let bo = crate::secure::pgp::pgp_generate("Bo", &["bo@example.com".into()], "bos passphrase").unwrap();
+        let file = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bo.key.public_data.as_bytes());
+        core.import_keys(&account, json!({ "files": [{ "name": "bo.asc", "contentBase64": file }] })).await.unwrap();
+        core.store.with(|c| c.execute("update messages set seen = 0 where id = 1", []).unwrap());
+        let r = core.quick_reply(json!({ "id": "1", "text": "Again" })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("encrypted automatically")), "{r:?}");
+        assert_eq!(waiting_to(&core).await.len(), 2);
     }
 
     #[tokio::test]
