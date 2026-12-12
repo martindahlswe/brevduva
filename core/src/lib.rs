@@ -30,6 +30,8 @@ pub mod protect;
 pub mod contacts;
 pub mod labels;
 pub mod outbox;
+pub mod followups;
+pub mod mute;
 pub mod uploads;
 pub mod threads;
 pub mod settings;
@@ -37,6 +39,7 @@ pub mod sync;
 pub mod background;
 pub mod cloud;
 pub mod notices;
+pub mod alarms;
 #[cfg(feature = "bench")]
 pub mod seed;
 

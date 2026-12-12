@@ -4,8 +4,7 @@
 //! the folder's copy. The first sync of a big folder takes only the recent months; older mail stays on the server
 //! until asked for.
 //!
-//! Not yet (later parts of step 3): IDLE, the background cycle, shared folders' rights (MYRIGHTS), loading older mail,
-//! big imports taking turns. Threads come in step 5, new-mail notifications with IDLE.
+//! IDLE and the background cycle that calls this are in background.rs; conversations in threads.rs.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -803,9 +802,11 @@ impl Core {
         let run = async {
             let mut n = 0;
             let mut invites = Vec::new();
+            let mut stored = Vec::new();
             for chunk in uids.chunks(CHUNK) {
                 let rows = s.fetch_rows(chunk).await.map_err(refused)?;
                 invites.extend(rows.iter().filter(|r| r.invite).map(|r| r.uid));
+                stored.extend(rows.iter().map(|r| r.uid));
                 n += self.store_rows(fid, rows).await?;
             }
             if n > 0 {
@@ -814,6 +815,9 @@ impl Core {
                 if let Ok(a) = account {
                     self.forget_index_counts(&a);
                     self.queue_invites(&a, fid, invites);
+                    // an answer ends its follow-up reminder; a muted conversation's new mail skips the Inbox
+                    self.follow_ups_after_new_mail(&a).await;
+                    self.mute_new_mail(&a, fid, &stored).await;
                 }
             }
             Ok::<usize, Error>(n)

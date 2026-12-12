@@ -50,10 +50,10 @@ off with **Check for Updates Automatically** in the Brevduva menu (Help on Windo
 
 Everything runs on your computer and only for you:
 
-- **A private PostgreSQL** (bundled) keeps the searchable copy of your headers. On macOS and Linux it listens on no
-  network port, only on a socket in the app's data folder.
-- **The mail service** runs in single-user mode in a child process, on a loopback port. It answers only requests that
-  carry a random token the app hands it at each start, so other programs and web pages on the machine cannot use it.
+- **One local database** (SQLite, in the app's data folder) keeps your settings, accounts and the searchable copy of
+  your headers. Nothing else runs beside the window: no database server and no background service.
+- **No network port**: the page talks to the app's Rust core inside the app itself, over the app's own scheme, so
+  other programs and web pages on the machine cannot reach your mail through it.
 - **Passwords and cached mail** are encrypted with a key kept in the system keychain (the login keychain on macOS, the
   Credential Manager on Windows, the Secret Service on Linux).
 
@@ -73,15 +73,18 @@ Plain `http://` is accepted only for a Nextcloud on your own machine or local ne
 ## How it is built
 
 Brevduva is a [Tauri](https://tauri.app) app: a Rust shell (`src-tauri/`) around its own UI (`ui/`, React) in the
-system's web view, with a bundled PostgreSQL and a Node mail service (`apps/api` in the `ncmail` git submodule, bundled
-by `scripts/build.mjs`) that a small launcher starts (`src-tauri/legacy/backend.mjs`). The service moves to a Rust core
-on SQLite next ([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)). The UI talks to the shell through the bridge in
-`ui/src/embed.ts`.
+system's web view. Mail, calendars and contacts are handled by the Rust core (`core/`) on SQLite, which runs inside the
+app: the page's requests go to it over the app's own scheme (`adapters/tauri`), with no port and no separate process.
+`migrate/` moves a 0.12 install's PostgreSQL data into SQLite once, on the first start of 1.0 or later; the PostgreSQL
+binaries ship only for that move ([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)). The UI talks to the shell through
+the bridge in `ui/src/embed.ts`.
 
 | | |
 | --- | --- |
-| `src-tauri/src/main.rs` | starts the launcher, opens the windows, menus, `mailto:` links, default mail app |
-| `src-tauri/src/proxy.rs` | serves the UI and the service on loopback, with the per-start token |
+| `src-tauri/src/main.rs` | opens the windows, menus, `mailto:` links, default mail app |
+| `src-tauri/src/service.rs`, `adapters/tauri/` | starts the Rust core and answers the page's requests in-process |
+| `core/` | mail (IMAP, SMTP), calendars and contacts (CalDAV, CardDAV), filters (Sieve), OpenPGP and S/MIME, the SQLite store |
+| `migrate/` | the one-time move from 0.12's PostgreSQL |
 | `src-tauri/src/notify.rs`, `tray.rs`, `menubar.rs` | notifications, the tray and menu bar icon, the dock badge |
 | `src-tauri/src/updater.rs` | updates from the latest GitHub release ([docs/releasing-tauri.md](docs/releasing-tauri.md)) |
 | `src-tauri/src/keystore.rs` | the data key in the system keychain |
@@ -104,8 +107,8 @@ node src-tauri/stage.mjs --bundle   # a test build, "Brevduva Test", that sits b
 `node src-tauri/stage.mjs --release` builds the real app and its release files into `release/tauri/`; it needs the
 release key ([docs/releasing-tauri.md](docs/releasing-tauri.md)). The macOS build is signed ad hoc.
 
-`pnpm test` runs Brevduva's own tests, and `cargo test` the Rust ones; `pnpm test:ncmail` starts the mail service's test
-servers (Docker) and runs its API tests.
+`pnpm test` runs Brevduva's own tests, and `cargo test` the Rust ones (the core's mail, calendar and contacts tests
+among them).
 
 ## Where things are
 
