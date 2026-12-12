@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  COMMANDS, CUSTOMIZABLE, allConflicts, comboFromEvent, combosFromEvent, lookupEvent, conflictsOf, effectiveMap, formatShortcut, lookup, normalizeCombo, parseCustom, parseShortcut, worksInFields,
+  COMMANDS, CUSTOMIZABLE, allConflicts, comboFromEvent, combosFromEvent, lookupEvent, conflictsOf, effectiveMap, formatShortcut, hintOf, lookup, normalizeCombo, parseCustom, parseShortcut, withHint, worksInFields,
 } from "../ui/src/shortcuts.ts";
 
 test("keys are written one way: modifiers in order, letters lower case, Shift only where it says something", () => {
@@ -139,4 +139,21 @@ test("[ and ] work where they are typed with Option (Mac) or AltGr (Windows), as
   assert.equal(lookupEvent(custom, ids, [], ["Alt+[", "["])!.combo, "Alt+[");
   // nothing: the key as pressed
   assert.deepEqual(lookupEvent(map, ids, [], ["Alt+§", "§"]), { combo: "Alt+§", exact: [], prefix: false });
+});
+
+test("hints show the keys as they are now: a changed shortcut, a removed one, the menu's own", () => {
+  const defaults = effectiveMap();
+  assert.equal(hintOf("archive", defaults, false), "e");
+  assert.equal(hintOf("read", defaults, false), "Shift I");
+  assert.equal(hintOf("goInbox", defaults, false), "g then i");
+  const changed = effectiveMap(parseCustom(JSON.stringify({ archive: ["Mod+Shift+a"], reply: [], delete: ["d", "Delete"] })));
+  assert.equal(hintOf("archive", changed, true), "⌘ Shift A");
+  assert.equal(hintOf("archive", changed, false), "Ctrl Shift A");
+  assert.equal(hintOf("reply", changed, false), ""); // no key any more: no hint
+  assert.equal(hintOf("delete", changed, false), "d"); // the first of its keys
+  assert.equal(hintOf("goSettings", changed, true), "⌘ ,"); // only the desktop menu's key
+  assert.equal(hintOf("bold", changed, true), "⌘ B"); // fixed: always its own
+  assert.equal(hintOf("nope", changed, true), "");
+  assert.equal(withHint("Archive", hintOf("archive", changed, false)), "Archive (Ctrl Shift A)");
+  assert.equal(withHint("Reply", hintOf("reply", changed, false)), "Reply");
 });

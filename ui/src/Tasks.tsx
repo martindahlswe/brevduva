@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { hintFor } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
@@ -141,7 +143,7 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
   return (
     <>
       <nav className="nav task-nav" aria-label="Task lists">
-        <button className="btn primary new" disabled={!target} title={target ? "New task (c)" : "Connect a task list first"} onClick={() => addInput.current?.focus()}><Icon name="plus" size={16} /> New task</button>
+        <button className="btn primary new" disabled={!target} title={target ? withHint("New task", hintFor("taskNew")) : "Connect a task list first"} onClick={() => addInput.current?.focus()}><Icon name="plus" size={16} /> New task</button>
         <div className="nav-scroll">
           <button className={`nav-item${!list ? " active" : ""}`} onClick={() => pick(null)}><Icon name="check" size={16} /><span className="nav-name">All tasks</span>{counts(null) > 0 && <span className="nav-count">{counts(null)}</span>}</button>
           {(lists ?? []).length > 0 && <div className="nav-heading">Task lists</div>}

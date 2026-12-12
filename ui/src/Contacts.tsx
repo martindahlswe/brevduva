@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { hintFor } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api, avatarColor, initials } from "./api.ts";
 import { Icon } from "./icons.tsx";
@@ -430,7 +432,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     const email = r.emails[0];
     return [
       ...(email ? [
-        { label: `Write to ${who}`, icon: "mail" as const, hint: "Enter", onClick: () => writeTo(r.name, email) },
+        { label: `Write to ${who}`, icon: "mail" as const, hint: hintFor("conWrite"), onClick: () => writeTo(r.name, email) },
         { label: `Find messages from ${who}`, icon: "search" as const, onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${email}` })) },
         { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(email); toast({ message: `Copied ${email}` }); } },
       ] : []),
@@ -442,7 +444,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
         : [{ label: "Export as .vcf", icon: "download" as const, onClick: () => exportVcf({ ids: [r.id] }) }]),
       ...(!readOnly(r) ? [
         { divider: true, label: "" },
-        { label: "Edit", icon: "edit" as const, hint: "e", onClick: () => edit(r.id) },
+        { label: "Edit", icon: "edit" as const, hint: hintFor("conEdit"), onClick: () => edit(r.id) },
         { label: "Delete…", icon: "trash" as const, danger: true, onClick: () => remove(r) },
       ] : []),
     ];
@@ -474,7 +476,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   return (
     <>
       <nav className="nav con-nav" aria-label="Address books">
-        <button className="btn primary new" title={books && !writable.length ? (books.length ? "None of your address books can be written to" : "Connect an address book first") : "New contact (c)"} disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> New contact</button>
+        <button className="btn primary new" title={books && !writable.length ? (books.length ? "None of your address books can be written to" : "Connect an address book first") : withHint("New contact", hintFor("conNew"))} disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> New contact</button>
         <div className="nav-scroll">
           <button className={`nav-item${bookFilter === null && !group && !dupView ? " active" : ""}`} onClick={() => showBook(null)}>
             <Icon name="users" size={16} /><span className="nav-name">All contacts</span><span className="nav-count">{rows.length.toLocaleString()}</span>
@@ -671,9 +673,9 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
         </div>
       </header>
       <div className="con-actions">
-        {card.emails[0] && <button className="btn primary con-write" title="Write to them (Enter)" onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>Write to {card.name || card.emails[0].value}</span></button>}
+        {card.emails[0] && <button className="btn primary con-write" title={withHint("Write to them", hintFor("conWrite"))} onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>Write to {card.name || card.emails[0].value}</span></button>}
         <VipStar card={card} />
-        {!card.readOnly && <button className="btn" title="Edit (e)" onClick={onEdit}><Icon name="edit" size={15} /> Edit</button>}
+        {!card.readOnly && <button className="btn" title={withHint("Edit", hintFor("conEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> Edit</button>}
         <button className="btn" title="Download this contact as a .vcf file" onClick={onExport}><Icon name="download" size={15} /> Export</button>
         {!card.readOnly && <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> Delete…</button>}
       </div>

@@ -23,12 +23,13 @@ import { acrossAccounts, smartScope } from "./extras.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
 import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.ts";
-import { noLabelsYet, settingsPath, withMod } from "./wording.ts";
+import { noLabelsYet, settingsPath } from "./wording.ts";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
 import { INBOX_TABS, decide, decidedText, loadScreener, splitLastKnown, undecide, useSplitInbox, type Decision, type InboxTab, type ScreenerView, type Waiting } from "./screener.ts";
 import { unsubscribeRow } from "./unsubscribe.ts";
-import { useActions } from "./commands.ts";
+import { useActions, useHints } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { mailActs, menuAt } from "./mailActs.ts";
 import { secondClick, type RowClick } from "./listInput.ts";
 import { openMessageWindow, ownWindows } from "./popout.ts";
@@ -267,6 +268,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   /** A message was read or marked unread here: change that folder's unread count at once. */
   onUnseen?: (folderId: string, delta: number) => void;
 }) {
+  const hint = useHints();
   const toast = useToast();
   const dialog = useDialog();
   const ctxMenu = useContextMenu();
@@ -717,7 +719,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const muteItem = (rows: MessageItem[]): MenuItem => {
     const all = rows.length > 0 && rows.every((r) => r.muted);
     const n = rows.length > 1 ? "conversations" : "conversation";
-    return { label: all ? `Unmute ${n}` : `Mute ${n}`, icon: all ? "bell" : "bellOff", hint: "m", onClick: () => muteRows(rows, !all) };
+    return { label: all ? `Unmute ${n}` : `Mute ${n}`, icon: all ? "bell" : "bellOff", hint: hint("mute"), onClick: () => muteRows(rows, !all) };
   };
   // "Remind me if no reply" on a message you sent
   const followUps = useFollowUps();
@@ -781,30 +783,30 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     if (one) {
       if (folder.specialUse === "\\Drafts") items.push({ label: "Edit draft", icon: "edit", onClick: () => compose(one, "draft") });
       else {
-        items.push({ label: "Reply", icon: "reply", hint: "r", onClick: () => compose(one, "reply") }, { label: "Reply all", icon: "replyAll", hint: "a", onClick: () => compose(one, "replyAll") });
+        items.push({ label: "Reply", icon: "reply", hint: hint("reply"), onClick: () => compose(one, "reply") }, { label: "Reply all", icon: "replyAll", hint: hint("replyAll"), onClick: () => compose(one, "replyAll") });
         // known once the message was opened or hovered (its details are cached then)
-        if (peek<MessageFull>(`/messages/${one.id}`)?.listPost) items.push({ label: "Reply to list", icon: "thread", hint: "l", onClick: () => compose(one, "replyList") });
-        items.push({ label: "Forward", icon: "forward", hint: "f", onClick: () => compose(one, "forward") }, { label: "Forward as attachment", icon: "forward", onClick: () => forwardAsAttachments([one]) });
+        if (peek<MessageFull>(`/messages/${one.id}`)?.listPost) items.push({ label: "Reply to list", icon: "thread", hint: hint("replyList"), onClick: () => compose(one, "replyList") });
+        items.push({ label: "Forward", icon: "forward", hint: hint("forward"), onClick: () => compose(one, "forward") }, { label: "Forward as attachment", icon: "forward", onClick: () => forwardAsAttachments([one]) });
       }
       items.push({ divider: true, label: "" });
     } else if (folder.specialUse !== "\\Drafts" && rows.length <= 20) {
       items.push({ label: `Forward ${rows.length} messages as attachments`, icon: "forward", onClick: () => forwardAsAttachments(rows) }, { divider: true, label: "" });
     }
     // the same order as the reader's and the selection toolbar: remove | mark | file
-    if (mayRemove && (isUnified || (archive && folder.id !== archive.id))) items.push({ label: "Archive", icon: "archive", hint: "e", onClick: () => runBulk("move", undefined, rows, { __archive: true }) });
-    if (mayRemove) items.push({ label: inTrash ? "Delete forever…" : "Delete", icon: "trash", hint: "#", danger: true, onClick: () => { if (inTrash) confirmDelete(rows); else runBulk("delete", undefined, rows); } });
-    if (hasJunk && mayRemove) items.push({ label: inJunk ? "Not spam" : "Report spam", icon: "spam", hint: "!", onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
+    if (mayRemove && (isUnified || (archive && folder.id !== archive.id))) items.push({ label: "Archive", icon: "archive", hint: hint("archive"), onClick: () => runBulk("move", undefined, rows, { __archive: true }) });
+    if (mayRemove) items.push({ label: inTrash ? "Delete forever…" : "Delete", icon: "trash", hint: hint("delete"), danger: true, onClick: () => { if (inTrash) confirmDelete(rows); else runBulk("delete", undefined, rows); } });
+    if (hasJunk && mayRemove) items.push({ label: inJunk ? "Not spam" : "Report spam", icon: "spam", hint: hint("spam"), onClick: () => runBulk(inJunk ? "notspam" : "spam", undefined, rows) });
     if (items.length && !items[items.length - 1]!.divider) items.push({ divider: true, label: "" });
     const unread = rows.some((r) => !r.seen);
-    if (maySeen) items.push({ label: unread ? "Mark as read" : "Mark as unread", icon: unread ? "mailOpen" : "mail", hint: unread ? "Shift I" : "u", onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
+    if (maySeen) items.push({ label: unread ? "Mark as read" : "Mark as unread", icon: unread ? "mailOpen" : "mail", hint: hint(unread ? "read" : "unread"), onClick: () => runBulk(unread ? "read" : "unread", undefined, rows) });
     const starred = rows.every((r) => r.flagged);
-    if (mayFlag) items.push({ label: starred ? "Remove star" : "Star", icon: "star", hint: "s", onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
-    if (mayRemove) items.push({ label: "Snooze", icon: "clock", hint: "b", children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
+    if (mayFlag) items.push({ label: starred ? "Remove star" : "Star", icon: "star", hint: hint("star"), onClick: () => runBulk(starred ? "unstar" : "star", undefined, rows) });
+    if (mayRemove) items.push({ label: "Snooze", icon: "clock", hint: hint("snooze"), children: timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)) });
     if (mayRemove && mayMute) items.push(muteItem(rows));
     if (one && folder.specialUse === "\\Sent") items.push(remindItem(one));
     if (!isUnified) {
       items.push({ divider: true, label: "" });
-      if (mayRemove) items.push({ label: "Move to", icon: "move", hint: "v", filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
+      if (mayRemove) items.push({ label: "Move to", icon: "move", hint: hint("move"), filterable: true, children: targets.filter((f) => search || f.id !== folder.id).map((f) => ({ label: folderPath(f), onClick: () => runBulk("move", f, rows) })) });
       items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
       if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
     }
@@ -822,7 +824,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     if ((e.target as Element).closest(".msg-row")) return;
     ctxMenu(e, [
       { label: "Refresh", icon: "refresh", onClick: refreshNow },
-      { label: "Select all loaded", icon: "check", hint: withMod("A"), onClick: selectAllLoaded },
+      { label: "Select all loaded", icon: "check", hint: hint("selectAll"), onClick: selectAllLoaded },
       ...(search ? [] : [{ label: "Sort by", icon: "sort" as const, children: sortItems }]),
     ]);
   };
@@ -994,22 +996,22 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             </label>
             <b>{selectedCount.toLocaleString()} selected</b>
             {/* the same order as the reader's toolbar and the right-click menu: remove | mark | file */}
-            {mayRemove && (isUnified || (archive && folder.id !== archive.id)) && <IconButton icon="archive" label="Archive" hint="e" disabled={bulkBusy} onClick={() => runBulk("move", undefined, selectedItems, { __archive: true })} />}
-            {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint="#" danger disabled={bulkBusy} onClick={askDelete} />}
-            {hasJunk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint="!" disabled={bulkBusy} onClick={() => runBulk(inJunk ? "notspam" : "spam")} />}
+            {mayRemove && (isUnified || (archive && folder.id !== archive.id)) && <IconButton icon="archive" label="Archive" hint={hint("archive")} disabled={bulkBusy} onClick={() => runBulk("move", undefined, selectedItems, { __archive: true })} />}
+            {mayRemove && <IconButton icon="trash" label={inTrash ? "Delete forever…" : "Delete"} hint={hint("delete")} danger disabled={bulkBusy} onClick={askDelete} />}
+            {hasJunk && mayRemove && <IconButton icon="spam" label={inJunk ? "Not spam" : "Report spam"} hint={hint("spam")} disabled={bulkBusy} onClick={() => runBulk(inJunk ? "notspam" : "spam")} />}
             {(maySeen || mayFlag || mayRemove) && <span className="sep" />}
-            {maySeen && <IconButton icon="mailOpen" label="Mark as read" hint="Shift I" disabled={bulkBusy} onClick={() => runBulk("read")} />}
-            {maySeen && <IconButton icon="mail" label="Mark as unread" hint="u" disabled={bulkBusy} onClick={() => runBulk("unread")} />}
-            {mayFlag && <IconButton icon="star" label={selectedItems.length && selectedItems.every((r) => r.flagged) ? "Remove star" : "Star"} hint="s" disabled={bulkBusy}
+            {maySeen && <IconButton icon="mailOpen" label="Mark as read" hint={hint("read")} disabled={bulkBusy} onClick={() => runBulk("read")} />}
+            {maySeen && <IconButton icon="mail" label="Mark as unread" hint={hint("unread")} disabled={bulkBusy} onClick={() => runBulk("unread")} />}
+            {mayFlag && <IconButton icon="star" label={selectedItems.length && selectedItems.every((r) => r.flagged) ? "Remove star" : "Star"} hint={hint("star")} disabled={bulkBusy}
               onClick={() => runBulk(selectedItems.length && selectedItems.every((r) => r.flagged) ? "unstar" : "star")} />}
-            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title="Snooze (b)" items={timeMenu((d) => runBulk("snooze", undefined, selectedItems, { until: d.toISOString() }), () => setPickRows(selectedItems))} />}
-            {mayRemove && mayMute && (() => { const all = selectedItems.length > 0 && selectedItems.every((r) => r.muted); return <IconButton icon={all ? "bell" : "bellOff"} label={all ? "Unmute" : "Mute"} hint="m" disabled={bulkBusy} onClick={() => muteRows(selectedItems, !all)} />; })()}
+            {mayRemove && <Menu icon="clock" iconOnly label="Snooze" title={withHint("Snooze", hint("snooze"))} items={timeMenu((d) => runBulk("snooze", undefined, selectedItems, { until: d.toISOString() }), () => setPickRows(selectedItems))} />}
+            {mayRemove && mayMute && (() => { const all = selectedItems.length > 0 && selectedItems.every((r) => r.muted); return <IconButton icon={all ? "bell" : "bellOff"} label={all ? "Unmute" : "Mute"} hint={hint("mute")} disabled={bulkBusy} onClick={() => muteRows(selectedItems, !all)} />; })()}
             {!isUnified && <span className="sep" />}
-            {!isUnified && mayRemove && <Menu icon="move" label="Move to" title="Move to (v)" filterable items={folderItems((f) => runBulk("move", f), true)} />}
+            {!isUnified && mayRemove && <Menu icon="move" label="Move to" title={withHint("Move to", hint("move"))} filterable items={folderItems((f) => runBulk("move", f), true)} />}
             {!isUnified && <Menu icon="copy" iconOnly label="Copy to" filterable items={folderItems((f) => runBulk("copy", f), false)} />}
             {!isUnified && mayFlag && <Menu icon="tag" iconOnly label="Labels" items={labelItems(selectedItems)} />}
             <span style={{ flex: 1 }} />
-            <IconButton icon="x" label="Clear selection" hint="Esc" onClick={clearSel} />
+            <IconButton icon="x" label="Clear selection" hint={hint("close")} onClick={clearSel} />
           </div>
         ) : search ? (
           <>
@@ -1027,7 +1029,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
               </span>
               <span className="spacer" />
               <IconButton icon="plus" label="Save this search…" onClick={saveSearch} />
-              <IconButton icon="x" label="Clear search" hint="Esc" onClick={search.onClear} />
+              <IconButton icon="x" label="Clear search" hint={hint("close")} onClick={search.onClear} />
             </div>
             <div className="list-tools">
               <select aria-label="Search scope" value={search.scope} onChange={(e) => search.onScope(e.target.value as "all" | "folder")}>
@@ -1151,7 +1153,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           ? <Reader key={selection.threadId ?? selection.messageId} selection={selection} folder={folders.find((f) => f.id === selection.item.folderId) ?? folder} folders={folders} accounts={accounts}
               onChanged={patchLocal} onUnseen={unseenLocal} onRemoved={removeLocal} onCompose={onCompose} act={readerAct} onBack={closeReader} onEmpty={readerEmpty}
               muted={!!selection.item.muted} onMute={readerMute} mayMute={mayMute} />
-          : <div className="reader-empty"><EmptyState icon="mailOpen" title="Select a message to read" text={<>Tip: press <kbd>?</kbd> for keyboard shortcuts</>} /></div>}
+          : <div className="reader-empty"><EmptyState icon="mailOpen" title="Select a message to read" text={hint("help") ? <>Tip: press <kbd>{hint("help")}</kbd> for keyboard shortcuts</> : undefined} /></div>}
       </section>
     </div>
   );

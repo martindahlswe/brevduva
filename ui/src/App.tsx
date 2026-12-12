@@ -16,7 +16,7 @@ import { IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
 import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { getPref, setPref, usePref } from "./prefs.ts";
-import { installKeys, useActions } from "./commands.ts";
+import { installKeys, useActions, useHints } from "./commands.ts";
 import { Resizer } from "./Resizer.tsx";
 import { desktop, onDesktop, tellDesktopReady } from "./embed.ts";
 import { ncBaseUrl } from "./nc.ts";
@@ -81,6 +81,7 @@ function Brand({ name, style }: { name: string; style?: React.CSSProperties }) {
 const DesktopSlot = memo(function DesktopSlot({ name }: { name: string }) { return <span data-ncmail-slot={name} />; });
 
 function MailApp() {
+  const hint = useHints();
   // Start from what we saw last time (instant), then refresh in the background.
   const [boot] = useState(() => {
     const l = lastView();
@@ -518,7 +519,7 @@ function MailApp() {
         <div className="view-tools" ref={setViewTools} style={{ display: "contents" }} />
         <div className="header-actions">
           {desktop && <DesktopSlot name="header-end" />}
-          <IconButton icon="help" label="Keyboard shortcuts" hint="?" onClick={() => setHelp(true)} size={17} />
+          <IconButton icon="help" label="Keyboard shortcuts" hint={hint("help")} onClick={() => setHelp(true)} size={17} />
         </div>
       </header>
       {shown === "calendar" ? (

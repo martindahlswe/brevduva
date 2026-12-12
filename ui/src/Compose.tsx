@@ -8,7 +8,9 @@ import { RecipientInput, addRecipient, useChipDragging } from "./RecipientInput.
 import { EncryptSuggestion, useSecurityCaps } from "./encryptionHints.tsx";
 import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
-import { settingsPath, withMod } from "./wording.ts";
+import { settingsPath } from "./wording.ts";
+import { hintFor } from "./commands.ts";
+import { withHint } from "./shortcuts.ts";
 import { useNc } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
@@ -542,7 +544,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           <b>{subject.trim() || "New message"}</b>
           <span className="hint compose-status">{status}</span>
           {popOut && !solo && !narrow && <IconButton icon="popOut" label="Open in a new window" onClick={popOutNow} disabled={busy} />}
-          <IconButton icon="x" label="Close" hint="Esc" onClick={close} />
+          <IconButton icon="x" label="Close" hint={hintFor("composeClose")} onClick={close} />
         </div>
         <div className="modal-body">
           <div className="from-row">
@@ -630,7 +632,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           <div className="row">
             {/* Send, with sending later on its arrow */}
             <div className="split-btn">
-              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={`Send (${withMod("Enter")})`}>
+              <button className="btn primary" disabled={!canSend} onClick={() => send()} title={withHint("Send", hintFor("send"))}>
                 <Icon name="send" size={15} />{busy ? "Sending…" : uploading ? "Uploading…" : "Send"}
               </button>
               <Menu icon="chevronDown" iconOnly variant="primary" label="Send later" disabled={!canSend} items={timeMenu((d) => send(false, d), () => setPickSend(true))} />
@@ -661,7 +663,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             ]} />
           </div>
           <div className="row">
-            <button type="button" className="btn ghost" title={`Save draft (${withMod("S")})`} onClick={saveNow}>Save draft</button>
+            <button type="button" className="btn ghost" title={withHint("Save draft", hintFor("saveDraft"))} onClick={saveNow}>Save draft</button>
             <button type="button" className="btn ghost icon danger" onClick={discard} title="Delete draft…" aria-label="Delete draft…"><Icon name="trash" size={16} /></button>
           </div>
         </div>
