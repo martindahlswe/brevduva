@@ -24,6 +24,7 @@ mod pagestore;
 mod proxy;
 mod quick;
 mod service;
+mod spotlight;
 mod tray;
 mod updater;
 
@@ -1626,6 +1627,7 @@ fn main() {
             }
             accent::watch(app.handle());
             notify::setup(app.handle());
+            spotlight::setup(app.handle());
             // started for a mailto: link (Windows, Linux; macOS sends it as an Opened event)
             for a in std::env::args().skip(1) {
                 let _ = open_link(app.handle(), &a);

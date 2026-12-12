@@ -248,9 +248,29 @@ function Privacy({ accounts }: { accounts: AccountSummary[] }) {
             <span className="field-hint">Keeps the senders and subjects of recently viewed lists on this computer. Turn it off on a shared computer; this also clears what was stored.</span></span>
         </label>
         <ImageSenders />
+        <SpotlightSetting />
         <CrashReportsSetting />
       </section>
     </div>
+  );
+}
+
+/** Mail in Spotlight (macOS only: elsewhere the core says it isn't available and nothing is shown). */
+function SpotlightSetting() {
+  const [state, setState] = useState<{ enabled: boolean; available: boolean } | null>(null);
+  const { run, busy, note } = useRun();
+  useEffect(() => { api<{ enabled: boolean; available: boolean }>("/desktop/spotlight").then(setState).catch(() => {}); }, []);
+  if (!state?.available) return null;
+  const change = (enabled: boolean) => run(async () => setState(await api("/desktop/spotlight", { method: "PATCH", body: JSON.stringify({ enabled }) })), "Saved");
+  return (
+    <>
+      <label className="check-row">
+        <input type="checkbox" checked={state.enabled} disabled={busy} onChange={(e) => change(e.target.checked)} />
+        <span><b>Show mail in Spotlight</b>
+          <span className="field-hint">Spotlight finds your messages by subject, sender and their first lines, and opens them here. Anyone using this computer account can search them. Turning it off removes your mail from Spotlight.</span></span>
+      </label>
+      {note}
+    </>
   );
 }
 

@@ -1287,6 +1287,14 @@ pub(crate) async fn set_quick_compose(State(app): Shared, Body(input): JsonBody)
     answer(app.core.set_quick_compose(input).await)
 }
 
+pub(crate) async fn spotlight(State(app): Shared) -> Response {
+    answer(app.core.spotlight().await)
+}
+
+pub(crate) async fn set_spotlight(State(app): Shared, Body(input): Body<brevduva_core::spotlight::SpotlightPatch>) -> Response {
+    answer(app.core.set_spotlight(input).await)
+}
+
 pub(crate) async fn desktop_reminders(State(app): Shared) -> Response {
     answer(app.core.desktop_reminders().await)
 }

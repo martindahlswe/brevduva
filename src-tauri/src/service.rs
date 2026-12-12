@@ -172,6 +172,8 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
     core.start_background();
     let origin = brevduva_tauri_adapter::origin();
     *app.state::<Shared>().core.lock().unwrap() = Some(Running { adapter: Adapter::new(core, Some(web)) });
+    // mail in Spotlight, when switched on (spotlight.rs)
+    crate::spotlight::start(app);
 
     // "certs" from the window coming to the front: read the store again
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
