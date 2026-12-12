@@ -7,6 +7,9 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
 import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { fmtLongDate } from "./format.ts";
+import { PhotoCrop } from "./PhotoCrop.tsx";
+import { contactPhotoUrl, refreshContactPhotos } from "./contactPhotos.ts";
+import { DuplicateList, MergePanel, dupKey, type DupSet } from "./ContactMerge.tsx";
 
 /**
  * Contacts: the people in the address books connected under Settings > Calendars and contacts (Nextcloud or any CardDAV
@@ -21,7 +24,7 @@ import { fmtLongDate } from "./format.ts";
  */
 
 interface Book { id: string; name: string; accountId?: string; account: string; nextcloud: boolean; enabled: boolean; readOnly: boolean; count: number; syncedAt: string | null }
-interface Row { id: string; bookId: string; name: string; emails: string[]; phones: string[]; org: string; categories: string[] }
+interface Row { id: string; bookId: string; name: string; emails: string[]; phones: string[]; org: string; categories: string[]; /** the photo's fingerprint, when it has one */ photo?: string | null }
 /** A group card (made here or by Apple's Contacts), with the contacts it names that were found, and how many were not. */
 interface AppleGroup { id: string; bookId: string; name: string; members: string[]; missing: number }
 interface Team { id: string; name: string; description: string; members: { name: string; email: string; kind: string }[] }
@@ -54,6 +57,16 @@ const letterOf = (name: string) => { const c = name.trim().charAt(0).toLocaleUpp
 /** For searching: lower case without accents, so "emile" finds Émile. */
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const collator = new Intl.Collator([], { sensitivity: "base", numeric: true });
+/** A .vcf file of an address book, or of chosen contacts, downloaded the way a message's .eml is. */
+const exportVcf = (what: { book: string } | { ids: string[] }) => {
+  window.location.href = `/api/addressbook/export?${"book" in what ? `book=${encodeURIComponent(what.book)}` : `ids=${what.ids.map(encodeURIComponent).join(",")}`}`;
+};
+/** A contact's photo in the list, or initials on a colour. */
+function RowAvatar({ r }: { r: Pick<Row, "id" | "name" | "emails" | "photo"> }) {
+  const [broken, setBroken] = useState(false);
+  if (r.photo && !broken) return <img className="avatar sm" src={contactPhotoUrl(r.id, r.photo)} alt="" aria-hidden loading="lazy" onError={() => setBroken(true)} />;
+  return <span className="avatar sm" style={{ background: avatarColor(r.emails[0] || r.name) }} aria-hidden>{initials(r.name || r.emails[0] || "?")}</span>;
+}
 const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(u) ? `https://${u}` : null);
 
 /** `tools`: the place in the app's header for this view's search and Refresh (the same place in every view). */
@@ -73,6 +86,18 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const [teams, setTeams] = useState<Team[]>([]);
   const [group, setGroup] = useState<GroupRef | null>(null);
   const [progress, setProgress] = useState<{ label: string; done: number; total: number } | null>(null);
+  /** Contacts chosen together (Cmd/Ctrl-click, Shift-click), to export or merge. */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  /** The Duplicates view: the sets found, the one open, the ones said not to be duplicates (until Contacts is opened again). */
+  const [dupView, setDupView] = useState(false);
+  const [dups, setDups] = useState<DupSet[] | null>(null);
+  const [dupOpen, setDupOpen] = useState<string | null>(null);
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  /** Chosen contacts being merged. */
+  const [mergeIds, setMergeIds] = useState<string[] | null>(null);
+  const [importing, setImporting] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
+  const importBook = useRef<string | null>(null);
   void navOpen;
 
   const loadBooks = useCallback(() => api<Book[]>("/addressbook/books").then(setBooks).catch(() => setBooks([])), []);
@@ -85,6 +110,8 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
       if (n !== seq.current) return;
       setRows(r.cards.map((c) => ({ ...c, categories: c.categories ?? [] }))); setAppleGroups(r.groups ?? []); setErrors(r.errors);
       if (refresh) loadBooks();
+      // photos changed here show in the mail list too
+      void refreshContactPhotos();
     } catch (e: any) { if (n === seq.current) toast({ kind: "error", message: e.message }); }
     finally { if (n === seq.current) setLoading(false); }
   }, [toast, loadBooks]);
@@ -160,8 +187,13 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const writable = (books ?? []).filter((b) => b.enabled && !b.readOnly);
   const bookName = (id: string) => books?.find((b) => b.id === id);
   const canEdit = (bookId: string) => writable.some((b) => b.id === bookId);
-  const showBook = (id: string | null) => { setBookFilter(id); setGroup(null); onCloseNav(); };
-  const showGroup = (g: GroupRef, bookId: string | null) => { setGroup(g); setBookFilter(bookId); onCloseNav(); if (g.kind === "team") openCard(null); };
+  const leaveExtras = () => { setDupView(false); setDupOpen(null); setMergeIds(null); setSelected(new Set()); };
+  const showBook = (id: string | null) => { leaveExtras(); setBookFilter(id); setGroup(null); onCloseNav(); };
+  const showGroup = (g: GroupRef, bookId: string | null) => { leaveExtras(); setGroup(g); setBookFilter(bookId); onCloseNav(); if (g.kind === "team") openCard(null); };
+  const loadDups = useCallback(() => api<DupSet[]>("/addressbook/duplicates").then(setDups).catch((e: Error) => { setDups([]); toast({ kind: "error", message: e.message }); }), [toast]);
+  const showDups = () => { leaveExtras(); setGroup(null); setBookFilter(null); setDupView(true); setDups(null); openCard(null); onCloseNav(); void loadDups(); };
+  const dupShown = useMemo(() => (dups ?? []).filter((d) => !skipped.has(dupKey(d))), [dups, skipped]);
+  const openDup = dupShown.find((d) => dupKey(d) === dupOpen) ?? null;
   const toggle = async (b: Book) => {
     setBooks((l) => l?.map((x) => (x.id === b.id ? { ...x, enabled: !x.enabled } : x)) ?? l);
     if (bookFilter === b.id) { setBookFilter(null); setGroup(null); }
@@ -207,7 +239,55 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   };
   const setCategories = (r: Row, body: { add?: string[]; remove?: string[] }) => api(`/addressbook/card/groups?id=${encodeURIComponent(r.id)}`, { method: "PATCH", body: JSON.stringify(body) });
   const setAppleGroup = (id: string, body: { add?: string[]; remove?: string[]; name?: string }) => api(`/addressbook/group?id=${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
-  const reload = async () => { await loadCards(); loadBooks(); if (selectedId) openCard(selectedId); };
+  const reload = async () => { await loadCards(); loadBooks(); if (selectedId) openCard(selectedId); if (dupView) void loadDups(); };
+  const reloadLive = useRef(reload); reloadLive.current = reload;
+  // a merge undone (from its toast) puts cards back
+  useEffect(() => { const h = () => { void reloadLive.current(); }; window.addEventListener("brevduva:contacts-changed", h); return () => window.removeEventListener("brevduva:contacts-changed", h); }, []);
+
+  // ---- choosing several, .vcf files ----
+  /** Cmd/Ctrl-click adds or takes out one, Shift-click a range from the open contact; a plain click opens one. */
+  const clickRow = (e: React.MouseEvent, r: Row) => {
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      setSelected((s) => { const n = new Set(s.size ? s : selectedId ? [selectedId] : []); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; });
+      setMergeIds(null);
+      return;
+    }
+    if (e.shiftKey && selectedId) {
+      const a = shown.findIndex((x) => x.id === selectedId), b = shown.findIndex((x) => x.id === r.id);
+      if (a >= 0 && b >= 0) { e.preventDefault(); setSelected(new Set(shown.slice(Math.min(a, b), Math.max(a, b) + 1).map((x) => x.id))); setMergeIds(null); return; }
+    }
+    setSelected(new Set()); setMergeIds(null); openCard(r.id);
+  };
+  const many = selected.size > 1;
+  const chosenRows = useMemo(() => rows.filter((r) => selected.has(r.id)), [rows, selected]);
+  /** Chosen contacts can be merged when they are 2 to 10, all in one address book that can be written. */
+  const canMerge = (l: Row[]) => l.length >= 2 && l.length <= 10 && l.every((r) => r.bookId === l[0]!.bookId) && canEdit(l[0]!.bookId);
+  const startImport = (bookId?: string) => { importBook.current = bookId ?? null; importInput.current?.click(); };
+  const runImport = async (files: File[]) => {
+    if (!files.length) return;
+    if (files.reduce((n, f) => n + f.size, 0) > 30_000_000) { toast({ kind: "error", message: "That is more than 30 MB of contacts. Import the files one at a time." }); return; }
+    const can = (id?: string | null) => (id && writable.some((b) => b.id === id) ? id : null);
+    const bookId = can(importBook.current) ?? (writable.length === 1 ? writable[0]!.id : null)
+      ?? await dialog.choose({ title: "Import into which address book?", message: "A contact whose UID is in that address book already replaces the one there.", choices: writable.map((b) => ({ value: b.id, label: `${b.name} (${b.account})` })) });
+    const b = writable.find((x) => x.id === bookId);
+    if (!b) return;
+    setImporting(true);
+    try {
+      const text = (await Promise.all(files.map((f) => f.text()))).join("\r\n");
+      const r = await api<{ added: number; updated: number; failedCount: number; failed: { name: string; error: string }[] }>("/addressbook/import", { method: "POST", body: JSON.stringify({ bookId: b.id, text }) });
+      const done = [r.added ? `${r.added} added` : "", r.updated ? `${r.updated} updated` : ""].filter(Boolean).join(", ");
+      if (r.failedCount) toast({ kind: "error", ttl: 15000, message: `${done ? `Imported into ${b.name}: ${done}. ` : ""}${people(r.failedCount)} could not be imported: ${r.failed.slice(0, 3).map((f) => f.name).join(", ")}${r.failedCount > 3 ? " and more" : ""}. ${r.failed[0]?.error ?? ""}` });
+      else toast({ kind: "success", message: `Imported ${people(r.added + r.updated)} into ${b.name}${r.updated ? ` (${done})` : ""}` });
+      showBook(b.id);
+      await reload();
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
+    finally { setImporting(false); }
+  };
+  const bookMenu = (b: Book): MenuItem[] => [
+    ...(canEdit(b.id) ? [{ label: "New group…", icon: "plus" as const, onClick: () => { void newGroup(b.id); } }, { label: "Import .vcf…", icon: "upload" as const, onClick: () => startImport(b.id) }] : []),
+    { label: "Export as .vcf", icon: "download", onClick: () => exportVcf({ book: b.id }) },
+  ];
 
   /** Address books a new group with this contact in it can be kept in: those that can be written, on the contact's server. */
   const groupHomes = (first?: Row) => writable.filter((b) => !first || b.accountId === bookName(first.bookId)?.accountId);
@@ -345,6 +425,11 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
         { label: "Copy email address", icon: "copy" as const, onClick: () => { navigator.clipboard.writeText(email); toast({ message: `Copied ${email}` }); } },
       ] : []),
       ...groupItems(r, !!email),
+      { divider: true, label: "" },
+      ...(many && selected.has(r.id)
+        ? [{ label: `Export ${people(selected.size)} as .vcf`, icon: "download" as const, onClick: () => exportVcf({ ids: [...selected] }) },
+          ...(canMerge(chosenRows) ? [{ label: `Merge ${people(selected.size)}…`, icon: "users" as const, onClick: () => setMergeIds([...selected]) }] : [])]
+        : [{ label: "Export as .vcf", icon: "download" as const, onClick: () => exportVcf({ ids: [r.id] }) }]),
       ...(!readOnly(r) ? [
         { divider: true, label: "" },
         { label: "Edit", icon: "edit" as const, hint: "e", onClick: () => edit(r.id) },
@@ -382,20 +467,25 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
       <nav className="nav con-nav" aria-label="Address books">
         <button className="btn primary new" title={books && !writable.length ? (books.length ? "None of your address books can be written to" : "Connect an address book first") : "New contact (c)"} disabled={!writable.length} onClick={newContact}><Icon name="plus" size={16} /> New contact</button>
         <div className="nav-scroll">
-          <button className={`nav-item${bookFilter === null && !group ? " active" : ""}`} onClick={() => showBook(null)}>
+          <button className={`nav-item${bookFilter === null && !group && !dupView ? " active" : ""}`} onClick={() => showBook(null)}>
             <Icon name="users" size={16} /><span className="nav-name">All contacts</span><span className="nav-count">{rows.length.toLocaleString()}</span>
           </button>
+          {writable.length > 0 && (
+            <button className={`nav-item${dupView ? " active" : ""}`} aria-current={dupView || undefined} onClick={showDups} title="Contacts that are likely the same person, to merge">
+              <Icon name="copy" size={16} /><span className="nav-name">Duplicates</span>{dupView && dups && <span className="nav-count">{dupShown.length.toLocaleString()}</span>}
+            </button>
+          )}
           {accounts.map((acc) => (
             <div key={acc} className="cal-group">
               <div className="nav-heading">{acc}</div>
               {(books ?? []).filter((b) => b.account === acc).map((b) => (
                 <div key={b.id}>
-                  <div className={`nav-row con-book${bookFilter === b.id && !group ? " active" : ""}`}>
+                  <div className={`nav-row con-book${bookFilter === b.id && !group && !dupView ? " active" : ""}`}>
                     <label className="con-check" title={b.enabled ? "Shown: click to hide this address book" : "Hidden: click to show this address book"}>
                       <input type="checkbox" checked={b.enabled} onChange={() => toggle(b)} aria-label={`Show ${b.name}`} />
                     </label>
-                    <button className={`nav-item${bookFilter === b.id && !group ? " active" : ""}`} disabled={!b.enabled} onClick={() => showBook(b.id)} title={b.readOnly ? `${b.name} (read-only)` : b.name}
-                      onContextMenu={(e) => { if (canEdit(b.id)) ctx(e, [{ label: "New group…", icon: "plus", onClick: () => { void newGroup(b.id); } }]); }}>
+                    <button className={`nav-item${bookFilter === b.id && !group && !dupView ? " active" : ""}`} disabled={!b.enabled} onClick={() => showBook(b.id)} title={b.readOnly ? `${b.name} (read-only)` : b.name}
+                      onContextMenu={(e) => ctx(e, bookMenu(b))}>
                       <span className="nav-name">{b.name}</span>
                       {b.readOnly && <Icon name="lock" size={12} />}
                       {b.enabled && <span className="nav-count">{(b.count - appleGroups.filter((g) => g.bookId === b.id).length).toLocaleString()}</span>}
@@ -429,6 +519,8 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
         </div>
         <div className="nav-footer">
           {writable.length > 0 && <button className="nav-item" onClick={() => { void newGroup(); }}><Icon name="plus" size={16} /><span className="nav-name">New group…</span></button>}
+          {writable.length > 0 && <button className="nav-item" disabled={importing} onClick={() => startImport()} title="Contacts from a .vcf file (one or many), into an address book"><Icon name="upload" size={16} /><span className="nav-name">Import .vcf…</span></button>}
+          <input ref={importInput} type="file" accept=".vcf,.vcard,text/vcard,text/x-vcard" multiple hidden tabIndex={-1} onChange={(e) => { const fs = Array.from(e.target.files ?? []); e.target.value = ""; void runImport(fs); }} />
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">Calendars and contacts</span></button>
         </div>
       </nav>
@@ -442,7 +534,13 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
           <div className="con-split">
             <section className="con-list" aria-label="Contact list">
               {errors.length > 0 && <div className="note warning con-note" title={errors.map((e) => `${e.account}: ${e.error}`).join("\n")}>{errors.length === 1 ? `${errors[0]!.account} could not be reached: showing the contacts from the last time.` : "Some address books could not be reached: showing their contacts from the last time."}</div>}
-              {(current || team) && (
+              {dupView && (
+                <div className="con-group-head">
+                  <div className="con-group-title"><Icon name="copy" size={16} /><h2>Duplicates</h2></div>
+                  <div className="hint con-group-sub">Contacts in one address book with the same email address, or the same name and a phone number in common.</div>
+                </div>
+              )}
+              {(current || team) && !dupView && (
                 <div className="con-group-head">
                   <div className="con-group-title">
                     <Icon name={current && !current.apple ? "tag" : "users"} size={16} />
@@ -463,7 +561,12 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
                 </div>
               )}
               {progress && <div className="con-progress" role="status"><span>{progress.label}: {progress.done} of {progress.total}</span><progress value={progress.done} max={progress.total} /></div>}
-              {team ? (
+              {importing && <div className="con-progress" role="status"><span>Importing contacts…</span><progress /></div>}
+              {dupView ? (
+                <div className="con-rows">
+                  <DuplicateList sets={dups && dupShown} active={dupOpen} bookName={(id) => bookName(id)?.name} onOpen={(d) => setDupOpen(dupKey(d))} />
+                </div>
+              ) : team ? (
                 <ul className="con-rows con-team" aria-label={`Members of ${team.name}`}>
                   {teamShown.map((m) => (
                     <li key={`${m.kind}\n${m.email}\n${m.name}`} className="con-row con-team-row">
@@ -480,8 +583,8 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
                   <div key={g.key} role="group" aria-label={g.letter}>
                     <div className="con-letter" aria-hidden="true">{g.letter}</div>
                     {g.rows.map((r) => (
-                      <button key={r.id} data-id={r.id} role="option" aria-selected={r.id === selectedId} className={`con-row${r.id === selectedId ? " active" : ""}`} onClick={() => openCard(r.id)} onContextMenu={(e) => ctx(e, rowMenu(r))}>
-                        <span className="avatar sm" style={{ background: avatarColor(r.emails[0] || r.name) }} aria-hidden>{initials(r.name || r.emails[0] || "?")}</span>
+                      <button key={r.id} data-id={r.id} role="option" aria-selected={many ? selected.has(r.id) : r.id === selectedId} className={`con-row${(many ? selected.has(r.id) : r.id === selectedId) ? " active" : ""}`} onClick={(e) => clickRow(e, r)} onContextMenu={(e) => ctx(e, rowMenu(r))}>
+                        <RowAvatar r={r} />
                         <span className="con-row-text"><span className="con-row-name">{r.name || r.emails[0] || r.phones[0] || "No name"}</span>
                           <span className="con-row-sub">{r.org || (r.name ? r.emails[0] : "") || r.phones[0] || ""}</span></span>
                       </button>
@@ -495,8 +598,27 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
               )}
             </section>
             <section className="con-detail" aria-label="Contact">
-              {card && card.id === selectedId ? (
-                <Detail card={card} book={bookName(card.bookId)} onBack={() => openCard(null)} onCompose={onCompose} onEdit={() => setEditor({ card })} onDelete={() => remove(card)}
+              {dupView ? (openDup ? (
+                <MergePanel ids={openDup.cards.map((c) => c.id)} title={`${openDup.cards[0]!.name || "These contacts"}: ${openDup.cards.length} cards`}
+                  onBack={() => setDupOpen(null)} onSkip={() => { setSkipped((s) => new Set(s).add(dupKey(openDup))); setDupOpen(null); }}
+                  onMerged={() => { setDupOpen(null); void reload(); }} />
+              ) : <div className="con-placeholder">{dups && dupShown.length > 0 && <EmptyState icon="copy" title="Choose a set of duplicates" text={`${dupShown.length === 1 ? "1 set" : `${dupShown.length} sets`} of contacts that are likely the same person. Merging keeps everything they hold.`} />}</div>)
+              : mergeIds ? (
+                <MergePanel ids={mergeIds} title={`Merge ${people(mergeIds.length)}`} onBack={() => setMergeIds(null)}
+                  onMerged={(id) => { setMergeIds(null); setSelected(new Set()); void reload().then(() => openCard(id)); }} />
+              ) : many ? (
+                <div className="con-card">
+                  <h1 className="con-name">{people(selected.size)} chosen</h1>
+                  <div className="hint">Cmd-click (Ctrl-click on Windows and Linux) adds or takes out a contact; Shift-click chooses all from the open one.</div>
+                  <div className="con-actions">
+                    <button className="btn primary" onClick={() => exportVcf({ ids: [...selected] })}><Icon name="download" size={15} /> Export as .vcf</button>
+                    {canMerge(chosenRows) && <button className="btn" onClick={() => setMergeIds([...selected])}><Icon name="users" size={15} /> Merge…</button>}
+                    <button className="btn ghost" onClick={() => setSelected(new Set())}>Clear</button>
+                  </div>
+                  {!canMerge(chosenRows) && chosenRows.length >= 2 && <div className="hint">To merge, choose 2 to 10 contacts of one address book that can be written.</div>}
+                </div>
+              ) : card && card.id === selectedId ? (
+                <Detail card={card} book={bookName(card.bookId)} onBack={() => openCard(null)} onCompose={onCompose} onEdit={() => setEditor({ card })} onDelete={() => remove(card)} onExport={() => exportVcf({ ids: [card.id] })}
                   groups={allGroups.filter((g) => g.members.some((m) => m.id === card.id))} onGroup={(g) => showGroup(g.ref, g.bookId)} />
               ) : <div className="con-placeholder">{selectedId ? <div className="con-detail-loading"><Skeleton label="Loading the contact" /></div>
                 : team ? <EmptyState icon="users" title={team.name} text={team.description || "Teams are made and changed in Nextcloud."} />
@@ -525,7 +647,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   );
 }
 
-function Detail({ card, book, onBack, onCompose, onEdit, onDelete, groups, onGroup }: { card: Card; book?: Book; onBack: () => void; onCompose: (to: string) => void; onEdit: () => void; onDelete: () => void; groups: Group[]; onGroup: (g: Group) => void }) {
+function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, groups, onGroup }: { card: Card; book?: Book; onBack: () => void; onCompose: (to: string) => void; onEdit: () => void; onDelete: () => void; onExport: () => void; groups: Group[]; onGroup: (g: Group) => void }) {
   const sub = [card.title, card.org].filter(Boolean).join(", ");
   return (
     <div className="con-card">
@@ -542,6 +664,7 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, groups, onGro
       <div className="con-actions">
         {card.emails[0] && <button className="btn primary con-write" title="Write to them (Enter)" onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>Write to {card.name || card.emails[0].value}</span></button>}
         {!card.readOnly && <button className="btn" title="Edit (e)" onClick={onEdit}><Icon name="edit" size={15} /> Edit</button>}
+        <button className="btn" title="Download this contact as a .vcf file" onClick={onExport}><Icon name="download" size={15} /> Export</button>
         {!card.readOnly && <button className="btn danger" onClick={onDelete}><Icon name="trash" size={15} /> Delete…</button>}
       </div>
       <dl className="con-fields">
@@ -578,11 +701,16 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
   const [start] = useState(() => JSON.stringify(f));
   const [bookId, setBookId] = useState(defaultBook ?? books.find((b) => b.nextcloud)?.id ?? books[0]?.id ?? "");
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  /** A new photo (a data: URL), null to take it off; undefined: as it is. */
+  const [photo, setPhoto] = useState<string | null | undefined>(undefined);
+  const [cropFile, setCropFile] = useState<File | null>(null);
+  const pickPhoto = useRef<HTMLInputElement>(null);
+  const shownPhoto = photo === undefined ? card?.photo ?? null : photo;
   const set = (p: Partial<Fields>) => setF((x) => ({ ...x, ...p }));
   const first = useRef<HTMLInputElement>(null);
   useEffect(() => { first.current?.focus(); }, []);
   // Esc, the backdrop and Close ask first when something was changed, like the composer does
-  const changed = JSON.stringify(f) !== start;
+  const changed = JSON.stringify(f) !== start || photo !== undefined;
   const asking = useRef(false);
   const close = async () => {
     if (!changed) { onClose(); return; }
@@ -601,7 +729,8 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
     const joined = [f.given.trim(), f.family.trim()].filter(Boolean).join(" ");
     // the shown name follows the first and last name, unless the card had its own that they did not make
     const keepOwn = card && card.name && card.name !== [card.given, card.family].filter(Boolean).join(" ") && f.given === fieldsOf(card).given && f.family === fieldsOf(card).family;
-    const body = { ...f, name: keepOwn ? card!.name : joined || f.org.trim(), emails: f.emails.filter((e) => e.value.trim()), phones: f.phones.filter((p) => p.value.trim()), urls: f.urls.filter((u) => u.value.trim()) };
+    const body = { ...f, name: keepOwn ? card!.name : joined || f.org.trim(), emails: f.emails.filter((e) => e.value.trim()), phones: f.phones.filter((p) => p.value.trim()), urls: f.urls.filter((u) => u.value.trim()),
+      ...(photo !== undefined ? { photo } : {}) };
     if (!body.name && !body.emails.length && !body.phones.length) { setErr("Give the contact a name, an email address or a phone number."); return; }
     setBusy(true);
     try {
@@ -635,6 +764,16 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
     <FloatWindow kind="contact" as="form" width="min(620px, 100%)" onBackdrop={close} className="modal con-editor" label={card ? "Edit contact" : "New contact"} onSubmit={(e) => { e.preventDefault(); save(); }}>
         <div className="modal-head"><b>{card ? "Edit contact" : "New contact"}</b><span style={{ flex: 1 }} /><IconButton icon="x" label="Close" hint="Esc" onClick={close} /></div>
         <div className="modal-body con-form">
+          <div className="con-photo-edit">
+            {shownPhoto ? <img className="con-photo" src={shownPhoto} alt="The contact's photo" />
+              : <span className="avatar con-photo" style={{ background: avatarColor(f.emails[0]?.value || `${f.given} ${f.family}`.trim() || "?") }} aria-hidden>{initials([f.given, f.family].filter(Boolean).join(" ") || f.org || "?")}</span>}
+            <div className="con-photo-buttons">
+              <button type="button" className="btn sm" onClick={() => pickPhoto.current?.click()}><Icon name="image" size={14} /> {shownPhoto ? "Change photo…" : "Add photo…"}</button>
+              {shownPhoto && <button type="button" className="btn sm ghost" onClick={() => setPhoto(null)}>Remove photo</button>}
+            </div>
+            <input ref={pickPhoto} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden tabIndex={-1} onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; if (file) setCropFile(file); }} />
+          </div>
+          {cropFile && <PhotoCrop file={cropFile} onCancel={() => setCropFile(null)} onDone={(p) => { setPhoto(p); setCropFile(null); }} />}
           <div className="form-grid g2">
             <label className="field"><span className="field-label">First name</span><input ref={first} value={f.given} onChange={(e) => set({ given: e.target.value })} autoComplete="off" /></label>
             <label className="field"><span className="field-label">Last name</span><input value={f.family} onChange={(e) => set({ family: e.target.value })} autoComplete="off" /></label>

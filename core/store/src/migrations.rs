@@ -495,6 +495,11 @@ const MIGRATIONS: &[&str] = &[
        sieve_accounts text not null default '[]'
      ) strict;
      create index messages_kept_from on messages (lower(from_addr)) where flagged or instr(flags, 'Answered') > 0;",
+    // 18 (contacts): each copied card's photo fingerprint ('' when it has none), so the list and the mail list show
+    // contact photos without opening every card. The copies are read again from the servers once (their ETags are
+    // forgotten) to fill it in.
+    "alter table dav_contacts add column photo text not null default '';
+     update dav_contacts set etag = '';",
 ];
 
 pub(crate) const fn latest() -> i64 {

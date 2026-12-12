@@ -29,6 +29,7 @@ url = { workspace = true }
 mail-parser = { workspace = true }
 # WKD: finding people's OpenPGP keys at their provider (a client only, scripts/check-core.sh)
 reqwest = { workspace = true }
+futures-util = { workspace = true }
 
 [features]
 # a big mailbox for the checks (seed.rs); never in a release
