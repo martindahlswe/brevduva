@@ -374,7 +374,7 @@ export const EXACT: Record<string, string> = {
   "The conversation is too long for the model.": "Konversationen är för lång för modellen.",
   "The model's answer could not be read. Try again.": "Modellens svar gick inte att läsa. Försök igen.",
   "That account was not found.": "Kontot hittades inte.",
-  "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2).": "Den här datorns processor kan inte köra språkmodellen: den behöver en från ungefär 2013 eller senare (med AVX2).",
+  "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).": "Den här datorns processor kan inte köra språkmodellen: den behöver en från ungefär 2013 eller senare (med AVX2, FMA, F16C, BMI2 och SSE4.2).",
   "This computer is too slow for this model on a conversation this long: try a smaller model.": "Den här datorn är för långsam för den här modellen med en så lång konversation: prova en mindre modell.",
 };
 

@@ -83,6 +83,6 @@ const sv: Catalogue = {
   "The file {path} is no longer there.": "Filen {path} finns inte längre kvar.",
   "Smart features are on, but no model is ready yet: download one, or choose a file.": "Smarta funktioner är på, men ingen modell är klar än: ladda ner en eller välj en fil.",
   "Models are kept in {folder}. The model stays in memory for a few minutes after it is used, then is let go.": "Modellerna sparas i {folder}. Modellen ligger kvar i minnet några minuter efter att den använts och släpps sedan.",
-  "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2).": "Den här datorns processor kan inte köra språkmodellen: den behöver en från ungefär 2013 eller senare (med AVX2).",
+  "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).": "Den här datorns processor kan inte köra språkmodellen: den behöver en från ungefär 2013 eller senare (med AVX2, FMA, F16C, BMI2 och SSE4.2).",
 };
 export default sv;

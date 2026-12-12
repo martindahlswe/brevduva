@@ -111,7 +111,7 @@ struct Loaded {
 }
 
 /// The answer on a processor the engine can't run on.
-const UNSUPPORTED: &str = "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2).";
+const UNSUPPORTED: &str = "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).";
 
 /// The smart features' state (one per core).
 #[derive(Default)]
@@ -194,7 +194,7 @@ impl Core {
         self.store.path().parent().map(|p| p.join("models")).unwrap_or_else(|| PathBuf::from("models"))
     }
 
-    /// Whether this computer's processor can run the model at all (x86-64 needs AVX2): if not, the features stay off
+    /// Whether this computer's processor can run the model at all (x86-64 needs AVX2, BMI2 and more: brevduva_llm::cpu_supported): if not, the features stay off
     /// and nothing of llama.cpp is touched.
     fn cpu_ok(&self) -> bool {
         !self.smart().pretend_old_cpu.load(Ordering::SeqCst) && brevduva_llm::cpu_supported()

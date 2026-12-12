@@ -19,7 +19,7 @@ export interface SmartStatus {
   enabled: boolean; model: string | null; models: CatalogModel[];
   file: { path: string; size: number | null; found: boolean } | null;
   download: DownloadState | null; folder: string; freeBytes: number | null; loaded: boolean;
-  /** Whether this computer's processor can run the model (x86-64 needs AVX2). Absent from older services: yes. */
+  /** Whether this computer's processor can run the model (x86-64 needs AVX2, FMA, F16C, BMI2 and SSE4.2). Absent from older services: yes. */
   supported?: boolean;
 }
 

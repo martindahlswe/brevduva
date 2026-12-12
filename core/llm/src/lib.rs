@@ -37,13 +37,14 @@ pub enum LlmError {
     #[error("the model stopped working: {0}")]
     Failed(String),
     /// This computer's processor lacks the instructions the engine was built for ([`cpu_supported`]).
-    #[error("this computer's processor can't run the language model (it needs AVX2)")]
+    #[error("this computer's processor can't run the language model (it needs AVX2, FMA, F16C, BMI2 and SSE4.2)")]
     Unsupported,
 }
 
-/// Whether this computer's processor can run the engine as it was built. x86-64 builds of llama.cpp use AVX, AVX2, FMA
-/// and F16C (the release builds turn them on, for speed), and the compiler may use them in any of its functions: on a
-/// processor without them the app would stop at the first one. So nothing of llama.cpp runs there, from setting it up
+/// Whether this computer's processor can run the engine as it was built. x86-64 builds of llama.cpp use SSE4.2, AVX,
+/// AVX2, BMI2, FMA and F16C (the release builds turn AVX, AVX2, FMA and F16C on, for speed; with GGML_NATIVE off,
+/// ggml's CMake turns SSE4.2 and BMI2 on as well), and the compiler may use them in any of its functions: on a
+/// processor without them (an old one, or a virtual machine that hides some) the app would stop at the first one. So nothing of llama.cpp runs there, from setting it up
 /// on. Other processors (Apple silicon, ARM) need nothing more. `BREVDUVA_NO_AVX2=1` pretends they are missing, to try
 /// that path on any computer.
 pub fn cpu_supported() -> bool {
@@ -56,8 +57,10 @@ fn cpu_supported_unless(pretend_missing: bool) -> bool {
 
 #[cfg(target_arch = "x86_64")]
 fn cpu_has_what_the_build_uses() -> bool {
-    std::arch::is_x86_feature_detected!("avx")
+    std::arch::is_x86_feature_detected!("sse4.2")
+        && std::arch::is_x86_feature_detected!("avx")
         && std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("bmi2")
         && std::arch::is_x86_feature_detected!("fma")
         && std::arch::is_x86_feature_detected!("f16c")
 }
@@ -406,6 +409,20 @@ mod tests {
         assert!(!super::cpu_supported_unless(true));
         #[cfg(not(target_arch = "x86_64"))]
         assert!(super::cpu_supported_unless(false));
+        // on x86-64: supported exactly when every instruction set the build uses is there
+        #[cfg(target_arch = "x86_64")]
+        {
+            let all = ["sse4.2", "avx", "avx2", "bmi2", "fma", "f16c"];
+            let found = [
+                std::arch::is_x86_feature_detected!("sse4.2"),
+                std::arch::is_x86_feature_detected!("avx"),
+                std::arch::is_x86_feature_detected!("avx2"),
+                std::arch::is_x86_feature_detected!("bmi2"),
+                std::arch::is_x86_feature_detected!("fma"),
+                std::arch::is_x86_feature_detected!("f16c"),
+            ];
+            assert_eq!(super::cpu_supported_unless(false), found.iter().all(|f| *f), "{all:?}: {found:?}");
+        }
     }
     use super::*;
 

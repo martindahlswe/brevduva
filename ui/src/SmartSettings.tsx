@@ -56,7 +56,7 @@ export function SmartSettings() {
           <span><b>{t("Use smart features")}</b>
             <span className="field-hint">{t("Summaries and lists of things to do are kept on this computer, encrypted, so a conversation opens with them at once. Turning this off deletes them.")}</span></span>
         </label>
-        {s.supported === false && <div className="note warning">{t("This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2).")}</div>}
+        {s.supported === false && <div className="note warning">{t("This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).")}</div>}
         <div className="note">
           {tNode("{encrypted} is included: it is decrypted on this computer, as when you read it, and given to the model here. What the model writes about it is stored encrypted, like everything else this app keeps.", { encrypted: <b>{t("Encrypted mail")}</b> })}
         </div>
