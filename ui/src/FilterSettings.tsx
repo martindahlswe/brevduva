@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api, folderPath, sortFolders, type Folder } from "./api.ts";
 import { load as cload } from "./cache.ts";
@@ -7,14 +7,28 @@ import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, Skeleton, useDialog } from "./ui.tsx";
 import { Field, SECURITY_OPTIONS, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
 
-type Cond = { field: string; op: string; value: string };
+type Cond = { field: string; op: string; value: string; header?: string };
+/** A rule to add, made from a message ("Make a filter from this message"); `n` tells one request from the next. */
+export interface FilterDraft { n: number; name: string; match: "all" | "any"; conditions: Cond[] }
 type Act = { type: string; value: string };
 interface Rule { id: string; name: string; enabled: boolean; match: "all" | "any"; conditions: Cond[]; actions: Act[] }
 interface Config { vacation: { enabled: boolean; subject: string; body: string; days: number; from?: string; to?: string }; rules: Rule[] }
-interface State { available: boolean; error?: string; connection: { host: string; port: number; security: string; separate: boolean; username: string }; config?: Config; oursActive?: boolean; hasOurs?: boolean; otherActive?: string; ownAddresses?: string[] }
+interface State { available: boolean; error?: string; connection: { host: string; port: number; security: string; separate: boolean; username: string }; config?: Config; oursActive?: boolean; hasOurs?: boolean; otherActive?: string; ownAddresses?: string[]; body?: boolean }
 
-const FIELDS: [string, string][] = [["from", "From"], ["to", "To"], ["cc", "Cc"], ["subject", "Subject"], ["list-id", "Mailing list"], ["size", "Size"]];
-const OPS: [string, string][] = [["contains", "contains"], ["is", "is exactly"], ["not-contains", "does not contain"], ["starts-with", "starts with"], ["ends-with", "ends with"]];
+const FIELDS: [string, string][] = [["from", "From"], ["to", "To"], ["cc", "Cc"], ["subject", "Subject"], ["list-id", "Mailing list"], ["header", "Other header…"], ["body", "Message text"], ["size", "Size"]];
+const OPS: [string, string][] = [["contains", "contains"], ["is", "is exactly"], ["not-contains", "does not contain"], ["starts-with", "starts with"], ["ends-with", "ends with"], ["matches", "matches (* and ?)"], ["exists", "is present"]];
+const BODY_OPS = new Set(["contains", "not-contains", "is", "matches"]);
+const SIZE_OPS: [string, string][] = [["over", "is over"], ["under", "is under"]];
+/** The tests a field offers: sizes compare, the text has no "is present". */
+/** On an address field: the sender's address exactly, as the Screener's No rule tests it (not a header that merely contains it). */
+const ADDRESS_OP: [string, string] = ["address-is", "is the address"];
+const opsFor = (field: string) => field === "size" ? SIZE_OPS : field === "body" ? OPS.filter(([o]) => BODY_OPS.has(o)) : ["from", "to", "cc"].includes(field) ? [...OPS, ADDRESS_OP] : OPS;
+/** A condition moved to another field keeps its test where that field has it. */
+const withField = (c: Cond, field: string): Cond => {
+  const ops = opsFor(field).map(([o]) => o);
+  return { ...c, field, op: ops.includes(c.op) ? c.op : ops[0]!, header: field === "header" ? (c.header ?? "") : undefined };
+};
+const HEADER_NAME = /^[\x21-\x39\x3b-\x7e]{1,100}$/;
 const ACTS: [string, string][] = [["move", "Move to folder"], ["read", "Mark as read"], ["star", "Star it"], ["label", "Add label"], ["forward", "Send a copy to"], ["discard", "Delete it"], ["stop", "Stop here"]];
 const newRule = (): Rule => ({ id: Math.random().toString(36).slice(2, 10), name: "", enabled: true, match: "all", conditions: [{ field: "from", op: "contains", value: "" }], actions: [{ type: "move", value: "" }] });
 const json = (x: unknown) => JSON.stringify(x);
@@ -30,7 +44,7 @@ function changes(cfg: Config | null, base: Config | null): { dirty: boolean; wha
     : { dirty: true, what: "the filters", message: "You changed the filters but haven't saved them." };
 }
 
-export function FilterSettings({ account }: { account: AccountSummary }) {
+export function FilterSettings({ account, draft }: { account: AccountSummary; draft?: FilterDraft }) {
   const dialog = useDialog();
   const { labels } = useLabels(account.id);
   const [st, setSt] = useState<State | null>(null);
@@ -57,8 +71,8 @@ export function FilterSettings({ account }: { account: AccountSummary }) {
 
   const save = async () => {
     if (cfg) {
-      const bad = cfg.rules.find((r) => r.enabled && (r.conditions.some((c) => !c.value.trim()) || r.actions.some((a) => (a.type === "move" || a.type === "label" || a.type === "forward") && !a.value.trim())));
-      if (bad) { setErr(`The rule “${bad.name || "(unnamed)"}” is not finished: fill in every condition, and choose the folder, label or address for each action.`); return; }
+      const bad = cfg.rules.find((r) => r.enabled && (r.conditions.some((c) => (c.op !== "exists" && !c.value.trim()) || (c.field === "header" && !HEADER_NAME.test(c.header ?? ""))) || r.actions.some((a) => (a.type === "move" || a.type === "label" || a.type === "forward") && !a.value.trim())));
+      if (bad) { setErr(`The rule “${bad.name || "(unnamed)"}” is not finished: fill in every condition (a header's name has no spaces or colon), and choose the folder, label or address for each action.`); return; }
       if (cfg.vacation.enabled && !cfg.vacation.body.trim()) { setErr("Write the message for the out-of-office reply, or switch it off."); return; }
     }
     await run(async () => { const r = await api<{ script: string }>(`/accounts/${account.id}/sieve`, { method: "PUT", body: json(cfg) }); if (script) setScript(r.script); await load(); }, "Saved and switched on at your mail server");
@@ -72,6 +86,14 @@ export function FilterSettings({ account }: { account: AccountSummary }) {
     await api(`/accounts/${account.id}/sieve/connection`, { method: "PUT", body: json({ host: conn.host, port: conn.port, security: conn.security, useImapLogin: !conn.separate, username: conn.username, password: conn.password || undefined }) });
     setConn((c) => ({ ...c, password: "" })); await load();
   }, "Connection saved");
+  // a rule made from a message: added (unsaved) to the end of the list, once, and shown
+  const drafted = useRef(0);
+  useEffect(() => {
+    if (!draft || !cfg || drafted.current === draft.n) return;
+    drafted.current = draft.n;
+    setCfg({ ...cfg, rules: [...cfg.rules, { ...newRule(), name: draft.name.slice(0, 80), match: draft.match, conditions: draft.conditions }] });
+    requestAnimationFrame(() => document.querySelector(".filter-rules .subcard:last-of-type")?.scrollIntoView({ block: "center", behavior: "smooth" }));
+  }, [draft, cfg]);
   if (!st) return note ?? <Skeleton label="Connecting to your mail server…" lines={4} />;
 
   const connForm = (
@@ -128,7 +150,7 @@ export function FilterSettings({ account }: { account: AccountSummary }) {
         )}
       </section>
 
-      <section className="card">
+      <section className="card filter-rules">
         <h3>Filter rules</h3>
         <p className="hint">Rules run on your mail server as mail arrives, from top to bottom. A message that is moved to a folder does not go on to the rules below it.</p>
         {cfg.rules.length === 0 && <EmptyState small icon="filter" title="No rules yet" text="Rules sort incoming mail into folders, label it or mark it, on your mail server." />}
@@ -143,15 +165,21 @@ export function FilterSettings({ account }: { account: AccountSummary }) {
             </div>
             <div className="row"><b>When</b>
               <select aria-label="Match" value={r.match} onChange={(e) => setRule(i, { ...r, match: e.target.value as "all" | "any" })}><option value="all">all of these</option><option value="any">any of these</option></select><span>match:</span></div>
-            {r.conditions.map((c, k) => (
-              <div className="row" key={k}>
-                <select aria-label="Field" value={c.field} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, field: e.target.value, op: e.target.value === "size" ? "over" : x.op === "over" ? "contains" : x.op } : x)) })}>{FIELDS.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
-                {c.field === "size" ? <span>is over</span> : <select aria-label="Test" value={c.op} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, op: e.target.value } : x)) })}>{OPS.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>}
-                <input className="grow" aria-label="Value" placeholder={c.field === "size" ? "MB" : "text"} value={c.value} onChange={(e) => setRule(i, { ...r, conditions: r.conditions.map((x, j) => (j === k ? { ...x, value: e.target.value } : x)) })} />
-                {c.field === "size" && <span>MB</span>}
-                {r.conditions.length > 1 && <IconButton icon="x" label="Remove condition" size={14} onClick={() => setRule(i, { ...r, conditions: r.conditions.filter((_, j) => j !== k) })} />}
-              </div>
-            ))}
+            {r.conditions.map((c, k) => {
+              const setCond = (x: Cond) => setRule(i, { ...r, conditions: r.conditions.map((y, j) => (j === k ? x : y)) });
+              // the message text only where the server's filters can look at it (or a rule already does)
+              const fields = FIELDS.filter(([f]) => f !== "body" || st.body || c.field === "body");
+              return (
+                <div className="row" key={k}>
+                  <select aria-label="Field" value={c.field} onChange={(e) => setCond(withField(c, e.target.value))}>{fields.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
+                  {c.field === "header" && <input aria-label="Header name" placeholder="X-Header-Name" spellCheck={false} style={{ width: "11em" }} value={c.header ?? ""} onChange={(e) => setCond({ ...c, header: e.target.value.trim() })} />}
+                  <select aria-label="Test" value={c.op} onChange={(e) => setCond({ ...c, op: e.target.value, value: e.target.value === "exists" ? "" : c.value })}>{opsFor(c.field).map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select>
+                  {c.op !== "exists" && <input className="grow" aria-label="Value" placeholder={c.field === "size" ? "MB (or 500K)" : c.op === "matches" ? "* is any text, ? one character" : "text"} value={c.value} onChange={(e) => setCond({ ...c, value: e.target.value })} />}
+                  {c.field === "size" && <span>{/^\s*\d+\s*k/i.test(c.value) ? "KB" : "MB"}</span>}
+                  {r.conditions.length > 1 && <IconButton icon="x" label="Remove condition" size={14} onClick={() => setRule(i, { ...r, conditions: r.conditions.filter((_, j) => j !== k) })} />}
+                </div>
+              );
+            })}
             <div><button className="btn sm" onClick={() => setRule(i, { ...r, conditions: [...r.conditions, { field: "subject", op: "contains", value: "" }] })}><Icon name="plus" size={14} /> Add a condition</button></div>
             <div className="row"><b>Then</b></div>
             {r.actions.map((a, k) => (

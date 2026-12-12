@@ -582,10 +582,19 @@ pub(crate) struct UnifiedQuery {
     filter: Option<String>,
     sort: Option<String>,
     category: Option<String>,
+    /// A smart folder ("starred", "unread") instead of the inboxes.
+    scope: Option<String>,
 }
 
 pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
-    answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref(), q.category.as_deref()).await)
+    match q.scope.as_deref().filter(|s| *s != "inbox") {
+        Some(scope) => answer(app.core.smart_folder(scope, q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await),
+        None => answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref(), q.category.as_deref()).await),
+    }
+}
+
+pub(crate) async fn smart_counts(State(app): Shared) -> Response {
+    answer(app.core.smart_counts().await)
 }
 
 pub(crate) async fn vips(State(app): Shared) -> Response {
@@ -768,6 +777,36 @@ pub(crate) struct EventsQuery {
     from: Option<String>,
     to: Option<String>,
     refresh: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct TasksQuery {
+    list: Option<String>,
+    refresh: Option<String>,
+}
+
+pub(crate) async fn task_lists(State(app): Shared, Query(q): Query<TasksQuery>) -> Response {
+    answer(app.core.task_lists(q.refresh.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn set_task_list(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_task_list(&id, input).await)
+}
+
+pub(crate) async fn tasks(State(app): Shared, Query(q): Query<TasksQuery>) -> Response {
+    answer(app.core.tasks(q.list.as_deref(), q.refresh.as_deref() == Some("1")).await)
+}
+
+pub(crate) async fn add_task(State(app): Shared, Body(input): JsonBody) -> Response {
+    created(app.core.add_task(input).await)
+}
+
+pub(crate) async fn update_task(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.update_task(&id, input).await)
+}
+
+pub(crate) async fn remove_task(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.remove_task(&id).await)
 }
 
 pub(crate) async fn calendars(State(app): Shared) -> Response {
@@ -1156,6 +1195,10 @@ pub(crate) async fn talk_meeting_change(State(app): Shared, Path(token): Path<St
 
 pub(crate) async fn talk_meeting_delete(State(app): Shared, Path(token): Path<String>) -> Response {
     answer(app.core.talk_meeting_delete(&token).await)
+}
+
+pub(crate) async fn filter_hints(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.filter_hints(&id).await)
 }
 
 pub(crate) async fn message_task(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {

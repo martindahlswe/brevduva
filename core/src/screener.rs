@@ -208,7 +208,7 @@ pub(crate) fn add_refusal(cfg: &mut Config, address: &str, junk: &str) -> bool {
             enabled: true,
             matching: "all".into(),
             // the sender's address exactly (any case): not a header that merely contains it (jumbo@x.test)
-            conditions: vec![Condition { field: "from".into(), op: "address-is".into(), value: address.into() }],
+            conditions: vec![Condition::new("from", "address-is", address)],
             actions: vec![Action { kind: "move".into(), value: junk.into() }, Action { kind: "stop".into(), value: String::new() }],
         },
     );
@@ -765,7 +765,7 @@ mod tests {
     #[test]
     fn a_refusal_is_one_filter_rule_first() {
         let mut cfg = Config::default();
-        cfg.rules.push(Rule { id: "r1".into(), name: "Lists".into(), enabled: true, matching: "all".into(), conditions: vec![Condition { field: "list-id".into(), op: "contains".into(), value: "rust".into() }],
+        cfg.rules.push(Rule { id: "r1".into(), name: "Lists".into(), enabled: true, matching: "all".into(), conditions: vec![Condition::new("list-id", "contains", "rust")],
             actions: vec![Action { kind: "move".into(), value: "Lists".into() }] });
         assert!(add_refusal(&mut cfg, "spam@y.test", "Junk"));
         assert!(!add_refusal(&mut cfg, "spam@y.test", "Junk"));

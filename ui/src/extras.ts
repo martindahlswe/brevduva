@@ -1,0 +1,63 @@
+/**
+ * The pure parts of the smart folders (SmartFolders.tsx), "Make a filter from this message" (MakeFilter.tsx) and the
+ * Tasks view (Tasks.tsx): no React, no page, so they are tested on their own (test/extras.test.ts).
+ */
+
+// ---- smart folders ----
+
+export type SmartScope = "starred" | "unread";
+/** The smart folder a folder id names ("unified:starred", "unified:unread"), or null. */
+export const smartScope = (id: string | null | undefined): SmartScope | null =>
+  id === "unified:starred" ? "starred" : id === "unified:unread" ? "unread" : null;
+/** All inboxes, a smart folder or VIPs' mail ("vip", vips.tsx): lists across accounts. */
+export const acrossAccounts = (id: string | null | undefined) => id === "unified" || id === "vip" || !!smartScope(id);
+
+// ---- a filter from a message ----
+
+export interface FilterHints { accountId: string; from: string; fromName: string; to: { name: string; address: string }[] | null; subject: string; listId: string | null }
+export interface FilterPick { key: string; label: string; field: string; op: string; value: string }
+
+/** What a filter made from a message could test: the sender, the mailing list (or else the first recipient), the subject. */
+export function picksOf(h: FilterHints): FilterPick[] {
+  const out: FilterPick[] = [];
+  if (h.from) out.push({ key: "from", label: "From", field: "from", op: "contains", value: h.from });
+  if (h.listId) out.push({ key: "list", label: "Mailing list", field: "list-id", op: "contains", value: h.listId });
+  else if (h.to?.[0]?.address) out.push({ key: "to", label: "To", field: "to", op: "contains", value: h.to[0].address });
+  const subject = h.subject.replace(/^\s*((re|fwd?|aw|sv|vs|wg)\s*:\s*)+/i, "").trim().slice(0, 200);
+  if (subject) out.push({ key: "subject", label: "Subject", field: "subject", op: "contains", value: subject });
+  return out;
+}
+
+// ---- tasks ----
+
+export interface TaskLike { title: string; done: boolean; due: string | null; priority: number; completed: string | null }
+const pad = (n: number) => String(n).padStart(2, "0");
+export const localDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/** The local day a due date falls on ("2027-01-02", or a moment's day here). */
+export const dueDay = (due: string) => (due.length === 10 ? due : localDay(new Date(due)));
+/** When it is due: a day at its end, a moment as it is. */
+export const dueMs = (due: string) => (due.length === 10 ? new Date(`${due}T23:59:59`).getTime() : new Date(due).getTime());
+
+/** Open tasks first, by due date (none last), priority (1 first, none last), title; done ones newest first. */
+export function taskOrder(a: TaskLike, b: TaskLike): number {
+  if (a.done !== b.done) return a.done ? 1 : -1;
+  if (a.done && b.done) return (b.completed ?? "").localeCompare(a.completed ?? "");
+  const da = a.due ? dueMs(a.due) : Infinity, db = b.due ? dueMs(b.due) : Infinity;
+  if (da !== db) return da < db ? -1 : 1;
+  const pa = a.priority || 10, pb = b.priority || 10;
+  return pa - pb || a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true });
+}
+
+/** "Today", "Tomorrow", "Overdue · 3 Dec", "Fri 12 Dec 09:30" (the date and time written by `fmt`). */
+export function dueLabel(due: string, now: Date, fmt: { date: (d: Date) => string; time: (d: Date) => string }): { text: string; late: boolean } {
+  const d = due.length === 10 ? new Date(`${due}T00:00:00`) : new Date(due);
+  const today = localDay(now), tomorrow = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  const dd = dueDay(due);
+  const late = dueMs(due) < now.getTime();
+  const time = due.length === 10 ? "" : ` ${fmt.time(d)}`;
+  const when = dd === today ? "Today" : dd === tomorrow ? "Tomorrow" : fmt.date(d);
+  return { text: `${late && dd !== today ? "Overdue · " : ""}${when}${time}`, late };
+}
+
+/** iCalendar's 1 (highest) to 9 (lowest) as the app names them. */
+export const priorityName = (p: number) => (p === 0 ? "" : p <= 4 ? "High" : p === 5 ? "Medium" : "Low");

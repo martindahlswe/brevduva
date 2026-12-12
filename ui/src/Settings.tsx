@@ -11,7 +11,7 @@ import { SecuritySettings } from "./SecuritySettings.tsx";
 import { NextcloudSettings } from "./NextcloudSettings.tsx";
 import { DavSettings } from "./DavSettings.tsx";
 import { LabelSettings } from "./LabelSettings.tsx";
-import { FilterSettings } from "./FilterSettings.tsx";
+import { FilterSettings, type FilterDraft } from "./FilterSettings.tsx";
 import { useNc } from "./nc.ts";
 import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
@@ -28,7 +28,7 @@ import { useKeyMap } from "./commands.ts";
 
 export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
 type PrefPage = "reading" | "writing" | "privacy" | "look";
-export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab };
+export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
 
 const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "reading", label: "Reading", blurb: "How messages are listed, the split inbox, and what happens when a sender asks for a read receipt." },
@@ -161,7 +161,27 @@ function Reading() {
         <SplitInboxSetting />
         <ReadReceipts />
       </section>
+      <SmartFolderSettings />
     </div>
+  );
+}
+
+function SmartFolderSettings() {
+  const [starred, setStarred] = useSavedPref("smartStarred");
+  const [unread, setUnread] = useSavedPref("smartUnread");
+  return (
+    <section className="card">
+      <h3>Smart folders</h3>
+      <p className="hint">Lists in the sidebar that gather mail from all your accounts and folders.</p>
+      <label className="check-row">
+        <input type="checkbox" checked={starred} onChange={(e) => setStarred(e.target.checked)} />
+        <span><b>Starred</b><span className="field-hint">Every starred message, wherever it is filed (not in Junk or Trash).</span></span>
+      </label>
+      <label className="check-row">
+        <input type="checkbox" checked={unread} onChange={(e) => setUnread(e.target.checked)} />
+        <span><b>Unread</b><span className="field-hint">Every unread message, wherever it is filed (not in Junk, Trash, Sent or Drafts).</span></span>
+      </label>
+    </section>
   );
 }
 
@@ -385,7 +405,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
         <RemoveAccount account={account} onRemoved={onRemoved} />
       </div>
     ) : tab.id === "senders" ? <IdentityEditor key={account.id} account={account} onChanged={onChanged} />
-      : tab.id === "filters" ? <FilterSettings key={account.id} account={account} />
+      : tab.id === "filters" ? <FilterSettings key={account.id} account={account} draft={page.draft} />
       : tab.id === "labels" ? <LabelSettings key={account.id} account={account} />
       : tab.id === "encryption" ? <SecuritySettings key={account.id} account={account} />
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;

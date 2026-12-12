@@ -260,7 +260,7 @@ impl Core {
         self.read(|c| {
             c.query_row(
                 "select c.id from dav_collections c join dav_accounts a on a.id = c.dav_account_id
-                 where c.kind = 'calendar' and c.enabled and not c.read_only
+                 where c.kind = 'calendar' and c.enabled and not c.read_only and (c.components = '' or instr(c.components, 'VEVENT') > 0)
                  order by (c.url like '%\\_shared\\_by\\_%' escape '\\'), (rtrim(c.url, '/') like '%/personal') desc, a.use_nextcloud desc,
                    a.created_at, lower(c.name) limit 1",
                 [],

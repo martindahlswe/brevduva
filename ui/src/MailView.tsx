@@ -18,7 +18,8 @@ import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
-import { PickTime, SourceModal } from "./modals.tsx";
+import { MakeFilter, PickTime, SourceModal } from "./modals.tsx";
+import { acrossAccounts, smartScope } from "./extras.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
 import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.ts";
@@ -272,7 +273,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [ctxKey, setCtxKey] = useState<string | null>(null);
   const [sourceId, setSourceId] = useState<string | null>(null);
   const vips = useVips();
-  const isUnified = folder.id === "unified" || folder.id === VIP_FOLDER; // every account's inbox (or VIPs' mail, vips.tsx) in one list
+  const [filterFrom, setFilterFrom] = useState<string | null>(null); // "Make a filter from this message"
+  const isUnified = acrossAccounts(folder.id); // every account's inbox (or a smart folder, or VIPs' mail: vips.tsx) in one list
   // the split inbox: an Inbox (or All inboxes) shown as tabs by the kind of mail, with the Screener (screener.ts)
   const [split, setSplit, splitKnown] = useSplitInbox();
   const isInbox = folder.specialUse === "\\Inbox" && !isShared(folder);
@@ -345,7 +347,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       return `/accounts/${folder.accountId}/search?q=${encodeURIComponent(search.q)}&scope=${search.scope}&folderId=${folder.id}${search.text ? "&text=1" : ""}&limit=${limit}` +
         (cursor ? `&beforeDate=${encodeURIComponent(cursor.date)}&beforeId=${cursor.id}` : "");
     }
-    return `${folder.id === VIP_FOLDER ? "/vips" : isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}${category ? `&category=${category}` : ""}` +
+    return `${folder.id === VIP_FOLDER ? "/vips" : isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}${category ? `&category=${category}` : ""}${smartScope(folder.id) ? `&scope=${smartScope(folder.id)}` : ""}` +
       (cursor ? `&cursor=${encodeURIComponent(JSON.stringify({ v: cursor.v ?? cursor.date, id: cursor.id }))}` : "");
   };
 
@@ -806,9 +808,9 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       items.push({ label: "Copy to", icon: "copy", filterable: true, children: targets.map((f) => ({ label: folderPath(f), onClick: () => runBulk("copy", f, rows) })) });
       if (mayFlag) items.push({ label: "Labels", icon: "tag", children: labelItems(rows) });
     }
-    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${one.fromAddr}` })) },
+    if (one && one.fromAddr && folder.specialUse !== "\\Drafts" && folder.specialUse !== "\\Sent") items.push({ divider: true, label: "" }, { label: `Find messages from ${one.fromName || one.fromAddr}`, icon: "search", onClick: () => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: `from:${one.fromAddr}` })),
       vipMenuItem(vips, { name: one.fromName, address: one.fromAddr }, (message, error) => toast({ message, kind: error ? "error" : "success" })));
-    if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
+    if (one) items.push(...(items[items.length - 1]?.icon === "search" ? [] : [{ divider: true, label: "" }]), { label: "Make a filter from this message…", icon: "filter", onClick: () => setFilterFrom(one.id) }, { label: "View source and headers", icon: "info", onClick: () => setSourceId(one.id) }, { label: "Download as .eml", icon: "download", onClick: () => { window.location.href = `/api/messages/${one.id}/source?download=1`; } });
     return items;
   };
   const onRowContext = (e: React.MouseEvent, m: MessageItem, key: string) => {
@@ -878,7 +880,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       menu: (items, filterable) => ctxMenu(menuAt(scroller.current), items, undefined, filterable ? { filterable: true } : undefined),
       folders: (fn) => folderItems(fn, false), moveTargets: (fn) => folderItems(fn, true), move: (f, rows) => runBulk("move", f, rows), copy: (f, rows) => runBulk("copy", f, rows),
       labels: labelItems, snoozeMenu: (rows) => timeMenu((d) => runBulk("snooze", undefined, rows, { until: d.toISOString() }), () => setPickRows(rows)),
-      refresh: refreshNow, threads: () => setThreadPref(!threadPref), saveSearch, source: setSourceId,
+      refresh: refreshNow, threads: () => setThreadPref(!threadPref), saveSearch, source: setSourceId, makeFilter: setFilterFrom,
     },
     // the split inbox's tabs: previous, next
     tabs: tabbed ? (step) => { const i = INBOX_TABS.findIndex((t) => t.id === tab); setTab(INBOX_TABS[(i + step + INBOX_TABS.length) % INBOX_TABS.length]!.id); } : undefined,
@@ -1135,6 +1137,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
         )}
       </section>
       {sourceId && <SourceModal messageId={sourceId} onClose={() => setSourceId(null)} />}
+      {filterFrom && <MakeFilter messageId={filterFrom} onClose={() => setFilterFrom(null)} />}
       {pickRemind && <PickTime title="Remind me if no reply by" onPick={(d) => { remind(pickRemind, d); setPickRemind(null); }} onClose={() => setPickRemind(null)} />}
       {pickRows && <PickTime title="Snooze until" onPick={(d) => { runBulk("snooze", undefined, pickRows, { until: d.toISOString() }); setPickRows(null); }} onClose={() => setPickRows(null)} />}
       {pane === "below"

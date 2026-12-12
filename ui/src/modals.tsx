@@ -19,3 +19,4 @@ export const Help = later(() => import("./Help.tsx").then((m) => m.Help));
 export const Scheduled = later(() => import("./Scheduled.tsx").then((m) => m.Scheduled));
 export const WaitingReply = later(() => import("./WaitingReply.tsx").then((m) => m.WaitingReply));
 export const Palette = later(() => import("./Palette.tsx").then((m) => m.Palette));
+export const MakeFilter = later(() => import("./MakeFilter.tsx").then((m) => m.MakeFilter));

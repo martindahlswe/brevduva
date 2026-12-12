@@ -519,6 +519,10 @@ const MIGRATIONS: &[&str] = &[
     // 21 (VIPs): mail by its sender, for the VIP smart folder and its count (vips.rs), found without going through
     // every message
     "create index messages_from on messages (lower(from_addr), date desc, id desc);",
+    // 22 (mail extras): which kinds of things each calendar holds (its supported-calendar-component-set, e.g.
+    // "VEVENT,VTODO"; '' when the server doesn't say), so task lists (VTODO) are found for the Tasks view and lists that
+    // hold only tasks stay out of the calendar. Filled in when the collections are next listed.
+    "alter table dav_collections add column components text not null default '';",
 ];
 
 pub(crate) const fn latest() -> i64 {

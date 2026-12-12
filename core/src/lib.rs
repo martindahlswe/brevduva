@@ -44,6 +44,7 @@ pub mod cloud;
 pub mod notices;
 pub mod vips;
 pub mod alarms;
+pub mod tasks;
 #[cfg(feature = "bench")]
 pub mod seed;
 

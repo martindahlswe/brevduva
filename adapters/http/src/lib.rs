@@ -122,6 +122,10 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         // .ics files of up to 30 MB
         .route("/api/calendar/import", post(routes::import_events).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
         .route("/api/calendar/settings", get(routes::calendar_settings).patch(routes::set_calendar_settings))
+        .route("/api/tasks/lists", get(routes::task_lists))
+        .route("/api/tasks/lists/{id}", patch(routes::set_task_list))
+        .route("/api/tasks", get(routes::tasks).post(routes::add_task))
+        .route("/api/tasks/{id}", patch(routes::update_task).delete(routes::remove_task))
         .route("/api/accounts/{id}/calendar", get(routes::invite_calendar).put(routes::set_invite_calendar).delete(routes::stop_invite_import))
         .route("/api/accounts/{id}/calendar/collection", put(routes::set_invite_collection))
         .route("/api/accounts/{id}/calendar/discover", post(routes::discover_invite_calendars))
@@ -140,6 +144,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/vips", get(routes::vips).post(routes::add_vips))
         .route("/api/vips/messages", get(routes::vip_messages))
         .route("/api/vips/{address}", delete(routes::remove_vip))
+        .route("/api/unified/counts", get(routes::smart_counts))
         // the split inbox: its tabs' counts, the senders in the Screener, and what you decide about them
         .route("/api/screener", get(routes::screener).post(routes::decide).patch(routes::set_split_inbox))
         .route("/api/screener/{address}", delete(routes::undecide))
@@ -152,6 +157,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/messages/{id}/attachments/{idx}", get(routes::message_attachment))
         .route("/api/messages/{id}/attachments/{idx}/save-to-nextcloud", post(routes::save_to_nextcloud))
         .route("/api/messages/{id}/task", post(routes::message_task))
+        .route("/api/messages/{id}/filter", get(routes::filter_hints))
         .route("/api/messages/{id}/event", post(routes::message_event))
         .route("/api/messages/{id}/talk", post(routes::message_talk))
         .route("/api/nextcloud", get(routes::nextcloud_status).delete(routes::nextcloud_disconnect))

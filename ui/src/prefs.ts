@@ -18,6 +18,8 @@ const DEFAULTS = {
   /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */
   replyInOriginalFormat: true,
   undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
+  /** The smart folders in the sidebar: every account's starred mail, and every account's unread mail. */
+  smartStarred: true, smartUnread: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */
   shortcuts: "" };
 export type Prefs = typeof DEFAULTS;

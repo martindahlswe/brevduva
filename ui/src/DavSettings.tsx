@@ -12,7 +12,7 @@ import { Field, useRun } from "./settingsKit.tsx";
  * suggested as recipients. Your Nextcloud (through its existing connection, connected by itself when Nextcloud is) first, then
  * which calendar each mail account's invitations go to, then any other server, found from its address.
  */
-interface DavCalendar { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; invitationsFor: string[] }
+interface DavCalendar { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; invitationsFor: string[]; tasks?: boolean; events?: boolean }
 interface DavBook { id: string; name: string; enabled: boolean; contacts: number; error: string | null }
 interface DavAccount { id: string; name: string; url: string; username: string; useNextcloud: boolean; calendars: DavCalendar[]; addressBooks: DavBook[] }
 
@@ -128,7 +128,7 @@ function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged
         <div key={c.id} className="dav-row">
           <label className="check-row grow">
             <input type="checkbox" checked={c.enabled} disabled={busy} onChange={(e) => patch(c.id, { enabled: e.target.checked })} />
-            <span>{c.name}{c.readOnly && <span className="hint"> · read-only</span>}{c.invitationsFor.length > 0 && <span className="hint"> · invitations from {c.invitationsFor.join(", ")}</span>}</span>
+            <span>{c.name}{c.tasks && <span className="hint"> · {c.events === false ? "task list (in Tasks)" : "also tasks"}</span>}{c.readOnly && <span className="hint"> · read-only</span>}{c.invitationsFor.length > 0 && <span className="hint"> · invitations from {c.invitationsFor.join(", ")}</span>}</span>
           </label>
           <input type="color" className="color-input" aria-label={`Colour of ${c.name}`} value={c.color || "#1c58d9"} disabled={busy} onChange={(e) => patch(c.id, { color: e.target.value })} />
         </div>

@@ -54,7 +54,7 @@ pub(crate) struct DavAccount {
     pub addressbook_home: String,
 }
 
-const ACCOUNT_COLS: &str = "a.id, a.name, a.base_url, a.username, a.password_enc, a.use_nextcloud, a.calendar_home, a.addressbook_home";
+pub(crate) const ACCOUNT_COLS: &str = "a.id, a.name, a.base_url, a.username, a.password_enc, a.use_nextcloud, a.calendar_home, a.addressbook_home";
 
 pub(crate) fn account_of(r: &rusqlite::Row, at: usize) -> rusqlite::Result<DavAccount> {
     Ok(DavAccount {
@@ -294,9 +294,9 @@ impl Core {
             for (kind, x) in &items {
                 let color = if *kind == "calendar" { if x.color.is_empty() { pick() } else { x.color.clone() } } else { String::new() };
                 tx.execute(
-                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only) values (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only",
-                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only],
+                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only, components) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only, components = excluded.components",
+                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only, x.components.join(",")],
                 )?;
             }
             // a collection missing from one listing may be a passing hiccup of the server: one with changes made offline
@@ -451,13 +451,13 @@ impl Core {
         self.read(|c| {
             let accounts: Vec<DavAccount> = c.prepare(&format!("select {ACCOUNT_COLS} from dav_accounts a order by a.created_at, a.rowid"))?.query_map([], |r| account_of(r, 0))?.collect::<Result<_, _>>()?;
             #[allow(clippy::type_complexity)]
-            let cols: Vec<(String, String, String, String, String, bool, bool, i64, Option<String>)> = c
+            let cols: Vec<(String, String, String, String, String, bool, bool, i64, Option<String>, String)> = c
                 .prepare(
                     "select c.id, c.dav_account_id, c.kind, c.name, c.color, c.enabled, c.read_only,
-                       (select count(*) from dav_contacts k where k.collection_id = c.id), c.last_error
+                       (select count(*) from dav_contacts k where k.collection_id = c.id), c.last_error, c.components
                      from dav_collections c order by c.kind, c.name collate text",
                 )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))?
                 .collect::<Result<_, _>>()?;
             let links: Vec<(String, String)> = c
                 .prepare("select l.collection_id, m.name from calendar_links l join accounts m on m.id = l.account_id where l.collection_id is not null order by m.created_at")?
@@ -471,6 +471,7 @@ impl Core {
                         .filter(|x| x.1 == a.id && x.2 == "calendar")
                         .map(|x| {
                             json!({ "id": x.0, "name": x.3, "color": x.4, "enabled": x.5, "readOnly": x.6,
+                                "tasks": x.9.contains("VTODO"), "events": x.9.is_empty() || x.9.contains("VEVENT"),
                                 "invitationsFor": links.iter().filter(|l| l.0 == x.0).map(|l| l.1.clone()).collect::<Vec<_>>() })
                         })
                         .collect();
