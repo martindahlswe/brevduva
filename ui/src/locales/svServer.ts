@@ -120,6 +120,7 @@ export const EXACT: Record<string, string> = {
   "Enter the other person's user name on the mail server": "Ange den andra personens användarnamn på e-postservern",
   "This account has no Archive folder.": "Det här kontot har ingen Arkiv-mapp.",
   "This account has no Junk folder": "Det här kontot har ingen Skräppost-mapp",
+  "You know this sender (a contact, a VIP, someone you wrote to or one of your own addresses), so their mail is not sent to Junk.": "Du känner den här avsändaren (en kontakt, en VIP, någon du har skrivit till eller en av dina egna adresser), så deras e-post skickas inte till Skräppost.",
   "All messages must belong to the same account": "Alla meddelanden måste tillhöra samma konto",
   "This message has no Message-ID, so a reply to it can't be recognised": "Det här meddelandet saknar Message-ID, så ett svar på det kan inte kännas igen",
   "Not a Message-ID": "Inte ett Message-ID",

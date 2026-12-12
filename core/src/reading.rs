@@ -602,8 +602,12 @@ impl Core {
             .online_or_queued(&m.account_id, online, async || self.queue_flags(&m.account_id, vec![target(&m)], add.clone(), remove.clone()).await)
             .await?
             .is_none();
-        // offline: here now, on the server later
+        // offline: here now, on the server later. A starred sender is a known one: a No about them in the Screener
+        // goes (once the copy here says so)
         if queued {
+            if flagged == Some(true) {
+                self.forgive_known_later();
+            }
             return Ok(json!({ "ok": true, "queued": true }));
         }
         let (mid, fid, was_seen) = (m.id, m.folder_id, m.flags.iter().any(|f| f == "\\Seen"));
@@ -629,6 +633,9 @@ impl Core {
             tx.commit()
         })
         .await?;
+        if flagged == Some(true) {
+            self.forgive_known_later();
+        }
         Ok(json!({ "ok": true }))
     }
 

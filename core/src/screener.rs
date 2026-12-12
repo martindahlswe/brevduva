@@ -10,7 +10,8 @@
 //!
 //! A sender is known when you wrote to them (they are in a Sent folder's To or Cc: the `contacts` the sync keeps), they
 //! are in an address book, you starred or answered mail from them, they are you, or you said Yes. Decisions are by
-//! address, the same for every account. Your own mail, and replies in a conversation you took part in, are always
+//! address, the same for every account. No is refused for a sender known by what you did (or a VIP), and a No is
+//! forgotten when its sender becomes one ([`Core::forgive_known`]). Your own mail, and replies in a conversation you took part in, are always
 //! from a person: settled when the mail is stored ([`settle`]). Mail mirrored before kinds were kept has none (it counts
 //! as from a person you know); the newest of each Inbox is fetched again bit by bit by the sync ([`backfill_batch`]).
 
@@ -43,9 +44,15 @@ fn sender(m: &str) -> String {
 /// SQL that is true when the lower-case address `a` (an SQL expression) is a known sender. Each part is a list worked
 /// out once per query, so it costs a lookup per row.
 pub(crate) fn known_sql(a: &str) -> String {
+    format!("({a} in (select address from screener where decision = 'yes') or {})", known_by_you_sql(a))
+}
+
+/// SQL that is true when the lower-case address `a` is known by what you did, whatever the Screener says: you wrote to
+/// them, they are in an address book, you starred or answered their mail, or they are you. Mail from them is never
+/// sent to Junk by a No (nor is a VIP's).
+pub(crate) fn known_by_you_sql(a: &str) -> String {
     format!(
-        "({a} in (select address from screener where decision = 'yes')
-          or {a} in (select email from contacts where to_count > 0)
+        "({a} in (select email from contacts where to_count > 0)
           or {a} in (select lower(email) from identities union select lower(email) from accounts)
           or {a} in (select lower(j.value) from dav_contacts k join dav_collections dc on dc.id = k.collection_id, json_each(k.emails) j where dc.enabled)
           or {a} in (select lower(from_addr) from messages where flagged or instr(flags, 'Answered') > 0))"
@@ -149,16 +156,32 @@ pub(crate) fn set_categories(c: &mut rusqlite::Connection, fid: i64, found: &[(u
     Ok(ids.len())
 }
 
-/// Of the messages `ids` of the folder `fid`, those from a sender you said No to that came after you did (mirrored
-/// after: told by the id, as the Date header is the sender's to set): the ones to move to Junk. Only for an Inbox.
-pub(crate) fn new_from_refused(c: &rusqlite::Connection, fid: i64, ids: &[i64]) -> rusqlite::Result<Vec<i64>> {
-    c.prepare(
+/// Of the messages `found` of the folder `fid` (each with when the server received it, its INTERNALDATE, when it said),
+/// those from a sender you said No to that came after you did: the ones to move to Junk. Only for an Inbox.
+/// "Came after" is told by when the server received it (the Date header is the sender's to set, and can be backdated),
+/// and the message must also have been mirrored after the decision (by its id). A message moved into the Inbox, such
+/// as one taken out of Junk on a phone, gets a new id here but keeps when it was received: it stays. A sender you have
+/// come to know (or made a VIP) since is not sent to Junk either.
+pub(crate) fn new_from_refused(c: &rusqlite::Connection, fid: i64, found: &[(i64, Option<i64>)]) -> rusqlite::Result<Vec<i64>> {
+    let a = sender("m");
+    c.prepare(&format!(
         "select m.id from messages m join folders f on f.id = m.folder_id join screener s on s.address = lower(m.from_addr)
+           join json_each(?2) n on json_extract(n.value, '$[0]') = m.id
           where m.folder_id = ?1 and f.special_use = '\\Inbox' and s.decision = 'no' and m.id > s.decided_id
-            and m.id in (select value from json_each(?2))",
-    )?
-    .query_map(params![fid, serde_json::to_string(ids).unwrap_or_default()], |r| r.get(0))?
+            and coalesce(json_extract(n.value, '$[1]') > s.decided_at, 1)
+            and not {} and not {}",
+        known_by_you_sql(&a),
+        crate::vips::vip_sql(&a)
+    ))?
+    .query_map(params![fid, serde_json::to_string(found).unwrap_or_default()], |r| r.get(0))?
     .collect()
+}
+
+/// The senders you said No to whom you have come to know since (or made a VIP): their No is to be forgotten.
+pub(crate) fn refused_but_known(c: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    c.prepare(&format!("select s.address from screener s where s.decision = 'no' and ({} or {})", known_by_you_sql("s.address"), crate::vips::vip_sql("s.address")))?
+        .query_map([], |r| r.get(0))?
+        .collect()
 }
 
 /// What a change of the Screener's filters is for.
@@ -278,11 +301,18 @@ pub struct Decided {
     /// be changed ("none": the app moves it when it syncs), or they are still being changed ("pending").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<&'static str>,
+    /// For No: the accounts whose mail from them could not be moved to Junk (it stays in their Inbox). Left out when
+    /// every move went.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
 }
 
+/// Why a No is refused: the sender is someone you know.
+pub const KNOWN_SENDER: &str = "You know this sender (a contact, a VIP, someone you wrote to or one of your own addresses), so their mail is not sent to Junk.";
+
 /// An account with mail from a sender you decided about: the account, its Junk folder's id and path, and the messages
-/// from them in its Inbox.
-type Found = (String, Option<(i64, String)>, Vec<String>);
+/// from them in its Inbox (each with its folder).
+type Found = (String, Option<(i64, String)>, Vec<(i64, i64)>);
 
 /// The Inbox folders a view covers, as SQL on `f` (one account's, or every account's).
 fn scope(account: Option<&str>) -> (String, String) {
@@ -383,9 +413,13 @@ impl Core {
         i.done()?;
         let address = address.unwrap_or_default();
         let (a, d, now) = (address.clone(), decision.clone(), store::now_ms());
-        let found: Vec<Found> = self
+        let found: Option<Vec<Found>> = self
             .read(move |c| {
                 let tx = c.transaction()?;
+                // No to someone you know would send mail you want to Junk: refused (Yes and Newsletter are harmless)
+                if d == "no" && tx.query_row(&format!("select {} or {}", known_by_you_sql("?1"), crate::vips::vip_sql("?1")), [&a], |r| r.get::<_, bool>(0))? {
+                    return Ok(None);
+                }
                 tx.execute(
                     "insert into screener (address, decision, decided_at, decided_id) values (?1, ?2, ?3, (select coalesce(max(id), 0) from messages))
                      on conflict (address) do update set decision = excluded.decision, decided_at = excluded.decided_at, decided_id = excluded.decided_id",
@@ -400,29 +434,45 @@ impl Core {
                     let junk = tx
                         .query_row("select id, path from folders where account_id = ?1 and special_use = '\\Junk' order by id limit 1", [&acc], |r| Ok((r.get(0)?, r.get(1)?)))
                         .optional()?;
-                    let ids: Vec<String> = tx
+                    let ids: Vec<(i64, i64)> = tx
                         .prepare(
-                            "select m.id from messages m join folders f on f.id = m.folder_id
+                            "select m.id, m.folder_id from messages m join folders f on f.id = m.folder_id
                               where f.account_id = ?1 and f.special_use = '\\Inbox' and lower(m.from_addr) = ?2 limit 5000",
                         )?
-                        .query_map(params![acc, a], |r| Ok(r.get::<_, i64>(0)?.to_string()))?
+                        .query_map(params![acc, a], |r| Ok((r.get(0)?, r.get(1)?)))?
                         .collect::<rusqlite::Result<_>>()?;
                     out.push((acc, junk, ids));
                 }
                 tx.commit()?;
-                Ok(out)
+                Ok(Some(out))
             })
             .await?;
-        let mut out = Decided { address: address.clone(), decision: decision.clone(), moved: 0, undo: Vec::new(), filter: None };
+        let Some(found) = found else { return Err(Error::Refused(Refusal::Conflict, KNOWN_SENDER.into())) };
+        let mut out = Decided { address: address.clone(), decision: decision.clone(), moved: 0, undo: Vec::new(), filter: None, failed: Vec::new() };
         if decision == "no" {
-            for (_, junk, ids) in &found {
+            // each account on its own: one that fails keeps the others' moves, and their Undo
+            for (acc, junk, ids) in &found {
                 let Some((junk, _)) = junk else { continue };
                 if ids.is_empty() {
                     continue;
                 }
-                let moved = self.bulk(json!({ "action": "move", "messageIds": ids, "targetFolderId": junk.to_string() })).await?;
-                out.moved += moved.affected;
-                out.undo.extend(moved.undo.flatten());
+                let list: Vec<String> = ids.iter().map(|(id, _)| id.to_string()).collect();
+                match self.bulk(json!({ "action": "move", "messageIds": list, "targetFolderId": junk.to_string() })).await {
+                    Ok(moved) => {
+                        out.moved += moved.affected;
+                        if moved.queued == Some(true) {
+                            // the server can't be reached: moved here, and on the server later; Undo takes the queued
+                            // move back (changes.rs)
+                            out.undo.extend(self.remember_queued_undo(acc, ids.clone(), *junk));
+                        } else {
+                            out.undo.extend(moved.undo.flatten());
+                        }
+                    }
+                    Err(e) => {
+                        crate::note!("could not move mail of a refused sender to Junk on {acc}: {e}");
+                        out.failed.push(acc.clone());
+                    }
+                }
             }
             let targets: Vec<(String, String)> = found.iter().filter_map(|(acc, junk, _)| junk.as_ref().map(|j| (acc.clone(), j.1.clone()))).collect();
             out.filter = Some(self.filters_follow(address.clone(), targets, true).await);
@@ -533,7 +583,17 @@ impl Core {
                 }
             }
             let (a, h) = (address.clone(), serde_json::to_string(&have).unwrap_or_default());
-            let _ = me.read(move |c| c.execute("update screener set sieve_accounts = ?2 where address = ?1", params![a, h])).await;
+            let kept = me.read(move |c| c.execute("update screener set sieve_accounts = ?2 where address = ?1", params![a, h])).await;
+            if refuse && matches!(kept, Ok(0)) {
+                // forgotten (Undo) while the rules were being added: the forgetting read no rules to take out, so
+                // the ones added here go now, or the server would file the sender's mail into Junk for good
+                for acc in &have {
+                    if change(acc.clone(), Edit::Remove(address.clone())).await.is_err() {
+                        crate::note!("could not remove the Screener's filter rule for {address} on {acc}");
+                    }
+                }
+                return "none";
+            }
             if have.is_empty() { "none" } else { "added" }
         });
         match tokio::time::timeout(FILTER_WAIT, task).await {
@@ -566,14 +626,16 @@ impl Core {
     }
 
     /// After new mail came into a folder: what came from a sender you said No to goes to Junk (Inbox only; a filter on
-    /// the server usually got there first).
-    pub(crate) async fn screen_new_mail(&self, account_id: &str, fid: i64, uids: &[u32]) {
-        let uids = serde_json::to_string(uids).unwrap_or_default();
+    /// the server usually got there first). `came`: each new message's UID, and when the server received it.
+    pub(crate) async fn screen_new_mail(&self, account_id: &str, fid: i64, came: &[(u32, Option<i64>)]) {
+        let came = serde_json::to_string(came).unwrap_or_default();
         let found = self
             .read(move |c| {
-                let ids: Vec<i64> = c
-                    .prepare("select id from messages where folder_id = ?1 and uid in (select value from json_each(?2))")?
-                    .query_map(params![fid, uids], |r| r.get(0))?
+                let ids: Vec<(i64, Option<i64>)> = c
+                    .prepare(
+                        "select m.id, json_extract(n.value, '$[1]') from json_each(?2) n join messages m on m.folder_id = ?1 and m.uid = json_extract(n.value, '$[0]')",
+                    )?
+                    .query_map(params![fid, came], |r| Ok((r.get(0)?, r.get(1)?)))?
                     .collect::<rusqlite::Result<_>>()?;
                 let refused = new_from_refused(c, fid, &ids)?;
                 let junk: Option<i64> = c
@@ -592,6 +654,30 @@ impl Core {
         };
         // its own connection, after the sync that found it has let go of the folder
         tokio::spawn(self.junk_later(account_id.to_string(), ids, junk));
+    }
+
+    /// Forgets the No about each sender you have come to know since (you wrote to them, added them to an address
+    /// book, starred or answered their mail, or made them a VIP), and the No's filter rules with it: their mail comes
+    /// to the Inbox again. After a sync, and after you do something that makes a sender known.
+    pub(crate) async fn forgive_known(&self) {
+        let found = match self.read(|c| refused_but_known(c)).await {
+            Ok(f) => f,
+            Err(e) => {
+                crate::note!("could not check for refused senders you know: {e}");
+                return;
+            }
+        };
+        for a in found {
+            if let Err(e) = self.undecide(&a).await {
+                crate::note!("could not forget the Screener's No about {a}: {e}");
+            }
+        }
+    }
+
+    /// [`Core::forgive_known`] in the background (so a sync or a change doesn't wait for the filters).
+    pub(crate) fn forgive_known_later(&self) {
+        let core = self.clone();
+        tokio::spawn(async move { core.forgive_known().await });
     }
 
     /// (Boxed: moving syncs, and a sync may move.)
@@ -763,10 +849,47 @@ mod tests {
         let fine = add(&c, 1, 3, "<s3@y.test>", "", &[], "ok@y.test", 3_000);
         // arrived after the No, but dated before it: the Date header is the sender's to write
         let backdated = add(&c, 1, 4, "<s5@y.test>", "", &[], "spam@y.test", 500);
-        assert_eq!(new_from_refused(&c, 1, &[before, after, fine, backdated]).unwrap(), vec![after, backdated]);
+        // the server didn't say when it received it: told by the id alone
+        let undated = add(&c, 1, 6, "<s6@y.test>", "", &[], "spam@y.test", 3_000);
+        let came = [(before, Some(1_000)), (after, Some(3_000)), (fine, Some(3_000)), (backdated, Some(3_000)), (undated, None)];
+        assert_eq!(new_from_refused(&c, 1, &came).unwrap(), vec![after, backdated, undated]);
         // only the Inbox
         let sent = add(&c, 2, 1, "<s4@y.test>", "", &[], "spam@y.test", 3_000);
-        assert!(new_from_refused(&c, 2, &[sent]).unwrap().is_empty());
+        assert!(new_from_refused(&c, 2, &[(sent, Some(3_000))]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mail_moved_back_into_the_inbox_is_not_new() {
+        let c = db();
+        c.execute("insert into screener (address, decision, decided_at, decided_id) values ('spam@y.test', 'no', 2_000, 0)", []).unwrap();
+        // taken out of Junk on a phone: a new UID (so a new id here), but received before the No
+        let rescued = add(&c, 1, 7, "<old@y.test>", "", &[], "spam@y.test", 1_000);
+        let new = add(&c, 1, 8, "<new@y.test>", "", &[], "spam@y.test", 3_000);
+        assert_eq!(new_from_refused(&c, 1, &[(rescued, Some(1_500)), (new, Some(2_500))]).unwrap(), vec![new]);
+    }
+
+    #[test]
+    fn a_sender_you_came_to_know_is_not_sent_to_junk() {
+        let c = db();
+        c.execute(
+            "insert into screener (address, decision, decided_at, decided_id) values ('bo@y.test', 'no', 2_000, 0), ('vip@y.test', 'no', 2_000, 0), ('spam@y.test', 'no', 2_000, 0)",
+            [],
+        )
+        .unwrap();
+        let bo = add(&c, 1, 1, "<b@y.test>", "", &[], "bo@y.test", 3_000);
+        let vip = add(&c, 1, 2, "<v@y.test>", "", &[], "vip@y.test", 3_000);
+        let spam = add(&c, 1, 3, "<s@y.test>", "", &[], "spam@y.test", 3_000);
+        let came = [(bo, Some(3_000)), (vip, Some(3_000)), (spam, Some(3_000))];
+        assert_eq!(new_from_refused(&c, 1, &came).unwrap(), vec![bo, vip, spam]);
+        assert!(refused_but_known(&c).unwrap().is_empty());
+        // you wrote to Bo since, and made the other a VIP
+        c.execute_batch(
+            "insert into contacts (account_id, email, to_count, from_count) values ('a', 'bo@y.test', 1, 0);
+             insert into settings (key, value) values ('vips', '[{\"address\":\"vip@y.test\",\"name\":\"V\"}]');",
+        )
+        .unwrap();
+        assert_eq!(new_from_refused(&c, 1, &came).unwrap(), vec![spam]);
+        assert_eq!(refused_but_known(&c).unwrap(), vec!["bo@y.test".to_string(), "vip@y.test".to_string()]);
     }
 
     #[test]
@@ -822,6 +945,83 @@ mod tests {
         assert_eq!(core.undecide("ann@b.test").await.unwrap()["removed"], false);
     }
 
+    /// An account `id` (address `email`) whose password can be read, with an Inbox and a Junk folder.
+    async fn account(core: &Core, id: &'static str, email: &'static str, inbox: i64, junk: i64) {
+        let sealed = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values (?1, 'A', ?2, '127.0.0.1', 1, 'none', 'u', ?3, '127.0.0.1', 1, 'none', 'u', ?3, 0)",
+                params![id, email, sealed],
+            )?;
+            c.execute(
+                "insert into folders (id, account_id, path, name, special_use) values (?1, ?3, 'INBOX', 'Inbox', '\\Inbox'), (?2, ?3, 'Junk', 'Junk', '\\Junk')",
+                params![inbox, junk, id],
+            )
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn mail(core: &Core, folder: i64, uid: i64, from: &'static str) -> i64 {
+        core.read(move |c| {
+            c.execute(
+                "insert into messages (folder_id, uid, message_id, from_addr, date, category) values (?1, ?2, '<' || ?2 || '@y.test>', ?3, 1000, 'people')",
+                params![folder, uid, from],
+            )?;
+            Ok(c.last_insert_rowid())
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn no_is_refused_for_people_you_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        account(&core, "a", "me@x.test", 1, 2).await;
+        core.read(|c| {
+            c.execute_batch(
+                "insert into contacts (account_id, email, to_count, from_count) values ('a', 'wrote-to@y.test', 1, 0);
+                 insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', 'https://d.test', 0);
+                 insert into dav_collections (id, dav_account_id, url, kind, name, enabled) values ('b', 'd', 'https://d.test/b', 'addressbook', 'B', 1);
+                 insert into dav_contacts (collection_id, href, emails) values ('b', '1.vcf', '[\"Book@Y.test\"]');
+                 insert into settings (key, value) values ('vips', '[{\"address\":\"vip@y.test\",\"name\":\"V\"}]');",
+            )
+        })
+        .await
+        .unwrap();
+        let starred = mail(&core, 1, 1, "starred@y.test").await;
+        core.read(move |c| c.execute("update messages set flagged = 1 where id = ?1", [starred])).await.unwrap();
+        for who in ["wrote-to@y.test", "book@y.test", "VIP@y.test", "starred@y.test", "Me@X.test"] {
+            match core.decide(json!({ "address": who, "decision": "no" })).await {
+                Err(Error::Refused(Refusal::Conflict, m)) => assert_eq!(m, KNOWN_SENDER),
+                other => panic!("{who}: {other:?}"),
+            }
+        }
+        let n: i64 = core.read(|c| c.query_row("select count(*) from screener", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(n, 0, "nothing decided");
+        // Yes and Newsletter are harmless; and one you said Yes to can still be told No
+        assert_eq!(core.decide(json!({ "address": "book@y.test", "decision": "newsletter" })).await.unwrap().decision, "newsletter");
+        core.decide(json!({ "address": "new@y.test", "decision": "yes" })).await.unwrap();
+        assert_eq!(core.decide(json!({ "address": "new@y.test", "decision": "no" })).await.unwrap().decision, "no");
+    }
+
+    #[tokio::test]
+    async fn a_refused_sender_you_come_to_know_is_forgiven() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('bo@y.test', 'no', 0), ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        core.forgive_known().await;
+        let left = |core: Core| async move { core.read(|c| c.prepare("select address from screener order by address")?.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()).await.unwrap() };
+        assert_eq!(left(core.clone()).await, ["bo@y.test", "spam@y.test"]);
+        // you wrote to Bo (the sync of Sent found it): their No goes, and its filter rules with it
+        account(&core, "a", "me@x.test", 1, 2).await;
+        core.read(|c| c.execute("insert into contacts (account_id, email, to_count, from_count) values ('a', 'bo@y.test', 1, 0)", [])).await.unwrap();
+        core.forgive_known().await;
+        assert_eq!(left(core.clone()).await, ["spam@y.test"]);
+    }
+
     /// Filters kept in memory, one account's at a time; adding a rule takes `slow`.
     #[allow(clippy::type_complexity)]
     fn fake_filters(
@@ -875,5 +1075,54 @@ mod tests {
         no.await.unwrap();
         assert!(filters.lock().unwrap()["a"].rules.is_empty());
         assert_eq!(sieve_accounts(&core, "spam@y.test").await.as_deref(), Some("[]"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_undo_right_after_a_slow_no_leaves_no_rule() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (filters, change) = fake_filters(std::time::Duration::from_millis(300));
+        core.read(|c| c.execute("insert into screener (address, decision, decided_at) values ('spam@y.test', 'no', 0)", [])).await.unwrap();
+        let targets = vec![("a".to_string(), "Junk".to_string()), ("b".to_string(), "Junk".to_string())];
+        let (c2, ch2) = (core.clone(), change.clone());
+        let no = tokio::spawn(async move { c2.filters_follow_with("spam@y.test".into(), targets, Follow::Decided { refuse: true }, ch2).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Undo while the No is still adding its rules: the row goes before the No could say which accounts have them
+        assert_eq!(core.undecide_with("spam@y.test", change).await.unwrap()["removed"], true);
+        assert_eq!(no.await.unwrap(), "none");
+        for acc in ["a", "b"] {
+            assert!(filters.lock().unwrap()[acc].rules.is_empty(), "{acc}");
+        }
+        assert_eq!(sieve_accounts(&core, "spam@y.test").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_no_keeps_each_accounts_undo_and_a_queued_move_can_be_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        account(&core, "a", "me@x.test", 1, 2).await;
+        account(&core, "b", "me@z.test", 3, 4).await;
+        // b's password can't be read: its move fails (as a server that refuses would)
+        core.read(|c| c.execute("update accounts set imap_password_enc = 'p' where id = 'b'", [])).await.unwrap();
+        let (m1, m2) = (mail(&core, 1, 11, "spam@y.test").await, mail(&core, 1, 12, "spam@y.test").await);
+        let m3 = mail(&core, 3, 13, "spam@y.test").await;
+        // a's server can't be reached: its move waits in the queue
+        core.mark_down("a");
+        let d = core.decide(json!({ "address": "spam@y.test", "decision": "no" })).await.unwrap();
+        assert_eq!((d.moved, d.undo.len(), d.failed.as_slice()), (2, 1, ["b".to_string()].as_slice()));
+        let at = |id: i64| {
+            let core = core.clone();
+            async move { core.read(move |c| c.query_row("select folder_id, uid from messages where id = ?1", [id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))).await.unwrap() }
+        };
+        assert_eq!(at(m1).await, (2, -m1));
+        assert_eq!(at(m3).await, (3, 13), "b's mail stays in its Inbox");
+        // moved on before the Undo: left where it is
+        core.read(move |c| c.execute("update messages set folder_id = 1 where id = ?1", [m2])).await.unwrap();
+        // the Undo takes the queued move back: here, and the server never hears of it
+        assert_eq!(core.undo(&d.undo[0]).await.unwrap()["restored"], 1);
+        assert_eq!(at(m1).await, (1, 11));
+        let queued: i64 = core.read(move |c| c.query_row("select count(*) from pending_changes where message_id = ?1", [m1], |r| r.get(0))).await.unwrap();
+        assert_eq!(queued, 0);
+        assert!(matches!(core.undo(&d.undo[0]).await, Err(Error::Refused(Refusal::Gone, _))));
     }
 }

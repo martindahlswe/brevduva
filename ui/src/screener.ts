@@ -26,7 +26,8 @@ export interface Waiting {
   address: string; name: string; subject: string; date: string; messageId: string; accountId: string; folderId: string; count: number; unread: number;
 }
 export interface ScreenerView { splitInbox: boolean; counts: ScreenerCounts; senders: Waiting[] }
-export interface Decided { address: string; decision: Decision; moved: number; undo: string[]; filter?: "added" | "none" | "pending" }
+/** `failed`: for No, the accounts whose mail from them could not be moved to Junk (left out when every move went). */
+export interface Decided { address: string; decision: Decision; moved: number; undo: string[]; filter?: "added" | "none" | "pending"; failed?: string[] }
 
 const split = splitStore({ get: () => getPref("splitInbox"), set: (on) => setPref("splitInbox", on) });
 onPrefChange(() => split.stored());
@@ -64,6 +65,7 @@ export function decidedText(d: Decided, who: string): string {
   if (d.decision === "newsletter") return t("Mail from {who} goes to Newsletters", { who });
   const parts = [t("Mail from {who} goes to Junk.", { who })];
   if (d.moved) parts.push(tn("{count} message moved to Junk.", "{count} messages moved to Junk.", d.moved, { count: fmtNumber(d.moved) }));
+  if (d.failed?.length) parts.push(t("Some of their mail could not be moved to Junk and stays in the Inbox."));
   parts.push(d.filter === "added" ? t("A filter on your mail server files their new mail there too.") : t("Their new mail is moved there when it arrives."));
   return parts.join(" ");
 }

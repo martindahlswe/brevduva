@@ -315,6 +315,8 @@ impl Core {
             self.publish(Event::Sync { account_id: account_id.into(), folder_id: inbox.map(|p| p.id.to_string()) });
         }
         self.prefetch_bodies(account_id);
+        // a sender you said No to may be one you know now (you wrote to them, starred their mail)
+        self.forgive_known_later();
         Ok(())
     }
 
@@ -332,6 +334,7 @@ impl Core {
                 self.publish(Event::Sync { account_id: p.account_id.clone(), folder_id: Some(p.id.to_string()) });
             }
             self.prefetch_bodies(&p.account_id);
+            self.forgive_known_later();
             Ok(())
         })
         .await
@@ -842,10 +845,12 @@ impl Core {
             let mut n = 0;
             let mut invites = Vec::new();
             let mut stored = Vec::new();
+            let mut came = Vec::new();
             for chunk in uids.chunks(CHUNK) {
                 let rows = s.fetch_rows(chunk).await.map_err(refused)?;
                 invites.extend(rows.iter().filter(|r| r.invite).map(|r| r.uid));
                 stored.extend(rows.iter().map(|r| r.uid));
+                came.extend(rows.iter().map(|r| (r.uid, r.received)));
                 n += self.store_rows(fid, rows).await?;
             }
             if n > 0 {
@@ -858,7 +863,7 @@ impl Core {
                     // sender's goes to Junk
                     self.follow_ups_after_new_mail(&a).await;
                     self.mute_new_mail(&a, fid, &stored).await;
-                    self.screen_new_mail(&a, fid, &stored).await;
+                    self.screen_new_mail(&a, fid, &came).await;
                 }
             }
             Ok::<usize, Error>(n)
