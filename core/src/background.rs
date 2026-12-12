@@ -77,6 +77,17 @@ impl Live {
         self.stopped.store(true, Ordering::SeqCst);
         self.stop.notify_waiters();
     }
+    /// Until [`Live::end`], also when it came before this was asked (`notify_waiters` keeps nothing for later: the
+    /// waiter is registered first, then the flag looked at).
+    async fn ended(&self) {
+        let n = self.stop.notified();
+        tokio::pin!(n);
+        n.as_mut().enable();
+        if self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        n.await
+    }
     fn set(&self, s: &str) {
         self.state.lock().unwrap_or_else(|p| p.into_inner()).0 = s.to_string();
     }
@@ -474,7 +485,7 @@ impl Core {
             };
             let result: Result<(), crate::Error> = tokio::select! {
                 r = run => r,
-                _ = live.stop.notified() => Ok(()),
+                _ = live.ended() => Ok(()),
             };
             if live.stopped.load(Ordering::SeqCst) {
                 break;
@@ -485,7 +496,7 @@ impl Core {
             }
             tokio::select! {
                 _ = tokio::time::sleep(backoff) => {}
-                _ = live.stop.notified() => {}
+                _ = live.ended() => {}
             }
             backoff = (backoff * 2).min(Duration::from_secs(60));
         }
@@ -506,11 +517,13 @@ impl Core {
         if let Some(mut n) = notify {
             live.set_mode("notify");
             live.set("idle");
-            *backoff = Duration::from_secs(2);
             self.trigger(account_id, inbox.0, "connected (catch-up)", &live.state);
             loop {
                 let waited = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, n.wait(IDLE_RENEW, &live.stop)).await.map_err(|_| stale())?;
-                match waited.map_err(unavailable)? {
+                let waited = waited.map_err(unavailable)?;
+                // a whole wait went well: the next failure starts again from the shortest pause
+                *backoff = Duration::from_secs(2);
+                match waited {
                     Waited::Changed(changes) => {
                         let mut list = false;
                         for c in changes {
@@ -542,15 +555,14 @@ impl Core {
         let idle = s.has("IDLE");
         live.set_mode(if idle { "idle" } else { "poll" });
         live.set(if idle { "idle" } else { "polling (server has no IDLE)" });
-        *backoff = Duration::from_secs(2);
         self.trigger(account_id, inbox.0, "connected (catch-up)", &live.state);
         if !idle {
             // the background cycle covers it; this connection only waits to be stopped
-            live.stop.notified().await;
+            live.ended().await;
             s.logout().await;
             return Ok(());
         }
-        self.idle_on(account_id, inbox.0, s, live).await
+        self.idle_on(account_id, inbox.0, s, live, backoff).await
     }
 
     /// An extra connection waiting in IDLE on one busy folder.
@@ -559,22 +571,25 @@ impl Core {
         let mut s = Session::open(&imap).await.map_err(unavailable)?;
         s.examine(path).await.map_err(unavailable)?;
         if !s.has("IDLE") {
-            live.stop.notified().await;
+            live.ended().await;
             s.logout().await;
             return Ok(());
         }
         live.set_mode("idle");
         live.set("idle");
-        *backoff = Duration::from_secs(2);
         self.trigger(account_id, fid, "connected (catch-up)", &live.state);
-        self.idle_on(account_id, fid, s, live).await
+        self.idle_on(account_id, fid, s, live, backoff).await
     }
 
-    /// Waits in IDLE on the open folder until stopped, syncing it after each change.
-    async fn idle_on(&self, account_id: &str, fid: i64, mut s: Session, live: &Live) -> Result<(), crate::Error> {
+    /// Waits in IDLE on the open folder until stopped, syncing it after each change. Each whole wait that went well
+    /// puts the pause before reconnecting back to the shortest (not connecting alone: a server that takes the
+    /// connection and then fails at once is tried less and less often).
+    async fn idle_on(&self, account_id: &str, fid: i64, mut s: Session, live: &Live, backoff: &mut Duration) -> Result<(), crate::Error> {
         loop {
             let ended = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, s.idle(IDLE_RENEW, &live.stop)).await.map_err(|_| stale())?;
-            match ended.map_err(unavailable)? {
+            let ended = ended.map_err(unavailable)?;
+            *backoff = Duration::from_secs(2);
+            match ended {
                 IdleEnd::Changed => self.trigger(account_id, fid, "changed", &live.state),
                 IdleEnd::Quiet => {}
                 IdleEnd::Stopped => {
@@ -645,6 +660,56 @@ mod tests {
         assert!(slept(Duration::from_secs(3600), Duration::from_secs(5), tick));
         // Windows: both moved on
         assert!(slept(Duration::from_secs(3600), Duration::from_secs(3600), tick));
+    }
+
+    /// A stop that came while nothing was waiting for it (connecting, syncing) is not lost.
+    #[tokio::test]
+    async fn a_stop_before_the_wait_is_kept() {
+        let live = Live::new();
+        live.end();
+        assert!(tokio::time::timeout(Duration::from_millis(200), live.ended()).await.is_ok());
+        // and one during the wait
+        let live = Live::new();
+        let l = live.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            l.end();
+        });
+        assert!(tokio::time::timeout(Duration::from_secs(2), live.ended()).await.is_ok());
+    }
+
+    /// A server that takes the connection and then fails at once: the pause before the next try isn't shortened.
+    #[tokio::test]
+    async fn connecting_alone_does_not_reset_the_pause() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(tcp);
+            io.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+            let mut line = String::new();
+            while io.read_line(&mut line).await.unwrap_or(0) > 0 {
+                let tag = line.split(' ').next().unwrap_or("*").to_string();
+                let answer = if line.contains("CAPABILITY") {
+                    format!("* CAPABILITY IMAP4rev1 IDLE\r\n{tag} OK done\r\n")
+                } else if line.contains("IDLE") {
+                    format!("{tag} BAD not now\r\n")
+                } else {
+                    format!("{tag} OK done\r\n")
+                };
+                io.get_mut().write_all(answer.as_bytes()).await.unwrap();
+                line.clear();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let server = |port: u16| crate::accounts::ServerInput { host: "127.0.0.1".into(), port: i64::from(port), security: "none".into(), username: "me".into(), password: "pw".into() };
+        let input = crate::accounts::AccountInput { name: "Work".into(), sender_name: None, email: "me@example.com".into(), imap: server(port), smtp: server(1), sync_months: None };
+        let a = core.add_account(input).await.unwrap().id;
+        let mut backoff = Duration::from_secs(16);
+        assert!(core.watch_folder(&a, 1, "Lists", &Live::new(), &mut backoff).await.is_err());
+        assert_eq!(backoff, Duration::from_secs(16));
     }
 
     #[tokio::test]
