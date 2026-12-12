@@ -69,7 +69,7 @@ const sv: Catalogue = {
   "Labels": "Etiketter",
   "Find messages from {who}": "Hitta meddelanden från {who}",
   "Make a filter from this message…": "Skapa ett filter från meddelandet…",
-  "View source and headers": "Visa källkod och rubriker",
+  "View source and headers": "Visa källkod och brevhuvud",
   "Download as .eml": "Ladda ner som .eml",
   "Refresh": "Uppdatera",
   "Select all loaded": "Markera alla inlästa",

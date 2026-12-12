@@ -58,7 +58,7 @@ const sv: Catalogue = {
   "A new window could not be opened.": "Det gick inte att öppna ett nytt fönster.",
   "Print": "Skriv ut",
   "Make a filter from this message…": "Skapa ett filter från meddelandet…",
-  "View source and headers": "Visa källkod och rubriker",
+  "View source and headers": "Visa källkod och brevhuvud",
   "Download as .eml": "Ladda ner som .eml",
   "to {people}": "till {people}",
   "cc {count}": "kopia {count}",
@@ -155,7 +155,7 @@ const sv: Catalogue = {
 
   // the message's source, attachment preview (Viewer.tsx)
   "Message source": "Meddelandets källkod",
-  "Headers": "Rubriker",
+  "Headers": "Brevhuvud",
   "Full source": "Hela källkoden",
   "Copied": "Kopierat",
   "Copy": "Kopiera",
