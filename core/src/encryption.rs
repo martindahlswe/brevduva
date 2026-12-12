@@ -314,16 +314,17 @@ impl Core {
         Ok((format!("{} secret key backup.asc", if safe.is_empty() { "OpenPGP".to_string() } else { safe }), armored.into_bytes()))
     }
 
-    /// Stores a key found for someone (one address). A key already stored by other means stays as it is.
+    /// Stores a key found for someone (one address). A key already stored by other means stays as it is; one found
+    /// the same way before gets this address added to its others.
     async fn save_found_key(&self, account_id: &str, k: &ParsedKey, origin: &str) -> Result<(), Error> {
         let (a, k, origin, now) = (account_id.to_string(), k.clone(), origin.to_string(), now_ms());
         self.read(move |c| {
             let tx = c.transaction()?;
-            let found: Option<(String, Option<String>)> = tx
+            let found: Option<(String, Option<String>, String)> = tx
                 .query_row(
-                    "select id, json_extract(info, '$.origin') from crypto_keys where account_id = ?1 and kind = ?2 and fingerprint = ?3",
+                    "select id, json_extract(info, '$.origin'), emails from crypto_keys where account_id = ?1 and kind = ?2 and fingerprint = ?3",
                     params![a, k.kind.as_str(), k.fingerprint],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             let emails = serde_json::to_string(&k.emails).unwrap_or_else(|_| "[]".into());
@@ -338,7 +339,15 @@ impl Core {
                         ],
                     )?;
                 }
-                Some((id, o)) if o.as_deref() == Some(origin.as_str()) => {
+                Some((id, o, had)) if o.as_deref() == Some(origin.as_str()) => {
+                    // the key found for another of its addresses keeps those too (an alias doesn't take the key away)
+                    let mut all: Vec<String> = serde_json::from_str(&had).unwrap_or_default();
+                    for e in &k.emails {
+                        if !all.contains(e) {
+                            all.push(e.clone());
+                        }
+                    }
+                    let emails = serde_json::to_string(&all).unwrap_or_else(|_| "[]".into());
                     tx.execute(
                         "update crypto_keys set emails = ?2, name = ?3, public_data = ?4, info = ?5, can_sign = ?6, can_encrypt = ?7, not_before = ?8, not_after = ?9 where id = ?1",
                         params![id, emails, k.name, k.public_data, k.info.to_string(), k.can_sign, k.can_encrypt, k.not_before, k.not_after],
@@ -352,13 +361,13 @@ impl Core {
     }
 
     /// The key kept from `addr`'s Autocrypt headers, and what is known about them: (row id, fingerprint, info).
-    async fn autocrypt_peer(&self, addr: &str) -> Result<Option<(String, String, Value)>, Error> {
-        let addr = addr.to_string();
+    async fn autocrypt_peer(&self, account_id: &str, addr: &str) -> Result<Option<(String, String, Value)>, Error> {
+        let (a, addr) = (account_id.to_string(), addr.to_string());
         self.read(move |c| {
             c.query_row(
-                "select id, fingerprint, info from crypto_keys k where kind = 'pgp' and json_extract(info, '$.origin') = 'autocrypt'
-                   and exists (select 1 from json_each(k.emails) where value = ?1) order by created_at desc limit 1",
-                [addr],
+                "select id, fingerprint, info from crypto_keys k where account_id = ?1 and kind = 'pgp' and json_extract(info, '$.origin') = 'autocrypt'
+                   and exists (select 1 from json_each(k.emails) where value = ?2) order by created_at desc limit 1",
+                params![a, addr],
                 |r| Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or(Value::Null))),
             )
             .optional()
@@ -471,7 +480,7 @@ impl Core {
         }
         let values: Vec<&str> = hs.iter().filter(|h| h.name.eq_ignore_ascii_case("autocrypt")).map(|h| h.value.as_str()).collect();
         let header = autocrypt::pick(&values, &from);
-        let peer = self.autocrypt_peer(&from).await?;
+        let peer = self.autocrypt_peer(account_id, &from).await?;
         if header.is_none() && peer.is_none() {
             return Ok(());
         }
@@ -500,14 +509,22 @@ impl Core {
             PeerChange::Key(s) => {
                 let Some(h) = header else { return Ok(()) };
                 let a = from.clone();
-                let Some(mut k) = blocking(move || pgp::public_key_for(&h.keydata, &a, false)).await? else { return Ok(()) };
+                // only a key with a user ID for the sender's address: anyone can send someone else's public key in a
+                // header, and it must not be taken as theirs (nor take another address's key away)
+                let Some(mut k) = blocking(move || pgp::public_key_for(&h.keydata, &a, true)).await? else { return Ok(()) };
                 set_origin(&mut k, "autocrypt");
                 set_peer(&mut k.info, &s);
                 // a new key for them replaces the one kept from their earlier mail
+                // (for this address only: the old key stays for its other addresses)
                 if let Some((id, fp, _)) = peer
                     && fp != k.fingerprint
                 {
-                    self.read(move |c| c.execute("delete from crypto_keys where id = ?1", [id])).await?;
+                    let addr = from.clone();
+                    self.read(move |c| {
+                        c.execute("update crypto_keys set emails = (select json_group_array(value) from json_each(emails) where value <> ?2) where id = ?1", params![id, addr])?;
+                        c.execute("delete from crypto_keys where id = ?1 and json_array_length(emails) = 0", [id])
+                    })
+                    .await?;
                 }
                 self.save_found_key(account_id, &k, "autocrypt").await
             }
@@ -783,5 +800,47 @@ mod tests {
         assert_eq!(s["recipients"][1], json!({ "email": "ann@example.net", "pgp": false, "smime": false, "pgpFrom": null, "pgpStale": false, "looking": false }));
         assert_eq!(s["looking"], false);
         assert_eq!(core.security(&account, None, Some("")).await.unwrap()["suggest"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn an_autocrypt_key_is_only_taken_for_an_address_it_names() {
+        let (core, account, _dir) = core_with_account().await;
+        let header = |addr: &str, k: &ParsedKey, uid: &str| autocrypt::emit(addr, false, &pgp::autocrypt_keydata(&k.public_data, uid).unwrap());
+        let carol = pgp::pgp_generate("Carol", &["carol@example.net".into(), "carol@example.org".into()], "carols passphrase").unwrap();
+        core.note_autocrypt(&account, None, &message("carol@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header("carol@example.net", &carol.key, "carol@example.net")))).await;
+        assert_eq!(core.pgp_reach("carol@example.net").await.unwrap().0, Reach::Key);
+        // Mallory sends Carol's key as his own: it names no mallory@, so it isn't taken, and Carol keeps it
+        core.note_autocrypt(&account, None, &message("mallory@example.net", "Mon, 02 May 2024 10:00:00 +0000", Some(&header("mallory@example.net", &carol.key, "carol@example.net")))).await;
+        assert_eq!(core.pgp_reach("mallory@example.net").await.unwrap().0, Reach::None);
+        assert_eq!(core.pgp_reach("carol@example.net").await.unwrap().0, Reach::Key);
+        // the same key from her other address: both addresses have it
+        core.note_autocrypt(&account, None, &message("carol@example.org", "Mon, 03 May 2024 10:00:00 +0000", Some(&header("carol@example.org", &carol.key, "carol@example.org")))).await;
+        assert_eq!(core.pgp_reach("carol@example.org").await.unwrap().0, Reach::Key);
+        assert_eq!(core.pgp_reach("carol@example.net").await.unwrap().0, Reach::Key);
+        assert_eq!(core.keys(&account).await.unwrap()["contacts"].as_array().unwrap().len(), 1);
+        // a new key from one address replaces the old one there only
+        let carol2 = pgp::pgp_generate("Carol", &["carol@example.org".into()], "carols passphrase").unwrap();
+        core.note_autocrypt(&account, None, &message("carol@example.org", "Mon, 04 May 2024 10:00:00 +0000", Some(&header("carol@example.org", &carol2.key, "carol@example.org")))).await;
+        assert_eq!(core.encryption_key("carol@example.org", Protocol::Pgp).await.unwrap().unwrap().fingerprint, carol2.key.fingerprint);
+        assert_eq!(core.encryption_key("carol@example.net", Protocol::Pgp).await.unwrap().unwrap().fingerprint, carol.key.fingerprint);
+    }
+
+    #[tokio::test]
+    async fn each_account_keeps_its_own_autocrypt_keys() {
+        let (core, account, _dir) = core_with_account().await;
+        let server = |h: &str| ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me2".into(), password: "pw".into() };
+        let other = core
+            .add_account(AccountInput { name: "Home".into(), sender_name: None, email: "me@example.org".into(), imap: server("imap.example.org"), smtp: server("smtp.example.org"), sync_months: None })
+            .await
+            .unwrap()
+            .id;
+        let bob = pgp::pgp_generate("Bob", &["bob@example.net".into()], "bobs passphrase").unwrap();
+        let header = autocrypt::emit("bob@example.net", false, &pgp::autocrypt_keydata(&bob.key.public_data, "bob@example.net").unwrap());
+        let m = message("bob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header));
+        core.note_autocrypt(&account, None, &m).await;
+        core.note_autocrypt(&other, None, &m).await;
+        for a in [&account, &other] {
+            assert_eq!(core.keys(a).await.unwrap()["contacts"].as_array().unwrap().len(), 1, "{a}");
+        }
     }
 }
