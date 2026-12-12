@@ -374,6 +374,7 @@ export const EXACT: Record<string, string> = {
   "The conversation is too long for the model.": "Konversationen är för lång för modellen.",
   "The model's answer could not be read. Try again.": "Modellens svar gick inte att läsa. Försök igen.",
   "That account was not found.": "Kontot hittades inte.",
+  "This computer is too slow for this model on a conversation this long: try a smaller model.": "Den här datorn är för långsam för den här modellen med en så lång konversation: prova en mindre modell.",
 };
 
 /** Both servers' names, for the texts that say "The {mail server} …". */
@@ -546,6 +547,7 @@ export const PATTERNS: [RegExp, string][] = [
   [/^Could not delete the model: (.+)$/, "Det gick inte att radera modellen: $1"],
   [/^The model could not be loaded: (.+)$/, "Modellen kunde inte läsas in: $1"],
   [/^The model stopped: (.+)$/, "Modellen avbröt: $1"],
+  [/^That model file is too large for this computer's memory: the file is (.+) and the computer has (.+)\.$/, "Modellfilen är för stor för datorns minne: filen är $1 och datorn har $2."],
 ];
 
 /** The mail server's own words after a refusal in plain words: "You do not have … (The mail server said: …)". */

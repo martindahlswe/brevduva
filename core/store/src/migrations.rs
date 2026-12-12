@@ -537,6 +537,16 @@ const MIGRATIONS: &[&str] = &[
        sealed blob not null,
        made_at integer not null
      ) strict;",
+    // 26 (smart features, review): each kept answer says whose mail it came from (`account_id`), so removing an
+    // account removes its answers too. What was kept before is let go (it's only a cache).
+    "drop table smart_cache;
+     create table smart_cache (
+       key text primary key,
+       account_id text not null references accounts(id) on delete cascade,
+       sealed blob not null,
+       made_at integer not null
+     ) strict;
+     create index smart_cache_account on smart_cache (account_id);",
 ];
 
 pub(crate) const fn latest() -> i64 {

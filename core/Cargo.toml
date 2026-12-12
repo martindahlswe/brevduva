@@ -34,6 +34,12 @@ reqwest = { workspace = true }
 futures-util = { workspace = true }
 # checking a downloaded model file
 sha2 = { workspace = true }
+# free space on the disk for a model download (statvfs, GetDiskFreeSpaceExW); already in the tree (rusty-leveldb)
+fs2 = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+# this computer's memory (sysconf), to refuse a model file that can't fit; already in the tree
+libc = "0.2"
 
 [features]
 # a big mailbox for the checks (seed.rs); never in a release

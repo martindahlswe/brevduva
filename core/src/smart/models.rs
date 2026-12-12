@@ -132,20 +132,32 @@ pub fn sha256_of(path: &Path) -> std::io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Free space where `dir` is, in bytes (`None` when it can't be told: then nothing is refused for it).
+/// Free space where `dir` is, in bytes, for this user (`None` when it can't be told: then nothing is refused for it).
+/// A system call (statvfs, GetDiskFreeSpaceExW): quick.
 pub fn free_space(dir: &Path) -> Option<u64> {
+    fs2::available_space(dir).ok()
+}
+
+/// This computer's memory, in bytes (`None` where it isn't told cheaply: Windows).
+pub fn memory() -> Option<u64> {
     #[cfg(unix)]
     {
-        // POSIX df: the fourth column of the second line is the space available, in 1024-byte blocks
-        let out = std::process::Command::new("df").arg("-Pk").arg(dir).output().ok()?;
-        let text = String::from_utf8_lossy(&out.stdout);
-        let line = text.lines().nth(1)?;
-        line.split_whitespace().nth(3)?.parse::<u64>().ok().map(|k| k * 1024)
+        // SAFETY: sysconf only reads system values
+        let (pages, size) = unsafe { (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE)) };
+        (pages > 0 && size > 0).then(|| pages as u64 * size as u64)
     }
     #[cfg(not(unix))]
     {
-        let _ = dir;
         None
+    }
+}
+
+/// Whether a model file of `size` bytes fits in `memory` (at most three quarters of it: the app and the system
+/// need the rest), in words when it doesn't.
+pub fn fits_memory(size: u64, memory: Option<u64>) -> Result<(), String> {
+    match memory {
+        Some(m) if size > m / 4 * 3 => Err(format!("That model file is too large for this computer's memory: the file is {} and the computer has {}.", gb(size), gb(m))),
+        _ => Ok(()),
     }
 }
 
@@ -167,6 +179,11 @@ pub fn room_for(dir: &Path, need: u64) -> Result<(), String> {
 
 pub fn gb(n: u64) -> String {
     format!("{:.1} GB", n as f64 / 1e9)
+}
+
+/// Where a 206 answer's piece starts (`Content-Range: bytes START-END/TOTAL`).
+fn range_start(header: Option<&str>) -> Option<u64> {
+    header?.trim().strip_prefix("bytes ")?.split('-').next()?.trim().parse().ok()
 }
 
 /// Downloads `url` to `dest` (through `dest.part`, picking up a part already there), expecting `size` bytes with the
@@ -191,14 +208,25 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
             .user_agent("Brevduva")
             .build()
             .map_err(|e| e.to_string())?;
-        let mut req = client.get(url);
-        if have > 0 {
-            req = req.header("Range", format!("bytes={have}-"));
+        let get = |from: u64| {
+            let mut req = client.get(url);
+            if from > 0 {
+                req = req.header("Range", format!("bytes={from}-"));
+            }
+            req.send()
+        };
+        let mut resp = get(have).await.map_err(|e| format!("Could not reach the download server: {e}"))?;
+        if resp.status().as_u16() == 206 && range_start(resp.headers().get("content-range").and_then(|v| v.to_str().ok())) != Some(have) {
+            // a piece from somewhere else than where the part ends: the part can't be trusted to go on; start over
+            drop(resp);
+            let _ = std::fs::remove_file(&part);
+            have = 0;
+            progress(0);
+            resp = get(0).await.map_err(|e| format!("Could not reach the download server: {e}"))?;
         }
-        let mut resp = req.send().await.map_err(|e| format!("Could not reach the download server: {e}"))?;
         let status = resp.status().as_u16();
         let append = match status {
-            206 => true,
+            206 if have > 0 => true,
             200 => false, // the server sent the whole file: start over
             416 if have > 0 => {
                 // the part may already be whole; the checksum says
@@ -265,9 +293,14 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    /// A file server on loopback for `body`: it honours `Range: bytes=N-`, can cut the first answer short after
-    /// `cut` bytes (the connection dropped), or ignore ranges. Counts the requests.
+    /// A file server on loopback for `body`: it honours `Range: bytes=N-` (or answers from `skew` bytes further on,
+    /// saying so in its Content-Range), can cut the first answer short after `cut` bytes (the connection dropped), or
+    /// ignore ranges. Counts the requests.
     async fn server(body: Vec<u8>, cut: Option<usize>, ranges: bool) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+        skewed(body, cut, ranges, 0).await
+    }
+
+    async fn skewed(body: Vec<u8>, cut: Option<usize>, ranges: bool, skew: usize) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let count = Arc::new(AtomicUsize::new(0));
@@ -289,14 +322,15 @@ mod tests {
                 let head = String::from_utf8_lossy(&buf[..got]).to_string();
                 let range = head.lines().find_map(|l| l.to_lowercase().strip_prefix("range: bytes=").map(|r| r.trim_end_matches('-').trim().parse::<usize>().unwrap()));
                 s.lock().unwrap().push(range.map_or("whole".to_string(), |r| format!("from {r}")));
-                let from = if ranges { range.unwrap_or(0) } else { 0 };
+                let from = if ranges { range.map_or(0, |r| (r + skew).min(body.len())) } else { 0 };
                 if from >= body.len() && from > 0 {
                     let _ = sock.write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\n\r\n").await;
                     continue;
                 }
                 let rest = &body[from..];
                 let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
-                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", rest.len());
+                let range = if from > 0 { format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()) } else { String::new() };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n", rest.len());
                 sock.write_all(head.as_bytes()).await.unwrap();
                 let send = if n == 0 { cut.map_or(rest.len(), |c| c.min(rest.len())) } else { rest.len() };
                 let _ = sock.write_all(&rest[..send]).await;
@@ -340,6 +374,33 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b);
         assert_eq!(count.load(Ordering::SeqCst), 2);
         assert_eq!(*seen.lock().unwrap(), vec!["whole".to_string(), "from 100000".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn starts_over_when_the_server_answers_from_elsewhere() {
+        let (b, sum) = body();
+        let (url, count, seen) = skewed(b.clone(), None, true, 1000).await;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("m.gguf");
+        std::fs::write(part_of(&dest), &b[..50_000]).unwrap();
+        assert_eq!(fetch(&url, &dest, b.len() as u64, &sum, &AtomicU8::new(GO), &|_| {}).await.unwrap(), Fetched::Done);
+        assert_eq!(std::fs::read(&dest).unwrap(), b, "not a part with a hole in it");
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert_eq!(*seen.lock().unwrap(), vec!["from 50000".to_string(), "whole".to_string()]);
+        assert_eq!(range_start(Some("bytes 50000-299999/300000")), Some(50_000));
+        assert_eq!(range_start(Some("bytes */300000")), None);
+        assert_eq!(range_start(None), None);
+    }
+
+    #[test]
+    fn a_model_must_fit_in_memory() {
+        assert!(fits_memory(5_000_000_000, Some(16_000_000_000)).is_ok());
+        let e = fits_memory(13_000_000_000, Some(16_000_000_000)).unwrap_err();
+        assert_eq!(e, "That model file is too large for this computer's memory: the file is 13.0 GB and the computer has 16.0 GB.");
+        assert!(fits_memory(u64::MAX, None).is_ok(), "not known: not refused");
+        if cfg!(unix) {
+            assert!(memory().is_some_and(|m| m > 100_000_000));
+        }
     }
 
     #[tokio::test]
@@ -397,10 +458,8 @@ mod tests {
     #[test]
     fn checks_free_space() {
         let dir = tempfile::tempdir().unwrap();
-        if cfg!(unix) {
-            assert!(free_space(dir.path()).is_some_and(|f| f > 0));
-        }
-        assert!(room_for(dir.path(), u64::MAX / 4).unwrap_err().contains("not enough free space") || !cfg!(unix));
+        assert!(free_space(dir.path()).is_some_and(|f| f > 0));
+        assert!(room_for(dir.path(), u64::MAX / 4).unwrap_err().contains("not enough free space"));
         assert!(room_for(dir.path(), 1).is_ok());
     }
 
