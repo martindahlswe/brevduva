@@ -7,7 +7,7 @@
 //!  - Encrypting and decrypting are RSA only (NCMail used node-forge): an ECDSA certificate can sign and check
 //!    signatures, but not be encrypted to or decrypt.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use cbc::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
@@ -552,8 +552,9 @@ fn gcm_open(key: &[u8], nonce: &[u8], aad: &[u8], buf: &mut [u8], tag: &[u8]) ->
 
 // ------------------------------------------------------------------ verify
 
+#[cfg(not(target_os = "macos"))]
 fn roots() -> &'static Vec<Cert> {
-    static ROOTS: OnceLock<Vec<Cert>> = OnceLock::new();
+    static ROOTS: std::sync::OnceLock<Vec<Cert>> = std::sync::OnceLock::new();
     ROOTS.get_or_init(|| webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| Cert::from_der(c.as_ref()).ok()).collect())
 }
 
@@ -616,6 +617,7 @@ fn system_source() -> String {
 
 /// Whether `c` may issue the certificate below it: a CA allowed to sign certificates, valid at `at`, and with no more
 /// intermediates below it than its path length allows.
+#[cfg(not(target_os = "macos"))]
 fn can_issue(c: &Cert, below: u64, at: i64) -> bool {
     if !c.is_ca() || at < c.not_before - CLOCK_SKEW_MS || at > c.not_after + CLOCK_SKEW_MS {
         return false;
@@ -651,21 +653,37 @@ fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], 
     if system.contains(&fp) {
         return (Trust::System, issuer_cn);
     }
+    match root_for(signer, pool, at) {
+        Some(root) => (Trust::Trusted, root),
+        None => (Trust::None, issuer_cn),
+    }
+}
+
+/// The root a signer's chain ends in, if it is trusted for email. On a Mac, macOS judges it, with its roots and
+/// yours in Keychain Access.
+#[cfg(target_os = "macos")]
+fn root_for(signer: &Cert, pool: &[Cert], at: i64) -> Option<String> {
+    let pool: Vec<&[u8]> = pool.iter().map(|c| c.raw.as_slice()).collect();
+    crate::mactrust::smime_trusted(&signer.raw, &pool, at, None)
+}
+
+/// Elsewhere, a chain to the list of web roots: the nearest there is without an e-mail list.
+#[cfg(not(target_os = "macos"))]
+fn root_for(signer: &Cert, pool: &[Cert], at: i64) -> Option<String> {
     let rs = roots();
     let is_root = |c: &Cert| rs.iter().any(|r| r.raw == c.raw);
     let mut cur = signer;
     for depth in 0..6u64 {
         if is_root(cur) {
-            return (Trust::Trusted, issuer_cn);
+            return Some(cn(&cur.issuer.text()));
         }
-        let up = pool.iter().chain(rs.iter()).find(|c| c.raw != cur.raw && cur.issued_by(c) && can_issue(c, depth, at) && cur.signed_by(&c.key));
-        let Some(up) = up else { break };
+        let up = pool.iter().chain(rs.iter()).find(|c| c.raw != cur.raw && cur.issued_by(c) && can_issue(c, depth, at) && cur.signed_by(&c.key))?;
         if is_root(up) {
-            return (Trust::Trusted, cn(&up.subject.text()));
+            return Some(cn(&up.subject.text()));
         }
         cur = up;
     }
-    (Trust::None, issuer_cn)
+    None
 }
 
 /// How many certificates sent inside one signature are looked at. A signed mail carries the signer's certificate and
