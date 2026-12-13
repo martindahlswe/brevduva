@@ -27,7 +27,10 @@ pnpm test:ncmail  # the mail service's API tests (needs Docker), when the submod
 node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
 
-CI builds the packages for macOS, Linux and Windows from every pull request.
+CI builds the packages for macOS, Linux and Windows from every pull request. A pull request that changes only
+documentation (`docs/`, `.md` files, `CHANGELOG.md`) or `nix/source.json` skips the package, install and data-move
+jobs, and the Nix job runs only when the Nix files change; the `CI passed` check sums up all the jobs. Pushes to main
+run everything.
 
 ## Releasing
 
