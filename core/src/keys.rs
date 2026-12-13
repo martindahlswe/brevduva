@@ -28,6 +28,7 @@ fn list_of(s: String) -> Vec<String> {
 
 fn key_row(r: &Row<'_>) -> rusqlite::Result<KeyRow> {
     let kind: String = r.get(1)?;
+    let info: Value = serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or(Value::Null);
     Ok(KeyRow {
         key: StoredKey {
             id: r.get(0)?,
@@ -43,9 +44,10 @@ fn key_row(r: &Row<'_>) -> rusqlite::Result<KeyRow> {
             can_encrypt: r.get(10)?,
             public_data: r.get(11)?,
             private_data: None,
+            origin: crate::secure::types::origin_of(&info),
         },
         private_enc: r.get(12)?,
-        info: serde_json::from_str(&r.get::<_, String>(13)?).unwrap_or(Value::Null),
+        info,
     })
 }
 
@@ -233,7 +235,8 @@ impl Core {
         Ok(rows.into_iter().find(|k| k.key.usable_at(now)).map(|k| k.key))
     }
 
-    /// Everything that can check a signature (public parts only).
+    /// Everything that can check a signature (public parts only). Keys that only came with mail are in it, marked by
+    /// their origin: pgp.rs judge never lets one vouch for a signature.
     pub(crate) async fn known_keys(&self) -> Result<Vec<StoredKey>, Error> {
         Ok(self.key_rows("1 order by k.rowid", Vec::new()).await?.into_iter().map(|k| k.key).collect())
     }

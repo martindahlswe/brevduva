@@ -71,9 +71,18 @@ pub struct StoredKey {
     pub can_encrypt: bool,
     pub public_data: String,
     pub private_data: Option<String>,
+    /// Where a key the app found by itself came from (`info.origin`): "wkd" (their provider) or "autocrypt" (a header
+    /// in their mail). None, "created" and the rest: imported or made here.
+    pub origin: Option<String>,
 }
 
 impl StoredKey {
+    /// Only came with someone's mail (Autocrypt): the From header that brought it is not authenticated, so nothing
+    /// shows it is theirs. Fine to encrypt to by hand; never enough to vouch for a signature.
+    pub fn from_mail_only(&self) -> bool {
+        self.origin.as_deref() == Some("autocrypt")
+    }
+
     /// Valid at `at` (milliseconds).
     pub fn usable_at(&self, at: i64) -> bool {
         self.not_before.is_none_or(|b| b <= at) && self.not_after.is_none_or(|a| a >= at)
@@ -193,6 +202,12 @@ impl ParsedKey {
             can_encrypt: self.can_encrypt,
             public_data: self.public_data.clone(),
             private_data: self.private_data.clone(),
+            origin: origin_of(&self.info),
         }
     }
+}
+
+/// `info.origin` of a key, if it has one.
+pub fn origin_of(info: &Value) -> Option<String> {
+    info.get("origin").and_then(Value::as_str).map(str::to_string)
 }

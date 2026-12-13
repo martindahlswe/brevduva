@@ -1,4 +1,9 @@
-/** A small, consistent icon set (24px grid, 1.75 stroke, Feather-style). Always inline SVG so it follows the text colour. */
+/**
+ * A small, consistent icon set (24px grid, 1.75 stroke). Always inline SVG so it follows the text colour.
+ * Most paths are Feather's (https://feathericons.com, MIT, Copyright (c) 2013-2023 Cole Bemis) and some Lucide's
+ * (https://lucide.dev, ISC, Copyright (c) Lucide Contributors); their licences are in THIRD-PARTY-NOTICES.txt
+ * (scripts/notices.mjs).
+ */
 const P: Record<string, React.ReactNode> = {
   inbox: <><polyline points="22 12 16 12 14 15 10 15 8 12 2 12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /></>,
   send: <><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></>,

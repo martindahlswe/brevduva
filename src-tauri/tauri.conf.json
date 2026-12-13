@@ -18,6 +18,9 @@
     "targets": [
       "app"
     ],
+    "license": "Apache-2.0",
+    "licenseFile": "../LICENSE",
+    "copyright": "Copyright 2026 Martin Dahl",
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "11.0"
@@ -39,7 +42,10 @@
       "deb": {
         "depends": [
           "libsecret-tools"
-        ]
+        ],
+        "files": {
+          "/usr/share/doc/brevduva/copyright": "linux/copyright"
+        }
       },
       "rpm": {
         "depends": [

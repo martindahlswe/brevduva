@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/ (and in LICENSES/MPL-2.0.txt).
+// Derived from ical.js 2.2.1 (https://github.com/kewisch/ical.js), Portions Copyright (C) Philipp Kewisch and the
+// ical.js contributors. Changes for Brevduva: Copyright 2026 Martin Dahl. The rest of this crate is Apache-2.0.
+
 //! ical.js's Recur, RecurIterator and RecurExpansion, line by line (its oddities kept: they decide which occurrences a
 //! series has, and NCMail shows those).
 
