@@ -6,6 +6,22 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-13
+
+### Changed
+
+- **A shorter right-click menu in the message list.** Reply, Reply all, Forward, Archive, Delete, Read or Unread and
+  Star are a row of icons at the top (the arrow keys move along it). Snooze, Move to, Labels, Mute and Spam follow, then
+  a submenu named after the sender (find their messages, VIP, make a filter), and More for the rest.
+
+### Fixed
+
+- In the macOS, KDE and GNOME looks: the task quick-add field, the command palette's search and the composer's
+  recipients no longer draw a box inside their box, the reader's toolbar no longer wraps, and a contact's Delete no
+  longer drops to a line of its own.
+- Tasks: the due date and time line up, and so do Not done and Show completed with their checkboxes.
+- Calendar week view: the day headers and the all-day row line up with the days below when a scroll bar takes room.
+
 ## [1.2.0] - 2026-12-12
 
 ### Added
@@ -499,7 +515,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.1
 [1.2.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.0
 [1.1.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.1.2
 [1.1.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.1.0
