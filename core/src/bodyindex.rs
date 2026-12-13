@@ -205,20 +205,20 @@ impl Core {
     async fn run_index(&self, account_id: &str) -> Result<(), Error> {
         let (imap, _) = self.account_servers(account_id).await?;
         let id = account_id.to_string();
-        let folders: Vec<(i64, String)> = self
+        let folders: Vec<(i64, String, Option<i64>)> = self
             .read(move |c| {
                 let mut q = c.prepare(&format!(
-                    "select f.id, f.path from folders f where f.account_id = ?1 and {}
+                    "select f.id, f.path, f.uidvalidity from folders f where f.account_id = ?1 and {}
                      order by coalesce(f.special_use, '') = '\\Inbox' desc, f.name",
                     scope()
                 ))?;
-                q.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+                q.query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
             })
             .await?;
         let started = Instant::now();
         let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
         let result = async {
-            for (fid, path) in folders {
+            for (fid, path, kept) in folders {
                 let mut cursor: Option<(i64, i64)> = None;
                 loop {
                     if started.elapsed() > SLICE || self.index_enabled(account_id).await? != Some(true) {
@@ -243,7 +243,14 @@ impl Core {
                     }
                     let small: Vec<&(i64, u32, i64, i64)> = rows.iter().filter(|r| r.2 <= MAX_FETCH_BYTES).collect();
                     if !small.is_empty() {
-                        s.examine(&path).await.map_err(crate::sync::refused)?;
+                        // the rows' UIDs are the mirror's: a renumbered folder waits for its sync (which empties the mirror)
+                        match s.examine_kept(&path, crate::sync::kept_uidvalidity(kept)).await {
+                            Err(crate::mail::imap::ImapError::UidsChanged(_)) => {
+                                self.sync_soon(fid);
+                                break;
+                            }
+                            r => r.map_err(crate::sync::refused)?,
+                        };
                         let uids: Vec<u32> = small.iter().map(|r| r.1).collect();
                         let got: HashMap<u32, Vec<u8>> = s.fetch_raws(&uids).await.map_err(crate::sync::refused)?.into_iter().collect();
                         for r in small {

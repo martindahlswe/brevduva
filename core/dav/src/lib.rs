@@ -17,3 +17,23 @@ pub fn use_ring() {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
+
+/// For the tests of the limits on what others' data can make this crate do.
+#[cfg(test)]
+pub(crate) mod limit_tests {
+    use std::time::Duration;
+
+    /// Runs `f` on a thread with a 2 MB stack (as the app's worker threads have) and fails the test when it takes more
+    /// than `secs` (the thread is left to spin: a hang without the fix shows as this failure, not as a test run that
+    /// never ends). A stack overflow there aborts the test run, as it would abort the app.
+    pub fn quickly<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let _ = tx.send(f());
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_else(|_| panic!("still working after {secs} s (or panicked)"))
+    }
+}

@@ -11,6 +11,17 @@ use crate::{CONNECT_TIMEOUT, Security, Server, utf7};
 
 const WHAT: &str = "mail server";
 
+// Limits on what the mail server may send in one answer. ACL answers are a folder name and a few short rights
+// strings, so real answers stay far below these; past them the server is broken or hostile, and the command fails
+// (the folder keeps the rights it had) instead of the app trying to set aside whatever size the server names.
+
+/// Longest literal ({n} followed by n bytes) taken in an answer: 1 MiB. A literal here is a folder or user name.
+const MAX_LITERAL: usize = 1024 * 1024;
+/// Longest single line read: 64 KiB.
+const MAX_LINE: usize = 64 * 1024;
+/// Longest whole answer, lines and literals together: 4 MiB.
+const MAX_ANSWER: usize = 4 * 1024 * 1024;
+
 pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
@@ -95,9 +106,13 @@ impl AclSession {
         let mut out = String::new();
         loop {
             let mut raw = Vec::new();
-            let n = self.io.read_until(b'\n', &mut raw).await.map_err(lost)?;
+            // read at most one byte past the line limit, so a line without an end can't grow without bound
+            let n = (&mut self.io).take(MAX_LINE as u64 + 1).read_until(b'\n', &mut raw).await.map_err(lost)?;
             if n == 0 {
                 return Err(ImapError::Lost(format!("The {WHAT} closed the connection.")));
+            }
+            if n > MAX_LINE || out.len() + n > MAX_ANSWER {
+                return Err(too_long());
             }
             let text = String::from_utf8_lossy(&raw);
             let text = text.trim_end_matches(['\r', '\n']);
@@ -106,6 +121,9 @@ impl AclSession {
                 && text.ends_with('}')
                 && let Ok(len) = text[open + 1..text.len() - 1].trim_end_matches('+').parse::<usize>()
             {
+                if len > MAX_LITERAL || out.len() + len > MAX_ANSWER {
+                    return Err(too_long());
+                }
                 out.push_str(&text[..open]);
                 let mut buf = vec![0; len];
                 self.io.read_exact(&mut buf).await.map_err(lost)?;
@@ -278,6 +296,10 @@ async fn bare_line(tcp: &mut TcpStream) -> Result<String, ImapError> {
     }
 }
 
+fn too_long() -> ImapError {
+    ImapError::Lost(format!("The {WHAT} sent an answer too long to read."))
+}
+
 fn lost(e: std::io::Error) -> ImapError {
     ImapError::Lost(format!("The connection to the {WHAT} was lost ({e})."))
 }
@@ -295,5 +317,38 @@ mod tests {
         assert_eq!(rights_of("* MYRIGHTS \"Shared/u03/Team\" lrs"), Some("lrs".into()));
         assert_eq!(rights_of("* MYRIGHTS INBOX \"\""), Some("".into()));
         assert_eq!(rights_of("* OK whatever"), None);
+    }
+
+    /// A server naming a literal of 18446744073709551615 bytes made the app try to set
+    /// aside that much memory (and abort); a line with no end grew without bound. Both now fail just that answer.
+    #[tokio::test]
+    async fn huge_literals_and_lines_are_refused() {
+        let start = std::time::Instant::now();
+        let (client, mut server) = tokio::io::duplex(1 << 16);
+        let mut s = AclSession::wrap(Box::new(client));
+        server.write_all(b"* MYRIGHTS {18446744073709551615}\r\n").await.unwrap();
+        assert!(matches!(s.line().await, Err(ImapError::Lost(_))));
+
+        let (client, mut server) = tokio::io::duplex(1 << 16);
+        let mut s = AclSession::wrap(Box::new(client));
+        let feed = tokio::spawn(async move {
+            let chunk = vec![b'a'; 1 << 16];
+            // 200 MB with no line end, then the server hangs up
+            for _ in 0..3200 {
+                if server.write_all(&chunk).await.is_err() {
+                    return;
+                }
+            }
+        });
+        assert!(matches!(s.line().await, Err(ImapError::Lost(e)) if e.contains("too long")));
+        drop(s);
+        feed.await.unwrap();
+
+        // a normal answer with a literal still reads
+        let (client, mut server) = tokio::io::duplex(1 << 16);
+        let mut s = AclSession::wrap(Box::new(client));
+        server.write_all(b"* MYRIGHTS {5}\r\nTeam1 lrs\r\n").await.unwrap();
+        assert_eq!(s.line().await.unwrap(), Line("* MYRIGHTS \"Team1\" lrs".into()));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }

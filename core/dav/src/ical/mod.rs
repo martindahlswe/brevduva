@@ -22,6 +22,27 @@ use std::rc::Rc;
 pub use recur::{Recur, RecurExpansion};
 pub use time::{Duration, Time, Tz, Zone};
 
+/// What calendar data from other people (an invitation, a shared calendar, an .ics file) can make this code do. A real
+/// calendar is far inside every one of these; data past one is refused or cut short, one object at a time, so it can't
+/// freeze or crash the app. One set of numbers for the whole engine: the parser, the repeat rules and the time zones.
+pub mod limits {
+    /// Components inside components. VCALENDAR > VEVENT > VALARM is 3 deep; deeper input is refused, so no tree is too
+    /// deep for the code that walks it (dropping, writing and copying it recurse once per level).
+    pub const MAX_DEPTH: usize = 32;
+    /// The largest RRULE INTERVAL read (every 10,000 days is 27 years; the app itself writes at most 1000). A larger one
+    /// makes the rule unreadable, and the event is shown as a single occurrence or not at all, as for any bad rule.
+    pub const MAX_INTERVAL: i64 = 10_000;
+    /// The most work (rounds of the loops inside) one step of a repeat rule may take: setting it up, or finding one next
+    /// occurrence. A daily rule over 100 years takes about 36,500; a rule past this is given up on as one that never
+    /// matches is.
+    pub const MAX_RECUR_WORK: u64 = 1_000_000;
+    /// The most offset changes one VTIMEZONE is worked out to. A yearly summer/winter time rule from 1601 (as Outlook
+    /// writes them) to 2100 is about 1000; past this the zone stops at what it has.
+    pub const MAX_TZ_CHANGES: usize = 5_000;
+    /// The longest DURATION read, in seconds: 100 years. A longer one is an error for that event.
+    pub const MAX_DURATION_SECS: i64 = 100 * 366 * 86_400;
+}
+
 /// Why an object could not be read or changed; `status` is what NCMail answers (500 for what ical.js throws).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IcalError {
@@ -192,6 +213,9 @@ pub fn parse(input: &str) -> R<Comp> {
             let name = line[..v].to_lowercase();
             let value = &line[v + 1..];
             if name == "begin" {
+                if stack.len() >= limits::MAX_DEPTH {
+                    return err(format!("components nested more than {} deep", limits::MAX_DEPTH));
+                }
                 stack.push(Comp { name: value.to_lowercase(), props: Vec::new(), comps: Vec::new() });
                 continue;
             }
@@ -586,6 +610,17 @@ impl Zones {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn components_nested_too_deep_are_refused() {
+        // 100,000 levels (1.4 MB) made a tree whose drop overflowed the stack and aborted the app
+        let n = 100_000;
+        let text = format!("{}{}", "BEGIN:X\r\n".repeat(n), "END:X\r\n".repeat(n));
+        let e = crate::limit_tests::quickly(20, move || parse(&text).map(|_| ())).unwrap_err();
+        assert!(e.message.contains("nested"), "{e:?}");
+        let ok = format!("{}{}", "BEGIN:X\r\n".repeat(limits::MAX_DEPTH), "END:X\r\n".repeat(limits::MAX_DEPTH));
+        assert!(parse(&ok).is_ok());
+    }
 
     #[test]
     fn reading_and_writing() {

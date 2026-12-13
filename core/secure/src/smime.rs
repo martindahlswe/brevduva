@@ -657,6 +657,12 @@ fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], 
     (Trust::None, issuer_cn)
 }
 
+/// How many certificates sent inside one signature are looked at. A signed mail carries the signer's certificate and
+/// perhaps a few CA certificates (1 to 5 in practice). Without a limit, a sender could pack in tens of thousands, and
+/// each one costs a signature check every time the mail is opened. 32 is far more than any real mail needs; any
+/// beyond it are ignored.
+const MAX_EMBEDDED_CERTS: usize = 32;
+
 /// A CMS SignedData taken apart.
 pub struct CmsSigned {
     /// Set when the data travels inside the signature (opaque signing).
@@ -668,6 +674,9 @@ pub struct CmsSigned {
     sig_params: Vec<u8>,
     signature: Vec<u8>,
     certs: Vec<Vec<u8>>,
+    /// The issuer name (whole DER element) and serial number the signer says its certificate has, when it names it
+    /// that way; that certificate is tried first.
+    sid: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 pub fn read_signed(data: &[u8]) -> Result<CmsSigned, String> {
@@ -687,13 +696,22 @@ pub fn read_signed(data: &[u8]) -> Result<CmsSigned, String> {
     let mut infos = None;
     for el in f.iter().skip(3) {
         if el.is_context(0) {
-            certs = el.children().map_err(e)?.iter().map(|c| c.raw.to_vec()).collect();
+            let all = el.children().map_err(e)?;
+            if all.len() > MAX_EMBEDDED_CERTS {
+                eprintln!("brevduva: a signature carries {} certificates; only the first {MAX_EMBEDDED_CERTS} are looked at", all.len());
+            }
+            certs = all.iter().take(MAX_EMBEDDED_CERTS).map(|c| c.raw.to_vec()).collect();
         } else if el.is(UNIVERSAL, der::SET) {
             infos = Some(*el);
         }
     }
     let si = infos.and_then(|s| s.children().ok()).and_then(|c| c.into_iter().next()).ok_or("no signer")?;
     let sc = si.children().map_err(e)?;
+    // IssuerAndSerialNumber: SEQUENCE { issuer Name, serial INTEGER } (the other form, [0] a key id, is left out)
+    let sid = sc.get(1).filter(|x| x.is(UNIVERSAL, der::SEQUENCE)).and_then(|x| x.children().ok()).and_then(|c| match c.as_slice() {
+        [name, serial] if serial.is(UNIVERSAL, der::INTEGER) => Some((name.raw.to_vec(), serial.body.to_vec())),
+        _ => None,
+    });
     let digest_oid = sc.get(2).ok_or("no signer")?.child(0).and_then(|o| o.oid()).map_err(e)?;
     let mut k = 3;
     let mut attrs = None;
@@ -712,7 +730,7 @@ pub fn read_signed(data: &[u8]) -> Result<CmsSigned, String> {
     let sig_alg = alg.child(0).and_then(|o| o.oid()).map_err(e)?;
     let sig_params = alg.children().map_err(e)?.get(1).map(|p| p.raw.to_vec()).unwrap_or_default();
     let signature = sc.get(k + 1).ok_or("no signer")?.body.to_vec();
-    Ok(CmsSigned { content, digest_oid, attrs, attr_digest, sig_alg, sig_params, signature, certs })
+    Ok(CmsSigned { content, digest_oid, attrs, attr_digest, sig_alg, sig_params, signature, certs, sid })
 }
 
 fn fail(status: SignatureStatus, message: impl Into<String>) -> SignatureInfo {
@@ -746,7 +764,12 @@ impl CmsSigned {
         let known509: Vec<Cert> = known.iter().flat_map(|s| x509::cert_pems(&s.public_data)).collect();
         let sys = system_certs();
         let pss = (self.sig_alg == RSA_PSS).then(|| x509::pss_params(&self.sig_params).map_or(hash_len(hash), |p| p.1));
-        let signer = certs.iter().chain(known509.iter()).chain(sys.iter().map(|s| &s.cert)).find(|c| {
+        let mut candidates: Vec<&Cert> = certs.iter().chain(known509.iter()).chain(sys.iter().map(|s| &s.cert)).collect();
+        // the certificate the signer names first (a stable sort keeps the rest in their order)
+        if let Some((issuer, serial)) = &self.sid {
+            candidates.sort_by_key(|c| !(c.issuer.raw == *issuer && same_serial(&c.serial, serial)));
+        }
+        let signer = candidates.into_iter().find(|c| {
             // Node's crypto.verify: PKCS#1 v1.5 for RSA, PSS when asked or for an RSA-PSS key, DER ECDSA for EC keys
             c.key.verify(hash, &data, &self.signature, pss.or(matches!(c.key, x509::PublicKey::Rsa { pss: true, .. }).then(|| hash_len(hash))))
         });
@@ -832,7 +855,7 @@ mod tests {
         assert!(smime_encrypt(entity, &[me]).is_err());
     }
 
-    /// F-8530feb535: Alice's opaque-signed blob sent as the detached signature of the attacker's
+    /// Alice's opaque-signed blob sent as the detached signature of the attacker's
     /// text must not make that text show as signed by Alice.
     #[test]
     fn opaque_blob_does_not_sign_other_text() {
@@ -850,6 +873,47 @@ mod tests {
         // even when the shown part equals the embedded content, a detached check refuses embedded content
         let same = read_signed(&opaque).unwrap().verify(Some(hers), std::slice::from_ref(&alice), "ec@example.org");
         assert_eq!(same.status, SignatureStatus::Invalid);
+    }
+
+    /// A signature packed with hundreds of certificates has only the first
+    /// MAX_EMBEDDED_CERTS looked at, and the certificate the signer names is tried first.
+    #[test]
+    fn embedded_certificates_are_capped() {
+        let r = parse_smime(&[SmimeFile { name: "ec.pem", data: include_str!("../testdata/ec-prime256v1.pem").as_bytes() }], None);
+        let alice = r.keys.into_iter().next().unwrap().stored("alice");
+        let other = x509::cert_pems(include_str!("../testdata/ec-secp384r1.pem")).remove(0).raw;
+        let text = b"Content-Type: text/plain\r\n\r\nhello\r\n";
+        let cms = sign_cms(text, &alice, true).unwrap();
+        // the same SignedData with `before` other certificates in front of the signer's
+        let padded = |before: usize| {
+            let top = der::parse(&cms).unwrap();
+            let sd = top.child(1).unwrap().child(0).unwrap();
+            let fields: Vec<Vec<u8>> = sd
+                .children()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    if f.is_context(0) {
+                        let mut all = other.repeat(before);
+                        all.extend_from_slice(f.body);
+                        der::element(CONTEXT, true, 0, &all)
+                    } else {
+                        f.raw.to_vec()
+                    }
+                })
+                .collect();
+            der::seq(&[der::oid(SIGNED_DATA), der::explicit(0, &der::seq(&fields))])
+        };
+        let flood = read_signed(&padded(500)).unwrap();
+        assert_eq!(flood.certs.len(), MAX_EMBEDDED_CERTS);
+        // the signer's certificate (number 501) was left out, so with no kept certificate it cannot be checked
+        assert_ne!(flood.verify(None, &[], "ec@example.org").status, SignatureStatus::Valid);
+        // within the limit the signer's certificate is found, wherever it is
+        let some = read_signed(&padded(MAX_EMBEDDED_CERTS - 1)).unwrap();
+        assert_eq!(some.certs.len(), MAX_EMBEDDED_CERTS);
+        let v = some.verify(None, std::slice::from_ref(&alice), "ec@example.org");
+        assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+        assert!(some.sid.is_some(), "the signer named its certificate");
     }
 
     #[test]

@@ -559,17 +559,17 @@ impl Core {
         if only_folder.is_some() && only.is_none() {
             return Ok(res);
         }
-        type F = (i64, String, String, Option<String>, i64, i64);
+        type F = (i64, String, String, Option<String>, i64, i64, Option<i64>);
         let mut folders: Vec<F> = self
             .read(move |c| {
                 let mut q = c.prepare(
-                    "select id, path, name, special_use, window_start, unsynced_older from folders
+                    "select id, path, name, special_use, window_start, unsynced_older, uidvalidity from folders
                      where account_id = ?1 and selectable and window_start is not null and (?2 is null or id = ?2)",
                 )?;
-                q.query_map(params![acct, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.collect()
+                q.query_map(params![acct, only], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect()
             })
             .await?;
-        folders.retain(|(_, path, name, sp, _, _)| {
+        folders.retain(|(_, path, name, sp, _, _, _)| {
             if !crit.in_folders.is_empty() {
                 return crit.in_folders.iter().any(|w| {
                     special(w).is_some_and(|s| sp.as_deref() == Some(s)) || name.to_lowercase().contains(w) || path.to_lowercase().contains(w)
@@ -586,7 +586,7 @@ impl Core {
         let mut s = Session::open(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
         folders.sort_by_key(|f| std::cmp::Reverse(f.5));
         let result: Result<(), Error> = async {
-            for (fid, path, _, _, window_start, _) in &folders {
+            for (fid, path, _, _, window_start, _, kept) in &folders {
                 if stale() {
                     res.stopped = true;
                     break;
@@ -599,7 +599,8 @@ impl Core {
                     res.partial = true;
                     break;
                 }
-                if s.examine(path).await.is_err() {
+                // the server's UIDs are compared with the mirror's: not in a folder renumbered since (its sync redoes it)
+                if s.examine_kept(path, crate::sync::kept_uidvalidity(*kept)).await.is_err() {
                     continue;
                 }
                 // unmirrored mail is older than the window; a before: in the query can only narrow that
@@ -724,13 +725,13 @@ impl Core {
         let mut server_paging = false;
         if use_server {
             let (acct, fid) = (account_id.to_string(), if in_folder { q.folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()) } else { None });
-            let scope: Vec<(i64, String)> = self
+            let scope: Vec<(i64, String, Option<i64>)> = self
                 .read(move |c| {
                     let mut st = c.prepare(&format!(
-                        "select f.id, f.path from folders f where f.account_id = ?1 and f.selectable and {READABLE} and {}",
+                        "select f.id, f.path, f.uidvalidity from folders f where f.account_id = ?1 and f.selectable and {READABLE} and {}",
                         if in_folder { "f.id = ?2" } else { "(?2 is null) and (f.special_use is null or f.special_use not in ('\\Trash','\\Junk'))" }
                     ))?;
-                    st.query_map(params![acct, fid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+                    st.query_map(params![acct, fid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
                 })
                 .await?;
             let (imap, _) = self.account_servers(account_id).await?;
@@ -738,12 +739,20 @@ impl Core {
             let mut s = Session::open(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
             let mut pairs: Vec<String> = Vec::new();
             let r: Result<(), Error> = async {
-                for (fid, path) in &scope {
+                for (fid, path, kept) in &scope {
                     if started.elapsed() > TEXT_BUDGET {
                         partial = true;
                         break;
                     }
-                    s.examine(path).await.map_err(crate::sync::refused)?;
+                    // hits are UIDs looked up in the mirror: a renumbered folder is left out until its sync is done
+                    match s.examine_kept(path, crate::sync::kept_uidvalidity(*kept)).await {
+                        Err(crate::mail::imap::ImapError::UidsChanged(_)) => {
+                            self.sync_soon(*fid);
+                            partial = true;
+                            continue;
+                        }
+                        r => r.map_err(crate::sync::refused)?,
+                    };
                     let mut hits: Option<Vec<u32>> = None;
                     for term in parsed.free_terms.iter().take(4) {
                         let Some(key) = Term::key(&[Term::Text(term.clone())]) else { continue };

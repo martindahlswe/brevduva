@@ -43,6 +43,8 @@ struct UndoEntry {
     dest_folder_id: i64,
     dest_path: String,
     dest_uids: Vec<u32>,
+    /// What `dest_uids` are valid under (the COPYUID's UIDVALIDITY), when the server said.
+    dest_uid_validity: Option<u32>,
     unflag: Vec<String>,
     unsnooze: bool,
 }
@@ -52,8 +54,9 @@ type Undoable = (String, Vec<UndoEntry>, Instant);
 /// An Undo of a move made while the server couldn't be reached: (account, each message's id and the folder it came
 /// from, the folder it went to, when).
 type QueuedUndo = (String, Vec<(i64, i64)>, i64, Instant);
-/// A snooze that's due: (id, the Snoozed folder's id, its path, the UID there, the folder it goes back to).
-type Due = (i64, i64, String, i64, String);
+/// A snooze that's due: (id, the Snoozed folder's id, its path, the UID there, the folder it goes back to, the
+/// UIDVALIDITY that UID was learnt under).
+type Due = (i64, i64, String, i64, String, Option<i64>);
 
 #[derive(Default)]
 pub(crate) struct Changes {
@@ -177,7 +180,8 @@ impl Core {
             for r in &rows {
                 apply_flags(&tx, r.id, &add, &remove)?;
                 tx.execute(
-                    "insert into pending_changes (account_id, message_id, folder_id, uid, action, add_flags, remove_flags, created_at) values (?1, ?2, ?3, ?4, 'flags', ?5, ?6, ?7)",
+                    "insert into pending_changes (account_id, message_id, folder_id, uid, action, add_flags, remove_flags, created_at, uidvalidity)
+                     values (?1, ?2, ?3, ?4, 'flags', ?5, ?6, ?7, (select uidvalidity from folders where id = ?3))",
                     params![a, r.id, r.folder_id, r.uid, json_list(&add), json_list(&remove), now],
                 )?;
             }
@@ -212,7 +216,8 @@ impl Core {
                     continue;
                 }
                 tx.execute(
-                    "insert into pending_changes (account_id, message_id, folder_id, uid, action, dest_folder_id, created_at) values (?1, ?2, ?3, ?4, 'move', ?5, ?6)",
+                    "insert into pending_changes (account_id, message_id, folder_id, uid, action, dest_folder_id, created_at, uidvalidity)
+                     values (?1, ?2, ?3, ?4, 'move', ?5, ?6, (select uidvalidity from folders where id = ?3))",
                     params![a, r.id, r.folder_id, r.uid, dest, now],
                 )?;
                 tx.execute("update messages set folder_id = ?2, uid = -id where id = ?1", params![r.id, dest])?;
@@ -238,7 +243,8 @@ impl Core {
                     }
                     _ => {
                         tx.execute(
-                            "insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at) values (?1, ?2, ?3, ?4, 'expunge', ?5)",
+                            "insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at, uidvalidity)
+                             values (?1, ?2, ?3, ?4, 'expunge', ?5, (select uidvalidity from folders where id = ?3))",
                             params![a, r.id, r.folder_id, r.uid, now],
                         )?;
                     }
@@ -254,16 +260,18 @@ impl Core {
 
     /// Makes the queued changes on the server, oldest first, on one connection. Stops at the first sign the server can't
     /// be reached. A change the server refuses is tried a few times, then given up (a move that can't be made puts the
-    /// message back where the server has it) and reported once.
+    /// message back where the server has it) and reported once. A change whose folder has another UIDVALIDITY now than
+    /// the one it was made under (RFC 3501 / 9051 §2.3.1.1: its UID may name another message) is given up at once,
+    /// without touching the server, and the folder is synced.
     pub(crate) async fn replay_pending(&self, account: &str) -> Result<(), Error> {
         let lock = self.changes.replaying.lock().unwrap_or_else(|p| p.into_inner()).entry(account.to_string()).or_default().clone();
         let _one = lock.lock().await;
         let a = account.to_string();
         #[allow(clippy::type_complexity)]
-        let list: Vec<(i64, Option<i64>, i64, i64, String, String, String, Option<i64>, i64)> = self
+        let list: Vec<(i64, Option<i64>, i64, i64, String, String, String, Option<i64>, i64, Option<i64>)> = self
             .read(move |c| {
-                c.prepare("select id, message_id, folder_id, uid, action, add_flags, remove_flags, dest_folder_id, attempts from pending_changes where account_id = ?1 order by id")?
-                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?
+                c.prepare("select id, message_id, folder_id, uid, action, add_flags, remove_flags, dest_folder_id, attempts, uidvalidity from pending_changes where account_id = ?1 order by id")?
+                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))?
                     .collect()
             })
             .await?;
@@ -273,6 +281,11 @@ impl Core {
         let a = account.to_string();
         let folders: HashMap<i64, String> =
             self.read(move |c| c.prepare("select id, path from folders where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
+        let a = account.to_string();
+        // what each folder's mirror was synced under: for changes queued before they kept their own
+        let uidvalidity: HashMap<i64, Option<i64>> = self
+            .read(move |c| c.prepare("select id, uidvalidity from folders where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .await?;
         let (imap, _) = self.account_servers(account).await?;
         let mut s = match Session::open(&imap).await {
             Ok(s) => s,
@@ -284,7 +297,7 @@ impl Core {
             }
         };
         let mut result = Ok(());
-        for (id, message_id, folder_id, uid, action, add, remove, dest, attempts) in list {
+        for (id, message_id, folder_id, uid, action, add, remove, dest, attempts, made_under) in list {
             // a change to a message that was itself moved while offline: where the server has it now
             let (mut fid, mut uid) = (folder_id, uid);
             if uid < 0
@@ -299,9 +312,10 @@ impl Core {
                     }
                 }
             }
+            let kept = crate::sync::kept_uidvalidity(made_under.or_else(|| uidvalidity.get(&fid).copied().flatten()));
             let attempt = async {
                 let path = folders.get(&fid).ok_or_else(|| ImapError::Refused("The folder no longer exists".into()))?;
-                s.select(path).await?;
+                s.select_kept(path, kept).await?;
                 let u = uid as u32;
                 match action.as_str() {
                     "flags" => {
@@ -348,6 +362,26 @@ impl Core {
                     self.mark_down(account);
                     result = Err(crate::sync::refused(e));
                     break;
+                }
+                // the folder was renumbered since the change was made: its UID may be another message's now, so the
+                // change is given up (reported once). A move's message is no longer shown where it was going: the
+                // folder's sync, from scratch, shows it where the server has it.
+                Err(ImapError::UidsChanged(msg)) => {
+                    crate::note!("dropped a queued {action} (folder {fid}, UID {uid}): the folder's UIDVALIDITY changed on the server since it was made");
+                    let (now, a) = (store::now_ms(), account.to_string());
+                    self.read(move |c| {
+                        let tx = c.transaction()?;
+                        tx.execute("delete from pending_changes where id = ?1", [id])?;
+                        tx.execute("insert into pending_failures (account_id, action, error, at) values (?1, ?2, ?3, ?4)", params![a, action, msg, now])?;
+                        if action == "move"
+                            && let Some(mid) = message_id
+                        {
+                            tx.execute("delete from messages where id = ?1 and uid < 0", [mid])?;
+                        }
+                        tx.commit()
+                    })
+                    .await?;
+                    self.sync_soon(fid);
                 }
                 Err(e) => {
                     let (attempts, msg, now, a) = (attempts + 1, e.to_string().chars().take(300).collect::<String>(), store::now_ms(), account.to_string());
@@ -519,7 +553,8 @@ impl Core {
         let mut restored = 0;
         let r = async {
             for e in &entries {
-                s.select(&e.dest_path).await?;
+                // (a folder renumbered since: those UIDs may be other messages now)
+                s.select_kept(&e.dest_path, e.dest_uid_validity).await?;
                 if !e.unflag.is_empty() {
                     let f: Vec<&str> = e.unflag.iter().map(String::as_str).collect();
                     s.store_flags_many(&e.dest_uids, &[], &f).await?;
@@ -559,6 +594,8 @@ struct Row {
     path: String,
     account_id: String,
     special_use: Option<String>,
+    /// The folder's UIDVALIDITY as the mirror has it.
+    uidvalidity: Option<i64>,
 }
 
 fn bad(m: &str) -> Error {
@@ -612,13 +649,14 @@ impl Core {
         // ---- the messages ----
         let num = |v: &[String]| -> String { serde_json::to_string(&v.iter().filter_map(|s| s.parse::<i64>().ok()).collect::<Vec<_>>()).unwrap_or_default() };
         let cap = if flag_only { String::new() } else { format!("limit {}", MAX_ROWS + 1) };
-        let cols = "m.id, m.uid, m.folder_id, m.flags, f.path, f.account_id, f.special_use";
+        let cols = "m.id, m.uid, m.folder_id, m.flags, f.path, f.account_id, f.special_use, f.uidvalidity";
         let of = |r: &rusqlite::Row| -> rusqlite::Result<Row> {
             Ok(Row {
                 t: Target { id: r.get(0)?, uid: r.get(1)?, folder_id: r.get(2)? },
                 path: r.get(4)?,
                 account_id: r.get(5)?,
                 special_use: r.get(6)?,
+                uidvalidity: r.get(7)?,
             })
         };
         let rows: Vec<Row> = if scope == "folder" {
@@ -765,7 +803,10 @@ impl Core {
                 for (fid, list) in &by_folder {
                     let path = &list[0].path;
                     let in_trash = list[0].special_use.as_deref() == Some("\\Trash");
-                    s.select(path).await?;
+                    // the UIDs are the mirror's: only while the folder keeps its UIDVALIDITY (RFC 3501 §2.3.1.1)
+                    let opened = s.select_kept(path, crate::sync::kept_uidvalidity(list[0].uidvalidity)).await;
+                    self.resync_if_renumbered(&opened, *fid);
+                    opened?;
                     let uids: Vec<u32> = list.iter().map(|r| r.t.uid as u32).collect();
                     let ids: Vec<i64> = list.iter().map(|r| r.t.id).collect();
                     let ids_json = serde_json::to_string(&ids).unwrap_or_default();
@@ -808,6 +849,7 @@ impl Core {
                                 s.store_flags_many(&uids, &["$NotJunk"], &[]).await?;
                             }
                             let landed = s.move_many(&uids, &d.1).await?;
+                            let landed_under = s.copied_into();
                             self.read(move |c| c.execute("delete from messages where id in (select value from json_each(?1))", [ids_json]))
                                 .await
                                 .map_err(|e| ImapError::Refused(e.to_string()))?;
@@ -818,9 +860,11 @@ impl Core {
                                 let du = dest_uids.clone();
                                 self.read(move |c| {
                                     for u in du {
+                                        // the UIDVALIDITY the new UID is valid under: the COPYUID's, else the mirror's
                                         c.execute(
-                                            "insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until) values (?1, ?2, ?3, ?4, ?5, ?6)",
-                                            params![a, dfid, dpath, u, ret, until],
+                                            "insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until, uidvalidity)
+                                             values (?1, ?2, ?3, ?4, ?5, ?6, coalesce(?7, (select uidvalidity from folders where id = ?2)))",
+                                            params![a, dfid, dpath, u, ret, until, landed_under],
                                         )?;
                                     }
                                     Ok(())
@@ -834,6 +878,7 @@ impl Core {
                                 dest_folder_id: d.0,
                                 dest_path: d.1.clone(),
                                 dest_uids,
+                                dest_uid_validity: landed_under,
                                 unflag: if action == "spam" { vec!["$Junk".into()] } else { vec![] },
                                 unsnooze: action == "snooze",
                             });
@@ -883,11 +928,12 @@ impl Core {
         let due: Result<Vec<(String, Due)>, Error> = self
             .read(move |c| {
                 c.prepare(
-                    "select id, account_id, dest_folder_id, dest_path, dest_uid, return_path from (
+                    "select id, account_id, dest_folder_id, dest_path, dest_uid, return_path,
+                       coalesce(uidvalidity, (select f.uidvalidity from folders f where f.id = dest_folder_id)) from (
                        select s.*, row_number() over (partition by account_id order by until, id) as n from snoozes s where until <= ?1
                      ) where n <= ?2 order by until, id limit 500",
                 )?
-                .query_map(params![now, SNOOZE_PER_ACCOUNT], |r| Ok((r.get(1)?, (r.get(0)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))?
+                .query_map(params![now, SNOOZE_PER_ACCOUNT], |r| Ok((r.get(1)?, (r.get(0)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))))?
                 .collect()
             })
             .await;
@@ -904,17 +950,26 @@ impl Core {
                 let (imap, _) = self.account_servers(&account).await?;
                 let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
                 let mut returned: Vec<String> = Vec::new();
-                let mut groups: Vec<((String, String), Vec<u32>)> = Vec::new();
-                for (_, _, dpath, duid, ret) in &list {
-                    let k = (dpath.clone(), ret.clone());
+                #[allow(clippy::type_complexity)]
+                let mut groups: Vec<((String, String, Option<i64>), Vec<u32>)> = Vec::new();
+                for (_, _, dpath, duid, ret, uv) in &list {
+                    let k = (dpath.clone(), ret.clone(), *uv);
                     match groups.iter_mut().find(|(g, _)| *g == k) {
                         Some((_, v)) => v.push(*duid as u32),
                         None => groups.push((k, vec![*duid as u32])),
                     }
                 }
                 let r = tokio::time::timeout(Duration::from_secs(60), async {
-                    for ((dpath, ret), uids) in &groups {
-                        s.select(dpath).await?;
+                    for ((dpath, ret, uv), uids) in &groups {
+                        // Snoozed was renumbered since: those UIDs may be other messages now. The snoozes are let go
+                        // (their messages stay in Snoozed, to be moved back by hand) rather than move the wrong mail.
+                        if let Err(e) = s.select_kept(dpath, crate::sync::kept_uidvalidity(*uv)).await {
+                            if !matches!(e, ImapError::UidsChanged(_)) {
+                                return Err(e);
+                            }
+                            crate::note!("let go of {} snoozed message(s) in {dpath}: the folder's UIDVALIDITY changed on the server", uids.len());
+                            continue;
+                        }
                         let _ = s.store_flags_many(uids, &[], &["\\Seen"]).await;
                         // already gone (deleted by hand): nothing to bring back
                         let _ = s.move_many(uids, ret).await;
@@ -957,4 +1012,152 @@ impl Core {
 
 pub(crate) fn snooze_tick() -> Duration {
     Duration::from_millis(std::env::var("BREVDUVA_SNOOZE_TICK_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mail server whose folders all have UIDVALIDITY 200 now; every command it gets is kept, to tell what was done.
+    async fn renumbered_server() -> (u16, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut io = BufReader::new(tcp);
+                    io.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+                    let mut line = String::new();
+                    while io.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let (tag, rest) = line.trim_end().split_once(' ').unwrap_or(("*", ""));
+                        let (tag, rest) = (tag.to_string(), rest.to_ascii_uppercase());
+                        log.lock().unwrap().push(rest.clone());
+                        let answer = if rest.starts_with("CAPABILITY") {
+                            format!("* CAPABILITY IMAP4rev1 UIDPLUS MOVE\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("SELECT") || rest.starts_with("EXAMINE") {
+                            format!("* 3 EXISTS\r\n* OK [UIDVALIDITY 200] ok\r\n* OK [UIDNEXT 9] ok\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("LOGOUT") {
+                            format!("* BYE\r\n{tag} OK bye\r\n")
+                        } else {
+                            format!("{tag} OK done\r\n")
+                        };
+                        if io.get_mut().write_all(answer.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    /// An account on that server with INBOX and Trash mirrored under UIDVALIDITY 100, and Snoozed (id 3).
+    async fn core_with_renumbered_folders(port: u16) -> (tempfile::TempDir, Core) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', ?1, 'none', 'u', ?2, '127.0.0.1', 1, 'none', 'u', ?2, 0)",
+                params![port, pw],
+            )?;
+            c.execute_batch(
+                "insert into folders (id, account_id, path, name, special_use, uidvalidity) values
+                   (1, 'a', 'INBOX', 'INBOX', '\\Inbox', 100), (2, 'a', 'Trash', 'Trash', '\\Trash', 100), (3, 'a', 'Snoozed', 'Snoozed', null, 100);
+                 insert into messages (id, folder_id, uid, date) values (10, 1, 5, 0), (11, 1, 6, 0), (12, 2, 7, 0);",
+            )
+        })
+        .await
+        .unwrap();
+        (dir, core)
+    }
+
+    fn acted(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+        let acts = ["STORE", "EXPUNGE", "MOVE", "COPY"];
+        seen.lock().unwrap().iter().filter(|c| acts.iter().any(|a| c.contains(a))).cloned().collect()
+    }
+
+    /// A change queued under UIDVALIDITY 100 (or before changes kept theirs: the mirror's, 100) is not sent once the
+    /// folder has 200: its UID may be another message's now. It is given up and reported; one made under 200 is sent.
+    #[tokio::test]
+    async fn queued_changes_from_before_a_renumbering_are_dropped() {
+        let (port, seen) = renumbered_server().await;
+        let (_dir, core) = core_with_renumbered_folders(port).await;
+        core.read(|c| {
+            c.execute_batch(
+                "insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at) values ('a', 10, 1, 5, 'expunge', 0);
+                 insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at, uidvalidity) values ('a', 11, 1, 6, 'expunge', 0, 100);
+                 insert into pending_changes (account_id, message_id, folder_id, uid, action, add_flags, created_at, uidvalidity) values ('a', 11, 1, 8, 'flags', '[\"\\\\Seen\"]', 0, 200);",
+            )
+        })
+        .await
+        .unwrap();
+        core.replay_pending("a").await.unwrap();
+        assert_eq!(acted(&seen), vec!["UID STORE 8 +FLAGS.SILENT (\\SEEN)".to_string()]);
+        let (left, failed): (i64, i64) = core
+            .read(|c| c.query_row("select (select count(*) from pending_changes), (select count(*) from pending_failures)", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .await
+            .unwrap();
+        assert_eq!((left, failed), (0, 2));
+    }
+
+    /// The queue keeps the UIDVALIDITY a change was made under.
+    #[tokio::test]
+    async fn queued_changes_keep_their_uidvalidity() {
+        let (_dir, core) = core_with_renumbered_folders(1).await;
+        core.queue_flags("a", vec![Target { id: 10, uid: 5, folder_id: 1 }], vec!["\\Seen".into()], vec![]).await.unwrap();
+        core.queue_expunge("a", vec![Target { id: 12, uid: 7, folder_id: 2 }]).await.unwrap();
+        let kept: Vec<Option<i64>> = core.read(|c| c.prepare("select uidvalidity from pending_changes order by id")?.query_map([], |r| r.get(0))?.collect()).await.unwrap();
+        assert_eq!(kept, vec![Some(100), Some(100)]);
+        // before the mirror is dropped, rows without one get the mirror's
+        core.read(|c| {
+            c.execute("insert into pending_changes (account_id, folder_id, uid, action, created_at) values ('a', 1, 9, 'expunge', 0)", [])?;
+            c.execute("insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until) values ('a', 3, 'Snoozed', 4, 'INBOX', 0)", [])?;
+            crate::sync::pin_uidvalidity(c, 1)?;
+            crate::sync::pin_uidvalidity(c, 3)
+        })
+        .await
+        .unwrap();
+        let pinned: (Option<i64>, Option<i64>) = core
+            .read(|c| c.query_row("select (select uidvalidity from pending_changes where uid = 9), (select uidvalidity from snoozes)", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .await
+            .unwrap();
+        assert_eq!(pinned, (Some(100), Some(100)));
+    }
+
+    /// Deleting for good (from the Trash) and marking read by a UID from before the renumbering is refused (410), and
+    /// nothing is done on the server.
+    #[tokio::test]
+    async fn actions_on_a_renumbered_folder_are_refused() {
+        let (port, seen) = renumbered_server().await;
+        let (_dir, core) = core_with_renumbered_folders(port).await;
+        let e = core.delete_message("12").await.unwrap_err();
+        assert!(matches!(&e, Error::Refused(Refusal::Gone, m) if m.contains("UIDVALIDITY")), "{e:?}");
+        let e = core.bulk(json!({ "action": "read", "messageIds": ["10", "11"] })).await.unwrap_err();
+        assert!(matches!(&e, Error::Refused(Refusal::Gone, _)), "{e:?}");
+        assert!(acted(&seen).is_empty(), "{:?}", acted(&seen));
+    }
+
+    /// A snooze whose UID was learnt before Snoozed was renumbered is let go: its message is not moved.
+    #[tokio::test]
+    async fn snoozes_from_before_a_renumbering_are_let_go() {
+        let (port, seen) = renumbered_server().await;
+        let (_dir, core) = core_with_renumbered_folders(port).await;
+        core.read(|c| {
+            c.execute("insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until, uidvalidity) values ('a', 3, 'Snoozed', 4, 'INBOX', 0, 100)", [])
+        })
+        .await
+        .unwrap();
+        core.wake_snoozes().await;
+        assert!(acted(&seen).is_empty(), "{:?}", acted(&seen));
+        let left: i64 = core.read(|c| c.query_row("select count(*) from snoozes", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(left, 0);
+    }
 }

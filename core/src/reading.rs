@@ -59,6 +59,8 @@ pub(crate) struct Msg {
     pub account_id: String,
     pub folder_path: String,
     pub folder_special: Option<String>,
+    /// The folder's UIDVALIDITY as the mirror has it: what `uid` means something under.
+    pub folder_uidvalidity: Option<i64>,
 }
 
 /// A parsed body as it's cached: what the parser gave, and the sanitised HTML.
@@ -147,6 +149,7 @@ fn refused(r: Refusal, m: &str) -> Error {
 fn imap_refused(e: ImapError) -> Error {
     match e {
         ImapError::Lost(m) => Error::Refused(Refusal::Lost, m),
+        ImapError::UidsChanged(m) => Error::Refused(Refusal::Gone, m),
         e => Error::Refused(Refusal::Unavailable, e.to_string()),
     }
 }
@@ -192,7 +195,7 @@ impl Core {
         self.read(move |c| {
             c.query_row(
                 "select m.id, m.folder_id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size,
-                        m.message_id, m.to_addrs, m.cc_addrs, f.account_id, f.path, f.special_use
+                        m.message_id, m.to_addrs, m.cc_addrs, f.account_id, f.path, f.special_use, f.uidvalidity
                  from messages m join folders f on f.id = m.folder_id
                  where m.id = ?1 and ((f.rights is null and (f.namespace = 'personal' or f.selectable)) or instr(f.rights, 'r') > 0)",
                 [id],
@@ -215,6 +218,7 @@ impl Core {
                         account_id: r.get(13)?,
                         folder_path: r.get(14)?,
                         folder_special: r.get(15)?,
+                        folder_uidvalidity: r.get(16)?,
                     })
                 },
             )
@@ -224,7 +228,8 @@ impl Core {
         .ok_or_else(not_found)
     }
 
-    /// Runs `f` on a connection with the message's folder open (read-only unless `write`).
+    /// Runs `f` on a connection with the message's folder open (read-only unless `write`). Refused when the folder's
+    /// UIDVALIDITY is no longer the mirror's (the message's UID may name another message now): the folder is synced.
     pub(crate) async fn in_folder<T>(
         &self,
         m: &Msg,
@@ -233,13 +238,23 @@ impl Core {
     ) -> Result<T, Error> {
         let (imap, _) = self.account_servers(&m.account_id).await?;
         let mut s = Session::open(&imap).await.map_err(imap_refused)?;
-        let opened = if write { s.select(&m.folder_path).await.map(|_| ()) } else { s.examine(&m.folder_path).await };
+        let kept = crate::sync::kept_uidvalidity(m.folder_uidvalidity);
+        let opened = if write { s.select_kept(&m.folder_path, kept).await } else { s.examine_kept(&m.folder_path, kept).await };
         let r = match opened {
-            Ok(()) => f(&mut s).await,
+            Ok(_) => f(&mut s).await,
             Err(e) => Err(e),
         };
         s.logout().await;
+        self.resync_if_renumbered(&r, m.folder_id);
         r.map_err(imap_refused)
+    }
+
+    /// A folder found renumbered on the server (a new UIDVALIDITY) is mirrored afresh at once.
+    pub(crate) fn resync_if_renumbered<T>(&self, r: &Result<T, ImapError>, folder_id: i64) {
+        if let Err(ImapError::UidsChanged(_)) = r {
+            crate::note!("folder {folder_id} has a new UIDVALIDITY on the server; nothing was done with its old UIDs, syncing it");
+            self.sync_soon(folder_id);
+        }
     }
 
     /// The message's source, from the mail server.
@@ -272,8 +287,12 @@ impl Core {
     }
 
     pub(crate) async fn store_body(&self, id: i64, mut body: Cached) -> Result<Cached, Error> {
-        if body.body.html.is_some() && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION) {
-            body.safe = body.body.html.as_deref().map(|h| sanitize::sanitize(h, true));
+        if let Some(html) = body.body.html.clone()
+            && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION)
+        {
+            // cleaning a big HTML body is slow CPU work: it runs on a blocking thread, as in safe_html_of, so a heavy
+            // mail (prefetched with no one opening it) never holds up one of the few async threads the core runs on
+            body.safe = Some(blocking(move || sanitize::sanitize(&html, true)).await?);
         }
         let sealed = self.secrets.seal_bound(&serde_json::to_string(&body).expect("a body serialises"), &bound(id))?;
         // the message may be gone meanwhile (moved, deleted): then there's nothing to keep
@@ -641,15 +660,18 @@ impl Core {
 
     /// Runs `f` on the message's folder; the mail server's own error, so offline changes can tell "can't be reached".
     fn on_server<T>(&self, m: &Msg, f: impl AsyncFnOnce(&mut Session) -> Result<T, ImapError>) -> impl Future<Output = Result<T, ImapError>> {
-        let (core, account, path) = (self.clone(), m.account_id.clone(), m.folder_path.clone());
+        let (core, account, path, fid) = (self.clone(), m.account_id.clone(), m.folder_path.clone(), m.folder_id);
+        let kept = crate::sync::kept_uidvalidity(m.folder_uidvalidity);
         async move {
             let (imap, _) = core.account_servers(&account).await.map_err(|e| ImapError::Refused(e.to_string()))?;
             let mut s = Session::open(&imap).await?;
-            let r = match s.select(&path).await {
+            // the UID is the mirror's: only while the folder keeps its UIDVALIDITY (RFC 3501 §2.3.1.1)
+            let r = match s.select_kept(&path, kept).await {
                 Ok(_) => f(&mut s).await,
                 Err(e) => Err(e),
             };
             s.logout().await;
+            core.resync_if_renumbered(&r, fid);
             r
         }
     }
@@ -786,36 +808,38 @@ impl Core {
     async fn prefetch_now(&self, account_id: &str, limit: i64) -> Result<(), Error> {
         let days = offline_days();
         let (a, since) = (account_id.to_string(), store::now_ms() - days * 86_400_000);
-        let rows: Vec<(i64, u32, String)> = self
+        let rows: Vec<(i64, u32, String, Option<i64>)> = self
             .read(move |c| {
                 let q = if days > 0 {
-                    "select m.id, m.uid, f.path from messages m join folders f on f.id = m.folder_id
+                    "select m.id, m.uid, f.path, f.uidvalidity from messages m join folders f on f.id = m.folder_id
                      where f.account_id = ?1 and m.size < ?3 and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')
                        and m.date > ?4 and not exists (select 1 from message_bodies b where b.message_id = m.id)
                      order by (f.special_use = '\\Inbox') desc, m.date desc, m.id desc limit max(?2, 300)"
                 } else {
-                    "select m.id, m.uid, f.path from messages m join folders f on f.id = m.folder_id
+                    "select m.id, m.uid, f.path, f.uidvalidity from messages m join folders f on f.id = m.folder_id
                      where f.account_id = ?1 and f.special_use = '\\Inbox' and m.size < ?3 and ?4 = ?4
                        and not exists (select 1 from message_bodies b where b.message_id = m.id)
                      order by m.date desc, m.id desc limit ?2"
                 };
-                c.prepare(q)?.query_map(params![a, limit, PREFETCH_MAX_BYTES, since], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get(2)?)))?.collect()
+                c.prepare(q)?.query_map(params![a, limit, PREFETCH_MAX_BYTES, since], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get(2)?, r.get(3)?)))?.collect()
             })
             .await?;
         if rows.is_empty() {
             return Ok(());
         }
-        let mut by_folder: Vec<(String, Vec<(i64, u32)>)> = Vec::new();
-        for (id, uid, path) in rows {
-            match by_folder.iter_mut().find(|(p, _)| *p == path) {
-                Some((_, l)) => l.push((id, uid)),
-                None => by_folder.push((path, vec![(id, uid)])),
+        #[allow(clippy::type_complexity)]
+        let mut by_folder: Vec<(String, Option<i64>, Vec<(i64, u32)>)> = Vec::new();
+        for (id, uid, path, uv) in rows {
+            match by_folder.iter_mut().find(|(p, _, _)| *p == path) {
+                Some((_, _, l)) => l.push((id, uid)),
+                None => by_folder.push((path, uv, vec![(id, uid)])),
             }
         }
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(imap_refused)?;
-        for (path, list) in by_folder {
-            if s.examine(&path).await.is_err() {
+        for (path, uv, list) in by_folder {
+            // (a renumbered folder: its UIDs may name other messages, whose bodies mustn't be kept as these)
+            if s.examine_kept(&path, crate::sync::kept_uidvalidity(uv)).await.is_err() {
                 continue;
             }
             let uids: Vec<u32> = list.iter().map(|(_, u)| *u).collect();
@@ -943,5 +967,47 @@ mod tests {
         assert_eq!(unfold_headers("A: 1\r\n  2\r\nB: 3"), "A: 1 2\r\nB: 3");
         assert_eq!(cut_utf16("a😀b", 2), "a");
         assert_eq!(cut_utf16("a😀b", 3), "a😀");
+    }
+
+    /// `store_body` (reached by prefetch, with no one opening the mail) cleaned the HTML
+    /// right on the async thread, so a heavy mail stopped everything else the core was doing until it finished. A
+    /// ticker task on the same (single-threaded) runtime must keep ticking while a slow body is stored.
+    #[tokio::test]
+    async fn storing_a_heavy_body_does_not_hold_up_the_async_thread() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        // the attack from the report (a 20,000-declaration rule and 100,000 matching tags), plus a big plain body so
+        // cleaning takes a while even with the style limits
+        let decls: String = (0..20_000).map(|i| format!("a{i}:x;")).collect();
+        let html = format!("<style>p{{{decls}}}</style>{}{}", "<p>".repeat(100_000), "<div>word</div>".repeat(100_000));
+        let alone = Instant::now();
+        sanitize::sanitize(&html, true);
+        let alone = alone.elapsed();
+
+        let ticks = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        let ticker = tokio::spawn({
+            let ticks = ticks.clone();
+            async move {
+                loop {
+                    ticks.lock().unwrap().push(Instant::now());
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        });
+        tokio::task::yield_now().await;
+        let body = Body { html: Some(html), text: String::new(), attachments: vec![], headers: Default::default() };
+        let start = Instant::now();
+        let stored = core.store_body(1, Cached { body, safe: None }).await.unwrap();
+        let took = start.elapsed();
+        ticker.abort();
+        assert!(stored.safe.is_some());
+        let ticks = ticks.lock().unwrap();
+        let during = ticks.iter().filter(|t| **t >= start).count() as u32;
+        assert!(took < Duration::from_secs(30), "storing took {took:?}");
+        // the ticker kept running for at least a quarter of the time the cleaning takes (one tick per 5 ms, or a bit fewer)
+        let expected = (alone.as_millis() / 5) as u32;
+        assert!(during > expected / 4, "the ticker ticked {during} times while storing took {took:?}; cleaning alone takes {alone:?}");
     }
 }
