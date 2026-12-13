@@ -802,8 +802,8 @@ body.resizing iframe { pointer-events: none; }
 /* a row of icon buttons at the top of a right-click menu: the everyday actions, one click each */
 .ctx-iconrow { display: flex; gap: 2px; }
 .ctx-panel .ctx-iconrow .menu-icon { flex: 1; width: auto; min-width: 32px; justify-content: center; padding: 0; height: 34px; }
-.ctx-sub { overflow-y: auto; position: absolute; left: calc(100% - 4px); top: -5px; z-index: 2; pointer-events: auto; max-height: 70vh; min-width: 200px; }
-.ctx-sub.flip { left: auto; right: calc(100% - 4px); }
+/* a submenu is placed on the screen beside its row (ContextMenu.tsx), so a scrolling menu around it cannot cut it off */
+.ctx-sub { overflow-y: auto; position: fixed; z-index: 2; pointer-events: auto; max-height: 70vh; min-width: 200px; }
 .ctx-panel .menu-item { width: 100%; }
 .msg-row.ctx-target .msg { background: var(--c-press); }
 /* views that span every account sit above the account, so the account's folders do not look like their children */
