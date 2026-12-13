@@ -508,9 +508,25 @@ fn judge(sig: Option<&Signature>, checked: Option<Result<(), (String, bool)>>, k
         return i;
     }
     let (key, _) = found.expect("checked above");
-    let mut i = if !key.emails.iter().any(|e| *e == from.to_lowercase()) {
+    let sender = from.to_lowercase();
+    // a key you imported, made or got from their provider, for this sender: only such a key vouches for them
+    let vouched = |k: &StoredKey| !k.from_mail_only() && k.emails.contains(&sender);
+    let mut i = if !key.emails.contains(&sender) {
         let who = if key.emails.is_empty() { "someone else".to_string() } else { key.emails.join(", ") };
         SignatureInfo::new(Protocol::Pgp, SignatureStatus::Mismatch, format!("The signature is correct, but the key belongs to {who}, not the sender ({from})."))
+    } else if !vouched(key) && known.iter().any(|(k, _)| vouched(k)) {
+        // anyone can put a key in a mail header with any address: yours for the sender wins
+        SignatureInfo::new(
+            Protocol::Pgp,
+            SignatureStatus::Mismatch,
+            format!("The signature is correct, but it was made with a key that came with a message, not the key you have for {from}."),
+        )
+    } else if key.from_mail_only() {
+        SignatureInfo::new(
+            Protocol::Pgp,
+            SignatureStatus::Untrusted,
+            "The signature is correct, but the key only came with the sender's mail, so nothing shows it is theirs. Import their key to check their signatures.",
+        )
     } else {
         SignatureInfo::new(Protocol::Pgp, SignatureStatus::Valid, "The signature is correct and the key is in your key list.")
     };

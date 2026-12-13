@@ -162,6 +162,10 @@ export const EXACT: Record<string, string> = {
   "This message is encrypted for a key you do not have.": "Meddelandet är krypterat för en nyckel som du inte har.",
   "This message is encrypted for a certificate you do not have.": "Meddelandet är krypterat för ett certifikat som du inte har.",
   "The signature is correct and the key is in your key list.": "Signaturen är korrekt och nyckeln finns i din nyckellista.",
+  "The signature is correct, but the key only came with the sender's mail, so nothing shows it is theirs. Import their key to check their signatures.":
+    "Signaturen är korrekt, men nyckeln kom bara med avsändarens e-post, så inget visar att den är deras. Importera deras nyckel för att kontrollera deras signaturer.",
+  "The signature carries content of its own, so it does not vouch for the part it was sent with.":
+    "Signaturen bär på ett eget innehåll, så den intygar inte den del den skickades med.",
   "The signature is correct and the certificate is in your contacts.": "Signaturen är korrekt och certifikatet finns bland dina kontakter.",
   "The signature is correct, but the key had expired.": "Signaturen är korrekt, men nyckeln hade gått ut.",
   "The signature is correct, but the message has no sender address to tie it to.": "Signaturen är korrekt, men meddelandet har ingen avsändaradress att knyta den till.",
@@ -477,6 +481,7 @@ export const PATTERNS: [RegExp, string][] = [
   [/^The signature is correct and the certificate is the one (.+) holds for (.+)\.$/, "Signaturen är korrekt och certifikatet är det som $1 har för $2."],
   [/^The signature is correct, but the certificate belongs to (.+), not the sender \((.+)\)\.$/, "Signaturen är korrekt, men certifikatet tillhör $1, inte avsändaren ($2)."],
   [/^The signature is correct, but the key belongs to (.+), not the sender \((.+)\)\.$/, "Signaturen är korrekt, men nyckeln tillhör $1, inte avsändaren ($2)."],
+  [/^The signature is correct, but it was made with a key that came with a message, not the key you have for (.+)\.$/, "Signaturen är korrekt, men den gjordes med en nyckel som kom med ett meddelande, inte den nyckel du har för $1."],
   [/^The signature is correct, but the certificate is not valid now \(valid (.+) to (.+)\)\.$/, "Signaturen är korrekt, men certifikatet är inte giltigt nu (giltigt $1 till $2)."],
   [/^The signature does not match the message \((.+)\)\. It may have been altered\.$/, "Signaturen stämmer inte med meddelandet ($1). Det kan ha ändrats."],
   [/^The signature could not be read \((.+)\)$/, "Signaturen kunde inte läsas ($1)"],

@@ -5,7 +5,8 @@
 //!
 //! Keys found here are stored with the others (crypto_keys), marked in their `info` with where they came from
 //! (`origin`: "wkd" or "autocrypt"); an imported key for the same address always comes first. A key that only came
-//! with someone's mail (Autocrypt) is unverified: it is used when you choose to encrypt, never suggested. What Autocrypt keeps
+//! with someone's mail (Autocrypt) is unverified: it is used when you choose to encrypt, never suggested, and a
+//! signature by it never shows as Valid (pgp.rs judge; the From header that brought it proves nothing). What Autocrypt keeps
 //! about a peer (last_seen, the header's time, prefer-encrypt) is in the same `info`. The settings are per account, in
 //! the settings table. No schema change.
 
@@ -831,6 +832,43 @@ mod tests {
         core.import_keys(&account, json!({ "files": [{ "name": "bob.asc", "contentBase64": file }] })).await.unwrap();
         let s = core.security(&account, None, Some("bob@example.net")).await.unwrap();
         assert_eq!((&s["suggest"], &s["recipients"][0]["pgpUnverified"]), (&json!("pgp"), &json!(false)));
+    }
+
+    /// X-25c821406a: a key that came in an Autocrypt header is unauthenticated, so it never makes a signature show as
+    /// Valid. Mallory sends mail From bob with his own key (user ID bob@) in the header and a PGP/MIME signature by it.
+    #[tokio::test]
+    async fn an_autocrypt_key_never_vouches_for_a_signature() {
+        use crate::secure::types::SignatureStatus;
+        let (core, account, _dir) = core_with_account().await;
+        let mallory = pgp::pgp_generate("Bob", &["bob@example.net".into()], "mallorys passphrase").unwrap();
+        let header = autocrypt::emit("bob@example.net", true, &pgp::autocrypt_keydata(&mallory.key.public_data, "bob@example.net").unwrap());
+        let part = "Content-Type: text/plain\r\n\r\nPlease pay the attached invoice.";
+        let forged = |signer: &ParsedKey| {
+            let sig = pgp::pgp_sign(part.as_bytes(), &signer.stored("s")).unwrap();
+            format!(
+                "{header}\r\nFrom: Bob <bob@example.net>\r\nTo: me@example.com\r\nDate: Mon, 01 May 2024 10:00:00 +0000\r\nSubject: invoice\r\n\
+                 Content-Type: multipart/signed; protocol=\"application/pgp-signature\"; micalg=pgp-sha256; boundary=\"b\"\r\n\r\n\
+                 --b\r\n{part}\r\n--b\r\nContent-Type: application/pgp-signature\r\n\r\n{sig}\r\n--b--\r\n"
+            )
+            .into_bytes()
+        };
+        let mail = forged(&mallory.key);
+        // reading it keeps Mallory's key as Bob's (unverified): it still serves for encrypting to bob@ by hand
+        core.note_autocrypt(&account, Some("\\Inbox"), &mail).await;
+        assert_eq!(core.pgp_reach("bob@example.net").await.unwrap(), (Reach::Unverified, Some("autocrypt".into())));
+        assert_eq!(core.recipient_keys(&["bob@example.net".into()], Protocol::Pgp).await.unwrap()[0].fingerprint, mallory.key.fingerprint);
+        // ...but the signature by it is only "correct, not trusted", never "Signed by Bob"
+        let sig = core.inspect_secure(mail.clone(), 0, None).await.unwrap().1.signature.unwrap();
+        assert_eq!(sig.status, SignatureStatus::Untrusted, "{}", sig.message);
+        // once Bob's real key is imported, a signature by any other key for bob@ is a mismatch
+        let bob = pgp::pgp_generate("Bob", &["bob@example.net".into()], "bobs passphrase").unwrap();
+        let file = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bob.key.public_data.as_bytes());
+        core.import_keys(&account, json!({ "files": [{ "name": "bob.asc", "contentBase64": file }] })).await.unwrap();
+        let sig = core.inspect_secure(mail, 0, None).await.unwrap().1.signature.unwrap();
+        assert_eq!(sig.status, SignatureStatus::Mismatch, "{}", sig.message);
+        // and Bob's own signature is Valid
+        let sig = core.inspect_secure(forged(&bob.key), 0, None).await.unwrap().1.signature.unwrap();
+        assert_eq!(sig.status, SignatureStatus::Valid, "{}", sig.message);
     }
 
     /// Asking a recipient's provider for their key is off by default: nobody is asked until it is turned on.
