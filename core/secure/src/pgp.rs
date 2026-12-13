@@ -769,7 +769,7 @@ mod tests {
         assert!(pgp_generate("A", &["a@b.se".into()], "short").is_err());
     }
 
-    /// Security audit F-f5d7b5109a: an encrypted message whose compressed contents unpack to more than the limit is
+    /// An encrypted message whose compressed contents unpack to more than the limit is
     /// refused, without first reading it all into memory. The limit here is 16 MB instead of the app's 256 MB, so the
     /// test doesn't spend minutes compressing zeros; the code path is the same.
     #[test]
@@ -799,7 +799,7 @@ mod tests {
         assert_eq!(pgp_decrypt(&fine, std::slice::from_ref(&me), &[], "").data.as_deref(), Some(&b"hello compressed"[..]));
     }
 
-    /// Security audit F-f5d7b5109a: compressed data inside compressed data inside ... is refused past
+    /// Compressed data inside compressed data inside ... is refused past
     /// MAX_COMPRESSION_LAYERS. The layers here use the "uncompressed" method, so each costs only a few bytes.
     #[test]
     fn many_compression_layers_are_refused() {

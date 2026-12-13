@@ -319,7 +319,7 @@ mod tests {
         assert_eq!(rights_of("* OK whatever"), None);
     }
 
-    /// Security audit F-efbc4d0821: a server naming a literal of 18446744073709551615 bytes made the app try to set
+    /// A server naming a literal of 18446744073709551615 bytes made the app try to set
     /// aside that much memory (and abort); a line with no end grew without bound. Both now fail just that answer.
     #[tokio::test]
     async fn huge_literals_and_lines_are_refused() {

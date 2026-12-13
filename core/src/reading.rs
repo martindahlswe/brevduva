@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(cut_utf16("a😀b", 3), "a😀");
     }
 
-    /// Security audit X-c86da043ce: store_body (reached by prefetch, with no one opening the mail) cleaned the HTML
+    /// `store_body` (reached by prefetch, with no one opening the mail) cleaned the HTML
     /// right on the async thread, so a heavy mail stopped everything else the core was doing until it finished. A
     /// ticker task on the same (single-threaded) runtime must keep ticking while a slow body is stored.
     #[tokio::test]

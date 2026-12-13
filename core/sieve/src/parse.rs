@@ -487,7 +487,7 @@ pub fn parse_script(text: &str) -> Option<Config> {
 mod tests {
     use super::*;
 
-    /// Security audit F-74d059a7a2: scripts nested 100,000 levels deep give None instead of using up the stack. Run on
+    /// Scripts nested 100,000 levels deep give None instead of using up the stack. Run on
     /// a thread with a normal 2 MB stack: without the nesting limit the whole test program aborts with a stack overflow.
     #[test]
     fn deep_nesting_is_refused() {

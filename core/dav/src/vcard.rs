@@ -1072,7 +1072,7 @@ mod tests {
 
     #[test]
     fn a_member_with_a_letter_across_byte_9_is_no_panic() {
-        // F-e722193020: one such card made contact sync panic on every run
+        // one such card made contact sync panic on every run
         let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:g\r\nFN:Group\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:12345678\u{e9}\r\nEND:VCARD\r\n";
         let _ = summary_of(card);
         let _ = parse_card(card);

@@ -607,7 +607,7 @@ mod tests {
 
     #[test]
     fn millions_of_continuation_lines_are_read_in_linear_time() {
-        // F-09606dbca2: each continuation line made the whole joined line be read again, so this took hours
+        // each continuation line made the whole joined line be read again, so this took hours
         let mut text = String::from("BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nDESCRIPTION;ENCODING=QUOTED-PRINTABLE:a=\r\n");
         for _ in 0..300_000 {
             text.push_str("x=\r\n");

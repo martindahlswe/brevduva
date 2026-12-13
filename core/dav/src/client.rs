@@ -698,7 +698,7 @@ mod tests {
 
     #[test]
     fn server_text_with_a_letter_across_byte_7_is_no_panic() {
-        // F-4e2e44738e: "#00000é" has é across byte 7
+        // "#00000é" has é across byte 7
         assert_eq!(color_of("#00000\u{e9}"), "");
         assert_eq!(color_of("#A0B0C0FF"), "#a0b0c0");
         let ms = |prop: &str| format!(r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/p/</d:href><d:propstat><d:prop>{prop}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#);

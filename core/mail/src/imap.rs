@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(plain("OVERQUOTA").unwrap(), "The mailbox is full: it is over its storage quota on the mail server.");
     }
 
-    /// Security audit X-1d7122b301: a server that answers a command with untagged lines and never the final OK made
+    /// A server that answers a command with untagged lines and never the final OK made
     /// the app keep every line until memory ran out. Past the limit (lowered here so the test is quick) the command
     /// fails as a lost connection.
     #[tokio::test]

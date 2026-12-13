@@ -1458,7 +1458,7 @@ mod tests {
 
     #[test]
     fn rule_values_out_of_range_are_refused() {
-        // F-ce04055509: a trailing letter skipped the range check; X-6e9592d694: so did an exponent ("1e-17" is about 1),
+        // a trailing letter skipped the range check; so did an exponent ("1e-17" is about 1),
         // and the leading digits, 1e17, were kept
         for v in [
             "FREQ=DAILY;BYHOUR=99999999999999999x",
@@ -1469,7 +1469,7 @@ mod tests {
         ] {
             assert!(Recur::from_ical(v).is_err(), "{v}");
         }
-        // F-4c580f6308: INTERVAL had no upper bound
+        // INTERVAL had no upper bound
         assert!(Recur::from_ical("FREQ=DAILY;INTERVAL=99999999999999999").is_err());
         assert!(Recur::from_ical(&format!("FREQ=DAILY;INTERVAL={}", limits::MAX_INTERVAL + 1)).is_err());
         assert_eq!(Recur::from_ical(&format!("FREQ=DAILY;INTERVAL={}", limits::MAX_INTERVAL)).unwrap().interval, limits::MAX_INTERVAL);
@@ -1478,7 +1478,7 @@ mod tests {
 
     #[test]
     fn a_rule_that_never_finds_its_first_day_gives_up() {
-        // X-43da82c437: the fifth Monday of every fourth February never comes, and setting the rule up looped for ever
+        // the fifth Monday of every fourth February never comes, and setting the rule up looped for ever
         let r = quickly(20, || {
             let rule = Rc::new(Recur::from_ical("FREQ=MONTHLY;INTERVAL=48;BYDAY=5MO").unwrap());
             RecurIterator::new(rule, Time::new(2025, 2, 1, 9, 0, 0, false, super::super::Zone::Utc)).map(|it| it.completed)

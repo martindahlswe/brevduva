@@ -409,7 +409,7 @@ mod tests {
         Meta { subject: subject.into(), date: days * 86_400_000, people: people.iter().map(|p| p.to_string()).collect(), referenced, thread: None }
     }
 
-    /// Security audit F-6673723694: joining 100,000 new keys one by one to the same message used to make a chain of
+    /// Joining 100,000 new keys one by one to the same message used to make a chain of
     /// 100,000 links, and find() recursed once per link until the stack overflowed and the app aborted.
     #[test]
     fn a_long_chain_of_references_does_not_overflow_the_stack() {

@@ -855,7 +855,7 @@ mod tests {
         assert!(smime_encrypt(entity, &[me]).is_err());
     }
 
-    /// F-8530feb535: Alice's opaque-signed blob sent as the detached signature of the attacker's
+    /// Alice's opaque-signed blob sent as the detached signature of the attacker's
     /// text must not make that text show as signed by Alice.
     #[test]
     fn opaque_blob_does_not_sign_other_text() {
@@ -875,7 +875,7 @@ mod tests {
         assert_eq!(same.status, SignatureStatus::Invalid);
     }
 
-    /// Security audit F-357486ac8c: a signature packed with hundreds of certificates has only the first
+    /// A signature packed with hundreds of certificates has only the first
     /// MAX_EMBEDDED_CERTS looked at, and the certificate the signer names is tried first.
     #[test]
     fn embedded_certificates_are_capped() {

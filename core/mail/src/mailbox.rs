@@ -1234,7 +1234,7 @@ mod tests {
         assert_eq!(s.copied_into(), Some(77));
     }
 
-    /// Security audit F-4b659d2463: a COPYUID of 1:4294967295 made the app write out 4 billion UIDs twice (about
+    /// A COPYUID of 1:4294967295 made the app write out 4 billion UIDs twice (about
     /// 2 x 17 GB) from one short line. Now a COPYUID naming more UIDs than were copied is ignored.
     #[tokio::test]
     async fn a_copyuid_wider_than_the_copy_is_ignored() {

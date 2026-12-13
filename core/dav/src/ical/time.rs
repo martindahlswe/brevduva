@@ -917,7 +917,7 @@ mod tests {
 
     #[test]
     fn huge_durations_are_refused_and_huge_day_counts_take_no_time() {
-        // F-f8564e556d: DURATION:P99999999999999999D made putting a time right take about 3e15 rounds
+        // DURATION:P99999999999999999D made putting a time right take about 3e15 rounds
         for v in ["P99999999999999999D", "PT99999999999999999H", "P99999999999999999W", "-PT99999999999999999S", "P36600DT99999999H"] {
             assert!(Duration::from_string(v).is_err(), "{v}");
         }
@@ -934,7 +934,7 @@ mod tests {
 
     #[test]
     fn a_time_zone_with_endless_offset_changes_is_cut_short() {
-        // F-6f2f86b116: a part changing every second since 1970 made about 1.9e9 changes when a time was converted
+        // a part changing every second since 1970 made about 1.9e9 changes when a time was converted
         let src = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:19700101T000000\r\n\
             RRULE:FREQ=SECONDLY\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19700101T000000\r\n\
             RRULE:FREQ=SECONDLY;INTERVAL=2\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR";

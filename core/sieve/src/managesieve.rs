@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(extensions_of(&lines[..1]), None);
     }
 
-    /// Security audit F-248cd64a05: a server that answers LISTSCRIPTS with endless lines (short ones, or long ones)
+    /// A server that answers LISTSCRIPTS with endless lines (short ones, or long ones)
     /// must make that command fail soon, not fill the memory until the read deadline.
     #[tokio::test]
     async fn endless_reply_is_cut_off() {

@@ -257,7 +257,7 @@ mod tests {
         assert!(out.contains(r#"<img class="a" style="color:blue" />"#), "{out}");
     }
 
-    /// Security audit F-926eb5150d: a 20,000-declaration rule and 100,000 matching tags (about 0.5 MB of mail) made
+    /// A 20,000-declaration rule and 100,000 matching tags (about 0.5 MB of mail) made
     /// about 14 GB of output and hung; a long run of "@;" took quadratic time. Both now finish at once.
     #[test]
     fn a_huge_style_block_is_not_inlined() {

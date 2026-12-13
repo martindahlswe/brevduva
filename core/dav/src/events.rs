@@ -2332,7 +2332,7 @@ mod limit_tests {
 
     #[test]
     fn a_letter_across_byte_7_of_an_attendee_is_no_panic() {
-        // F-9c503c3cc5: the calendar view panicked on this event every time
+        // the calendar view panicked on this event every time
         let ev = expand_2025(object("DTEND:20240101T100000Z\r\nRRULE:FREQ=DAILY\r\nORGANIZER:abcdef\u{e9}@x\r\nATTENDEE:abcdef\u{e9}@x\r\nATTENDEE:MAILTO:a@x\r\n")).unwrap();
         assert_eq!(ev.len(), 365);
         assert_eq!(strip_mailto("abcdef\u{e9}@x"), "abcdef\u{e9}@x");
@@ -2341,7 +2341,7 @@ mod limit_tests {
 
     #[test]
     fn an_interval_that_wraps_the_fast_forward_takes_no_time() {
-        // X-8fa5416b7f: 86,400,000 x INTERVAL wrapped round to 1024, which moved the start by about 9e18 days
+        // 86,400,000 x INTERVAL wrapped round to 1024, which moved the start by about 9e18 days
         let mut inv: u64 = 84_375; // the inverse of 84375 mod 2^64 (Newton's method), so 86,400,000 x I = 1024
         for _ in 0..6 {
             inv = inv.wrapping_mul(2u64.wrapping_sub(84_375u64.wrapping_mul(inv)));
@@ -2357,7 +2357,7 @@ mod limit_tests {
 
     #[test]
     fn huge_rule_values_take_no_time() {
-        // F-4c580f6308, F-ce04055509, X-6e9592d694: each made expanding the event spin for hours or years
+        // each of these made expanding the event spin for hours or years
         for rule in [
             "FREQ=DAILY;INTERVAL=99999999999999999",
             "FREQ=WEEKLY;INTERVAL=99999999999999999",
@@ -2366,7 +2366,6 @@ mod limit_tests {
             "FREQ=DAILY;BYHOUR=99999999999999999e-17",
             "FREQ=MONTHLY;BYMONTHDAY=-99999999999999999e-17",
             "FREQ=YEARLY;BYYEARDAY=99999999999999999x",
-            // X-43da82c437
             "FREQ=MONTHLY;INTERVAL=48;BYDAY=5MO",
         ] {
             let data = object(&format!("DTEND:20240101T100000Z\r\nRRULE:{rule}\r\n")).replace("20240101T", "20250201T");
@@ -2376,7 +2375,6 @@ mod limit_tests {
 
     #[test]
     fn a_huge_duration_takes_no_time() {
-        // F-f8564e556d
         for d in ["P99999999999999999D", "PT99999999999999999H", "-P99999999999999999W"] {
             assert!(expand_2025(object(&format!("DURATION:{d}\r\nRRULE:FREQ=DAILY\r\n"))).is_err(), "{d}");
         }
@@ -2384,7 +2382,7 @@ mod limit_tests {
 
     #[test]
     fn a_time_zone_that_changes_every_second_takes_no_time() {
-        // F-6f2f86b116, reached through the event's own VTIMEZONE
+        // an endless time zone, reached through the event's own VTIMEZONE
         let data = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
             DTSTART:19700101T000000\r\nRRULE:FREQ=SECONDLY\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:x\r\n\
             DTSTART;TZID=X:20250301T090000\r\nDTEND;TZID=X:20250301T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
@@ -2393,7 +2391,7 @@ mod limit_tests {
 
     #[test]
     fn many_series_with_many_changes_stay_within_the_budget() {
-        // F-c96e938e55: every series read every changed occurrence again (masters x exceptions)
+        // every series read every changed occurrence again (masters x exceptions)
         let mut data = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
         for i in 0..20_000 {
             data.push_str(&format!("BEGIN:VEVENT\r\nUID:s{i}\r\nDTSTART:20250101T090000Z\r\nDTEND:20250101T100000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\nEND:VEVENT\r\n"));
@@ -2408,7 +2406,7 @@ mod limit_tests {
 
     #[test]
     fn an_import_of_too_many_events_is_refused_before_the_work() {
-        // F-ac09b4a33d: 200,000 events were grouped by comparing each UID with every one before
+        // 200,000 events were grouped by comparing each UID with every one before
         let mut ics = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
         for i in 0..200_000 {
             ics.push_str(&format!("BEGIN:VEVENT\r\nUID:u{i}\r\nDTSTART:20250101T090000Z\r\nEND:VEVENT\r\n"));

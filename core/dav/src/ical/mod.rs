@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn components_nested_too_deep_are_refused() {
-        // F-19e17a52d6: 100,000 levels (1.4 MB) made a tree whose drop overflowed the stack and aborted the app
+        // 100,000 levels (1.4 MB) made a tree whose drop overflowed the stack and aborted the app
         let n = 100_000;
         let text = format!("{}{}", "BEGIN:X\r\n".repeat(n), "END:X\r\n".repeat(n));
         let e = crate::limit_tests::quickly(20, move || parse(&text).map(|_| ())).unwrap_err();

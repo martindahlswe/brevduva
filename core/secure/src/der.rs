@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(uint(&[0x80]), vec![2, 2, 0, 0x80]);
     }
 
-    /// Security audit F-602240cf64: tens of KB of `30 80` (a SEQUENCE of indefinite length inside another, over and
+    /// Tens of KB of `30 80` (a SEQUENCE of indefinite length inside another, over and
     /// over) must give an error, not use up the stack. Run on a thread with a normal 2 MB stack, as the app does:
     /// without the depth limit the whole test program aborts with a stack overflow.
     #[test]
