@@ -18,6 +18,20 @@ All notable changes to Brevduva are documented here. The format follows
 - The calendar's repeat-rule code, ported from ical.js, is marked as the Mozilla Public License 2.0 it comes under, and
   NOTICE describes the Tauri app instead of the Electron one.
 
+### Security
+
+- **A signature only vouches for what it signed (S/MIME).** Someone could take a message a correspondent signed and
+  sent with the content inside the signature, put it under text of their own as a separate signature, and the reader
+  showed their text as signed by that correspondent. A separate signature that carries content of its own is now shown
+  as not valid.
+- **A key that came with someone's mail no longer makes a signature "trusted" (OpenPGP).** Anyone can send mail in
+  another person's name with a key of their own in its Autocrypt header, and a signature by that key showed as "Signed
+  by" that person. Such a signature now shows as correct but not trusted, and as signed by someone other than the
+  sender when you have imported a key for that address. Keys from mail still work for encrypting to that person by
+  hand, as before.
+- Releases: an update is only built and signed from a tag on main, and the signing key is given only to the step that
+  builds and signs, not to installing packages or the other steps.
+
 ## [1.2.2] - 2026-12-13
 
 ### Changed
