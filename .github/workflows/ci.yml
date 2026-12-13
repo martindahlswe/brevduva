@@ -42,6 +42,10 @@ jobs:
       - run: pnpm version:check
       - run: pnpm typecheck
       - run: pnpm test
+      # every crate and package that ships has a license on scripts/notices.mjs's list, on each system released for
+      # (the license audit, 2026-12-13); stage.mjs writes the notices themselves into each package
+      - name: Licenses of what ships
+        run: for t in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do node scripts/notices.mjs --check --target "$t"; done
       - name: Dependency audit (high and above)
         run: pnpm audit --audit-level high
 

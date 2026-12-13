@@ -11,6 +11,10 @@ const sv: Catalogue = {
   "Menu": "Meny",
   "Mail, calendar, contacts or tasks": "E-post, kalender, kontakter eller uppgifter",
   "Keyboard shortcuts": "Kortkommandon",
+  // the open-source licences (Help.tsx)
+  "Open-source licences": "Licenser för öppen källkod",
+  "Brevduva is free software under the Apache License 2.0. It is built with the open-source code listed here, under these licences.": "Brevduva är fri programvara under Apache License 2.0. Den är byggd med den öppna källkod som listas här, under dessa licenser.",
+  "This build has no list of licences. It is made when the app is packaged.": "Den här versionen har ingen licenslista. Den skapas när appen paketeras.",
   "Skip to messages": "Hoppa till meddelandena",
   "Messages": "Meddelanden",
   "Folders": "Mappar",

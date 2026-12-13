@@ -637,6 +637,8 @@ pre.source.card { overflow: auto; }
 .help-intro { margin: 14px 22px 0; }
 .help-note { margin: 8px 0 0; font-size: 12.5px; }
 .help-divider { border-top: 1px solid var(--c-border); margin: 0 22px; }
+.help-foot { margin: 12px 22px 18px; }
+.licences { margin: 12px 22px 22px; padding: 12px; max-height: 60vh; overflow: auto; border: 1px solid var(--c-border); border-radius: var(--r); background: var(--c-surface); font-family: var(--font-mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 
 /* the command palette (Palette.tsx): near the top, like a search, so the list grows downwards */
 .modal-backdrop.palette-layer { align-items: flex-start; padding-top: min(14vh, 120px); }

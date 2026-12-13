@@ -1,0 +1,18 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: Brevduva
+Source: https://github.com/martindahlswe/brevduva
+Comment: The third-party code in this package, with every license text, is listed in
+ /usr/lib/Brevduva/web/THIRD-PARTY-NOTICES.txt (Help > Open-source licences in the app).
+
+Files: *
+Copyright: 2026 Martin Dahl
+License: Apache-2.0
+ On Debian systems, the full text of the Apache License 2.0 is in
+ /usr/share/common-licenses/Apache-2.0.
+
+Files: core/dav/src/ical/*
+Copyright: Philipp Kewisch and the ical.js contributors
+ 2026 Martin Dahl
+License: MPL-2.0
+ On Debian systems, the full text of the Mozilla Public License 2.0 is in
+ /usr/share/common-licenses/MPL-2.0.

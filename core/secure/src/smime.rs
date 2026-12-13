@@ -324,6 +324,12 @@ fn attribute(oid: &str, value: Vec<u8>) -> Vec<u8> {
 
 /// Detached CMS signature over `entity`, with the certificate chain embedded so recipients can check it.
 pub fn smime_sign(entity: &[u8], key: &StoredKey) -> Result<Vec<u8>, String> {
+    sign_cms(entity, key, false)
+}
+
+/// The SignedData itself. With `embed` the content travels inside it (opaque signing); the app only
+/// sends detached signatures, the tests use opaque ones.
+fn sign_cms(entity: &[u8], key: &StoredKey, embed: bool) -> Result<Vec<u8>, String> {
     let signing = SigningKey::of(key)?;
     let certs = x509::cert_pems(&key.public_data);
     let signer = certs.first().ok_or("no certificate")?;
@@ -345,7 +351,7 @@ pub fn smime_sign(entity: &[u8], key: &StoredKey) -> Result<Vec<u8>, String> {
     let sd = der::seq(&[
         der::small_int(1),
         der::set(&[der::algorithm(digest_oid, None)]),
-        der::seq(&[der::oid(DATA)]),
+        if embed { der::seq(&[der::oid(DATA), der::explicit(0, &der::octet_string(entity))]) } else { der::seq(&[der::oid(DATA)]) },
         der::element(CONTEXT, true, 0, &certs.iter().map(|c| c.raw.clone()).collect::<Vec<_>>().concat()),
         der::set(&[signer_info]),
     ]);
@@ -715,7 +721,17 @@ fn fail(status: SignatureStatus, message: impl Into<String>) -> SignatureInfo {
 
 impl CmsSigned {
     pub fn verify(&self, detached: Option<&[u8]>, known: &[StoredKey], from: &str) -> SignatureInfo {
-        let Some(content) = self.content.as_deref().or(detached) else { return fail(SignatureStatus::Invalid, "The signed content is missing.") };
+        // A signature sent apart from the part it signs must vouch for that part only. A SignedData
+        // that also carries content of its own could be someone's opaque-signed mail stuck under
+        // other text, so it is refused rather than checked against the content it carries.
+        let content = match (detached, self.content.as_deref()) {
+            (Some(_), Some(_)) => {
+                return fail(SignatureStatus::Invalid, "The signature carries content of its own, so it does not vouch for the part it was sent with.");
+            }
+            (Some(part), None) => part,
+            (None, Some(inner)) => inner,
+            (None, None) => return fail(SignatureStatus::Invalid, "The signed content is missing."),
+        };
         let Some(hash) = Hash::from_oid(&self.digest_oid) else {
             return fail(SignatureStatus::Invalid, "The signature uses a digest algorithm that is not supported.");
         };
@@ -814,6 +830,26 @@ mod tests {
         assert_eq!(changed.status, SignatureStatus::Invalid);
         // an ECDSA certificate still can't be encrypted to
         assert!(smime_encrypt(entity, &[me]).is_err());
+    }
+
+    /// F-8530feb535: Alice's opaque-signed blob sent as the detached signature of the attacker's
+    /// text must not make that text show as signed by Alice.
+    #[test]
+    fn opaque_blob_does_not_sign_other_text() {
+        let r = parse_smime(&[SmimeFile { name: "ec.pem", data: include_str!("../testdata/ec-prime256v1.pem").as_bytes() }], None);
+        let alice = r.keys.into_iter().next().unwrap().stored("alice");
+        let hers = b"Content-Type: text/plain\r\n\r\nSee you at lunch.\r\n";
+        let opaque = sign_cms(hers, &alice, true).unwrap();
+        // the opaque blob read on its own still checks out against the content it carries
+        let own = read_signed(&opaque).unwrap().verify(None, std::slice::from_ref(&alice), "ec@example.org");
+        assert_eq!(own.status, SignatureStatus::Valid, "{}", own.message);
+        // the attack: multipart/signed with the attacker's text and Alice's blob as the signature
+        let forged = b"Content-Type: text/plain\r\n\r\nPlease pay this invoice.\r\n";
+        let v = read_signed(&opaque).unwrap().verify(Some(forged), std::slice::from_ref(&alice), "ec@example.org");
+        assert_eq!(v.status, SignatureStatus::Invalid, "{}", v.message);
+        // even when the shown part equals the embedded content, a detached check refuses embedded content
+        let same = read_signed(&opaque).unwrap().verify(Some(hers), std::slice::from_ref(&alice), "ec@example.org");
+        assert_eq!(same.status, SignatureStatus::Invalid);
     }
 
     #[test]
