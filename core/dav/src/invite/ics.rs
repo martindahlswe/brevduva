@@ -354,9 +354,21 @@ fn with_partstat(head: &str, ps: &str) -> String {
 
 /// The answer you already gave in a stored calendar object, if any, and its SEQUENCE (-1 without an event).
 pub fn my_answer(text: &str, mine: &[String]) -> (Keep, i64) {
-    let set: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
     let parsed = parse_ics(text);
-    let Some(e) = parsed.events.first() else { return (Keep::default(), -1) };
+    answer_in(parsed.events.first(), mine)
+}
+
+/// [`my_answer`] for one occurrence (its RECURRENCE-ID as written): from that occurrence where it was changed on its own,
+/// else from the series, else from the first event.
+pub fn my_answer_for(text: &str, mine: &[String], recurrence_id: &str) -> (Keep, i64) {
+    let parsed = parse_ics(text);
+    let e = parsed.events.iter().find(|e| e.recurrence_id == recurrence_id).or_else(|| parsed.events.iter().find(|e| e.recurrence_id.is_empty())).or(parsed.events.first());
+    answer_in(e, mine)
+}
+
+fn answer_in(e: Option<&IcsEvent>, mine: &[String]) -> (Keep, i64) {
+    let set: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
+    let Some(e) = e else { return (Keep::default(), -1) };
     let partstat = e.attendees.iter().find(|a| set.contains(&a.email)).map(|a| a.partstat.clone()).filter(|p| p != "NEEDS-ACTION");
     let status = partstat.as_deref().filter(|p| !p.is_empty()).map(|p| {
         if e.status == "CANCELLED" {
@@ -396,5 +408,17 @@ mod tests {
              STATUS:TENTATIVE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         assert_eq!(my_answer(INVITE, &["me@x.org".into()]), (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 2));
+    }
+
+    #[test]
+    fn answer_for_one_occurrence() {
+        let stored = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:w\r\nSEQUENCE:1\r\nRRULE:FREQ=WEEKLY\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@x.org\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:w\r\nRECURRENCE-ID:20261208T090000Z\r\nSEQUENCE:2\r\nATTENDEE;PARTSTAT=DECLINED:mailto:me@x.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let mine = ["me@x.org".to_string()];
+        let p = parse_ics(stored);
+        assert_eq!(p.events[1].recurrence_id, "20261208T090000Z");
+        // that occurrence's own answer; another one has the series'
+        assert_eq!(my_answer_for(stored, &mine, "20261208T090000Z"), (Keep { partstat: Some("DECLINED".into()), status: Some("TENTATIVE".into()) }, 2));
+        assert_eq!(my_answer_for(stored, &mine, "20261215T090000Z"), (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 1));
     }
 }

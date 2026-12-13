@@ -567,16 +567,26 @@ impl Core {
             .ok_or_else(|| bad("This account has no Drafts folder on the server"))
     }
 
+    /// A folder's UIDVALIDITY as the mirror has it (None before its first sync).
+    async fn kept_uidvalidity(&self, fid: i64) -> Result<Option<u32>, Error> {
+        let v: Option<i64> = self.read(move |c| c.query_row("select uidvalidity from folders where id = ?1", [fid], |r| r.get(0)).optional()).await?.flatten();
+        Ok(crate::sync::kept_uidvalidity(v))
+    }
+
+    /// Deletes a draft for good by its UID in Drafts; refused, with nothing deleted, when Drafts was renumbered on the
+    /// server since that UID was learnt (RFC 3501 §2.3.1.1: it may be another message's now).
     pub(crate) async fn delete_draft(&self, account_id: &str, uid: u32) -> Result<(), Error> {
         let (fid, path) = self.drafts_folder(account_id).await?;
+        let kept = self.kept_uidvalidity(fid).await?;
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
         let r = async {
-            s.select(&path).await?;
+            s.select_kept(&path, kept).await?;
             s.delete(uid).await
         }
         .await;
         s.logout().await;
+        self.resync_if_renumbered(&r, fid);
         r.map_err(crate::sync::refused)?;
         self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, uid])).await?;
         self.sync_soon(fid);
@@ -611,26 +621,35 @@ impl Core {
             raw = sealed;
             encrypted = true;
         }
+        let kept = self.kept_uidvalidity(fid).await?;
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
         let mid = message_id.clone();
         let r = async {
             let appended = s.append(&path, &["\\Draft", "\\Seen"], &raw).await?;
-            s.select(&path).await?;
+            let sel = s.select(&path).await?;
             let uid = match appended {
                 Some(u) => Some(u),
                 // a server without UIDPLUS: found by its Message-ID
                 None => s.uids_with_message_id(&mid).await?.last().copied(),
             };
+            // the earlier version's UID is from before: if Drafts was renumbered since, it may be another message's,
+            // so the earlier version stays (the new one is saved all the same)
+            let mut replaced = false;
             if let Some(old) = replaces {
-                s.delete(old as u32).await?;
+                if sel.same_uids(kept) {
+                    s.delete(old as u32).await?;
+                    replaced = true;
+                } else {
+                    crate::note!("kept the earlier version of a draft: Drafts has a new UIDVALIDITY on the server");
+                }
             }
-            Ok(uid)
+            Ok::<_, crate::mail::imap::ImapError>((uid, replaced))
         }
         .await;
         s.logout().await;
-        let uid = r.map_err(crate::sync::refused)?;
-        if let Some(old) = replaces {
+        let (uid, replaced) = r.map_err(crate::sync::refused)?;
+        if let Some(old) = replaces.filter(|_| replaced) {
             self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, old])).await?;
         }
         let uid = match uid {

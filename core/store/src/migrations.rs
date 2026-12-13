@@ -547,6 +547,12 @@ const MIGRATIONS: &[&str] = &[
        made_at integer not null
      ) strict;
      create index smart_cache_account on smart_cache (account_id);",
+    // 27 (standards audit, UIDVALIDITY): the UIDVALIDITY a queued change and a snooze's UID were learnt under (RFC
+    // 3501 / 9051 §2.3.1.1), so a folder renumbered on the server before the change is sent, or the message woken, is
+    // never acted on with a UID that may now name another message. Rows from before have none (null): they count as
+    // made under the folder's UIDVALIDITY as the mirror has it.
+    "alter table pending_changes add column uidvalidity integer;
+     alter table snoozes add column uidvalidity integer;",
 ];
 
 pub(crate) const fn latest() -> i64 {
@@ -565,4 +571,32 @@ pub(crate) fn run(conn: &mut rusqlite::Connection) -> Result<(), StoreError> {
         tx.commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database from before 27 keeps its queued changes and snoozes; they have no UIDVALIDITY (null).
+    #[test]
+    fn queued_changes_and_snoozes_survive_the_uidvalidity_columns() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        c.create_collation("text", crate::text_order).unwrap();
+        for sql in &MIGRATIONS[..26] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.pragma_update(None, "user_version", 26).unwrap();
+        c.execute_batch(
+            "pragma foreign_keys = off;
+             insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at) values ('a', 1, 2, 30, 'expunge', 0);
+             insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until) values ('a', 3, 'Snoozed', 40, 'INBOX', 9);",
+        )
+        .unwrap();
+        run(&mut c).unwrap();
+        let kept: (i64, Option<i64>) = c.query_row("select uid, uidvalidity from pending_changes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(kept, (30, None));
+        let kept: (i64, Option<i64>) = c.query_row("select dest_uid, uidvalidity from snoozes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(kept, (40, None));
+        assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), latest());
+    }
 }

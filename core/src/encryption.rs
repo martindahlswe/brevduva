@@ -834,7 +834,7 @@ mod tests {
         assert_eq!((&s["suggest"], &s["recipients"][0]["pgpUnverified"]), (&json!("pgp"), &json!(false)));
     }
 
-    /// X-25c821406a: a key that came in an Autocrypt header is unauthenticated, so it never makes a signature show as
+    /// A key that came in an Autocrypt header is unauthenticated, so it never makes a signature show as
     /// Valid. Mallory sends mail From bob with his own key (user ID bob@) in the header and a PGP/MIME signature by it.
     #[tokio::test]
     async fn an_autocrypt_key_never_vouches_for_a_signature() {

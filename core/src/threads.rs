@@ -92,30 +92,51 @@ fn same_conversation(a: &Meta, b: &Meta, own: &HashSet<String>) -> bool {
     a.people.iter().any(|p| !own.contains(p) && b.people.contains(p))
 }
 
+/// Which keys belong together. A mail sender picks the References headers, so the sets can be long chains of keys:
+/// find() walks up in a loop (never recursion, which a chain of tens of thousands of keys could use to overflow the
+/// stack and crash the app), and union() hangs the smaller set under the larger, so no chain grows long to begin with.
+/// Which key ends up as a set's root does not matter: roots are only used to tell the sets apart.
 #[derive(Default)]
 struct UnionFind {
     parent: HashMap<String, String>,
+    /// How many keys hang under each root (only roots are kept up to date).
+    size: HashMap<String, usize>,
 }
 
 impl UnionFind {
     fn find(&mut self, x: &str) -> String {
-        let p = match self.parent.get(x) {
-            None => {
-                self.parent.insert(x.to_string(), x.to_string());
-                return x.to_string();
+        if !self.parent.contains_key(x) {
+            self.parent.insert(x.to_string(), x.to_string());
+            self.size.insert(x.to_string(), 1);
+            return x.to_string();
+        }
+        // walk up to the root
+        let mut root = x.to_string();
+        loop {
+            let p = &self.parent[&root];
+            if *p == root {
+                break;
             }
-            Some(p) if p == x => return x.to_string(),
-            Some(p) => p.clone(),
-        };
-        let root = self.find(&p);
-        self.parent.insert(x.to_string(), root.clone());
+            root = p.clone();
+        }
+        // then point every key on the way straight at the root, so the next find is one step
+        let mut at = x.to_string();
+        while at != root {
+            let next = self.parent.insert(at, root.clone()).expect("a key on the way up");
+            at = next;
+        }
         root
     }
     fn union(&mut self, a: &str, b: &str) {
         let (ra, rb) = (self.find(a), self.find(b));
-        if ra != rb {
-            self.parent.insert(ra, rb);
+        if ra == rb {
+            return;
         }
+        let (sa, sb) = (self.size[&ra], self.size[&rb]);
+        let (small, large) = if sa < sb { (ra, rb) } else { (rb, ra) };
+        self.size.remove(&small);
+        self.size.insert(large.clone(), sa + sb);
+        self.parent.insert(small, large);
     }
 }
 
@@ -386,6 +407,21 @@ mod tests {
 
     fn meta(subject: &str, days: i64, people: &[&str], referenced: bool) -> Meta {
         Meta { subject: subject.into(), date: days * 86_400_000, people: people.iter().map(|p| p.to_string()).collect(), referenced, thread: None }
+    }
+
+    /// Joining 100,000 new keys one by one to the same message used to make a chain of
+    /// 100,000 links, and find() recursed once per link until the stack overflowed and the app aborted.
+    #[test]
+    fn a_long_chain_of_references_does_not_overflow_the_stack() {
+        let start = std::time::Instant::now();
+        let mut uf = UnionFind::default();
+        for i in 0..100_000 {
+            uf.union("m:1", &format!("k:{i}"));
+        }
+        let root = uf.find("m:1");
+        assert_eq!(uf.find("k:0"), root);
+        assert_eq!(uf.find("k:99999"), root);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     #[test]

@@ -156,6 +156,12 @@ struct Command {
     block: Option<Vec<Command>>,
 }
 
+/// How deeply tests and blocks may sit inside each other (`anyof(anyof(...))`, `if ... { if ... { ... } }`). Each
+/// level makes the parser call itself once more, and every call uses some stack: without a limit, a script of a few
+/// tens of KB nested over and over (which the Sieve server could send) used up the whole stack and crashed the app.
+/// The app's own scripts nest 3 or 4 levels deep, so 32 leaves plenty of room; anything deeper gives None.
+const MAX_NESTING: usize = 32;
+
 struct Parser {
     toks: Vec<Tok>,
     at: usize,
@@ -202,14 +208,18 @@ impl Parser {
             self.at += 1;
         }
     }
-    fn test(&mut self) -> Option<Test> {
+    /// A test, `depth` levels inside other tests and blocks.
+    fn test(&mut self, depth: usize) -> Option<Test> {
+        if depth > MAX_NESTING {
+            return None;
+        }
         let Tok::Ident(name) = self.next()? else { return None };
         let args = self.args()?;
         let mut tests = Vec::new();
         if self.peek() == Some(&Tok::Punct('(')) {
             self.at += 1;
             loop {
-                tests.push(self.test()?);
+                tests.push(self.test(depth + 1)?);
                 match self.next()? {
                     Tok::Punct(',') => continue,
                     Tok::Punct(')') => break,
@@ -217,11 +227,15 @@ impl Parser {
                 }
             }
         } else if matches!(self.peek(), Some(Tok::Ident(_))) {
-            tests.push(self.test()?);
+            tests.push(self.test(depth + 1)?);
         }
         Some(Test { name, args, tests })
     }
-    fn commands(&mut self, top: bool) -> Option<Vec<Command>> {
+    /// Commands up to the end (`top`) or to the `}` that closes a block `depth` levels down.
+    fn commands(&mut self, top: bool, depth: usize) -> Option<Vec<Command>> {
+        if depth > MAX_NESTING {
+            return None;
+        }
         let mut out = Vec::new();
         let mut note = None;
         loop {
@@ -240,9 +254,9 @@ impl Parser {
                     let Some(Tok::Ident(name)) = self.next() else { return None };
                     let args = self.args()?;
                     let (test, block) = if matches!(name.as_str(), "if" | "elsif") {
-                        let t = self.test()?;
+                        let t = self.test(depth + 1)?;
                         self.punct('{')?;
-                        (Some(t), Some(self.commands(false)?))
+                        (Some(t), Some(self.commands(false, depth + 1)?))
                     } else if name == "else" {
                         return None;
                     } else {
@@ -440,7 +454,7 @@ fn vacation(c: &Command, v: &mut Vacation) -> Option<()> {
 /// reply). None for anything the app doesn't write.
 pub fn parse_script(text: &str) -> Option<Config> {
     let mut p = Parser { toks: tokens(text)?, at: 0 };
-    let commands = p.commands(true)?;
+    let commands = p.commands(true, 0)?;
     let mut cfg = Config::default();
     let mut n = 0;
     for c in &commands {
@@ -467,4 +481,31 @@ pub fn parse_script(text: &str) -> Option<Config> {
         }
     }
     Some(cfg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Scripts nested 100,000 levels deep give None instead of using up the stack. Run on
+    /// a thread with a normal 2 MB stack: without the nesting limit the whole test program aborts with a stack overflow.
+    #[test]
+    fn deep_nesting_is_refused() {
+        let n = 100_000;
+        let scripts = [
+            // tests inside tests
+            format!("if {}true{} {{ stop; }}", "anyof(".repeat(n), ")".repeat(n)),
+            // a test followed by a test followed by a test ...
+            format!("if {}true {{ stop; }}", "a ".repeat(n)),
+            // blocks inside blocks
+            format!("{}stop;{}", "if true { ".repeat(n), " }".repeat(n)),
+        ];
+        let results = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || scripts.iter().map(|s| parse_script(s).is_none()).collect::<Vec<_>>())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(results, [true, true, true]);
+    }
 }

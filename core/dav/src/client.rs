@@ -401,7 +401,11 @@ pub fn schedule_response(body: &str) -> Vec<Answered> {
     let Some(root) = doc.root().children().find(|n| el(n, "schedule-response")) else { return out };
     for resp in root.children().filter(|n| el(n, "response")) {
         let recipient = resp.children().find(|n| el(n, "recipient")).map(|r| r.descendants().find(|n| el(n, "href")).map(own_text).unwrap_or_else(|| own_text(r))).unwrap_or_default();
-        let recipient = if recipient.len() > 7 && recipient[..7].eq_ignore_ascii_case("mailto:") { decode_component(&recipient[7..]) } else { recipient };
+        // get(): byte 7 may fall inside a letter, and slicing there would panic
+        let recipient = match recipient.get(..7) {
+            Some(p) if recipient.len() > 7 && p.eq_ignore_ascii_case("mailto:") => decode_component(&recipient[7..]),
+            _ => recipient,
+        };
         let status = resp.children().find(|n| el(n, "request-status")).map(own_text).unwrap_or_default();
         let data = resp.children().find(|n| el(n, "calendar-data")).map(own_text).unwrap_or_default();
         out.push(Answered { recipient, status, data });
@@ -436,7 +440,7 @@ fn user_addresses(body: &str) -> Vec<String> {
         for ch in r.prop("calendar-user-address-set").map(|p| p.children.as_slice()).unwrap_or_default() {
             if ch.name == "href"
                 && ch.text.len() > 7
-                && ch.text[..7].eq_ignore_ascii_case("mailto:")
+                && ch.text.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("mailto:"))
             {
                 let a = decode_component(&ch.text[7..]);
                 if !out.iter().any(|x: &String| x.eq_ignore_ascii_case(&a)) {
@@ -446,6 +450,15 @@ fn user_addresses(body: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// #rrggbb of a calendar-color (Apple's #rrggbbaa included), or nothing.
+fn color_of(ct: &str) -> String {
+    // get(): byte 7 may fall inside a letter (a color is another user's text), and slicing there would panic
+    match ct.get(..7) {
+        Some(c) if c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()) => c.to_lowercase(),
+        _ => String::new(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -515,7 +528,7 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
         };
         let Some(url) = same_origin(&x.href, &r.url) else { continue };
         let ct = x.text("calendar-color");
-        let color = if ct.len() >= 7 && ct.starts_with('#') && ct[1..7].bytes().all(|b| b.is_ascii_hexdigit()) { ct[..7].to_lowercase() } else { String::new() };
+        let color = color_of(&ct);
         let last = url.trim_end_matches('/').rsplit('/').next().map(decode_component).unwrap_or_default();
         let name = [x.text("displayname"), last, if kind == "calendar" { "Calendar".into() } else { "Contacts".into() }].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
         out.push(Collection { url, name, color, read_only, components });
@@ -682,6 +695,17 @@ pub async fn addressbook_multiget(c: &Creds, book: &str, urls: &[String]) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn server_text_with_a_letter_across_byte_7_is_no_panic() {
+        // "#00000é" has é across byte 7
+        assert_eq!(color_of("#00000\u{e9}"), "");
+        assert_eq!(color_of("#A0B0C0FF"), "#a0b0c0");
+        let ms = |prop: &str| format!(r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/p/</d:href><d:propstat><d:prop>{prop}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#);
+        assert!(user_addresses(&ms("<c:calendar-user-address-set><d:href>mailtoéx@y</d:href></c:calendar-user-address-set>")).is_empty());
+        let answer = r#"<C:schedule-response xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:response><C:recipient><D:href>mailtoéx@y</D:href></C:recipient><C:request-status>2.0</C:request-status></C:response></C:schedule-response>"#;
+        assert_eq!(schedule_response(answer)[0].recipient, "mailto\u{e9}x@y");
+    }
 
     #[test]
     fn answers() {

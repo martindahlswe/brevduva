@@ -6,6 +6,64 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-13
+
+### Fixed
+
+- **Invitations for one occurrence of a series.** An update or cancellation for a single occurrence now changes just
+  that occurrence instead of replacing the whole series, and is compared by its own sequence number. An invitation for
+  an event the calendar already holds under another file name updates that event instead of adding a copy. Editing an
+  event you were only invited to no longer makes the organizer's next update look old, so it is no longer skipped.
+- **Mail actions after the server renumbers a folder (IMAP).** Reading, moving, deleting, snoozing and the other
+  actions now check that the folder's numbering (UIDVALIDITY) is still the one they were made under. If the server has
+  renumbered the folder, the action is refused and the folder is read again, instead of acting on another message.
+  Waiting changes and snoozes keep the numbering they were made under. On a server without UIDPLUS, deleting or moving
+  no longer removes messages another program had marked for deletion. Flag changes the server sends unasked no longer
+  show up as new messages.
+
+### Security
+
+Mail, calendars and contacts from other people, and replies from servers, now have limits, so a crafted one can no
+longer freeze or crash the app. The limits are far beyond what real mail and calendars need. An object past a limit is
+skipped or cut short on its own, and the rest of the sync goes on.
+
+- **Calendars.** A crafted invitation or shared calendar could freeze the app, again after every restart, through:
+  - a repeat rule with a huge interval or value, or one that never finds its first day (such as the fifth Monday of
+    every fourth February);
+  - an event that lasts billions of years;
+  - a time zone that changes every second;
+  - events nested tens of thousands of levels deep, which crashed the app.
+
+  The whole repeat-rule engine now has one shared work limit, and these values are checked when they are read.
+- **Other calendar data.** These also froze the app or stopped a view or sync:
+  - a name or address with an accented letter in a certain place, in an attendee, a calendar colour or a contact
+    group, stopped the calendar view or contact sync;
+  - an object with thousands of series and changes slowed every calendar view;
+  - an .ics file with tens of thousands of events kept the app busy before it was refused;
+  - an old-style (vCalendar 1.0) invitation with millions of short lines could hang automatic invitation import.
+- **Mail.**
+  - A mail with a huge or crafted style block could freeze the reader and use up all memory, even before you opened
+    it, because new mail is prepared in the background. Such a mail is now shown without its style rules applied,
+    and preparing mail no longer holds up the rest of the app.
+  - Mail with very long chains of reply headers (References) could crash the app on every sync.
+- **Mail servers.** A broken or hostile mail server could:
+  - fill the app's memory with a command that never finished answering;
+  - crash the app with a huge answer size while it checked folder rights;
+  - make the app use tens of gigabytes of memory with one line after a copy or move.
+
+  Such answers are now refused, and the next sync tries again.
+- **Signed and encrypted mail.**
+  - An encrypted mail that unpacks to gigabytes could use up all memory and crash the app each time it was opened.
+    Such mail is now refused once it passes 256 MB, and so is mail compressed more than twice.
+  - An S/MIME mail nested thousands of levels deep could crash the app when it was opened; it now shows as damaged.
+  - A signed mail stuffed with thousands of certificates kept the computer busy each time it was opened. Only the
+    first 32 are now looked at, and the signer's own certificate is tried first.
+- **Filters (Sieve).**
+  - A filter server that sent endless reply lines could make the app's memory grow by gigabytes; such a reply is now
+    cut off.
+  - A server that sent back a script nested thousands of levels deep could crash the app when the filter settings
+    loaded. Such a script is now ignored, like any script the app didn't write.
+
 ## [1.2.4] - 2026-12-13
 
 ### Added
@@ -566,7 +624,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.4...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.5...HEAD
+[1.2.5]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.5
 [1.2.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.4
 [1.2.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.3
 [1.2.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.2

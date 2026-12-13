@@ -1,7 +1,7 @@
 //! The IMAP commands the mirror needs: the folder list (with namespaces and roles), counts, opening a folder (with
 //! CONDSTORE where the server has it), searching UIDs and fetching headers and flags.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::{NonZeroU32, NonZeroU64};
 
 use imap_next::imap_types::body::BodyStructure;
@@ -66,6 +66,25 @@ pub struct Selected {
     pub uid_validity: u32,
     pub uid_next: u32,
     pub highest_modseq: Option<u64>,
+}
+
+impl Selected {
+    /// UIDs learnt while the folder had the UIDVALIDITY `kept` still name the same messages (RFC 3501 / 9051
+    /// §2.3.1.1: a UID means nothing without its UIDVALIDITY). Nothing known (`None`) has nothing to compare with.
+    pub fn same_uids(&self, kept: Option<u32>) -> bool {
+        kept.is_none_or(|v| v == self.uid_validity)
+    }
+
+    /// [`Selected::same_uids`], or the error that says the folder must be mirrored afresh.
+    pub fn check_uids(&self, path: &str, kept: Option<u32>) -> Result<(), ImapError> {
+        if self.same_uids(kept) {
+            return Ok(());
+        }
+        Err(ImapError::UidsChanged(format!(
+            "The folder \"{path}\" was renumbered on the mail server (its UIDVALIDITY changed), so the messages Brevduva knows \
+             there may now be others. Nothing was changed. The folder is being brought up to date; try again in a moment."
+        )))
+    }
 }
 
 fn mailbox(path: &str) -> Mailbox<'static> {
@@ -202,9 +221,32 @@ impl Session {
         Ok(self.open_folder(path, parameters).await?.0)
     }
 
+    /// Opens a folder (read-write) to act on UIDs learnt while it had the UIDVALIDITY `kept` (the mirror's, or the one
+    /// a queued change was made under): refused with [`ImapError::UidsChanged`] when the folder has another one now,
+    /// as the UIDs may name other messages (RFC 3501 / 9051 §2.3.1.1). `None`: nothing to compare with.
+    pub async fn select_kept(&mut self, path: &str, kept: Option<u32>) -> Result<Selected, ImapError> {
+        let sel = self.select(path).await?;
+        sel.check_uids(path, kept)?;
+        Ok(sel)
+    }
+
+    /// [`Session::select_kept`], read-only (EXAMINE): for reading messages by UIDs kept in the mirror.
+    pub async fn examine_kept(&mut self, path: &str, kept: Option<u32>) -> Result<Selected, ImapError> {
+        self.untagged_codes.clear();
+        let (data, ok) = self.run(CommandBody::Examine { mailbox: mailbox(path), parameters: Vec::new() }).await?;
+        let sel = self.selected_of(&data, ok.code.as_ref());
+        sel.check_uids(path, kept)?;
+        Ok(sel)
+    }
+
     async fn open_folder(&mut self, path: &str, parameters: Vec<SelectParameter>) -> Result<(Selected, Vec<Data<'static>>), ImapError> {
         self.untagged_codes.clear();
         let (data, ok) = self.run(CommandBody::Select { mailbox: mailbox(path), parameters }).await?;
+        Ok((self.selected_of(&data, ok.code.as_ref()), data))
+    }
+
+    /// What opening a folder said of it: its tagged OK's code, its EXISTS, and the untagged OKs' codes.
+    fn selected_of(&mut self, data: &[Data<'static>], tagged: Option<&Code<'_>>) -> Selected {
         let mut s = Selected { exists: 0, uid_validity: 0, uid_next: 0, highest_modseq: None };
         let mut note = |c: &Code<'_>| match c {
             Code::UidValidity(v) => s.uid_validity = v.get(),
@@ -213,10 +255,10 @@ impl Session {
             Code::NoModSeq => s.highest_modseq = None,
             _ => {}
         };
-        if let Some(c) = &ok.code {
+        if let Some(c) = tagged {
             note(c);
         }
-        for d in &data {
+        for d in data {
             if let Data::Exists(n) = d {
                 s.exists = *n;
             }
@@ -224,7 +266,7 @@ impl Session {
         for c in self.untagged_codes.drain(..) {
             note(&c);
         }
-        Ok((s, data))
+        s
     }
 
     /// Turns QRESYNC on for this connection (once); whether it is on. From then on the server reports deletions in the
@@ -320,8 +362,12 @@ impl Session {
         Ok(self.uid_search(SearchKey::Uid(set)).await?.into_iter().filter(|u| *u >= from).collect())
     }
 
-    /// The headers, flags and size of these messages, for the mirror.
+    /// The headers, flags and size of these messages, for the mirror. Only the messages asked for, each with what was
+    /// asked: a server may send FETCH responses at any time, about any message (RFC 3501 / 9051 §7), such as the new
+    /// flags of one another client just changed, which hold no headers and must not become a (blank) message here.
+    /// Those that hold flags are kept for [`Session::take_flag_updates`]; the rest are left out.
     pub async fn fetch_rows(&mut self, uids: &[u32]) -> Result<Vec<Row>, ImapError> {
+        self.flag_updates.clear();
         if uids.is_empty() {
             return Ok(Vec::new());
         }
@@ -346,15 +392,16 @@ impl Session {
                 modifiers: Vec::new(),
             })
             .await?;
-        let mut rows = Vec::new();
+        let asked: HashSet<u32> = uids.iter().copied().collect();
+        let mut rows: Vec<Row> = Vec::new();
         for d in data {
             if let Data::Fetch { items, .. } = d {
-                let (mut uid, mut flags, mut size, mut att, mut invite, mut date, mut block) = (0, Vec::new(), 0, false, false, None, Vec::new());
+                let (mut uid, mut flags, mut size, mut att, mut invite, mut date, mut block) = (0, None, 0, false, false, None, None);
                 let mut encrypted = false;
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => uid = u.get(),
-                        MessageDataItem::Flags(f) => flags = f.iter().filter_map(fetch_flag).collect(),
+                        MessageDataItem::Flags(f) => flags = Some(f.iter().filter_map(fetch_flag).collect::<Vec<_>>()),
                         MessageDataItem::Rfc822Size(n) => size = n,
                         MessageDataItem::BodyStructure(b) | MessageDataItem::Body(b) => {
                             att = has_attachment(&b);
@@ -362,22 +409,49 @@ impl Session {
                             encrypted = is_encrypted(&b);
                         }
                         MessageDataItem::InternalDate(d) => date = Some(d.as_ref().timestamp_millis()),
-                        MessageDataItem::BodyExt { data, .. } => block = data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default(),
+                        MessageDataItem::BodyExt { data, .. } => block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
                         _ => {}
                     }
                 }
-                if uid > 0 {
-                    let mut row = to_row(Fetched { uid, flags, size, has_attachments: att, invite, internal_date: date, header_block: &block });
-                    row.encrypted = encrypted;
-                    rows.push(row);
+                if uid == 0 {
+                    continue;
+                }
+                match (asked.contains(&uid), block) {
+                    // what was asked for, about a message asked for (a later answer about it replaces an earlier one)
+                    (true, Some(block)) => {
+                        let mut row = to_row(Fetched { uid, flags: flags.unwrap_or_default(), size, has_attachments: att, invite, internal_date: date, header_block: &block });
+                        row.encrypted = encrypted;
+                        rows.retain(|r| r.uid != uid);
+                        rows.push(row);
+                    }
+                    // newer flags of a message whose row came already
+                    (true, None) if rows.iter().any(|r| r.uid == uid) => {
+                        if let (Some(f), Some(r)) = (flags, rows.iter_mut().find(|r| r.uid == uid)) {
+                            r.flags = f.iter().map(|x| x.replace('\0', "")).collect();
+                        }
+                    }
+                    // flags of a message asked for whose row is still to come (which has them too), or of one not
+                    // asked for: only for the mirror's flag updates, never a message of its own
+                    (_, _) => {
+                        if let (false, Some(f)) = (asked.contains(&uid), flags) {
+                            self.flag_updates.push((uid, f));
+                        }
+                    }
                 }
             }
         }
         Ok(rows)
     }
 
+    /// The flags the server reported, unasked, during the last [`Session::fetch_rows`] for messages it wasn't asked
+    /// about (UID, all its flags now; oldest first): for messages already mirrored, never to make new ones.
+    pub fn take_flag_updates(&mut self) -> Vec<(u32, Vec<String>)> {
+        std::mem::take(&mut self.flag_updates)
+    }
+
     /// The kind of these messages from their sender and list headers only ([`crate::category`]): for mail mirrored
-    /// before the kind was kept. Messages no longer in the folder are left out.
+    /// before the kind was kept. Messages no longer in the folder are left out, and so are FETCH responses the server
+    /// sent unasked (RFC 3501 §7): about other messages, or without the headers.
     pub async fn fetch_categories(&mut self, uids: &[u32]) -> Result<Vec<(u32, Category)>, ImapError> {
         if uids.is_empty() {
             return Ok(Vec::new());
@@ -400,18 +474,19 @@ impl Session {
                 modifiers: Vec::new(),
             })
             .await?;
+        let asked: HashSet<u32> = uids.iter().copied().collect();
         let mut out = Vec::new();
         for d in data {
             if let Data::Fetch { items, .. } = d {
-                let (mut uid, mut block) = (0, Vec::new());
+                let (mut uid, mut block) = (0, None);
                 for i in items.into_iter() {
                     match i {
                         MessageDataItem::Uid(u) => uid = u.get(),
-                        MessageDataItem::BodyExt { data, .. } => block = data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default(),
+                        MessageDataItem::BodyExt { data, .. } => block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
                         _ => {}
                     }
                 }
-                if uid > 0 {
+                if let (true, Some(block)) = (asked.contains(&uid), block) {
                     let row = to_row(Fetched { uid, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: Some(0), header_block: &block });
                     out.push((uid, row.category));
                 }
@@ -452,7 +527,8 @@ impl Session {
                         _ => {}
                     }
                 }
-                if let (true, Some(body)) = (got > 0, body) {
+                // only messages asked for: a server may send FETCH responses about others at any time (RFC 3501 §7)
+                if let (true, Some(body)) = (uids.contains(&got), body) {
                     out.push((got, body));
                 }
             }
@@ -506,9 +582,22 @@ impl Session {
     }
 
     /// Where copied or moved messages landed (COPYUID, where the server has UIDPLUS): (source UID, new UID) pairs.
-    fn landed(&mut self, tagged: Option<Code<'static>>) -> Vec<(u32, u32)> {
-        let expand = |s: &imap_next::imap_types::extensions::uidplus::UidSet| -> Vec<u32> {
-            use imap_next::imap_types::extensions::uidplus::UidElement;
+    /// `sent` is how many UIDs the command named: the server can't have copied more than that, so a COPYUID naming
+    /// more (a range such as 1:4294967295 would be 4 billion UIDs, 2 x 17 GB) is ignored, as if the server had not
+    /// said where they landed, instead of being written out in memory.
+    fn landed(&mut self, tagged: Option<Code<'static>>, sent: usize) -> Vec<(u32, u32)> {
+        use imap_next::imap_types::extensions::uidplus::{UidElement, UidSet};
+        // how many UIDs a set names, counted without writing them out
+        let count = |s: &UidSet| -> u64 {
+            s.0.as_ref()
+                .iter()
+                .map(|e| match e {
+                    UidElement::Single(_) => 1,
+                    UidElement::Range(a, b) => u64::from(a.get().abs_diff(b.get())) + 1,
+                })
+                .sum()
+        };
+        let expand = |s: &UidSet| -> Vec<u32> {
             s.0.as_ref()
                 .iter()
                 .flat_map(|e| match e {
@@ -522,7 +611,13 @@ impl Session {
         };
         let mut out = Vec::new();
         for c in self.untagged_codes.drain(..).chain(tagged) {
-            if let Code::CopyUid { source, destination, .. } = c {
+            if let Code::CopyUid { uid_validity, source, destination } = c {
+                self.copied_into = Some(uid_validity.get());
+                let room = (sent - out.len().min(sent)) as u64;
+                if count(&source) > room || count(&destination) > room {
+                    eprintln!("brevduva: the mail server's COPYUID names more UIDs than were copied; ignored");
+                    continue;
+                }
                 out.extend(expand(&source).into_iter().zip(expand(&destination)));
             }
         }
@@ -531,17 +626,19 @@ impl Session {
 
     /// Copies messages of the open folder to `dest`: where they landed.
     pub async fn copy_many(&mut self, uids: &[u32], dest: &str) -> Result<Vec<(u32, u32)>, ImapError> {
+        self.copied_into = None;
         let mut out = Vec::new();
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
             let (_, status) = self.run(CommandBody::Copy { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
-            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+            out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
     }
 
     /// Moves messages of the open folder to `dest` (MOVE, else a copy and a delete): where they landed.
     pub async fn move_many(&mut self, uids: &[u32], dest: &str) -> Result<Vec<(u32, u32)>, ImapError> {
+        self.copied_into = None;
         if !self.has("MOVE") {
             let out = self.copy_many(uids, dest).await?;
             self.delete_many(uids).await?;
@@ -551,23 +648,40 @@ impl Session {
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
             let (_, status) = self.run(CommandBody::Move { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
-            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+            out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
     }
 
-    /// Deletes messages of the open folder for good.
-    pub async fn delete_many(&mut self, uids: &[u32]) -> Result<(), ImapError> {
-        self.store_flags_many(uids, &["\\Deleted"], &[]).await?;
-        for part in uids.chunks(500) {
-            if self.has("UIDPLUS") {
-                self.run(CommandBody::ExpungeUid { sequence_set: uid_set(part) }).await?;
-            } else {
-                self.run(CommandBody::Expunge).await?;
-                break;
-            }
+    /// The UIDVALIDITY of the folder the last [`Session::copy_many`] or [`Session::move_many`] put messages in, as its
+    /// COPYUID said (UIDPLUS): what the UIDs it gave are valid under. None when the server didn't say.
+    pub fn copied_into(&self) -> Option<u32> {
+        self.copied_into
+    }
+
+    /// Deletes messages of the open folder for good: marks them `\Deleted` and expunges only them (UID EXPUNGE, RFC 4315
+    /// §2.1). A server without UIDPLUS can only expunge every `\Deleted` message of the folder at once, which would also
+    /// remove ones another client marked and means to keep until it expunges them itself (RFC 6851 §3.3). There, the
+    /// folder is expunged only when no other message is marked; otherwise these stay marked `\Deleted` (gone for any
+    /// client that hides those, and removed by the next expunge, whoever makes it). Returns whether they were expunged.
+    pub async fn delete_many(&mut self, uids: &[u32]) -> Result<bool, ImapError> {
+        if uids.is_empty() {
+            return Ok(true);
         }
-        Ok(())
+        self.store_flags_many(uids, &["\\Deleted"], &[]).await?;
+        if self.has("UIDPLUS") {
+            for part in uids.chunks(500) {
+                self.run(CommandBody::ExpungeUid { sequence_set: uid_set(part) }).await?;
+            }
+            return Ok(true);
+        }
+        let ours: HashSet<u32> = uids.iter().copied().collect();
+        let marked = self.uid_search(SearchKey::Deleted).await?;
+        if marked.iter().any(|u| !ours.contains(u)) {
+            return Ok(false);
+        }
+        self.run(CommandBody::Expunge).await?;
+        Ok(true)
     }
 
     /// Makes a folder.
@@ -617,15 +731,10 @@ impl Session {
         self.delete(uid).await
     }
 
-    /// Deletes a message from the open folder for good: marks it deleted and expunges it (only it, where the server can).
+    /// Deletes a message from the open folder for good: marks it deleted and expunges only it (see
+    /// [`Session::delete_many`]: without UIDPLUS it may be left marked `\Deleted`).
     pub async fn delete(&mut self, uid: u32) -> Result<(), ImapError> {
-        self.store_flags(uid, &["\\Deleted"], &[]).await?;
-        if self.has("UIDPLUS") {
-            self.run(CommandBody::ExpungeUid { sequence_set: uid_set(&[uid]) }).await?;
-        } else {
-            self.run(CommandBody::Expunge).await?;
-        }
-        Ok(())
+        self.delete_many(&[uid]).await.map(|_| ())
     }
 
     /// The flags of every message (or, with `changed_since`, of those changed since that modseq).
@@ -1012,6 +1121,153 @@ mod tests {
         let (sel, r) = s.select_qresync("QTest", 1796982001, 11, &(1..=10).collect::<Vec<_>>()).await.unwrap();
         assert_eq!(sel.uid_validity, 1800000000);
         assert!(r.is_none());
+    }
+
+    /// FETCH responses the server sends unasked during a header fetch (RFC 3501 §7) never become messages: one about a
+    /// message not asked for (another client changed its flags; with QRESYNC it carries its UID) goes to the flag
+    /// updates; flags of a message asked for, sent before its row, are left to the row; sent after it, they are newer.
+    #[tokio::test]
+    async fn unsolicited_fetches_are_not_messages() {
+        let port = scripted(script(vec![(
+            "UID FETCH",
+            vec![
+                r#"* 1 FETCH (UID 7 FLAGS () RFC822.SIZE 100 BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 10 1) BODY[HEADER.FIELDS (SUBJECT)] {12}"#,
+                "Subject: a",
+                ")",
+                r#"* 9 FETCH (UID 20 FLAGS (\Seen) MODSEQ (40))"#,
+                r#"* 2 FETCH (UID 8 FLAGS (\Flagged))"#,
+                r#"* 2 FETCH (UID 8 FLAGS () RFC822.SIZE 50 BODYSTRUCTURE ("text" "plain" ("charset" "utf-8") NIL NIL "7bit" 10 1) BODY[HEADER.FIELDS (SUBJECT)] {12}"#,
+                "Subject: b",
+                ")",
+                r#"* 1 FETCH (UID 7 FLAGS (\Seen \Answered))"#,
+                r#"* 10 FETCH (UID 21 RFC822.SIZE 9)"#,
+                "{tag} OK done",
+            ],
+        )]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let rows = s.fetch_rows(&[7, 8]).await.unwrap();
+        let got: Vec<(u32, String, Vec<String>, u32)> = rows.iter().map(|r| (r.uid, r.subject.clone(), r.flags.clone(), r.size)).collect();
+        assert_eq!(
+            got,
+            vec![(7, "a".to_string(), vec!["\\Seen".to_string(), "\\Answered".to_string()], 100), (8, "b".to_string(), vec![], 50)]
+        );
+        assert_eq!(s.take_flag_updates(), vec![(20, vec!["\\Seen".to_string()])]);
+        assert!(s.take_flag_updates().is_empty());
+    }
+
+    /// The kinds and sources fetched are only those of the messages asked for.
+    #[tokio::test]
+    async fn unsolicited_fetches_are_left_out_of_kinds_and_sources() {
+        let port = scripted(script(vec![
+            (
+                "UID FETCH",
+                vec![
+                    r#"* 4 FETCH (UID 30 FLAGS (\Seen))"#,
+                    r#"* 5 FETCH (UID 31 BODY[HEADER.FIELDS (FROM)] {9}"#,
+                    "From: x",
+                    ")",
+                    r#"* 1 FETCH (UID 7 BODY[HEADER.FIELDS (FROM)] {9}"#,
+                    "From: y",
+                    ")",
+                    "{tag} OK done",
+                ],
+            ),
+            ("UID FETCH", vec![r#"* 5 FETCH (UID 31 BODY[] "x")"#, r#"* 1 FETCH (UID 7 BODY[] "y")"#, "{tag} OK done"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let kinds = s.fetch_categories(&[7]).await.unwrap();
+        assert_eq!(kinds.iter().map(|k| k.0).collect::<Vec<_>>(), vec![7]);
+        let raws = s.fetch_raws(&[7]).await.unwrap();
+        assert_eq!(raws.iter().map(|r| r.0).collect::<Vec<_>>(), vec![7]);
+    }
+
+    const SIGN_IN_PLAIN: [(&str, &[&str]); 2] = [("LOGIN", &["{tag} OK in"]), ("CAPABILITY", &["* CAPABILITY IMAP4rev1", "{tag} OK done"])];
+
+    fn plain_script(rest: Vec<(&'static str, Vec<&'static str>)>) -> Vec<(&'static str, Vec<&'static str>)> {
+        SIGN_IN_PLAIN.iter().map(|(c, a)| (*c, a.to_vec())).chain(rest).collect()
+    }
+
+    /// Without UIDPLUS, a message another client marked \Deleted (and means to keep until it expunges) is never
+    /// expunged with ours: ours stay marked, and no EXPUNGE is sent (the script ends: one would find no answer).
+    #[tokio::test]
+    async fn without_uidplus_another_clients_deleted_mail_is_not_expunged() {
+        let port = scripted(plain_script(vec![
+            ("UID STORE 5", vec!["{tag} OK stored"]),
+            ("UID SEARCH DELETED", vec!["* SEARCH 3 5", "{tag} OK done"]),
+            ("NOOP", vec!["{tag} OK still here"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        assert!(!s.delete_many(&[5]).await.unwrap());
+        s.run(CommandBody::Noop).await.unwrap();
+    }
+
+    /// Without UIDPLUS, when only our messages are marked \Deleted, the folder is expunged.
+    #[tokio::test]
+    async fn without_uidplus_only_ours_marked_means_expunge() {
+        let port = scripted(plain_script(vec![
+            ("UID STORE 5", vec!["{tag} OK stored"]),
+            ("UID SEARCH DELETED", vec!["* SEARCH 5 6", "{tag} OK done"]),
+            ("EXPUNGE", vec!["* 2 EXPUNGE", "* 1 EXPUNGE", "{tag} OK expunged"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        assert!(s.delete_many(&[5, 6]).await.unwrap());
+    }
+
+    /// With UIDPLUS, only our messages are expunged (UID EXPUNGE), without a search; the move fallback too.
+    #[tokio::test]
+    async fn with_uidplus_only_ours_are_expunged() {
+        let port = scripted(script(vec![
+            ("UID STORE 5", vec!["{tag} OK stored"]),
+            ("UID EXPUNGE 5", vec!["* 1 EXPUNGE", "{tag} OK expunged"]),
+            ("UID COPY 6 Archive", vec!["{tag} OK [COPYUID 77 6 900] copied"]),
+            ("UID STORE 6", vec!["{tag} OK stored"]),
+            ("UID EXPUNGE 6", vec!["* 1 EXPUNGE", "{tag} OK expunged"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        s.delete(5).await.unwrap();
+        assert_eq!(s.move_many(&[6], "Archive").await.unwrap(), vec![(6, 900)]);
+        assert_eq!(s.copied_into(), Some(77));
+    }
+
+    /// A COPYUID of 1:4294967295 made the app write out 4 billion UIDs twice (about
+    /// 2 x 17 GB) from one short line. Now a COPYUID naming more UIDs than were copied is ignored.
+    #[tokio::test]
+    async fn a_copyuid_wider_than_the_copy_is_ignored() {
+        let start = std::time::Instant::now();
+        let port = scripted(script(vec![
+            ("UID COPY 6:7 Archive", vec!["{tag} OK [COPYUID 77 1:4294967295 1:4294967295] copied"]),
+            ("UID COPY 6:7 Archive", vec!["{tag} OK [COPYUID 77 6:7 900:901] copied"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        assert_eq!(s.copy_many(&[6, 7], "Archive").await.unwrap(), vec![]);
+        assert_eq!(s.copy_many(&[6, 7], "Archive").await.unwrap(), vec![(6, 900), (7, 901)]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    /// UIDs kept from an earlier sync are acted on only while the folder keeps its UIDVALIDITY (RFC 3501 §2.3.1.1).
+    #[tokio::test]
+    async fn kept_uids_need_the_same_uidvalidity() {
+        let port = scripted(script(vec![
+            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 1800000000] ok", "{tag} OK done"]),
+            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 1800000000] ok", "{tag} OK done"]),
+            ("EXAMINE Box", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 1800000000] ok", "{tag} OK [READ-ONLY] done"]),
+            ("EXAMINE Box", vec!["* 3 EXISTS", "{tag} OK [UIDVALIDITY 1800000000] done"]),
+            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 1800000000] ok", "{tag} OK done"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        assert!(matches!(s.select_kept("Box", Some(1796982001)).await, Err(ImapError::UidsChanged(_))));
+        assert_eq!(s.select_kept("Box", Some(1800000000)).await.unwrap().uid_validity, 1800000000);
+        assert!(matches!(s.examine_kept("Box", Some(1796982001)).await, Err(ImapError::UidsChanged(_))));
+        assert_eq!(s.examine_kept("Box", Some(1800000000)).await.unwrap().exists, 3);
+        // nothing known yet: nothing to compare with
+        assert!(s.select_kept("Box", None).await.is_ok());
     }
 
     /// A server without QRESYNC (or one refusing ENABLE) gets a plain CONDSTORE open.

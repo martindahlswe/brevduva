@@ -61,8 +61,8 @@ const FREE_BUSY_WAIT: Duration = Duration::from_secs(8);
 /// People asked about at once, and the longest range (ms).
 const FREE_BUSY_PEOPLE: usize = 30;
 const FREE_BUSY_RANGE: i64 = 8 * DAY_MS;
-/// Events one .ics file may bring in.
-const MAX_IMPORT: usize = 5000;
+/// Events one .ics file may bring in (import_objects refuses a file with more before it does much else).
+const MAX_IMPORT: usize = events::MAX_IMPORT;
 
 /// Looks like an address mail can go to: one @, something on each side, no spaces or brackets.
 fn email_ok(a: &str) -> bool {
@@ -665,19 +665,21 @@ impl Core {
                 return Err(refuse(Refusal::BadInput, NO_SENDER));
             }
         }
+        // an invitation you only changed for yourself keeps the organizer's SEQUENCE (RFC 5546 §2.1.4)
+        let mine = self.mine_for(&t.cal).await?;
         if scope == "following" {
             if !t.rid.is_empty() && events::has_master(&t.data).map_err(ical_refused)? {
                 let uid = store::new_id();
                 let split = events::split(&t.data, &t.rid, &uid).map_err(ical_refused)?;
                 if let Some(before) = split.before {
-                    let after = events::update(&split.after, &t.rid, "series", &f, occurrence_start.as_deref()).map_err(ical_refused)?;
+                    let after = events::update_by(&split.after, &t.rid, "series", &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
                     return self.split_series(&t, &before, &uid, &after).await;
                 }
             }
             // its first occurrence (or one not of a series): what follows is all of it
             scope = "series".into();
         }
-        let data = events::update(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref()).map_err(ical_refused)?;
+        let data = events::update_by(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         let mut out = json!({ "ok": true, "queued": queued });
         self.tell_people(&t.cal, Some(&t.data), Some(&data), queued, &mut out).await;

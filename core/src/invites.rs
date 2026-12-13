@@ -16,6 +16,7 @@ use url::Url;
 use crate::compose::In;
 use crate::contacts::{Col, dav_refused, refuse};
 use crate::dav::client::{self, Creds, DavError, Request};
+use crate::dav::events;
 use crate::dav::invite::{self, Addr, ics, tnef::MailPeople};
 use crate::mail::imap::Session;
 use crate::mail::invite as mail_invite;
@@ -74,6 +75,8 @@ fn skipped(reason: impl Into<String>, uid: Option<&str>) -> ImportResult {
 
 struct ImportRow {
     uid: String,
+    /// "" for the whole event, else the occurrences it was for ([`occurrence_key`]).
+    recurrence_id: String,
     href: String,
     answer: String,
     message_id: Option<i64>,
@@ -201,6 +204,38 @@ pub(crate) async fn put_ics(c: &Creds, url: &str, ics: &str, create: bool, etag:
         return Err(client::fail(502, format!("The calendar server refused the event ({}): {text}", r.status)));
     }
     Ok(Put::Ok)
+}
+
+/// The occurrences an invitation is for, as kept in calendar_imports.recurrence_id: "" for the whole event (when any of
+/// its events has no RECURRENCE-ID), else their RECURRENCE-IDs as written, sorted, comma-separated.
+fn occurrence_key(events: &[ics::IcsEvent]) -> String {
+    if events.is_empty() || events.iter().any(|e| e.recurrence_id.is_empty()) {
+        return String::new();
+    }
+    let mut ids: Vec<&str> = events.iter().map(|e| e.recurrence_id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.join(",")
+}
+
+/// A CalDAV calendar-query for the objects with this UID (RFC 4791 §7.8.5). text-match finds it anywhere in the UID,
+/// so the answer is checked for the whole UID.
+fn uid_query(uid: &str) -> String {
+    let uid = uid.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match collation="i;octet">{uid}</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#
+    )
+}
+
+/// The object in a calendar-query answer whose UID is this one, if any: its address (only inside the calendar).
+fn uid_in_answer(body: &str, answered_from: &str, calendar: &str, uid: &str) -> Option<String> {
+    let inside = if calendar.ends_with('/') { calendar.to_string() } else { format!("{calendar}/") };
+    let inside = Url::parse(&inside).ok()?.to_string();
+    client::multistatus(body).into_iter().find_map(|x| {
+        let url = client::same_origin(&x.href, answered_from)?;
+        let data = x.prop("calendar-data").map(|p| p.text.as_str()).unwrap_or_default();
+        (url.starts_with(&inside) && url != inside && events::uid_of(data).is_ok_and(|u| u == uid)).then_some(url)
+    })
 }
 
 /// The invitations in a message's source (iCalendar, vCalendar 1.0 or Outlook's winmail.dat), each as iCalendar, with
@@ -369,6 +404,29 @@ impl Core {
         Ok(out)
     }
 
+    /// Where the calendar keeps an object with this UID, if it has one: its copy here is looked at first (a calendar from
+    /// Calendars and contacts, as the .ics import does), then the server is asked. None also when the server can't say.
+    async fn href_of_uid(&self, link: &Link, uid: &str) -> Result<Option<String>, Error> {
+        if let Some(cid) = link.collection_id.clone() {
+            let rows: Vec<(String, Vec<u8>)> = self.read(move |c| c.prepare("select url, sealed from dav_objects where collection_id = ?1")?.query_map([cid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
+            for (url, sealed) in rows {
+                if let Ok(b) = self.secrets.open_for("dav", &sealed, &url)
+                    && events::uid_of(&String::from_utf8_lossy(&b)).is_ok_and(|u| u == uid)
+                {
+                    return Ok(Some(url));
+                }
+            }
+        }
+        let mut req = Request::new("REPORT");
+        req.headers = vec![("depth", "1".into()), ("content-type", "application/xml; charset=utf-8".into())];
+        req.body = Some(uid_query(uid));
+        req.max_bytes = 4 * 1024 * 1024;
+        match client::request(&link.creds, &link.calendar_url, req).await {
+            Ok(r) if r.status == 207 => Ok(uid_in_answer(&r.body, &r.url, &link.calendar_url, uid)),
+            _ => Ok(None),
+        }
+    }
+
     /// Puts one invitation (a whole .ics) into the calendar. `force` is for the manual button: it also re-adds what you
     /// deleted and accepts changes from anyone. Automatic changes to an event already in the calendar are only applied
     /// when they come from its organizer, proven by the receiving server (RFC 5546).
@@ -390,37 +448,67 @@ impl Core {
         }
         let cancel = method == "CANCEL";
         let seq = parsed.events.iter().map(|e| e.sequence).fold(0, i64::max).min(1_000_000);
+        // only some occurrences of a series (RECURRENCE-ID): put into the stored series, not in its place
+        let rid = occurrence_key(&parsed.events);
         let base = if link.calendar_url.ends_with('/') { link.calendar_url.clone() } else { format!("{}/", link.calendar_url) };
-        let url = Url::parse(&base)
+        let named = Url::parse(&base)
             .and_then(|b| b.join(&format!("{}.ics", encode_component(&ev.uid))))
             .map_err(|_| refuse(Refusal::BadInput, "The calendar's address is not valid."))?
             .to_string();
-        let (acc, u) = (link.account_id.clone(), ev.uid.clone());
-        let prior: Option<i64> = self
-            .read(move |c| c.query_row("select sequence from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id = ''", params![acc, u], |r| r.get(0)).optional())
+        let (acc, u, r) = (link.account_id.clone(), ev.uid.clone(), rid.clone());
+        // what was put in before: for this occurrence (or the series), and for the event at all
+        let (prior, any_prior): (Option<i64>, bool) = self
+            .read(move |c| {
+                let p = c.query_row("select sequence from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id = ?3", params![acc, u, r], |r| r.get(0)).optional()?;
+                let any = c.query_row("select exists (select 1 from calendar_imports where account_id = ?1 and uid = ?2)", params![acc, u], |r| r.get(0))?;
+                Ok((p, any))
+            })
             .await?;
         if !force && prior.is_some_and(|p| if cancel { seq < p } else { seq <= p }) {
             return Ok(skipped("already added", uid));
         }
-        let tagged = get_tagged(&link.creds, &url).await.map_err(dav_refused)?;
-        if tagged.is_none() && prior.is_some() && !force {
+        let removed = if rid.is_empty() { prior.is_some() } else { any_prior };
+        // the calendar may keep this UID under another name (another app or the server put it there): that one is
+        // updated, as a calendar holds one object per UID (RFC 4791 §5.3.2.1)
+        let mut url = named.clone();
+        let mut tagged = get_tagged(&link.creds, &url).await.map_err(dav_refused)?;
+        if tagged.is_none()
+            && let Some(other) = self.href_of_uid(link, &ev.uid).await?
+            && other != named
+        {
+            tagged = get_tagged(&link.creds, &other).await.map_err(dav_refused)?;
+            if tagged.is_some() {
+                url = other;
+            }
+        }
+        if tagged.is_none() && removed && !force {
             return Ok(skipped("you removed it from your calendar", uid));
         }
         if tagged.is_none() && cancel {
             return Ok(skipped("cancelled, and it was never in your calendar", uid));
         }
-        let keep = tagged.as_ref().map(|(existing, _)| ics::my_answer(existing, mine));
+        let keep = tagged.as_ref().map(|(existing, _)| if rid.is_empty() { ics::my_answer(existing, mine) } else { ics::my_answer_for(existing, mine, &ev.recurrence_id) });
         if let (Some((existing, _)), Some((_, kept_seq)), false) = (&tagged, &keep, force) {
             let org = ics::parse_ics(existing).events.first().map(org_of).unwrap_or_default();
             // the From address alone proves nothing (anyone can write it): the receiving server must have confirmed it
             if org.is_empty() || org_of(ev) != org || sender.to_lowercase() != org || !verified {
                 return Ok(skipped("not sent by the organizer; use Add to calendar to apply it", uid));
             }
-            if if cancel { *kept_seq > seq } else { *kept_seq >= seq } {
+            // single occurrences: compared each with its own stored version when they are merged
+            if rid.is_empty() && if cancel { *kept_seq > seq } else { *kept_seq >= seq } {
                 return Ok(skipped("your calendar already has this version", uid));
             }
         }
         let obj = ics::to_calendar_object(text, mine, cancel, keep.as_ref().map(|k| &k.0));
+        let obj = match &tagged {
+            // a single occurrence that is no newer than what is stored: nothing to merge
+            Some((existing, _)) if !rid.is_empty() => match events::merge_occurrences(existing, &obj, cancel, force).map_err(crate::calendar::ical_refused)? {
+                Some(o) => o,
+                None => return Ok(skipped("your calendar already has this version", uid)),
+            },
+            // without the series an occurrence is stored on its own, as someone invited to just that one has it
+            _ => obj,
+        };
         let etag = tagged.as_ref().map(|t| t.1.clone()).unwrap_or_default();
         match put_ics(&link.creds, &url, &obj, tagged.is_none(), &etag).await.map_err(dav_refused)? {
             Put::Exists => return Ok(skipped("already in your calendar", uid)),
@@ -435,11 +523,11 @@ impl Core {
                 c.execute("update dav_collections set calendar_synced_at = null where id = ?1", [cid])?;
             }
             c.execute(
-                "insert into calendar_imports (account_id, uid, recurrence_id, sequence, href, status, message_id, imported_at) values (?1, ?2, '', ?3, ?4, ?5, ?6, ?7)
-                 on conflict (account_id, uid, recurrence_id) do update set sequence = excluded.sequence, status = excluded.status,
+                "insert into calendar_imports (account_id, uid, recurrence_id, sequence, href, status, message_id, imported_at) values (?1, ?2, ?8, ?3, ?4, ?5, ?6, ?7)
+                 on conflict (account_id, uid, recurrence_id) do update set sequence = excluded.sequence, href = excluded.href, status = excluded.status,
                    imported_at = excluded.imported_at, message_id = excluded.message_id,
                    answer = case when calendar_imports.answer = 'removed' then '' else calendar_imports.answer end",
-                params![acc, u, seq, href, status, message_id, now],
+                params![acc, u, seq, href, status, message_id, now, rid],
             )
         })
         .await?;
@@ -472,13 +560,16 @@ impl Core {
         let obj = get_tagged(&link.creds, &row.href).await.map_err(dav_refused)?;
         let answer = match &obj {
             None => "removed".to_string(),
-            Some((ics_text, _)) => answer_word(ics::my_answer(ics_text, mine).0.partstat.as_deref()).to_string(),
+            Some((ics_text, _)) => {
+                let rid = row.recurrence_id.split(',').next().unwrap_or_default();
+                answer_word(ics::my_answer_for(ics_text, mine, rid).0.partstat.as_deref()).to_string()
+            }
         };
         if answer == row.answer {
             return Ok(answer);
         }
-        let (acc, uid, a) = (link.account_id.clone(), row.uid.clone(), answer.clone());
-        self.read(move |c| c.execute("update calendar_imports set answer = ?3 where account_id = ?1 and uid = ?2 and recurrence_id = ''", params![acc, uid, a])).await?;
+        let (acc, uid, rid, a) = (link.account_id.clone(), row.uid.clone(), row.recurrence_id.clone(), answer.clone());
+        self.read(move |c| c.execute("update calendar_imports set answer = ?4 where account_id = ?1 and uid = ?2 and recurrence_id = ?3", params![acc, uid, rid, a])).await?;
         if let Some(mid) = row.message_id
             && !answer.is_empty()
             && answer != "removed"
@@ -553,11 +644,11 @@ impl Core {
         let rows: Vec<(String, ImportRow)> = self
             .read(move |c| {
                 c.prepare(
-                    "select account_id, uid, href, answer, message_id from calendar_imports
+                    "select account_id, uid, href, answer, message_id, recurrence_id from calendar_imports
                      where status = 'tentative' and answer <> 'removed' and imported_at > ?1 and (?2 is null or account_id = ?2)
                      order by imported_at desc limit 200",
                 )?
-                .query_map(params![since, a], |r| Ok((r.get(0)?, ImportRow { uid: r.get(1)?, href: r.get(2)?, answer: r.get(3)?, message_id: r.get(4)? })))?
+                .query_map(params![since, a], |r| Ok((r.get(0)?, ImportRow { uid: r.get(1)?, recurrence_id: r.get(5)?, href: r.get(2)?, answer: r.get(3)?, message_id: r.get(4)? })))?
                 .collect()
             })
             .await?;
@@ -574,7 +665,7 @@ impl Core {
             let mut tasks = Vec::new();
             for (acc, list) in chunk {
                 let core = self.clone();
-                let (acc, list) = (acc.clone(), list.iter().map(|r| ImportRow { uid: r.uid.clone(), href: r.href.clone(), answer: r.answer.clone(), message_id: r.message_id }).collect::<Vec<_>>());
+                let (acc, list) = (acc.clone(), list.iter().map(|r| ImportRow { uid: r.uid.clone(), recurrence_id: r.recurrence_id.clone(), href: r.href.clone(), answer: r.answer.clone(), message_id: r.message_id }).collect::<Vec<_>>());
                 tasks.push(tokio::spawn(async move {
                     let Some(link) = core.get_link(&acc).await? else { return Ok::<(), Error>(()) };
                     let mine = core.my_emails(&acc).await?;
@@ -964,13 +1055,15 @@ impl Core {
         let Some(parsed) = parts.iter().map(|p| ics::parse_ics(p)).find(|p| !p.events.is_empty()) else { return Ok(Value::Null) };
         let e = &parsed.events[0];
         let link = self.get_link(&m.account_id).await?;
-        let (acc, uid) = (m.account_id.clone(), e.uid.clone());
+        let (acc, uid, rid) = (m.account_id.clone(), e.uid.clone(), occurrence_key(&parsed.events));
+        // this invitation's own row; for a single occurrence, else the series'
         let imp: Option<(ImportRow, String)> = self
             .read(move |c| {
                 c.query_row(
-                    "select uid, href, status, answer, message_id from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id = ''",
-                    params![acc, uid],
-                    |r| Ok((ImportRow { uid: r.get(0)?, href: r.get(1)?, answer: r.get(3)?, message_id: r.get(4)? }, r.get(2)?)),
+                    "select uid, href, status, answer, message_id, recurrence_id from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id in (?3, '')
+                     order by recurrence_id = ?3 desc limit 1",
+                    params![acc, uid, rid],
+                    |r| Ok((ImportRow { uid: r.get(0)?, recurrence_id: r.get(5)?, href: r.get(1)?, answer: r.get(3)?, message_id: r.get(4)? }, r.get(2)?)),
                 )
                 .optional()
             })
@@ -1015,12 +1108,16 @@ impl Core {
         Ok(json!({ "results": results }))
     }
 
-    async fn import_row(&self, account_id: &str, uid: &str) -> Result<Option<ImportRow>, Error> {
-        let (a, u) = (account_id.to_string(), uid.to_string());
+    /// What was put in the calendar for an invitation (`rid`: [`occurrence_key`]); for a single occurrence, else the series.
+    async fn import_row(&self, account_id: &str, uid: &str, rid: &str) -> Result<Option<ImportRow>, Error> {
+        let (a, u, r) = (account_id.to_string(), uid.to_string(), rid.to_string());
         self.read(move |c| {
-            c.query_row("select uid, href, answer, message_id from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id = ''", params![a, u], |r| {
-                Ok(ImportRow { uid: r.get(0)?, href: r.get(1)?, answer: r.get(2)?, message_id: r.get(3)? })
-            })
+            c.query_row(
+                "select uid, href, answer, message_id, recurrence_id from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id in (?3, '')
+                 order by recurrence_id = ?3 desc limit 1",
+                params![a, u, r],
+                |r| Ok(ImportRow { uid: r.get(0)?, recurrence_id: r.get(4)?, href: r.get(1)?, answer: r.get(2)?, message_id: r.get(3)? }),
+            )
             .optional()
         })
         .await
@@ -1053,12 +1150,12 @@ impl Core {
                 _ => Ok(None),
             }
         };
-        let mut imp = self.import_row(&m.account_id, &e.uid).await?;
+        let mut imp = self.import_row(&m.account_id, &e.uid, &occurrence_key(&parsed.events)).await?;
         let mut obj = fetch(&imp).await?;
         if obj.is_none() {
             // not in the calendar yet (or removed from it): added first
             let results = self.import_message(&link, &raw, Some(m.id), true).await?;
-            imp = self.import_row(&m.account_id, &e.uid).await?;
+            imp = self.import_row(&m.account_id, &e.uid, &occurrence_key(&parsed.events)).await?;
             obj = fetch(&imp).await?;
             if obj.is_none() {
                 let why = results.first().and_then(|r| r.reason.clone()).map(|r| format!(": {r}")).unwrap_or_default();
@@ -1110,6 +1207,35 @@ mod tests {
         assert_eq!(normalize_base(" https://cloud.example.com/ ").unwrap(), "https://cloud.example.com");
         assert!(normalize_base("cloud.example.com").is_err() && normalize_base("ftp://x").is_err());
         assert!(same_origin("https://a.test/x", "https://a.test:443/y") && !same_origin("https://a.test/", "http://a.test/"));
+    }
+
+    #[test]
+    fn single_occurrences_are_kept_apart() {
+        let ev = |rid: &str| ics::IcsEvent { uid: "u".into(), recurrence_id: rid.into(), ..Default::default() };
+        assert_eq!(occurrence_key(&[ev("")]), "");
+        assert_eq!(occurrence_key(&[ev(""), ev("20261208T090000Z")]), "");
+        assert_eq!(occurrence_key(&[ev("20261215T090000Z"), ev("20261208T090000Z"), ev("20261215T090000Z")]), "20261208T090000Z,20261215T090000Z");
+        // an Exchange "this occurrence changed": only that occurrence
+        let text = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:ex1\r\nRECURRENCE-ID;TZID=W. Europe Standard Time:20261214T100000\r\n\
+            SEQUENCE:1\r\nDTSTART:20261214T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(occurrence_key(&ics::parse_ics(text).events), "20261214T100000");
+    }
+
+    #[test]
+    fn the_uid_under_another_name() {
+        let q = uid_query("a<b&c");
+        assert!(q.contains(r#"<c:prop-filter name="UID"><c:text-match collation="i;octet">a&lt;b&amp;c</c:text-match>"#), "{q}");
+        let cal = |uid: &str| format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nEND:VEVENT\r\nEND:VCALENDAR");
+        let answer = |href: &str, uid: &str| format!(r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:getetag>"1"</d:getetag><cal:calendar-data>{}</cal:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#, cal(uid));
+        let body = |r: &[String]| format!(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cal="urn:ietf:params:xml:ns:caldav">{}</d:multistatus>"#, r.concat());
+        let from = "https://dav.test/cal/me/work/";
+        // text-match finds "abc" inside "xabcx" too: only the whole UID counts
+        let b = body(&[answer("/cal/me/work/1.ics", "xabcx"), answer("/cal/me/work/sabre-42.ics", "abc")]);
+        assert_eq!(uid_in_answer(&b, from, "https://dav.test/cal/me/work", "abc").as_deref(), Some("https://dav.test/cal/me/work/sabre-42.ics"));
+        // never outside the calendar, nor on another server
+        let b = body(&[answer("/cal/me/other/x.ics", "abc"), answer("https://evil.test/cal/me/work/x.ics", "abc")]);
+        assert_eq!(uid_in_answer(&b, from, from, "abc"), None);
+        assert_eq!(uid_in_answer("not xml", from, from, "abc"), None);
     }
 
     /// Invitations imported before the data move find their mail again once the sync has it: by folder, UIDVALIDITY

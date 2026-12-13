@@ -94,7 +94,17 @@ pub enum ImapError {
     /// slept): usually back a moment later, so worth trying again.
     #[error("{0}")]
     Lost(String),
+    /// The folder's UIDVALIDITY is not the one the UIDs at hand were learnt under (RFC 3501 / 9051 §2.3.1.1): they may
+    /// name other messages now, so nothing was done with them. The folder must be mirrored afresh first.
+    #[error("{0}")]
+    UidsChanged(String),
 }
+
+/// Most untagged answers (FETCH, EXISTS, SEARCH, OK [code]...) taken for one command: 2 million. A server that
+/// never sends the final answer would otherwise make the app keep every line until memory runs out. Real commands stay
+/// well below: fetching the flags of a folder of 500,000 messages is 500,000 answers. Past the limit that one
+/// command fails as a lost connection (the next sync connects again); the rest of the sync goes on.
+const MAX_UNTAGGED: usize = 2_000_000;
 
 /// A signed-in connection.
 pub struct Session {
@@ -106,6 +116,13 @@ pub struct Session {
     pub(crate) untagged_codes: Vec<Code<'static>>,
     /// ENABLE QRESYNC was accepted (from then on the server reports deletions as VANISHED).
     pub(crate) qresync_on: bool,
+    /// Flags the server reported, unasked, during the last [`Session::fetch_rows`] for messages it wasn't asked about
+    /// (RFC 3501 §7): (UID, all its flags now), oldest first. See [`Session::take_flag_updates`].
+    pub(crate) flag_updates: Vec<(u32, Vec<String>)>,
+    /// The UIDVALIDITY of the folder the last copy or move went to, from its COPYUID (UIDPLUS).
+    pub(crate) copied_into: Option<u32>,
+    /// [`MAX_UNTAGGED`]; lower in tests.
+    max_untagged: usize,
 }
 
 /// Signs in and says what the server supports, then signs out.
@@ -163,7 +180,7 @@ impl Session {
         options.crlf_relaxed = true;
         options.discard_greeting = discard_greeting;
         let client = Client::new(options);
-        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new(), qresync_on: false }
+        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new(), qresync_on: false, flag_updates: Vec::new(), copied_into: None, max_untagged: MAX_UNTAGGED }
     }
 
     /// What the server supports.
@@ -227,8 +244,18 @@ impl Session {
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
         let mut data = Vec::new();
         let codes_from = self.untagged_codes.len();
+        // untagged answers taken so far for this command (see MAX_UNTAGGED)
+        let mut untagged = 0usize;
         loop {
-            match self.stream.next(&mut self.client).await.map_err(lost)? {
+            let event = self.stream.next(&mut self.client).await.map_err(lost)?;
+            if matches!(event, Event::DataReceived { .. } | Event::StatusReceived { status: Status::Untagged(_) }) {
+                untagged += 1;
+                if untagged > self.max_untagged {
+                    self.untagged_codes.truncate(codes_from);
+                    return Err(too_many());
+                }
+            }
+            match event {
                 Event::DataReceived { data: d } => data.push(d),
                 // opening a folder while another was open (RFC 7162 3.2.11): what came before CLOSED was about the
                 // folder left (its deletions, flag changes, counts), never about the one opened
@@ -356,9 +383,15 @@ impl Session {
         }
         let mut out: Vec<Option<Result<Vec<Data<'static>>, ImapError>>> = (0..tags.len()).map(|_| None).collect();
         let mut data: Vec<Vec<Data<'static>>> = (0..tags.len()).map(|_| Vec::new()).collect();
+        // untagged answers taken so far for these commands together (see MAX_UNTAGGED)
+        let mut untagged = 0usize;
         while out.iter().any(Option::is_none) {
             match self.stream.next(&mut self.client).await.map_err(lost)? {
                 Event::DataReceived { data: d } => {
+                    untagged += 1;
+                    if untagged > self.max_untagged {
+                        return Err(too_many());
+                    }
                     let open = out.iter().rposition(Option::is_none).unwrap_or(0);
                     data[open].push(d);
                 }
@@ -378,6 +411,10 @@ impl Session {
         }
         Ok(out.into_iter().map(|o| o.expect("all answered")).collect())
     }
+}
+
+fn too_many() -> ImapError {
+    ImapError::Lost(format!("The {WHAT} sent more than {MAX_UNTAGGED} answers to one command; the connection was dropped."))
 }
 
 pub async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStream<TcpStream>, ImapError> {
@@ -487,6 +524,32 @@ mod tests {
     fn words_for_refusals() {
         assert_eq!(clean("[2026-11-27 21:45:47] Mailbox is busy (0.011 + 0.000 + 0.010 secs)."), "Mailbox is busy");
         assert_eq!(plain("OVERQUOTA").unwrap(), "The mailbox is full: it is over its storage quota on the mail server.");
+    }
+
+    /// A server that answers a command with untagged lines and never the final OK made
+    /// the app keep every line until memory ran out. Past the limit (lowered here so the test is quick) the command
+    /// fails as a lost connection.
+    #[tokio::test]
+    async fn endless_untagged_answers_fail_the_command() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let start = std::time::Instant::now();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(tcp);
+            io.get_mut().write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n").await.unwrap();
+            let mut line = String::new();
+            io.read_line(&mut line).await.unwrap();
+            // "* 1 EXISTS" for ever, never the tagged OK
+            let chunk = "* 1 EXISTS\r\n".repeat(1000);
+            while io.get_mut().write_all(chunk.as_bytes()).await.is_ok() {}
+        });
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        s.max_untagged = 20_000;
+        let e = s.run(CommandBody::Noop).await.expect_err("fails");
+        assert!(matches!(e, ImapError::Lost(ref m) if m.contains("answers to one command")), "{e}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
     }
 }
 
