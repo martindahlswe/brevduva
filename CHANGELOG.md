@@ -6,6 +6,13 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-13
+
+### Fixed
+
+- In a wide window, Refresh at the top stood alone far from the search field; it now sits right beside it, in Mail,
+  Calendar, Contacts and Tasks.
+
 ## [1.2.2] - 2026-12-13
 
 ### Changed
@@ -531,7 +538,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.3...HEAD
+[1.2.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.3
 [1.2.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.2
 [1.2.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.1
 [1.2.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.0
