@@ -99,3 +99,11 @@ llama-cpp-2 = { version = "0.1.161", default-features = false }
 lto = true
 codegen-units = 1
 strip = true
+
+# CI's Rust tests (cargo test --profile ci): the release build's optimisation, without its whole-program link step (LTO,
+# one code unit), which took CI 10 to 15 minutes per system for the test programs alone. What ships stays release.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
