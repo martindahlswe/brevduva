@@ -1,31 +1,64 @@
 # Contributing
 
-Thanks for helping. Brevduva has three parts: the Rust shell (`src-tauri/`: windows, menus, notifications, updates,
-packaging), the UI (`ui/`: mail, calendar, contacts, settings, themes) and the mail service, whose source is the
-`ncmail` git submodule until the Rust core replaces it ([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)).
+Thanks for helping.
+
+## How the code is laid out
+
+Brevduva is a [Tauri](https://tauri.app) app: a Rust shell around a React UI in the system's web view. Mail,
+calendars and contacts are handled by a Rust core on SQLite, which runs inside the app.
+
+| Folder | What it is |
+| --- | --- |
+| `ui/` | the React UI: mail, calendar, contacts, tasks, settings, themes. `ui/src/embed.ts` is its bridge to the shell |
+| `src-tauri/` | the shell: windows, menus, tray, notifications, keychain, updater (`src/updater.rs`), packaging (`stage.mjs`) |
+| `core/` | `brevduva-core`: IMAP, SMTP, CalDAV, CardDAV, Sieve, OpenPGP, S/MIME, Nextcloud, the local model, the SQLite store. It knows nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks this) |
+| `adapters/http/` | the routes and JSON the UI uses, on axum. Also run on its own as `brevduva-service` for tests |
+| `adapters/tauri/` | answers the page's requests in-process, over the app's own URI scheme: no port, no token |
+| `migrate/` | the one-time move of a 0.x data folder (PostgreSQL, Electron's keychain key) into SQLite |
+
+Left over from 0.x, and still built for the tests that compare the Rust core with it: the `ncmail/` submodule (the
+old Node mail service and its test servers), `scripts/build.mjs` (which bundles that service), `src/` (the Electron
+shell) and `src-tauri/legacy/`. PostgreSQL is bundled only for the data move; it leaves in 1.3. Don't change anything
+inside `ncmail/`.
 
 ## Setting up
+
+You need Node.js 22 or later, pnpm, git and Rust, plus what [Tauri needs on your
+system](https://tauri.app/start/prerequisites/).
 
 ```bash
 git clone --recurse-submodules https://github.com/martindahlswe/brevduva.git
 cd brevduva
 pnpm install
-pnpm build
-node src-tauri/stage.mjs                    # stage the resources
-cargo run --manifest-path src-tauri/Cargo.toml   # a development build
+pnpm build                # the UI, and the old service the comparison tests use
+node src-tauri/stage.mjs  # the app's resources: the UI build and PostgreSQL
+cargo run                 # a development build
 ```
 
-Development builds keep their data in `Brevduva (development)`, apart from an installed Brevduva.
+A development (debug) build keeps its data in `Brevduva (development)`, next to the installed app's folder. A test
+app made with `node src-tauri/stage.mjs --bundle` uses `Brevduva Test`. Neither touches an installed Brevduva's data.
 
 ## Before opening a pull request
 
 ```bash
+pnpm version:check
 pnpm typecheck
 pnpm test
-cargo test --manifest-path src-tauri/Cargo.toml
-pnpm test:ncmail  # the mail service's API tests (needs Docker), when the submodule changed
+cargo test -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http -p brevduva-mail -p brevduva-nextcloud
+bash scripts/check-core.sh
 node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
+
+When you change how the core answers the UI, also run the comparison with the old service. It needs Docker for the
+test servers:
+
+```bash
+pnpm --dir ncmail test:up
+cargo build -p brevduva-http -p brevduva
+node adapters/http/conformance/compare.mjs
+```
+
+Pull requests go against `main` and are squash-merged.
 
 CI builds the packages for macOS, Linux and Windows from every pull request.
 

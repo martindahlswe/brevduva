@@ -1,8 +1,8 @@
 # Test data folders
 
-The data folders the migration to Rust is tested against (stage 2 reads Brevduva 0.11's PostgreSQL database and
-keychain key, and writes SQLite): [rust-tauri-plan.md](rust-tauri-plan.md), phase 0 step 2. They aren't in git: they
-hold a whole database each (about 56 MB) and, in your own copy, your mail.
+Data folders from Brevduva 0.11.3, for testing that an old install updates and keeps its data: the move from
+Electron, and from PostgreSQL to SQLite ([rust-tauri-plan.md](rust-tauri-plan.md#moving-data-from-postgresql-to-sqlite)).
+They aren't in git: each holds a whole database (about 56 MB) and, in your own copy, your mail.
 
 ## Made by script
 
@@ -53,6 +53,9 @@ src-tauri/checks/corpus-update.sh ~/Brevduva-corpus/test/*/"Brevduva (developmen
 
 On 10 December 2026 (0.12.1): `empty`, `basic`, `full` and a copy of a real folder (7,492 rows) all started twice and lost
 nothing.
+
+This check was written for 0.12, which still ran on PostgreSQL: it counts the PostgreSQL tables. From 1.0 the first
+start moves the data into SQLite, and the move is checked by `adapters/http/conformance/move.mjs` instead.
 
 ## Your own
 
