@@ -6,6 +6,18 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Passwords over unencrypted connections.** With security "None", the mail password (IMAP, SMTP and filters) is
+  now sent only to this computer or the local network, checked against the address actually connected to. A server on
+  the internet is refused with a plain explanation, so the password can't be read on the way. A mail server that says
+  it takes no password without encryption (LOGINDISABLED) is no longer sent one.
+
+### Fixed
+
+- **What the mail server supports.** The app asks the server again what it supports after signing in, so a server
+  that lists fewer features before sign-in no longer leaves moving, quick resync and the rest unused.
+
 ## [1.2.6] - 2026-12-14
 
 ### Security

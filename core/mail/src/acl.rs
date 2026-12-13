@@ -34,6 +34,16 @@ pub struct AclSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line(pub String);
 
+/// The capabilities in a greeting (`* OK [CAPABILITY ...] text`) or a `* CAPABILITY ...` line, upper case.
+fn capabilities_in(line: &str) -> Option<Vec<String>> {
+    let up = line.to_ascii_uppercase();
+    let list = match up.strip_prefix("* CAPABILITY ") {
+        Some(l) => l.to_string(),
+        None => up.split_once("[CAPABILITY ")?.1.split_once(']')?.0.to_string(),
+    };
+    Some(list.split_whitespace().map(str::to_string).collect())
+}
+
 /// An argument: an atom-safe string goes as it is, others quoted, and anything with CR, LF or 8-bit text as a literal.
 fn arg(s: &str) -> Vec<u8> {
     let plain = !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&'+,-./:;<=>?@[]^_`|~".contains(&b));
@@ -60,6 +70,8 @@ impl AclSession {
         let mut tcp = TcpStream::connect((server.host.as_str(), server.port))
             .await
             .map_err(|e| ImapError::Connect(crate::connect_error(WHAT, &server.host, server.port, &e)))?;
+        // without encryption a password only goes to this computer or the local network: the address connected to
+        let plain_ok = server.security != Security::None || tcp.peer_addr().is_ok_and(|a| crate::password_may_go_plain(a.ip()));
         let (mut s, greeting) = match server.security {
             Security::Tls => {
                 let mut s = AclSession::wrap(Box::new(crate::imap::upgrade(tcp, &server.host).await?));
@@ -89,6 +101,19 @@ impl AclSession {
             }
         };
         if !greeting.to_ascii_uppercase().starts_with("* PREAUTH") {
+            // what may be done before signing in: from the greeting, else (and always after STARTTLS) by asking
+            let said = if server.security == Security::Starttls { None } else { capabilities_in(&greeting) };
+            let caps = match said {
+                Some(c) => c,
+                None => s.run(&["CAPABILITY"]).await?.iter().find_map(|l| capabilities_in(&l.0)).unwrap_or_default(),
+            };
+            // the server takes no password on this connection (RFC 9051 §6.2.3: LOGIN must not be sent)
+            if caps.iter().any(|c| c == "LOGINDISABLED") {
+                return Err(ImapError::Refused(crate::imap::LOGIN_DISABLED.into()));
+            }
+            if !plain_ok {
+                return Err(ImapError::Refused(crate::plain_password_refused(WHAT, &server.host)));
+            }
             s.run(&["LOGIN", &server.username, &server.password]).await.map_err(|e| match e {
                 ImapError::Refused(_) => ImapError::Refused("The mail server refused the user name or password.".into()),
                 e => e,

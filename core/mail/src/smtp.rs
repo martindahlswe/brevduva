@@ -1,9 +1,7 @@
 //! SMTP (lettre): signing in to the outgoing server, and sending finished messages as they are (the envelope apart).
 
-use lettre::AsyncSmtpTransport;
-use lettre::Tokio1Executor;
 use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::{Tls, TlsParameters};
+use lettre::transport::smtp::client::TlsParameters;
 
 use crate::{CONNECT_TIMEOUT, Security, Server};
 
@@ -34,40 +32,69 @@ impl SmtpError {
     }
 }
 
-/// The transport for `server`, signed in with its login (`login`), or not: a server that offers no AUTH at all (a
-/// local relay, a test server) is used without signing in, as nodemailer does.
-pub fn transport(server: &Server, login: bool) -> Result<AsyncSmtpTransport<Tokio1Executor>, SmtpError> {
-    let params = || {
-        TlsParameters::builder(server.host.clone())
-            .build_rustls()
-            .map_err(|e| SmtpError::permanent(format!("TLS could not be set up for {}: {e}", server.host)))
+/// Connects to `server` and signs in: over TLS, after STARTTLS, or (security "None") without encryption. A server that
+/// offers no AUTH at all (a local relay, a test server) is used without signing in, as nodemailer does. Without
+/// encryption the password only goes to this computer or the local network, checked against the address connected to
+/// ([`crate::password_may_go_plain`]): a server elsewhere that asks for it is refused instead (RFC 4954 §4).
+async fn open(server: &Server) -> Result<lettre::transport::smtp::client::AsyncSmtpConnection, SmtpError> {
+    use lettre::transport::smtp::authentication::DEFAULT_MECHANISMS;
+    use lettre::transport::smtp::client::AsyncSmtpConnection;
+    use lettre::transport::smtp::extension::ClientId;
+    let late = || SmtpError(format!("The {WHAT} {} did not answer in time.", server.host), Failure::Temporary);
+    macro_rules! within {
+        ($f:expr) => {
+            match tokio::time::timeout(CONNECT_TIMEOUT, $f).await {
+                Ok(Ok(v)) => Ok(v),
+                Ok(Err(e)) => Err(failure(server, &e)),
+                Err(_) => Err(late()),
+            }
+        };
+    }
+    let hello = ClientId::default();
+    let params = || TlsParameters::builder(server.host.clone()).build_rustls().map_err(|e| failure(server, &e));
+    // without encryption: the address is looked up here and connected to as such, so the one checked is the one used
+    let (dial, plain_ok) = if server.security == Security::None {
+        let found = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((server.host.as_str(), server.port))).await {
+            Ok(Ok(mut a)) => a.next(),
+            Ok(Err(e)) => return Err(SmtpError(crate::connect_error(WHAT, &server.host, server.port, &e), Failure::Offline)),
+            Err(_) => return Err(late()),
+        };
+        let Some(addr) = found else { return Err(SmtpError(format!("The {WHAT} {} could not be found.", server.host), Failure::Offline)) };
+        (addr.ip().to_string(), crate::password_may_go_plain(addr.ip()))
+    } else {
+        (server.host.clone(), true)
     };
-    let tls = match server.security {
-        Security::Tls => Tls::Wrapper(params()?),
-        Security::Starttls => Tls::Required(params()?),
-        Security::None => Tls::None,
-    };
-    let b = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(server.host.clone())
-        .port(server.port)
-        .tls(tls)
-        .timeout(Some(CONNECT_TIMEOUT));
-    Ok(if login { b.credentials(Credentials::new(server.username.clone(), server.password.clone())) } else { b }.build())
+    let wrapper = if server.security == Security::Tls { Some(params()?) } else { None };
+    let mut conn = within!(AsyncSmtpConnection::connect_tokio1((dial.as_str(), server.port), Some(CONNECT_TIMEOUT), &hello, wrapper, None))?;
+    let r = async {
+        if server.security == Security::Starttls {
+            within!(conn.starttls(params()?, &hello))?;
+        }
+        // a server that offers no sign-in is used without one (nodemailer does the same)
+        if conn.server_info().get_auth_mechanism(DEFAULT_MECHANISMS).is_none() {
+            return Ok(());
+        }
+        if !plain_ok {
+            return Err(SmtpError::permanent(crate::plain_password_refused(WHAT, &server.host)));
+        }
+        let credentials = Credentials::new(server.username.clone(), server.password.clone());
+        within!(conn.auth(DEFAULT_MECHANISMS, &credentials)).map(|_| ())
+    }
+    .await;
+    match r {
+        Ok(()) => Ok(conn),
+        Err(e) => {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), conn.abort()).await;
+            Err(e)
+        }
+    }
 }
 
 /// Connects and signs in, then says goodbye.
 pub async fn check(server: &Server) -> Result<(), SmtpError> {
-    let mut r = tokio::time::timeout(CONNECT_TIMEOUT, transport(server, true)?.test_connection()).await;
-    if let Ok(Err(e)) = &r
-        && offers_no_login(e)
-    {
-        r = tokio::time::timeout(CONNECT_TIMEOUT, transport(server, false)?.test_connection()).await;
-    }
-    match r {
-        Err(_) => Err(SmtpError(format!("The {WHAT} {} did not answer in time.", server.host), Failure::Temporary)),
-        Ok(Ok(true)) => Ok(()),
-        Ok(Ok(false)) => Err(SmtpError(format!("The {WHAT} {} closed the connection.", server.host), Failure::Temporary)),
-        Ok(Err(e)) => Err(failure(server, &e)),
-    }
+    let mut conn = open(server).await?;
+    let _ = tokio::time::timeout(CONNECT_TIMEOUT, conn.quit()).await;
+    Ok(())
 }
 
 /// How long the server has, after the whole message went, to say it took it (spam and virus scanning can be slow).
@@ -83,10 +110,8 @@ pub const MAYBE_SENT: &str = "It may have been delivered: check Sent before send
 /// connection lost, no answer in time) may have delivered it, and is [`Failure::MaybeSent`].
 pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Result<(), SmtpError> {
     use lettre::address::{Address, Envelope};
-    use lettre::transport::smtp::authentication::DEFAULT_MECHANISMS;
-    use lettre::transport::smtp::client::AsyncSmtpConnection;
     use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
-    use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
+    use lettre::transport::smtp::extension::{Extension, MailBodyParameter, MailParameter};
     let addr = |a: &str| a.parse::<Address>().map_err(|_| SmtpError::permanent(format!("\"{a}\" is not an address the {WHAT} can be given.")));
     let to: Vec<Address> = to.iter().map(|a| addr(a)).collect::<Result<_, _>>()?;
     let envelope = Envelope::new(Some(addr(from)?), to).map_err(|e| SmtpError::permanent(format!("The message has no recipients ({e}).")))?;
@@ -101,22 +126,8 @@ pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Res
             }
         };
     }
-    let hello = ClientId::default();
-    let params = || TlsParameters::builder(server.host.clone()).build_rustls().map_err(|e| failure(server, &e));
-    let wrapper = if server.security == Security::Tls { Some(params()?) } else { None };
-    let mut conn = before!(AsyncSmtpConnection::connect_tokio1((server.host.as_str(), server.port), Some(CONNECT_TIMEOUT), &hello, wrapper, None))?;
+    let mut conn = open(server).await?;
     let r = async {
-        if server.security == Security::Starttls {
-            before!(conn.starttls(params()?, &hello))?;
-        }
-        // a server that offers no sign-in is used without one (nodemailer does the same)
-        let credentials = Credentials::new(server.username.clone(), server.password.clone());
-        match tokio::time::timeout(CONNECT_TIMEOUT, conn.auth(DEFAULT_MECHANISMS, &credentials)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) if offers_no_login(&e) => {}
-            Ok(Err(e)) => return Err(failure(server, &e)),
-            Err(_) => return Err(late()),
-        }
         let mut options = Vec::new();
         let non_ascii = envelope.from().is_some_and(|a| !AsRef::<str>::as_ref(a).is_ascii()) || envelope.to().iter().any(|a| !AsRef::<str>::as_ref(a).is_ascii());
         if non_ascii {
@@ -160,11 +171,6 @@ pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Res
 /// connection lost, a broken reply) may have delivered it.
 fn after_data(f: SmtpError, e: &lettre::transport::smtp::Error) -> SmtpError {
     if e.status().is_some() { f } else { SmtpError(format!("{} {MAYBE_SENT}", f.0.trim_end()), Failure::MaybeSent) }
-}
-
-/// The server advertised no AUTH mechanism lettre knows (nodemailer then goes on without signing in).
-pub fn offers_no_login(e: &lettre::transport::smtp::Error) -> bool {
-    e.is_client() && e.to_string().contains("No compatible authentication mechanism")
 }
 
 /// The error in words, and what kind of failure it is.
