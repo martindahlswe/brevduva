@@ -278,6 +278,9 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .list-head:not(.bulk-head) > :not(h2):not(.hint):not(.spacer) { flex: none; }
 .list-head .spacer { flex: 1; }
 .list-tools { display: flex; align-items: center; gap: 6px; padding: 0 12px 8px 14px; flex-wrap: wrap; }
+/* the list's filter menu: quiet while it shows everything, in the accent colour while it filters */
+.list-filter { flex: none; }
+.list-filter.on > .menu > .btn { color: color-mix(in srgb, var(--c-primary) 70%, var(--c-text)); background: var(--c-accent-soft); }
 .seg { display: inline-flex; padding: 2px; border-radius: var(--r); background: var(--c-hover); gap: 1px; }
 .seg button { height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: none; color: var(--c-muted); font-size: 12.5px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .seg button:hover { color: var(--c-text); }
@@ -799,8 +802,8 @@ body.resizing iframe { pointer-events: none; }
 /* a row of icon buttons at the top of a right-click menu: the everyday actions, one click each */
 .ctx-iconrow { display: flex; gap: 2px; }
 .ctx-panel .ctx-iconrow .menu-icon { flex: 1; width: auto; min-width: 32px; justify-content: center; padding: 0; height: 34px; }
-.ctx-sub { overflow-y: auto; position: absolute; left: calc(100% - 4px); top: -5px; z-index: 2; pointer-events: auto; max-height: 70vh; min-width: 200px; }
-.ctx-sub.flip { left: auto; right: calc(100% - 4px); }
+/* a submenu is placed on the screen beside its row (ContextMenu.tsx), so a scrolling menu around it cannot cut it off */
+.ctx-sub { overflow-y: auto; position: fixed; z-index: 2; pointer-events: auto; max-height: 70vh; min-width: 200px; }
 .ctx-panel .menu-item { width: 100%; }
 .msg-row.ctx-target .msg { background: var(--c-press); }
 /* views that span every account sit above the account, so the account's folders do not look like their children */
@@ -808,8 +811,10 @@ body.resizing iframe { pointer-events: none; }
 .nav-views .nav-item { font-weight: 500; }
 .nav .nav-account-label { margin: 2px 8px -4px; }
 /* the split inbox: tabs by the kind of mail, the Screener's senders, and the Newsletters rows' Unsubscribe */
-.inbox-tabs { display: flex; gap: 2px; padding: 0 12px 8px 14px; overflow-x: auto; scrollbar-width: none; }
-.inbox-tabs button { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--c-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+/* the Inbox's tabs: one line, ruled off from the list */
+.inbox-bar { display: flex; align-items: center; gap: 4px; padding: 0 8px 0 7px; border-bottom: 1px solid var(--c-border); }
+.inbox-tabs { display: flex; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.inbox-tabs button { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 7px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--c-muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .inbox-tabs button:hover { color: var(--c-text); }
 .inbox-tabs button.on { color: var(--c-text); border-bottom-color: var(--c-primary); }
 .inbox-tabs .tab-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--c-hover); color: var(--c-text); font-size: 11.5px; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }

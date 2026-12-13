@@ -6,6 +6,22 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-13
+
+### Changed
+
+- **A tidier top of the message list.** The filter (All, Unread, Starred, With attachments) is one small menu next to
+  View and Sort instead of a row of its own: just its icon while the list shows everything, and its name, highlighted,
+  while it filters. The Inbox's tabs sit on one line below the heading.
+- **VIPs is with the smart folders,** between Starred and Unread, instead of at the top of the account's folders.
+
+### Fixed
+
+- The right-click menu's More > Copy to (and any other submenu of a submenu) was cut off; it now opens in full
+  beside the menu.
+- View > Tasks has a shortcut, ⌘4 (Ctrl+4), as Mail, Calendar and Contacts have 1 to 3.
+- In Swedish, the sidebar's New message button is translated.
+
 ## [1.2.1] - 2026-12-13
 
 ### Changed
@@ -515,7 +531,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.2...HEAD
+[1.2.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.2
 [1.2.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.1
 [1.2.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.0
 [1.1.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.1.2

@@ -4,6 +4,7 @@ import { api, type Folder } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { usePref } from "./prefs.ts";
 import { smartScope, type SmartScope } from "./extras.ts";
+import { useVips, VIP_FOLDER } from "./vips.tsx";
 
 export { acrossAccounts, smartScope } from "./extras.ts";
 
@@ -44,22 +45,31 @@ export function useSmartFolder(id: string | null, accountId: string, counts: Cou
   }, [scope, id, accountId, n, lang]);
 }
 
-/** The sidebar's entries for the smart folders that are switched on. */
+/** The sidebar's entries for the smart folders that are switched on, with VIPs (once there are any) between Starred and Unread. */
 export function SmartFolders({ activeId, counts, onOpen }: { activeId: string | null; counts: Counts | null; onOpen: (id: string) => void }) {
   const [starred] = usePref("smartStarred");
   const [unread] = usePref("smartUnread");
+  const vips = useVips();
   const shown = SMART.filter((s) => (s.pref === "smartStarred" ? starred : unread));
-  if (!shown.length) return null;
+  const hasVips = !!vips?.vips.length;
+  if (!shown.length && !hasVips) return null;
+  const vipItem = hasVips && (
+    <button key="vips" className={`nav-item${activeId === VIP_FOLDER ? " active" : ""}`} aria-current={activeId === VIP_FOLDER ? "page" : undefined} title={t("Mail from your VIPs, in every account")} onClick={() => onOpen(VIP_FOLDER)}>
+      <Icon name="user" size={16} /><span className="nav-name">{t("VIPs")}</span>{vips!.unseen > 0 && <span className="nav-count">{fmtNumber(vips!.unseen)}</span>}
+    </button>
+  );
   return (
     <div className="nav-views" aria-label={t("Smart folders")}>
+      {shown[0]?.scope !== "starred" && vipItem}
       {shown.map((s) => {
         const id = `unified:${s.scope}`, n = counts?.[s.scope] ?? 0;
-        return (
+        const button = (
           <button key={s.scope} className={`nav-item${activeId === id ? " active" : ""}`} aria-current={activeId === id ? "page" : undefined} onClick={() => onOpen(id)}
             title={s.scope === "starred" ? t("Starred mail in every account") : t("Unread mail in every account (not Junk, Trash, Sent or Drafts)")}>
             <Icon name={s.icon} size={16} /><span className="nav-name">{t(s.name)}</span>{n > 0 && <span className="nav-count">{fmtNumber(n)}</span>}
           </button>
         );
+        return s.scope === "starred" ? [button, vipItem] : button;
       })}
     </div>
   );
