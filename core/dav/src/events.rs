@@ -914,8 +914,27 @@ fn exception_for(root: &Comp, mi: usize, time: &Time, z: &Zones) -> R<Option<usi
 
 /// Change an event. A single event, or a whole series ("series"), changes its own properties; when a series is changed
 /// from one of its occurrences, a new start or end moves every occurrence by the same amount. "occurrence" changes only
-/// that one (an exception, RFC 5545 RECURRENCE-ID).
+/// that one (an exception, RFC 5545 RECURRENCE-ID). SEQUENCE goes up, as for the organizer; see [`update_by`].
 pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_start: Option<&str>) -> R<String> {
+    update_by(data, rid, scope, f, occurrence_start, &[])
+}
+
+/// Someone else organizes it and you are one of those invited (`mine`: your addresses, lower case).
+fn invited_only(c: &Comp, mine: &[String]) -> bool {
+    let Some(org) = c.first("organizer") else { return false };
+    let is_mine = |v: &str| mine.contains(&strip_mailto(v).trim().to_lowercase());
+    !is_mine(&org.value) && c.all("attendee").any(|a| is_mine(&a.value))
+}
+
+/// Stamped as changed; SEQUENCE goes up only for the organizer's changes (RFC 5546 §2.1.4): your own reminder or
+/// title on an invitation must not make the organizer's next update look old.
+fn stamp_by(c: &mut Comp, mine: &[String]) {
+    let bump = !invited_only(c, mine);
+    stamp(c, bump);
+}
+
+/// [`update`] by someone with these addresses (lower case): on an event they were only invited to, SEQUENCE stays.
+pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_start: Option<&str>, mine: &[String]) -> R<String> {
     let mut root = ical::parse(data)?;
     let z = Zones::of(&root);
     let zone = zone_for(&mut root, f, &z)?;
@@ -923,7 +942,7 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
     let Some(mi) = master_of(&root) else {
         let i = lone(&root, rid, &z)?;
         apply(&mut root.comps[i], f, &z, zone)?;
-        stamp(&mut root.comps[i], true);
+        stamp_by(&mut root.comps[i], mine);
         return Ok(root.to_ics());
     };
     let recurring = repeats(&root.comps[mi])?;
@@ -967,7 +986,7 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
         }
         let z2 = Zones::of(&root);
         set_repeat(&mut root.comps[mi], f.repeat.as_deref(), f.rrule.as_deref(), &z2)?;
-        stamp(&mut root.comps[mi], true);
+        stamp_by(&mut root.comps[mi], mine);
         // the people and the reminder of the series are those of its changed occurrences too
         if f.attendees.is_some() || f.reminder.is_some() {
             let uid = root.comps[mi].text("uid");
@@ -975,7 +994,7 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
             for i in vevents(&root) {
                 if i != mi && root.comps[i].text("uid") == uid {
                     apply(&mut root.comps[i], &g, &z, None)?;
-                    stamp(&mut root.comps[i], true);
+                    stamp_by(&mut root.comps[i], mine);
                 }
             }
         }
@@ -1000,7 +1019,7 @@ pub fn update(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_st
         }
     };
     apply(&mut root.comps[xi], f, &z, zone)?;
-    stamp(&mut root.comps[xi], true);
+    stamp_by(&mut root.comps[xi], mine);
     Ok(root.to_ics())
 }
 
@@ -1147,6 +1166,79 @@ pub fn remove_occurrence(data: &str, rid: &str) -> R<Option<String>> {
     root.comps[mi].add_time("exdate", &portable(&time));
     stamp(&mut root.comps[mi], true);
     Ok(Some(root.to_ics()))
+}
+
+/// An invitation for single occurrences (iTIP REQUEST or CANCEL whose events all have a RECURRENCE-ID, RFC 5546
+/// §3.2.2.4 and §3.2.5) put into the stored object: each occurrence replaces the one with the same RECURRENCE-ID, or
+/// is added; the series and its other changed occurrences stay. One that is not newer than what is stored (by
+/// SEQUENCE: the stored occurrence's own, else the series') is left out unless `force`. None when nothing is left.
+pub fn merge_occurrences(stored: &str, incoming: &str, cancel: bool, force: bool) -> R<Option<String>> {
+    let mut root = ical::parse(stored)?;
+    let new = ical::parse(incoming)?;
+    // the time zones the occurrences are written in, where the stored object lacks them
+    for tz in new.subs("vtimezone") {
+        let id = tz.text("tzid");
+        if !root.subs("vtimezone").any(|t| t.text("tzid") == id) {
+            let at = root.comps.iter().position(|c| c.name == "vevent").unwrap_or(root.comps.len());
+            root.comps.insert(at, tz.clone());
+        }
+    }
+    let z = Zones::of(&root);
+    let mut merged = false;
+    for x in new.subs("vevent") {
+        let Some(rid) = rid_of(x, &z)? else { continue };
+        let uid = x.text("uid");
+        let mut x = x.clone();
+        let master = vevents(&root).into_iter().find(|&i| is_master(&root.comps[i]) && root.comps[i].text("uid") == uid);
+        let mut stored_x = None;
+        for i in vevents(&root) {
+            let o = &root.comps[i];
+            if !is_master(o) && o.text("uid") == uid && same_slot(rid_of(o, &z)?, &rid) {
+                stored_x = Some(i);
+            }
+        }
+        let seq = sequence(&x);
+        let stale = match (stored_x, master) {
+            (Some(i), _) if cancel => sequence(&root.comps[i]) > seq,
+            (Some(i), _) => sequence(&root.comps[i]) >= seq,
+            // a first change to this occurrence may carry the series' SEQUENCE
+            (None, Some(m)) => sequence(&root.comps[m]) > seq,
+            (None, None) => false,
+        };
+        if stale && !force {
+            continue;
+        }
+        // a cancellation may name only the occurrence: it has the series' title and place, starts at its slot, and
+        // lasts as long as the series' occurrences
+        if let Some(m) = master {
+            for name in ["summary", "location", "description", "class", "transp"] {
+                if !x.has(name) {
+                    x.props.extend(root.comps[m].all(name).cloned());
+                }
+            }
+        }
+        if !x.has("dtstart")
+            && let Some(mut p) = x.first("recurrence-id").cloned()
+        {
+            p.name = "dtstart".into();
+            p.remove_param("range");
+            x.props.push(p);
+        }
+        if !x.has("dtend") && !x.has("duration")
+            && let Some(m) = master
+            && let Some(mut end) = start_of(&x, &z)?
+            && !end.clone().is_date()
+        {
+            end.add_duration(&duration_of(&root.comps[m], &z)?);
+            set_time(&mut x, "dtend", &end);
+        }
+        match stored_x {
+            Some(i) => root.comps[i] = x,
+            None => root.comps.push(x),
+        }
+        merged = true;
+    }
+    Ok(merged.then(|| root.to_ics()))
 }
 
 /// A series cut in two at one of its occurrences ("this and following events").
@@ -1836,6 +1928,81 @@ mod tests {
         let series = update(&series, "2026-05-02T09:00:00Z", "occurrence", &one, None).unwrap();
         let ev = expand(&series, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap();
         assert_eq!(ev.iter().map(|e| (e.title.as_str(), e.reminder)).collect::<Vec<_>>(), [("Dentist", Some(15)), ("Moved", Some(15)), ("Dentist", Some(15))]);
+    }
+
+    /// A weekly meeting from Exchange, as stored: the series with one occurrence already moved.
+    const WEEKLY: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:W. Europe Standard Time\r\nBEGIN:STANDARD\r\nDTSTART:16010101T030000\r\n\
+        TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\n\
+        TZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:ex1\r\n\
+        SEQUENCE:0\r\nSUMMARY:Weekly\r\nDTSTART;TZID=W. Europe Standard Time:20261207T100000\r\nDTEND;TZID=W. Europe Standard Time:20261207T110000\r\n\
+        RRULE:FREQ=WEEKLY;COUNT=4\r\nORGANIZER:mailto:boss@example.org\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@x.org\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:ex1\r\n\
+        RECURRENCE-ID;TZID=W. Europe Standard Time:20261214T100000\r\nSEQUENCE:1\r\nSUMMARY:Weekly (moved)\r\nDTSTART;TZID=W. Europe Standard Time:20261214T130000\r\n\
+        DTEND;TZID=W. Europe Standard Time:20261214T140000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    fn weekly_view(data: &str) -> Vec<(String, String, String)> {
+        let from = js_date_parse("2026-12-01T00:00:00Z").unwrap();
+        expand(data, from, from + 40 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| (e.title, e.start, e.status)).collect()
+    }
+
+    #[test]
+    fn one_occurrence_from_an_invitation() {
+        // "this occurrence changed" (RFC 5546 §3.2.2.4), its RECURRENCE-ID in UTC, as Exchange may write it
+        let moved = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:ex1\r\nRECURRENCE-ID:20261221T090000Z\r\nSEQUENCE:2\r\nSUMMARY:Weekly (later)\r\n\
+            DTSTART:20261221T150000Z\r\nDTEND:20261221T160000Z\r\nORGANIZER:mailto:boss@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let data = merge_occurrences(WEEKLY, moved, false, false).unwrap().unwrap();
+        assert_eq!(
+            weekly_view(&data),
+            [
+                ("Weekly".into(), "2026-12-07T09:00:00.000Z".into(), "".into()),
+                ("Weekly (moved)".into(), "2026-12-14T12:00:00.000Z".into(), "".into()),
+                ("Weekly (later)".into(), "2026-12-21T15:00:00.000Z".into(), "".into()),
+                ("Weekly".into(), "2026-12-28T09:00:00.000Z".into(), "".into()),
+            ]
+        );
+        // the same again, or older: nothing to do; the moved one changed again replaces its earlier change
+        assert_eq!(merge_occurrences(&data, moved, false, false).unwrap(), None);
+        let again = moved.replace("SEQUENCE:2", "SEQUENCE:3").replace("T150000Z", "T160000Z").replace("T160000Z\r\nORG", "T170000Z\r\nORG");
+        let data = merge_occurrences(&data, &again, false, false).unwrap().unwrap();
+        assert_eq!(data.matches("BEGIN:VEVENT").count(), 3);
+        assert_eq!(weekly_view(&data)[2].1, "2026-12-21T16:00:00.000Z");
+        // "this occurrence cancelled" (§3.2.5), with only its RECURRENCE-ID and its own time zone: it stays in its slot, an hour
+        // long like the others, and shows as cancelled; the series stays
+        let cancel = "BEGIN:VCALENDAR\r\nMETHOD:CANCEL\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n\
+            TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:ex1\r\n\
+            RECURRENCE-ID;TZID=Europe/Stockholm:20261228T100000\r\nSEQUENCE:1\r\nORGANIZER:mailto:boss@example.org\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let stored = crate::invite::ics::to_calendar_object_at(cancel, &["me@x.org".into()], true, None, "20261201T000000Z");
+        let data = merge_occurrences(&data, &stored, true, false).unwrap().unwrap();
+        assert!(data.contains("TZID:Europe/Stockholm"), "{data}");
+        let view = weekly_view(&data);
+        assert_eq!(view.len(), 4);
+        assert_eq!(view[3], ("Weekly".into(), "2026-12-28T09:00:00.000Z".into(), "CANCELLED".into()));
+        let from = js_date_parse("2026-12-28T00:00:00Z").unwrap();
+        assert_eq!(expand(&data, from, from + DAY_MS, &mut Budget::default()).unwrap()[0].end, "2026-12-28T10:00:00.000Z");
+        // a first change to an occurrence may have the series' SEQUENCE; an older one is not applied, unless added by hand
+        assert!(merge_occurrences(WEEKLY, &stored.replace("SEQUENCE:1", "SEQUENCE:0"), true, false).unwrap().is_some());
+        let newer_series = WEEKLY.replacen("SEQUENCE:0", "SEQUENCE:5", 1);
+        assert_eq!(merge_occurrences(&newer_series, &stored, true, false).unwrap(), None);
+        assert!(merge_occurrences(&newer_series, &stored, true, true).unwrap().is_some());
+    }
+
+    #[test]
+    fn sequence_is_the_organizers() {
+        let invited = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:s1\r\nSEQUENCE:3\r\nSUMMARY:Board\r\nDTSTART:20261201T090000Z\r\nDTEND:20261201T100000Z\r\n\
+            RRULE:FREQ=DAILY;COUNT=3\r\nORGANIZER:mailto:boss@example.org\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:Me@X.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let mine = ["me@x.org".to_string()];
+        let reminder = EventFields { reminder: Some(Some(10)), ..Default::default() };
+        // an attendee's own reminder, on the series or one occurrence: SEQUENCE stays at the organizer's
+        let a = update_by(invited, "", "series", &reminder, None, &mine).unwrap();
+        assert!(a.contains("SEQUENCE:3\r\n") && a.contains("TRIGGER:-PT10M"), "{a}");
+        let b = update_by(invited, "2026-12-02T09:00:00Z", "occurrence", &reminder, None, &mine).unwrap();
+        assert_eq!((b.matches("SEQUENCE:3\r\n").count(), b.matches("SEQUENCE:").count()), (2, 2), "{b}");
+        // the organizer's change goes up
+        let own = invited.replace("mailto:boss@example.org", "mailto:me@x.org").replace("mailto:Me@X.org", "mailto:ann@example.org");
+        assert!(update_by(&own, "", "series", &reminder, None, &mine).unwrap().contains("SEQUENCE:4\r\n"));
+        // an event of your own without people, and someone else's you are not on: as before
+        let plain = new_object("p", &EventFields { title: Some("x".into()), start: Some("2026-12-01T09:00:00.000Z".into()), end: Some("2026-12-01T10:00:00.000Z".into()), ..Default::default() }).unwrap();
+        assert!(update_by(&plain, "", "series", &reminder, None, &mine).unwrap().contains("SEQUENCE:1\r\n"));
+        assert!(update(invited, "", "series", &reminder, None).unwrap().contains("SEQUENCE:4\r\n"));
     }
 }
 
