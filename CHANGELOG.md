@@ -566,7 +566,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.4...HEAD
+[1.2.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.4
 [1.2.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.3
 [1.2.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.2
 [1.2.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.1
