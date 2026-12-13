@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: MPL-2.0
+// This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
+// distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/ (and in LICENSES/MPL-2.0.txt).
+// Derived from ical.js 2.2.1 (https://github.com/kewisch/ical.js), Portions Copyright (C) Philipp Kewisch and the
+// ical.js contributors. Changes for Brevduva: Copyright 2026 Martin Dahl. The rest of this crate is Apache-2.0.
+
 //! iCalendar (RFC 5545) as NCMail reads it with ical.js 2.2.1: the parser, the values the calendar needs (texts,
 //! times, durations, repeat rules) and writing an object back. Times, time zones and repeat rules are ported from
 //! ical.js line by line, its quirks included, so a calendar shows the same events here as in NCMail.

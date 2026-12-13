@@ -74,7 +74,11 @@ if (os === "linux") {
   const pl = join(res, "postgres", "lib", "postgresql");
   if (existsSync(pl)) for (const f of readdirSync(pl)) if (/pl(python|perl|tcl)/.test(f)) rmSync(join(pl, f));
 }
-console.log("staged resources/ (web, postgres)");
+// the third-party code in this system's package and the license texts it asks for,
+// beside the web app, so Help > Open-source licences can show it, and in every package
+const pgStaged = join(res, "postgres");
+execFileSync(process.execPath, [join(root, "scripts", "notices.mjs"), "--out", join(res, "web", "THIRD-PARTY-NOTICES.txt"), ...(existsSync(pgStaged) ? ["--postgres", pgStaged] : [])], { stdio: "inherit" });
+console.log("staged resources/ (web, postgres, notices)");
 
 if (process.argv.includes("--bundle") || release) {
   // the test app has a name and bundle ID of its own, so it can sit beside the installed Brevduva; a release takes over

@@ -6,6 +6,18 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Open-source licences.** Every package now carries THIRD-PARTY-NOTICES.txt: the third-party code in it (Rust
+  crates, the interface's JavaScript packages, llama.cpp, the icons, and in 1.x the bundled PostgreSQL and its
+  libraries) with every license text. Help (Keyboard shortcuts) > Open-source licences shows it. The packages also
+  state Brevduva's license: the Windows installer shows it, the .rpm has its License tag and the .deb a copyright file.
+
+### Changed
+
+- The calendar's repeat-rule code, ported from ical.js, is marked as the Mozilla Public License 2.0 it comes under, and
+  NOTICE describes the Tauri app instead of the Electron one.
+
 ## [1.2.2] - 2026-12-13
 
 ### Changed

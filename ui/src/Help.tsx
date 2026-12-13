@@ -1,4 +1,4 @@
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { IconButton } from "./ui.tsx";
 import { MOD, settingsPath } from "./wording.ts";
 import { COMMANDS, shortcutKeys } from "./shortcuts.ts";
@@ -39,14 +39,50 @@ const Cols = ({ groups }: { groups: Group[] }) => (
   </div>
 );
 
+/**
+ * The third-party code in this package and its license texts: THIRD-PARTY-NOTICES.txt, which stage.mjs writes beside
+ * the web app (scripts/notices.mjs). A development build has none.
+ */
+function Licences({ onBack }: { onBack: () => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    fetch("/THIRD-PARTY-NOTICES.txt")
+      // only the text itself: a development server answers a missing file with the page
+      .then((r) => (r.ok && r.headers.get("content-type")?.startsWith("text/plain") ? r.text() : Promise.reject(new Error(String(r.status)))))
+      .then((s) => live && setText(s), () => live && setFailed(true));
+    return () => { live = false; };
+  }, []);
+  return (
+    <>
+      <div className="modal-head"><IconButton icon="chevronLeft" label={t("Back")} onClick={onBack} /><b>{t("Open-source licences")}</b><span style={{ flex: 1 }} /></div>
+      <p className="hint help-intro">{t("Brevduva is free software under the Apache License 2.0. It is built with the open-source code listed here, under these licences.")}</p>
+      {failed ? <p className="hint help-intro">{t("This build has no list of licences. It is made when the app is packaged.")}</p>
+        : text === null ? <p className="hint help-intro">{t("Loading…")}</p>
+        : <pre className="licences" tabIndex={0}>{text}</pre>}
+    </>
+  );
+}
+
 /** The keyboard shortcuts; Calendar and Contacts only where those views are (the desktop app). */
 export function Help({ onClose, views }: { onClose: () => void; views?: boolean }) {
   const map = useKeyMap();
+  const [licences, setLicences] = useState(false);
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } };
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (licences) setLicences(false); else onClose();
+    };
     window.addEventListener("keydown", h, true);
     return () => window.removeEventListener("keydown", h, true);
-  }, [onClose]);
+  }, [onClose, licences]);
+  if (licences) return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal lg" role="dialog" aria-label={t("Open-source licences")}><Licences onBack={() => setLicences(false)} /></div>
+    </div>
+  );
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal lg" role="dialog" aria-label={t("Keyboard shortcuts")}>
@@ -54,6 +90,8 @@ export function Help({ onClose, views }: { onClose: () => void; views?: boolean 
         <p className="hint help-intro">{tNode("{palette} finds any command, folder, label or person. Right-click, the menu key or {keys} opens more actions for whatever has the focus. Shortcuts can be changed in {where}.", { palette: <Keys list={map.palette ?? []} />, keys: <><kbd>Shift</kbd> <kbd>F10</kbd></>, where: settingsPath(t("Appearance and keyboard")) })}</p>
         <Cols groups={[...groupsOf(MAIL_GROUPS, map), mouse()]} />
         {views && <><div className="help-divider" /><Cols groups={groupsOf(["Calendar", "Contacts", "Tasks"], map)} /></>}
+        <div className="help-divider" />
+        <p className="hint help-foot"><button type="button" className="btn link" onClick={() => setLicences(true)}>{t("Open-source licences")}</button></p>
       </div>
     </div>
   );

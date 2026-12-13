@@ -2,20 +2,30 @@ Brevduva
 Copyright 2026 Martin Dahl
 
 This product includes software developed by Martin Dahl and the NCMail contributors
-(https://github.com/martindahlswe/ncmail), licensed under the Apache License, Version 2.0. Its NOTICE file is
-included in the ncmail directory and applies to the parts of Brevduva built from it.
+(https://github.com/martindahlswe/ncmail), licensed under the Apache License, Version 2.0.
 
-The packages bundle:
+Brevduva is licensed under the Apache License, Version 2.0 (LICENSE), except:
 
-- Electron (https://www.electronjs.org), Copyright GitHub Inc. and contributors, under the MIT License. Electron
-  includes Chromium and Node.js; their licenses are in the LICENSES.chromium.html file shipped with each package.
-- PostgreSQL (https://www.postgresql.org), Portions Copyright (c) 1996-2026, The PostgreSQL Global Development Group,
-  and Portions Copyright (c) 1994, The Regents of the University of California, under the PostgreSQL License. The
-  binaries come from the embedded-postgres packages (https://github.com/leinelissen/embedded-postgres).
+- core/dav/src/ical/mod.rs, recur.rs and time.rs are derived from ical.js 2.2.1 (https://github.com/kewisch/ical.js),
+  Portions Copyright (C) Philipp Kewisch and the ical.js contributors, and are licensed under the Mozilla Public
+  License, Version 2.0 (LICENSES/MPL-2.0.txt). Their source is in this repository.
 
-Other dependencies are installed from the npm registry under their own licenses (MIT, MIT-0, BSD, ISC, Apache-2.0,
-LGPL-3.0-or-later for OpenPGP.js, used unmodified as a separate library); their license texts are included in each
-package.
+The app includes, among others:
+
+- llama.cpp and ggml (https://github.com/ggml-org/llama.cpp), Copyright The ggml authors, under the MIT License, with
+  nlohmann/json and cpp-httplib (MIT).
+- SQLite (https://sqlite.org), in the public domain.
+- ring (https://github.com/briansmith/ring), with code from BoringSSL, under the ISC and Apache 2.0 licenses.
+- Tauri (https://tauri.app), React, TipTap and ProseMirror, under the MIT License (Tauri also under Apache 2.0).
+- Icons from Feather (https://feathericons.com, MIT) and Lucide (https://lucide.dev, ISC).
+- Folder names from imapflow 2.12.2 (https://github.com/postalsys/imapflow), Copyright Postal Systems OÜ, MIT License.
+- Brevduva 1.x packages also carry PostgreSQL (https://www.postgresql.org, PostgreSQL License), only to move data from
+  Brevduva 0.12, with its libraries: OpenSSL (Apache 2.0), ICU (Unicode License), MIT Kerberos, libxml2 (MIT), zlib,
+  lz4 and zstd (BSD), libedit and libuuid (BSD), and on macOS GNU libiconv (GNU LGPL 2.1 or later,
+  https://www.gnu.org/software/libiconv/).
+
+The full list of the third-party code in each package, with every license text, is THIRD-PARTY-NOTICES.txt, which is
+generated when the app is built (scripts/notices.mjs) and shipped with it. In the app: Help > Open-source licences.
 
 Nextcloud and Nextcloud Talk are trademarks of Nextcloud GmbH. Brevduva is an independent project and is not
 affiliated with or endorsed by Nextcloud GmbH.
