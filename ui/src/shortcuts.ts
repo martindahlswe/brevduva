@@ -58,7 +58,7 @@ export const COMMANDS: CommandDef[] = [
   c("goMail", N_("Go to Mail"), GO, "app", [], { native: ["Mod+1"], icon: "mail" }),
   c("goCalendar", N_("Go to Calendar"), GO, "app", [], { native: ["Mod+2"], icon: "calendar", words: "events" }),
   c("goContacts", N_("Go to Contacts"), GO, "app", [], { native: ["Mod+3"], icon: "users", words: "people address book" }),
-  c("goTasks", N_("Go to Tasks"), GO, "app", [], { icon: "check", words: "todo to-do nextcloud tasks lists" }),
+  c("goTasks", N_("Go to Tasks"), GO, "app", [], { native: ["Mod+4"], icon: "check", words: "todo to-do nextcloud tasks lists" }),
   c("goSettings", N_("Open Settings"), GO, "app", [], { native: ["Mod+,"], icon: "settings", words: "preferences options" }),
   c("compose", N_("Write a new message"), ACT, "mail", ["c"], { native: ["Mod+n"], icon: "compose", words: "new message compose" }),
   c("reply", N_("Reply"), ACT, "mail", ["r"], { icon: "reply" }),

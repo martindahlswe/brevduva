@@ -849,6 +849,14 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     while (items.length && items[items.length - 1]!.divider) items.pop();
     return items;
   };
+  // what the list shows (all, unread, starred, with attachments): one small menu in the heading's row, with
+  // View and Sort (not in the Screener, which lists senders); just its icon while it shows everything
+  const filterMenu = category !== "screener" && (
+    <div className={`list-filter${filter !== "all" ? " on" : ""}`}>
+      <Menu icon="filter" label={t(FILTER_LABELS[filter])} iconOnly={filter === "all"} title={filter === "all" ? t("Filter") : `${t("Filter")}: ${t(FILTER_LABELS[filter])}`} align="right"
+        items={(Object.keys(FILTER_LABELS) as FilterKey[]).map((k) => ({ label: t(FILTER_LABELS[k]), checked: filter === k, onClick: () => setFilter(k) }))} />
+    </div>
+  );
   const onRowContext = (e: React.MouseEvent, m: MessageItem, key: string) => {
     const rows = checked.has(key) && checked.size > 1 ? selectedItems : [m]; // right-click inside a selection acts on all of it
     setCtxKey(key);
@@ -1084,11 +1092,13 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
                 {pending > 0 && <span title={tn("{count} change made while the mail server could not be reached; made on the server as soon as it can be reached.", "{count} changes made while the mail server could not be reached; made on the server as soon as it can be reached.", pending)}> · {t("{count} waiting", { count: fmtNumber(pending) })}</span>}</span>
               <span className="spacer" />
               {tools && createPortal(<IconButton icon="refresh" label={t("Refresh")} className={refreshing ? "spin" : ""} disabled={refreshing} onClick={refreshNow} />, tools)}
+              {filterMenu}
               <Menu icon="rows" label={t("View")} iconOnly items={viewItems} align="right" title={t("View: layout and reading pane")} />
-              {layout !== "table" && <Menu icon="sort" label={t("Sort")} items={sortItems} align="right" title={t("Sort: {order}", { order: t(SORT_LABELS[sort]) })} />}
+              {layout !== "table" && <Menu icon="sort" label={t("Sort")} iconOnly items={sortItems} align="right" title={t("Sort: {order}", { order: t(SORT_LABELS[sort]) })} />}
               <IconButton icon="thread" label={isUnified ? t("Conversations are not shown in All inboxes") : !dated ? t("Conversations need sorting by date") : threadPref ? t("Conversations are on") : t("Group into conversations")} active={threadPref && dated} disabled={!dated || isUnified} onClick={() => setThreadPref(!threadPref)} />
             </div>
             {tabbed && (
+              <div className="inbox-bar">
               <div className="inbox-tabs" role="tablist" aria-label={t("Inbox")}>
                 {INBOX_TABS.map((it) => {
                   const n = screener?.counts[it.id] ?? 0;
@@ -1099,12 +1109,6 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
                   );
                 })}
               </div>
-            )}
-            {category !== "screener" && (
-              <div className="list-tools">
-                <div className="seg" role="group" aria-label={t("Filter")}>
-                  {(Object.keys(FILTER_LABELS) as FilterKey[]).map((k) => <button key={k} className={filter === k ? "on" : ""} aria-pressed={filter === k} onClick={() => setFilter(k)}>{t(FILTER_LABELS[k])}</button>)}
-                </div>
               </div>
             )}
             {isInbox && splitKnown && !split && !hintDone && (
