@@ -7,7 +7,6 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import { prefetch, openingListPath } from "./cache.ts";
 import { Icon, folderIcon } from "./icons.tsx";
 import { IconButton, useDialog, useToast, type MenuItem } from "./ui.tsx";
-import { VipNavItem, VIP_FOLDER } from "./vips.tsx";
 const bulkMove = bulk;
 const SPECIAL_ORDER = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 
@@ -293,7 +292,6 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
         <IconButton icon="plus" label={t("New folder")} size={14} className="nav-heading-add" onClick={() => createFolder()} />
       </div>
     )}
-    <VipNavItem active={activeId === VIP_FOLDER} onSelect={onSelect} />
     {tree.map((n) => render(n, 0))}{sharing && <ShareFolder folder={sharing} onClose={() => setSharing(null)} />}
   </>;
 }

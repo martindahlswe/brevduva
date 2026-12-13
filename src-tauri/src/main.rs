@@ -1439,6 +1439,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item("view-mail", "Mail", Some("CmdOrCtrl+1"))?,
             &item("view-calendar", "Calendar", Some("CmdOrCtrl+2"))?,
             &item("view-contacts", "Contacts", Some("CmdOrCtrl+3"))?,
+            &item("view-tasks", "Tasks", Some("CmdOrCtrl+4"))?,
             &PredefinedMenuItem::separator(app)?,
             &item("reload", "Reload", Some("CmdOrCtrl+R"))?,
             &item("devtools", "Toggle Developer Tools", Some("Alt+CmdOrCtrl+I"))?,
@@ -1579,6 +1580,7 @@ fn on_menu(app: &AppHandle, id: &str) {
         "view-mail" => navigate(app, json!({ "view": "mail" })),
         "view-calendar" => navigate(app, json!({ "view": "calendar" })),
         "view-contacts" => navigate(app, json!({ "view": "contacts" })),
+        "view-tasks" => navigate(app, json!({ "view": "tasks" })),
         "make-default" => make_default(app),
         "open-logs" => {
             let logs = data_dir(app).join("logs");

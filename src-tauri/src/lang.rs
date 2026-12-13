@@ -120,6 +120,7 @@ fn sv(en: &str) -> Option<&'static str> {
         "Mail" => "E-post",
         "Calendar" => "Kalender",
         "Contacts" => "Kontakter",
+        "Tasks" => "Uppgifter",
         "Reload" => "Läs in igen",
         "Toggle Developer Tools" => "Utvecklarverktyg",
         "Show in Menu Bar" => "Visa i menyraden",

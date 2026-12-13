@@ -550,7 +550,7 @@ function MailApp() {
       <div className={`layout${navOpen ? " nav-open" : ""}`}>
         <nav className="nav" aria-label={t("Folders")}>
           <button className="btn primary new" data-compose disabled={!accounts.length} onClick={() => { setCompose({ accountId: accountId ?? undefined }); setNavOpen(false); }}>
-            <Icon name="compose" size={16} /> New message
+            <Icon name="compose" size={16} /> {t("New message")}
           </button>
           {(accounts.length > 1 || scheduled.length > 0 || followUps.length > 0) && (
             <div className="nav-views" aria-label={t("Across all accounts")}>

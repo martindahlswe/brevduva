@@ -61,10 +61,13 @@ export function ContextMenuProvider({ children }: { children: React.ReactNode })
   );
 }
 
-function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items: MenuItem[]; x?: number; y?: number; root?: boolean; close: () => void; onLeft?: () => void; filter?: boolean;
+function Panel({ items, x, y, root, close, onLeft, filter, focusFirst, anchor }: { items: MenuItem[]; x?: number; y?: number; root?: boolean; close: () => void; onLeft?: () => void; filter?: boolean;
+  /** a submenu: the row it opens from (it is placed on the screen beside that row, not inside the menu around it, which
+   * scrolls and so would cut off a submenu of a submenu) */ anchor?: HTMLElement | null;
   /** a submenu opened from the keyboard: the focus goes into it */ focusFirst?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const rows = useRef<(HTMLDivElement | null)[]>([]);
   const [hi, setHi] = useState(-1);
   /** in a row of icons (`row`): the icon highlighted */
   const [col, setCol] = useState(0);
@@ -82,21 +85,27 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
   useLayoutEffect(() => {
     const el = ref.current; if (!el) return;
     const r = el.getBoundingClientRect(), W = window.innerWidth, H = window.innerHeight;
-    if (root) setPos({ left: Math.max(6, Math.min(x!, W - r.width - 6)), top: Math.max(6, Math.min(y!, H - r.height - 6)) });
-    else { setFlip(r.right > W - 6); if (r.bottom > H - 6) el.style.top = `${Math.min(0, H - 6 - r.bottom) - 4}px`; }
-  }, [root, x, y, items.length, q]);
+    if (root) { setPos({ left: Math.max(6, Math.min(x!, W - r.width - 6)), top: Math.max(6, Math.min(y!, H - r.height - 6)) }); return; }
+    // a submenu: to the right of its row, or to the left where there is no room, and moved up to fit
+    const a = anchor?.getBoundingClientRect(); if (!a) return;
+    const right = a.right - 4, left = a.left - r.width + 4;
+    const fits = right + r.width <= W - 6;
+    setFlip(!fits);
+    setPos({ left: fits || left < 6 ? Math.max(6, Math.min(right, W - r.width - 6)) : left, top: Math.max(6, Math.min(a.top - 5, H - r.height - 6)) });
+  }, [root, x, y, items.length, q, anchor]);
   // once placed: a hidden panel cannot take the focus, and without it the keyboard could not use a menu opened from the keyboard
   const placed = !!pos;
   useEffect(() => { if (root && placed) (ref.current?.querySelector<HTMLElement>(".menu-filter") ?? ref.current)?.focus(); }, [root, placed]);
   // a submenu opened with the keyboard takes the focus: its filter box, or its first entry
+  // (once placed: until then it is hidden, and a hidden element cannot take the focus)
   useEffect(() => {
-    if (root || !focusFirst) return;
+    if (root || !focusFirst || !placed) return;
     const box = ref.current?.querySelector<HTMLElement>(":scope > .menu-filter");
     if (box) { box.focus(); return; }
     const first = shown.findIndex((it) => !it.divider && !it.disabled);
     if (first >= 0) { setHi(first); buttons.current[first]?.focus(); }
     else ref.current?.focus();
-  }, [root, focusFirst]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [root, focusFirst, placed]); // eslint-disable-line react-hooks/exhaustive-deps
   // the entry reached with the keys or the pointer has the focus, so a screen reader reads it and the keys go on from
   // there; while typing in a filter box the focus stays in it
   useEffect(() => {
@@ -127,7 +136,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
 
   return (
     <div ref={ref} className={`ctx-panel${root ? "" : " ctx-sub"}${flip ? " flip" : ""}`} role="menu" tabIndex={-1}
-      style={root ? { left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? "visible" : "hidden" } : undefined}
+      style={root ? { left: pos?.left ?? x, top: pos?.top ?? y, visibility: pos ? "visible" : "hidden" } : { left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? "visible" : "hidden" }}
       onKeyDown={(e) => {
         const typing = e.target instanceof HTMLInputElement;
         if (typing && !["ArrowDown", "ArrowUp", "Enter", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
@@ -160,7 +169,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
           ))}
         </div>
       ) : (
-        <div key={i} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
+        <div key={i} ref={(d) => { rows.current[i] = d; }} className="ctx-row" onMouseEnter={() => { setHi(i); if (child !== i) openChild(it.children && !it.disabled ? i : -1, false); }}>
           <button ref={(b) => { buttons.current[i] = b; }} {...itemRole(it)} tabIndex={-1} aria-haspopup={it.children ? "menu" : undefined} aria-expanded={it.children ? child === i : undefined} disabled={it.disabled}
             className={`menu-item${it.danger ? " danger" : ""}${hi === i || child === i ? " hi" : ""}`}
             onClick={() => (it.children ? openChild(i, false) : choose(it))}>
@@ -171,7 +180,7 @@ function Panel({ items, x, y, root, close, onLeft, filter, focusFirst }: { items
             {it.hint && <kbd>{it.hint}</kbd>}
             {it.children && <Icon name="chevronRight" size={13} />}
           </button>
-          {it.children && child === i && <Panel items={it.children} filter={it.filterable && it.children.length > 7} close={close} focusFirst={childFocus}
+          {it.children && child === i && <Panel items={it.children} anchor={rows.current[i]} filter={it.filterable && it.children.length > 7} close={close} focusFirst={childFocus}
             onLeft={() => { setChild(-1); (buttons.current[i] ?? ref.current)?.focus(); }} />}
         </div>
       ))}

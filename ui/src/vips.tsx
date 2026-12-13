@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { fmtNumber, t } from "./i18n.ts";
+import { t } from "./i18n.ts";
 import { api, type Folder } from "./api.ts";
-import { Icon } from "./icons.tsx";
 import type { MenuItem } from "./ui.tsx";
 
 /**
@@ -70,17 +69,3 @@ export const vipFolder = (accountId: string, v: VipView | null): Folder => ({
   total: v?.total ?? 0, unseen: v?.unseen ?? 0,
 });
 
-/** The VIP smart folder in the sidebar, once there are VIPs. */
-export function VipNavItem({ active, onSelect }: { active: boolean; onSelect: (id: string) => void }) {
-  const v = useVips();
-  if (!v?.vips.length) return null;
-  return (
-    <div className="nav-row">
-      <button className="twisty" tabIndex={-1} aria-hidden style={{ visibility: "hidden" }} />
-      <button className={`nav-item${active ? " active" : ""}`} aria-current={active ? "true" : undefined} title={t("Mail from your VIPs, in every account")}
-        style={{ flex: 1, minWidth: 0 }} onClick={() => onSelect(VIP_FOLDER)}>
-        <Icon name="star" size={16} /><span className="nav-name">{t("VIPs")}</span>{v.unseen > 0 && <span className="nav-count">{fmtNumber(v.unseen)}</span>}
-      </button>
-    </div>
-  );
-}
