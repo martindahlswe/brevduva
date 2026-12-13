@@ -293,11 +293,13 @@ impl Core {
             return Err(Missed::Counted(Error::Refused(Refusal::NotFound, "The sent message is not here (yet)".into())));
         };
         let inbox = self.inbox(account_id).await.map_err(Missed::Later)?.ok_or_else(|| Missed::Counted(Error::Refused(Refusal::NotFound, "INBOX not found".into())))?;
+        // the UID is the mirror's: only good while the folder keeps its UIDVALIDITY (RFC 9051 §2.3.1.1)
+        let kept: Option<i64> = self.read(move |c| c.query_row("select uidvalidity from folders where id = ?1", [fid], |r| r.get(0))).await.map_err(Missed::Later)?;
         let (imap, _) = self.account_servers(account_id).await.map_err(Missed::Counted)?;
         // not reachable (offline, the server down): tried again without counting
         let mut s = Session::open(&imap).await.map_err(|e| Missed::Later(crate::sync::refused(e)))?;
         let r = tokio::time::timeout(std::time::Duration::from_secs(60), async {
-            s.select(&path).await?;
+            s.select_kept(&path, crate::sync::kept_uidvalidity(kept)).await?;
             let Some(raw) = s.fetch_raw(uid as u32).await? else { return Ok(false) };
             s.append(&inbox.1, &[], &dated(&raw, &chrono::Local::now().to_rfc2822())).await?;
             if in_inbox {
@@ -311,6 +313,11 @@ impl Core {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Err(Missed::Counted(Error::Refused(Refusal::NotFound, "The sent message is no longer on the mail server".into()))),
             Ok(Err(e @ crate::mail::imap::ImapError::Lost(_))) => return Err(Missed::Later(crate::sync::refused(e))),
+            // renumbered on the server: tried again once the folder is synced anew
+            Ok(Err(e @ crate::mail::imap::ImapError::UidsChanged(_))) => {
+                self.sync_soon(fid);
+                return Err(Missed::Later(crate::sync::refused(e)));
+            }
             Ok(Err(e)) => return Err(Missed::Counted(crate::sync::refused(e))),
             Err(_) => return Err(Missed::Later(Error::Refused(Refusal::Unavailable, "Bringing back the message took too long".into()))),
         }

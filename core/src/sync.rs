@@ -38,12 +38,33 @@ fn lacks_read(rights: Option<&str>) -> bool {
 /// Drops a folder's mirrored mail and its sync position, so it's mirrored afresh if access comes back. Returns whether
 /// mail went.
 fn forget_mail(c: &rusqlite::Connection, id: i64) -> rusqlite::Result<bool> {
+    pin_uidvalidity(c, id)?;
     c.execute(
         "update folders set uidvalidity = null, uidnext = null, highestmodseq = null, window_start = null, unsynced_older = 0, unseen = 0
          where id = ?1",
         [id],
     )?;
     Ok(c.execute("delete from messages where folder_id = ?1", [id])? > 0)
+}
+
+/// Before a folder's mirror is dropped or renumbered: the changes queued there and the snoozes waiting there that
+/// don't say which UIDVALIDITY their UID was learnt under get the one the mirror has until now, so they are never
+/// sent under another one (RFC 3501 / 9051 §2.3.1.1).
+pub(crate) fn pin_uidvalidity(c: &rusqlite::Connection, fid: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "update pending_changes set uidvalidity = (select uidvalidity from folders where id = ?1) where folder_id = ?1 and uidvalidity is null",
+        [fid],
+    )?;
+    c.execute(
+        "update snoozes set uidvalidity = (select uidvalidity from folders where id = ?1) where dest_folder_id = ?1 and uidvalidity is null",
+        [fid],
+    )?;
+    Ok(())
+}
+
+/// The UIDVALIDITY kept in the database (an integer column), as the server says it.
+pub(crate) fn kept_uidvalidity(v: Option<i64>) -> Option<u32> {
+    v.and_then(|v| u32::try_from(v).ok())
 }
 
 /// What's running: syncs of an account ("a:<id>") or a folder ("f:<id>"), and whether another run was asked for.
@@ -692,7 +713,16 @@ impl Core {
         let mut f = f.clone();
         let mut changed = false;
         if f.uidvalidity.is_some_and(|v| v != i64::from(sel.uid_validity)) {
-            self.write(move |c| c.execute("delete from messages where folder_id = ?1", [f.id]).map(|_| ())).await?;
+            // every UID known here means nothing now: the mirror goes, and what still waits to be done with one is
+            // pinned to the old UIDVALIDITY, so it's never done to whatever message has that UID now
+            let fid = f.id;
+            self.write(move |c| {
+                let tx = c.transaction()?;
+                pin_uidvalidity(&tx, fid)?;
+                tx.execute("delete from messages where folder_id = ?1", [fid])?;
+                tx.commit()
+            })
+            .await?;
             f.highestmodseq = None;
             f.window_start = None;
             f.unsynced_older = 0;
@@ -848,6 +878,11 @@ impl Core {
             let mut came = Vec::new();
             for chunk in uids.chunks(CHUNK) {
                 let rows = s.fetch_rows(chunk).await.map_err(refused)?;
+                // flags the server sent unasked, of messages not asked for: only for those already mirrored
+                let updates = s.take_flag_updates();
+                if !updates.is_empty() {
+                    self.update_flags(fid, updates).await?;
+                }
                 invites.extend(rows.iter().filter(|r| r.invite).map(|r| r.uid));
                 stored.extend(rows.iter().map(|r| r.uid));
                 came.extend(rows.iter().map(|r| (r.uid, r.received)));
@@ -922,7 +957,13 @@ impl Core {
                 let (imap, _) = self.account_servers(&p.account_id).await?;
                 let mut s = Session::open(&imap).await.map_err(refused)?;
                 let result = async {
-                    s.select(&p.path).await.map_err(refused)?;
+                    // the UIDs below are compared with the mirror's: only while they mean the same messages
+                    if let Err(e) = s.select_kept(&p.path, kept_uidvalidity(p.uidvalidity)).await {
+                        if matches!(e, ImapError::UidsChanged(_)) {
+                            self.sync_soon(fid);
+                        }
+                        return Err(refused(e));
+                    }
                     let have: HashSet<u32> = self
                         .write(move |c| {
                             let mut q = c.prepare("select uid from messages where folder_id = ?1")?;
@@ -1182,6 +1223,7 @@ fn imap_all() -> crate::mail::imap::SearchKey<'static> {
 pub(crate) fn refused(e: ImapError) -> Error {
     match e {
         ImapError::Lost(m) => Error::Refused(Refusal::Lost, m),
+        ImapError::UidsChanged(m) => Error::Refused(Refusal::Gone, m),
         e => Error::Refused(Refusal::Unavailable, e.to_string()),
     }
 }

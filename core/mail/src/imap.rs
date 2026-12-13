@@ -94,6 +94,10 @@ pub enum ImapError {
     /// slept): usually back a moment later, so worth trying again.
     #[error("{0}")]
     Lost(String),
+    /// The folder's UIDVALIDITY is not the one the UIDs at hand were learnt under (RFC 3501 / 9051 §2.3.1.1): they may
+    /// name other messages now, so nothing was done with them. The folder must be mirrored afresh first.
+    #[error("{0}")]
+    UidsChanged(String),
 }
 
 /// A signed-in connection.
@@ -106,6 +110,11 @@ pub struct Session {
     pub(crate) untagged_codes: Vec<Code<'static>>,
     /// ENABLE QRESYNC was accepted (from then on the server reports deletions as VANISHED).
     pub(crate) qresync_on: bool,
+    /// Flags the server reported, unasked, during the last [`Session::fetch_rows`] for messages it wasn't asked about
+    /// (RFC 3501 §7): (UID, all its flags now), oldest first. See [`Session::take_flag_updates`].
+    pub(crate) flag_updates: Vec<(u32, Vec<String>)>,
+    /// The UIDVALIDITY of the folder the last copy or move went to, from its COPYUID (UIDPLUS).
+    pub(crate) copied_into: Option<u32>,
 }
 
 /// Signs in and says what the server supports, then signs out.
@@ -163,7 +172,7 @@ impl Session {
         options.crlf_relaxed = true;
         options.discard_greeting = discard_greeting;
         let client = Client::new(options);
-        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new(), qresync_on: false }
+        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new(), qresync_on: false, flag_updates: Vec::new(), copied_into: None }
     }
 
     /// What the server supports.
