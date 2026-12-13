@@ -298,20 +298,70 @@ AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
 ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
 PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.`;
   use("PostgreSQL 17 (postgres/)", [POSTGRES]);
-  if (has(/ssl|crypto/)) use("OpenSSL 3 (postgres/lib), Copyright (c) 1998-2025 The OpenSSL Project Authors, Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson", [APACHE]);
+  // OpenSSL 3 is Apache-2.0; the 1.1 the Linux package carries is under the OpenSSL and SSLeay licenses
+  const openssl11 = has(/libssl\.so\.1\.1|libssl-1_1|libssl\.1\.1/);
+  if (has(/ssl|crypto/) && !openssl11) use("OpenSSL 3 (postgres/lib), Copyright (c) 1998-2025 The OpenSSL Project Authors, Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson", [APACHE]);
+  if (openssl11) pgLines.push("OpenSSL 1.1.1 (libssl, libcrypto): Copyright (c) 1998-2018 The OpenSSL Project and Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com), under the OpenSSL License and the original SSLeay License. Full text: https://www.openssl.org/source/license-openssl-ssleay.txt. This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit (http://www.openssl.org/). This product includes cryptographic software written by Eric Young (eay@cryptsoft.com). This product includes software written by Tim Hudson (tjh@cryptsoft.com).");
   if (has(/xml2/)) use("libxml2 (postgres/lib)", [read(join(texts, "libxml2.txt"))]);
+  if (has(/xslt/)) use("libxslt (postgres/lib)", [read(join(texts, "libxslt.txt"))]);
   if (has(/libz[.-]|zlib/)) use("zlib (postgres/lib)", [read(join(texts, "zlib.txt"))]);
   if (has(/zstd/)) use("zstd (postgres/lib)", [read(join(texts, "zstd.txt"))]);
   if (has(/lz4/)) use("lz4 (postgres/lib)", [standard("BSD-2-Clause", "2011-2020, Yann Collet")]);
   if (has(/iconv/)) use("GNU libiconv (postgres/lib), Copyright (C) 1999-2023 Free Software Foundation, Inc.; see the source offer above", [read(join(texts, "LGPL-2.1.txt"))]);
-  if (has(/intl/)) use("GNU gettext's libintl (postgres/lib), Copyright (C) Free Software Foundation, Inc.; see the source offer above", [read(join(texts, "LGPL-2.1.txt"))]);
-  // texts not on this computer when this was written: the copyright, the license and where its full text is
-  if (has(/icu/)) pgLines.push("ICU 68 (libicu*): Copyright (c) 2016 and later Unicode, Inc. and others, under the ICU license (Unicode license). Full text: https://github.com/unicode-org/icu/blob/release-68-2/icu4c/LICENSE");
-  if (has(/krb5|gssapi|com_err/)) pgLines.push("MIT Kerberos (libkrb5, libgssapi_krb5, libk5crypto, libkrb5support, libcom_err): Copyright (C) 1985-2024 by the Massachusetts Institute of Technology and others, under the MIT Kerberos license (BSD-style). Full text: https://web.mit.edu/kerberos/krb5-latest/doc/mitK5license.html");
+  if (has(/intl/)) use("GNU gettext's libintl (postgres/bin), Copyright (C) Free Software Foundation, Inc.; see the source offer above", [read(join(texts, "LGPL-2.1.txt"))]);
   if (has(/libedit/)) use("libedit (postgres/lib)", [standard("BSD-3-Clause", "1992, 1993 The Regents of the University of California; The NetBSD Foundation, Inc.")]);
-  if (has(/uuid/)) use("libuuid from util-linux (postgres/lib)", [standard("BSD-3-Clause", "1996, 1997 Theodore Ts'o")]);
+  if (has(/libuuid/)) use("libuuid from util-linux (postgres/lib)", [standard("BSD-3-Clause", "1996, 1997 Theodore Ts'o")]);
   if (has(/winpthread/)) use("winpthreads from MinGW-w64 (postgres/bin)", [standard("MIT", "2011 mingw-w64 project")]);
-  if (has(/iconv|intl/)) pgLines.push(`${has(/intl/) ? "GNU libiconv and libintl are" : "GNU libiconv is"} under the GNU Lesser General Public License 2.1 or later (text below). You may replace it with your own build of the same library. The source: https://ftp.gnu.org/gnu/libiconv/${has(/intl/) ? " and https://ftp.gnu.org/gnu/gettext/" : ""}; and for three years from the release of this version of Brevduva, we send the exact source of the version in it to anyone who asks at https://github.com/martindahlswe/brevduva/issues.`);
+  if (has(/libcurl/)) use("curl's libcurl (postgres/bin)", [`COPYRIGHT AND PERMISSION NOTICE
+
+Copyright (c) 1996 - 2025, Daniel Stenberg, <daniel@haxx.se>, and many
+contributors, see the THANKS file.
+
+All rights reserved.
+
+Permission to use, copy, modify, and distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright
+notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD PARTY RIGHTS. IN
+NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall not
+be used in advertising or otherwise to promote the sale, use or other dealings
+in this Software without prior written authorization of the copyright holder.`]);
+  // texts not on this computer when this was written: the copyright, the license and where its full text is
+  const icu = libs.match(/icu\D{0,8}?(\d{2})(?:\D|$)/)?.[1];
+  if (icu) pgLines.push(`ICU ${icu} (libicu*, icu*.dll): Copyright (c) 1991 and later Unicode, Inc. and others, under the ICU license (Unicode license). Full text: https://github.com/unicode-org/icu/blob/release-${icu}-1/icu4c/LICENSE`);
+  if (has(/krb5|gssapi|com_err/)) pgLines.push("MIT Kerberos (libkrb5, libgssapi_krb5, libk5crypto, libkrb5support, libcom_err): Copyright (C) 1985-2024 by the Massachusetts Institute of Technology and others, under the MIT Kerberos license (BSD-style). Full text: https://web.mit.edu/kerberos/krb5-latest/doc/mitK5license.html");
+  if (has(/ossp-uuid/)) pgLines.push("OSSP uuid (libossp-uuid): Copyright (c) 2004-2008 Ralf S. Engelschall and The OSSP Project, under the OSSP uuid license (MIT-style). Full text: http://www.ossp.org/pkg/lib/uuid/");
+  if (has(/lzma/)) pgLines.push("liblzma (XZ Utils): in the public domain.");
+  if (has(/^wx|\swx/)) pgLines.push("wxWidgets 3.2 (wx*.dll, from EDB's PostgreSQL build): Copyright (c) 1998-2005 Julian Smart, Robert Roebling et al, under the wxWindows Library Licence 3.1 (the GNU LGPL 2 with an exception for binary distribution). Full text: https://www.wxwidgets.org/about/licence/");
+  if (has(/iconv|intl/)) pgLines.push(`${has(/intl/) ? "GNU libiconv and libintl are" : "GNU libiconv is"} under the GNU Lesser General Public License 2.1 or later (text below). You may replace ${has(/intl/) ? "them" : "it"} with your own build of the same library. The source: https://ftp.gnu.org/gnu/libiconv/${has(/intl/) ? " and https://ftp.gnu.org/gnu/gettext/" : ""}; and for three years from the release of this version of Brevduva, we send the exact source of the version in it to anyone who asks at https://github.com/martindahlswe/brevduva/issues.`);
+}
+
+// Linux: the AppImage (not the .deb or .rpm, which use the system's own) also carries system libraries from the Ubuntu
+// it was built on (linuxdeploy). It copies their Debian copyright files in, but not the texts those point to in
+// /usr/share/common-licenses, nor the files of a few packages: both are here (checked on 1.2.2's AppImage)
+const linuxLines = [];
+if (target.includes("linux")) {
+  linuxLines.push(
+    "The AppImage also carries system libraries from Ubuntu 22.04 (jammy) that the app needs: WebKitGTK, GTK 3, GLib, libsoup, GStreamer, Pango, cairo, HarfBuzz, the Ayatana tray libraries and what they use. The .deb and .rpm use the system's own instead.",
+    "Each one's Debian copyright file is in the AppImage at usr/share/doc/<package>/copyright. The license texts those files refer to in /usr/share/common-licenses (GPL-2, GPL-3, LGPL-2, LGPL-2.1, LGPL-3, Apache-2.0, MPL-2.0) are below. Where a file offers a choice (cairo, Pango and WebKitGTK also offer MPL-1.1), the LGPL is the one taken.",
+    "Packages whose copyright file isn't in the AppImage: libayatana-appindicator3-1 (Copyright Canonical Ltd., LGPL-2.1 or LGPL-3), libbz2-1.0 (Copyright Julian Seward, the bzip2 license, BSD-style), libcap2 (Copyright Andrew G. Morgan and others, BSD-3-Clause or GPL-2), libkeyutils1 (Copyright Red Hat, Inc., LGPL-2.1 or later), libselinux1 (public domain), libdbus-1-3 (Copyright Red Hat, Inc. and others, AFL-2.1 or GPL-2 or later; GPL-2 taken), libpcre3 (Copyright University of Cambridge, BSD-3-Clause).",
+    "Some of these libraries are under the GNU GPL (libjbig0 GPL-2 or later; parts of libayatana-indicator3-7 and libayatana-ido3-0.4-0 GPL-3) or the GNU LGPL. Brevduva itself is Apache-2.0, which may be combined with GPL-3 code, and its complete source is at https://github.com/martindahlswe/brevduva. The source of the libraries: the Ubuntu 22.04 source packages of the same versions (https://launchpad.net/ubuntu/jammy); and for three years from the release of this version of Brevduva, we send the exact source of any of them to anyone who asks at https://github.com/martindahlswe/brevduva/issues.",
+  );
+  use("Ubuntu libraries in the AppImage under the GNU GPL version 2 (/usr/share/common-licenses/GPL-2)", [read(join(texts, "GPL-2.0.txt"))]);
+  use("Ubuntu libraries in the AppImage under the GNU GPL version 3 (/usr/share/common-licenses/GPL-3)", [read(join(texts, "GPL-3.0.txt"))]);
+  use("Ubuntu libraries in the AppImage under the GNU LGPL version 2 (/usr/share/common-licenses/LGPL-2)", [read(join(texts, "LGPL-2.0.txt"))]);
+  use("Ubuntu libraries in the AppImage under the GNU LGPL version 2.1 (/usr/share/common-licenses/LGPL-2.1)", [read(join(texts, "LGPL-2.1.txt"))]);
+  use("Ubuntu libraries in the AppImage under the GNU LGPL version 3 (/usr/share/common-licenses/LGPL-3)", [read(join(texts, "LGPL-3.0.txt"))]);
+  use("Ubuntu libraries in the AppImage under the Apache License 2.0 (/usr/share/common-licenses/Apache-2.0)", [APACHE]);
+  use("Ubuntu libraries in the AppImage under the Mozilla Public License 2.0 (/usr/share/common-licenses/MPL-2.0)", [MPL]);
 }
 
 // ---- the file ------------------------------------------------------------------------------------------------------
@@ -344,7 +394,8 @@ let body = head;
 body += list(`Rust crates compiled into the app (${crates.length})`, crates.map((p) => `${p.name} ${p.version}  (${p.license})${p.repository ? `  ${p.repository}` : ""}`));
 body += list(`JavaScript packages in the app's interface (${bundled.length})`, bundled.map(([label, { pj }]) => `${label}  (${pj.license})`));
 body += list("Other code in the app", other.map(([label]) => label));
-if (pg && existsSync(join(pg, "bin"))) body += list("PostgreSQL and its libraries (postgres/), only to move data from Brevduva 0.12", [...pgLines, "", "The others (PostgreSQL itself, OpenSSL, libxml2, zlib, zstd, lz4, libedit, libuuid) have their license texts below."]);
+if (linuxLines.length) body += list("System libraries in the Linux AppImage", linuxLines.flatMap((l) => [l, ""]));
+if (pg && existsSync(join(pg, "bin"))) body += list("PostgreSQL and its libraries (postgres/), only to move data from Brevduva 0.12", [...pgLines, "", "The others (PostgreSQL itself and the libraries not named above) have their license texts below."]);
 body += `\n${rule}\nLicense texts\n${rule}\n`;
 for (const g of [...groups.values()].sort((a, b) => b.users.size - a.users.size)) {
   body += `\n${"-".repeat(100)}\nUsed by: ${[...g.users].join(", ")}\n${"-".repeat(100)}\n\n${g.text}\n`;

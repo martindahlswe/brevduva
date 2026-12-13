@@ -39,7 +39,9 @@ stdenv.mkDerivation {
   meta = {
     description = "A desktop mail app for Nextcloud";
     homepage = "https://github.com/martindahlswe/brevduva";
-    license = lib.licenses.asl20;
+    # Brevduva is Apache-2.0 (three files MPL-2.0); the .deb also carries third-party code under its own licenses,
+    # listed with their texts in lib/Brevduva/web/THIRD-PARTY-NOTICES.txt (PostgreSQL's libraries include LGPL ones)
+    license = with lib.licenses; [ asl20 mpl20 mit bsd3 postgresql lgpl21Plus ];
     mainProgram = "brevduva";
     platforms = [ "x86_64-linux" ];
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
