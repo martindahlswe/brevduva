@@ -10,7 +10,7 @@ import { serverText, t, tNode, tn } from "./i18n.ts";
 
 interface KeyView {
   id: string; kind: "pgp" | "smime"; hasPrivate: boolean; name: string; emails: string[]; fingerprint: string;
-  notBefore: string | null; notAfter: string | null; canSign: boolean; canEncrypt: boolean; status: "valid" | "expired" | "not-yet-valid"; info: any;
+  notBefore: string | null; notAfter: string | null; canSign: boolean; canEncrypt: boolean; status: "valid" | "expired" | "not-yet-valid" | "revoked"; info: any;
   /** made in Brevduva: a passphrase-locked backup can be saved */
   hasBackup?: boolean;
 }
@@ -28,7 +28,7 @@ function KeyRow({ k, busy, onDelete }: { k: KeyView; busy: boolean; onDelete: ()
       <div className="list-row-title">
         <Icon name={k.hasPrivate ? "key" : "shield"} size={16} />
         <b>{k.kind === "pgp" ? t("PGP key") : t("S/MIME certificate")}</b>
-        <span className={`chip ${k.status === "valid" ? "ok" : "bad"}`}>{k.status === "valid" ? t("Valid") : k.status === "expired" ? t("Expired") : t("Not valid yet")}</span>
+        <span className={`chip ${k.status === "valid" ? "ok" : "bad"}`}>{k.status === "valid" ? t("Valid") : k.status === "expired" ? t("Expired") : k.status === "revoked" ? t("Revoked") : t("Not valid yet")}</span>
         {k.hasPrivate && k.canSign && <span className="chip on">{t("Signs")}</span>}
         {k.canEncrypt && <span className="chip on">{k.hasPrivate ? t("Decrypts") : t("Encrypts")}</span>}
         {k.info?.origin === "wkd" && <span className="chip" title={t("Found in their mail provider's key directory")}>{t("From their provider")}</span>}

@@ -525,6 +525,7 @@ const sv: Catalogue = {
   "Valid": "Giltig",
   "Expired": "Utgången",
   "Not valid yet": "Inte giltig än",
+  "Revoked": "Återkallad",
   "Signs": "Signerar",
   "Decrypts": "Dekrypterar",
   "Encrypts": "Krypterar",

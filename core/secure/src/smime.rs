@@ -234,7 +234,7 @@ pub fn parse_smime(files: &[SmimeFile<'_>], password: Option<&str>) -> ParseResu
             unique.push(e);
         }
     }
-    ParseResult { keys: out, errors: unique, needs_password }
+    ParseResult { keys: out, revoked: Vec::new(), errors: unique, needs_password }
 }
 
 // ------------------------------------------------------------------ sign (RSA, ECDSA) / encrypt / decrypt (RSA)
@@ -325,6 +325,18 @@ fn attribute(oid: &str, value: Vec<u8>) -> Vec<u8> {
 /// Detached CMS signature over `entity`, with the certificate chain embedded so recipients can check it.
 pub fn smime_sign(entity: &[u8], key: &StoredKey) -> Result<Vec<u8>, String> {
     sign_cms(entity, key, false)
+}
+
+/// The multipart/signed `micalg` for a signature by this key: the digest [`smime_sign`] uses with it (RFC 8551
+/// §3.5.3.2), as a reader may check the signature against it.
+pub fn smime_micalg(key: &StoredKey) -> Result<&'static str, String> {
+    Ok(match SigningKey::of(key)?.hash() {
+        Hash::Sha256 => "sha-256",
+        Hash::Sha384 => "sha-384",
+        Hash::Sha512 => "sha-512",
+        Hash::Sha224 => "sha-224",
+        Hash::Sha1 => "sha-1",
+    })
 }
 
 /// The SignedData itself. With `embed` the content travels inside it (opaque signing); the app only
@@ -425,10 +437,9 @@ pub fn smime_decrypt(data: &[u8], mine: &[StoredKey]) -> Result<Decrypted, Strin
     let ed = top.child(1).and_then(|c| c.child(0)).map_err(|e| e.to_string())?;
     let f = ed.children().map_err(|e| e.to_string())?;
     let infos = f.get(1).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
-    let mut recipients = Vec::new();
-    for ri in infos.children().map_err(|e| e.to_string())? {
-        recipients.push(recipient_of(ri).ok_or("Cannot read PKCS#7 RecipientInfo. ASN.1 object is not an PKCS#7 RecipientInfo.")?);
-    }
+    // only key transport (by issuer and serial) is read; another kind for another recipient (key agreement for an EC
+    // certificate, a subject key identifier, RFC 5652 §6.2) is passed over rather than failing the whole message
+    let recipients: Vec<_> = infos.children().map_err(|e| e.to_string())?.into_iter().filter_map(recipient_of).collect();
     let eci = f.get(2).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
     let ec = eci.children().map_err(|e| e.to_string())?;
     let alg = ec.get(1).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
@@ -839,12 +850,14 @@ fn hash_len(h: Hash) -> usize {
 mod tests {
     use super::*;
 
-    fn sign_and_check(pem: &str) {
+    fn sign_and_check(pem: &str, micalg: &str) {
         let r = parse_smime(&[SmimeFile { name: "ec.pem", data: pem.as_bytes() }], None);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let k = r.keys.into_iter().next().unwrap();
         assert!(k.has_private && k.can_sign && !k.can_encrypt);
         let me = k.stored("me");
+        // the multipart/signed label names the digest the signature really uses (RFC 8551 §3.5.3.2)
+        assert_eq!(smime_micalg(&me).unwrap(), micalg);
         let entity = b"Content-Type: text/plain\r\n\r\nhello\r\n";
         let sig = smime_sign(entity, &me).unwrap();
         let v = read_signed(&sig).unwrap().verify(Some(entity), std::slice::from_ref(&me), "ec@example.org");
@@ -918,16 +931,42 @@ mod tests {
 
     #[test]
     fn ecdsa_p256_signs() {
-        sign_and_check(include_str!("../testdata/ec-prime256v1.pem"));
+        sign_and_check(include_str!("../testdata/ec-prime256v1.pem"), "sha-256");
     }
 
     #[test]
     fn ecdsa_p384_signs() {
-        sign_and_check(include_str!("../testdata/ec-secp384r1.pem"));
+        sign_and_check(include_str!("../testdata/ec-secp384r1.pem"), "sha-384");
     }
 
     #[test]
     fn ecdsa_p521_signs() {
-        sign_and_check(include_str!("../testdata/ec-secp521r1.pem"));
+        sign_and_check(include_str!("../testdata/ec-secp521r1.pem"), "sha-512");
+    }
+
+    /// A message encrypted to several people, one of them by key agreement (an EC certificate, RFC 5652 §6.2.2),
+    /// still opens for the one with an RSA key: the entry it can't read is passed over.
+    #[test]
+    fn other_recipient_kinds_are_passed_over() {
+        let r = parse_smime(&[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }], None);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let me = r.keys.into_iter().next().unwrap().stored("me");
+        let entity = b"Content-Type: text/plain\r\n\r\nfor several\r\n";
+        let sealed = smime_encrypt(entity, std::slice::from_ref(&me)).unwrap();
+        let open = |data: &[u8]| match smime_decrypt(data, std::slice::from_ref(&me)) {
+            Ok(Decrypted::Data(d)) => d,
+            Ok(Decrypted::NoKey) => panic!("no key"),
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(open(&sealed), entity);
+        // the same, with a KeyAgreeRecipientInfo ([1], version 3) ahead of ours in the set
+        let top = der::parse(&sealed).unwrap();
+        let ed = top.child(1).and_then(|c| c.child(0)).unwrap();
+        let f = ed.children().unwrap();
+        let ours = f[1].children().unwrap()[0].raw.to_vec();
+        let kari = der::element(CONTEXT, true, 1, &[der::small_int(3), der::explicit(0, &der::seq(&[der::oid("1.2.840.10045.2.1")]))].concat());
+        let ed2 = der::seq(&[f[0].raw.to_vec(), der::set(&[kari, ours]), f[2].raw.to_vec()]);
+        let mixed = der::seq(&[der::oid(ENVELOPED_DATA), der::explicit(0, &ed2)]);
+        assert_eq!(open(&mixed), entity);
     }
 }
