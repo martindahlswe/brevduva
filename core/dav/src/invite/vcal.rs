@@ -33,25 +33,32 @@ fn is_qp_head(prev: &str) -> bool {
 
 fn raw_lines(text: &str) -> Vec<String> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut out: Vec<String> = Vec::new();
+    // each line with whether its head (up to the first ':') says quoted-printable: worked out once the line has a ':',
+    // as the head can't change after that. Working it out again from the whole joined line at every continuation made
+    // a mail of millions of short continuation lines take hours.
+    let mut out: Vec<(String, Option<bool>)> = Vec::new();
+    let head = |s: &str| if s.contains(':') { Some(is_qp_head(s)) } else { None };
     for l in text.split('\n') {
-        if let Some(prev) = out.last_mut() {
+        if let Some((prev, qp)) = out.last_mut() {
             // quoted-printable soft line break: the value goes on at the start of the next line
-            if is_qp_head(prev) && prev.ends_with('=') {
+            if *qp == Some(true) && prev.ends_with('=') {
                 prev.pop();
                 prev.push_str(l);
                 continue;
             }
             if l.starts_with([' ', '\t']) {
                 prev.push_str(&l[1..]);
+                if qp.is_none() {
+                    *qp = head(prev);
+                }
                 continue;
             }
         }
         if !l.trim().is_empty() {
-            out.push(l.to_string());
+            out.push((l.to_string(), head(l)));
         }
     }
-    out
+    out.into_iter().map(|(l, _)| l).collect()
 }
 
 /// TextDecoder(label): an unknown label falls back to UTF-8.
@@ -592,4 +599,32 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
     }
     out.push("END:VCALENDAR".into());
     out.join("\r\n") + "\r\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::limit_tests::quickly;
+
+    #[test]
+    fn millions_of_continuation_lines_are_read_in_linear_time() {
+        // F-09606dbca2: each continuation line made the whole joined line be read again, so this took hours
+        let mut text = String::from("BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nDESCRIPTION;ENCODING=QUOTED-PRINTABLE:a=\r\n");
+        for _ in 0..300_000 {
+            text.push_str("x=\r\n");
+        }
+        text.push_str("x\r\nDESCRIPTION:b\r\n");
+        for _ in 0..300_000 {
+            text.push_str(" y\r\n");
+        }
+        text.push_str("DTSTART:20240101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        let lines = quickly(20, move || super::raw_lines(&text));
+        assert_eq!(lines[3].len(), "DESCRIPTION;ENCODING=QUOTED-PRINTABLE:a".len() + 300_001);
+        assert_eq!(lines[4].len(), "DESCRIPTION:b".len() + 300_000);
+    }
+
+    #[test]
+    fn soft_breaks_only_in_quoted_printable_values() {
+        let lines = super::raw_lines("A;ENCODING=QUOTED-PRINTABLE:x=\r\ny\r\nB:z=\r\nw\r\nC\r\n :QUOTED-PRINTABLE;=\r\nD\r\n");
+        assert_eq!(lines, ["A;ENCODING=QUOTED-PRINTABLE:xy", "B:z=", "w", "C:QUOTED-PRINTABLE;=", "D"]);
+    }
 }

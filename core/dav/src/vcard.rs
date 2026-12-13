@@ -238,7 +238,11 @@ pub fn join_list(names: &[String]) -> String {
 
 fn uid_of(member: &str) -> String {
     let m = member.trim();
-    if m.len() >= 9 && m[..9].eq_ignore_ascii_case("urn:uuid:") { m[9..].to_string() } else { m.to_string() }
+    // get(): byte 9 may fall inside a letter such as é, and slicing there would panic
+    match m.get(..9) {
+        Some(p) if p.eq_ignore_ascii_case("urn:uuid:") => m[9..].to_string(),
+        _ => m.to_string(),
+    }
 }
 
 const NOISE: [&str; 9] = ["PREF", "INTERNET", "VOICE", "X400", "MSG", "POSTAL", "PARCEL", "DOM", "INTL"];
@@ -1065,6 +1069,16 @@ pub fn merge(cards: &[&str], keep: usize, photo: Option<usize>) -> ContactFields
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_member_with_a_letter_across_byte_9_is_no_panic() {
+        // F-e722193020: one such card made contact sync panic on every run
+        let card = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:g\r\nFN:Group\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:12345678\u{e9}\r\nEND:VCARD\r\n";
+        let _ = summary_of(card);
+        let _ = parse_card(card);
+        assert_eq!(uid_of("urn:uuid:abc"), "abc");
+        assert_eq!(uid_of("12345678\u{e9}"), "12345678\u{e9}");
+    }
 
     #[test]
     fn reading_cards() {

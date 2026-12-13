@@ -129,7 +129,14 @@ fn part_value(name: &str, v: &str) -> R<Pv> {
     {
         return err(format!("{name}: invalid value \"{v}\""));
     }
-    Ok(Pv::N(strict_int(v.strip_prefix('+').unwrap_or(v))?))
+    let n = strict_int(v.strip_prefix('+').unwrap_or(v))?;
+    // the check above reads the value as JS does ("1e-17" is about 0, "99x" is not a number), the number kept is its
+    // leading digits: that one must be in range too, or BYHOUR=99999999999999999x makes a time a hundred trillion
+    // months long to put right
+    if n < min || n > max {
+        return err(format!("{name}: invalid value \"{v}\""));
+    }
+    Ok(Pv::N(n))
 }
 
 const PART_NAMES: [&str; 9] = ["BYSECOND", "BYMINUTE", "BYHOUR", "BYDAY", "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO", "BYMONTH", "BYSETPOS"];
@@ -164,7 +171,12 @@ impl Recur {
                     _ => return err(format!("invalid frequency \"{}\"", value.unwrap_or("undefined"))),
                 },
                 "COUNT" => r.count = strict_int(value.unwrap_or_default())?,
-                "INTERVAL" => r.interval = strict_int(value.unwrap_or_default())?.max(1),
+                "INTERVAL" => {
+                    r.interval = strict_int(value.unwrap_or_default())?.max(1);
+                    if r.interval > super::limits::MAX_INTERVAL {
+                        return err(format!("INTERVAL over {}", super::limits::MAX_INTERVAL));
+                    }
+                }
                 "UNTIL" => {
                     let Some(u) = value else { return err("Cannot read properties of undefined (reading 'length')") };
                     let s = if u.chars().count() > 10 { super::from_ical_date_time(u) } else { super::from_ical_date(u) };
@@ -330,6 +342,8 @@ pub struct RecurIterator {
     by_indices: HashMap<String, i64>,
     occurrence_number: i64,
     pub completed: bool,
+    /// Loop rounds taken by the current step (init, or one next()), against limits::MAX_RECUR_WORK.
+    work: u64,
 }
 
 impl RecurIterator {
@@ -344,8 +358,10 @@ impl RecurIterator {
             by_indices: ["BYSECOND", "BYMINUTE", "BYHOUR", "BYDAY", "BYMONTH", "BYWEEKNO", "BYMONTHDAY"].iter().map(|k| (k.to_string(), 0)).collect(),
             occurrence_number: 0,
             completed: false,
+            work: 0,
         };
         match it.init() {
+            Ok(()) if it.spent() => return err("This repeat rule takes too long to work out."),
             Ok(()) => {}
             Err(Stop::Invalid) => it.completed = true,
             Err(Stop::Fail(e)) => return Err(e),
@@ -355,6 +371,15 @@ impl RecurIterator {
 
     fn freq(&self) -> &str {
         self.rule.freq.as_deref().unwrap_or_default()
+    }
+
+    /// Counts `n` rounds of work in this step; false once the step has used up limits::MAX_RECUR_WORK.
+    fn spend(&mut self, n: u64) -> bool {
+        self.work = self.work.saturating_add(n);
+        self.work <= super::limits::MAX_RECUR_WORK
+    }
+    fn spent(&self) -> bool {
+        self.work > super::limits::MAX_RECUR_WORK
     }
     fn has_by_data(&self, k: &str) -> bool {
         self.rule.part(k).is_some()
@@ -457,6 +482,9 @@ impl RecurIterator {
         if self.freq() == "YEARLY" {
             let until_year = self.rule.until.clone().map_or(20000, |mut u| u.year());
             while self.last.year() <= until_year {
+                if !self.spend(1) {
+                    return Err(err::<()>("This repeat rule takes too long to work out.").unwrap_err().into());
+                }
                 let y = self.last.year();
                 self.expand_year_days(y);
                 if !self.days.is_empty() {
@@ -492,6 +520,10 @@ impl RecurIterator {
                             continue;
                         }
                         while dom > dim || dom <= 0 {
+                            // ical.js would go on for ever on, say, the fifth Monday of every fourth February
+                            if !self.spend(1) {
+                                return Err(err::<()>("This repeat rule takes too long to work out.").unwrap_err().into());
+                            }
                             self.increment_month();
                             dim = days_in_month(self.last.month(), self.last.year());
                             dom = self.last.nth_week_day(dow, pos);
@@ -550,6 +582,7 @@ impl RecurIterator {
         }
         let mut invalid_count = 0;
         let mut steps: u64 = 0;
+        self.work = 0;
         loop {
             let mut valid = true;
             match self.freq() {
@@ -600,9 +633,12 @@ impl RecurIterator {
             }
             // ical.js would go on for ever here; a rule that never matches is given up on instead
             steps += 1;
-            if steps > 200_000 {
+            if steps > 200_000 || !self.spend(1) {
                 return err("This repeat rule finds no next occurrence.");
             }
+        }
+        if self.spent() {
+            return err("This repeat rule finds no next occurrence.");
         }
         if self.last.compare(&before.clone()) == 0 {
             if again {
@@ -952,6 +988,10 @@ impl RecurIterator {
 
     fn increment_monthday(&mut self, inc: i64) {
         for _ in 0..inc {
+            // a day at a time, as ical.js does: counted, and next_again gives up once the step has done too much
+            if !self.spend(1) {
+                return;
+            }
             let dim = days_in_month(self.last.month(), self.last.year());
             let d = self.last.day() + 1;
             self.last.set_day(d);
@@ -1407,5 +1447,52 @@ impl RecurExpansion {
             }
             return Ok(Some(self.last.clone()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ical::limits;
+    use crate::limit_tests::quickly;
+
+    #[test]
+    fn rule_values_out_of_range_are_refused() {
+        // F-ce04055509: a trailing letter skipped the range check; X-6e9592d694: so did an exponent ("1e-17" is about 1),
+        // and the leading digits, 1e17, were kept
+        for v in [
+            "FREQ=DAILY;BYHOUR=99999999999999999x",
+            "FREQ=DAILY;BYHOUR=99999999999999999e-17",
+            "FREQ=MONTHLY;BYMONTHDAY=-99999999999999999e-17",
+            "FREQ=YEARLY;BYYEARDAY=99999999999999999x",
+            "FREQ=YEARLY;BYSETPOS=99999999999999999e-17",
+        ] {
+            assert!(Recur::from_ical(v).is_err(), "{v}");
+        }
+        // F-4c580f6308: INTERVAL had no upper bound
+        assert!(Recur::from_ical("FREQ=DAILY;INTERVAL=99999999999999999").is_err());
+        assert!(Recur::from_ical(&format!("FREQ=DAILY;INTERVAL={}", limits::MAX_INTERVAL + 1)).is_err());
+        assert_eq!(Recur::from_ical(&format!("FREQ=DAILY;INTERVAL={}", limits::MAX_INTERVAL)).unwrap().interval, limits::MAX_INTERVAL);
+        assert_eq!(Recur::from_ical("FREQ=DAILY;BYHOUR=+7,23").unwrap().part("BYHOUR"), Some(&vec![Pv::N(7), Pv::N(23)]));
+    }
+
+    #[test]
+    fn a_rule_that_never_finds_its_first_day_gives_up() {
+        // X-43da82c437: the fifth Monday of every fourth February never comes, and setting the rule up looped for ever
+        let r = quickly(20, || {
+            let rule = Rc::new(Recur::from_ical("FREQ=MONTHLY;INTERVAL=48;BYDAY=5MO").unwrap());
+            RecurIterator::new(rule, Time::new(2025, 2, 1, 9, 0, 0, false, super::super::Zone::Utc)).map(|it| it.completed)
+        });
+        assert!(r.is_err() || r == Ok(true), "{r:?}");
+    }
+
+    #[test]
+    fn the_largest_interval_takes_no_time() {
+        let n = quickly(20, || {
+            let rule = Rc::new(Recur::from_ical(&format!("FREQ=WEEKLY;INTERVAL={}", limits::MAX_INTERVAL)).unwrap());
+            let mut it = RecurIterator::new(rule, Time::new(2025, 2, 1, 9, 0, 0, false, super::super::Zone::Utc)).unwrap();
+            (0..10).filter_map(|_| it.next().ok().flatten()).count()
+        });
+        assert!(n >= 1);
     }
 }

@@ -53,8 +53,22 @@ impl fmt::Debug for Node<'_> {
     }
 }
 
+/// How deeply BER elements of indefinite length (and OCTET STRINGs sent in pieces) may sit inside each other.
+/// Each level makes the reader call itself once more, and every call uses some stack. Without a limit, a message
+/// holding tens of KB of `30 80 30 80 ...` (2 bytes per level) used up the whole stack and crashed the app.
+/// Real S/MIME messages nest about 10 to 15 levels deep, so 64 leaves plenty of room.
+pub const MAX_DEPTH: usize = 64;
+
+/// The error when an element is nested deeper than [`MAX_DEPTH`].
+const TOO_DEEP: DerError = DerError("ASN.1 structure is nested too deeply.");
+
 /// The element at the start of `data`, and what follows it.
 pub fn read(data: &[u8]) -> Result<(Node<'_>, &[u8])> {
+    read_at(data, 0)
+}
+
+/// `read`, `depth` levels down inside other indefinite-length elements.
+fn read_at(data: &[u8], depth: usize) -> Result<(Node<'_>, &[u8])> {
     // node-forge's wording, which NCMail showed in "could not be processed (…)"
     let bad = DerError("Too few bytes to read ASN.1 value.");
     let first = *data.first().ok_or(bad.clone())?;
@@ -79,7 +93,7 @@ pub fn read(data: &[u8]) -> Result<(Node<'_>, &[u8])> {
         usize::from(l)
     } else if l == 0x80 {
         // indefinite length (BER, as some old S/MIME clients send): contents end at two zero bytes
-        let (end, _) = indefinite_end(&data[i..])?;
+        let (end, _) = indefinite_end(&data[i..], depth + 1)?;
         let body = &data[i..i + end];
         return Ok((Node { class, constructed, tag, raw: &data[..i + end + 2], body }, &data[i + end + 2..]));
     } else {
@@ -102,13 +116,16 @@ pub fn read(data: &[u8]) -> Result<(Node<'_>, &[u8])> {
 }
 
 /// Where the contents of an indefinite-length element end (the offset of its end-of-contents marker).
-fn indefinite_end(data: &[u8]) -> Result<(usize, ())> {
+fn indefinite_end(data: &[u8], depth: usize) -> Result<(usize, ())> {
+    if depth > MAX_DEPTH {
+        return Err(TOO_DEEP);
+    }
     let mut at = 0;
     loop {
         if data.get(at..at + 2) == Some(&[0, 0]) {
             return Ok((at, ()));
         }
-        let (n, _) = read(&data[at..])?;
+        let (n, _) = read_at(&data[at..], depth)?;
         at += n.raw.len();
     }
 }
@@ -154,12 +171,19 @@ impl<'a> Node<'a> {
     }
     /// An OCTET STRING's bytes, joined when it is sent in pieces (constructed, as BER allows).
     pub fn octets(&self) -> Result<Vec<u8>> {
+        self.octets_at(0)
+    }
+    /// `octets`, `depth` pieces down (pieces inside pieces are limited to [`MAX_DEPTH`] levels).
+    fn octets_at(&self, depth: usize) -> Result<Vec<u8>> {
+        if depth > MAX_DEPTH {
+            return Err(TOO_DEEP);
+        }
         if !self.constructed {
             return Ok(self.body.to_vec());
         }
         let mut out = Vec::new();
         for c in self.children()? {
-            out.extend(c.octets()?);
+            out.extend(c.octets_at(depth + 1)?);
         }
         Ok(out)
     }
@@ -339,5 +363,45 @@ mod tests {
         assert_eq!(c[1].octets().unwrap(), b"hi");
         assert!(c[2].is_context(0));
         assert_eq!(uint(&[0x80]), vec![2, 2, 0, 0x80]);
+    }
+
+    /// Security audit F-602240cf64: tens of KB of `30 80` (a SEQUENCE of indefinite length inside another, over and
+    /// over) must give an error, not use up the stack. Run on a thread with a normal 2 MB stack, as the app does:
+    /// without the depth limit the whole test program aborts with a stack overflow.
+    #[test]
+    fn deeply_nested_indefinite_length_is_refused() {
+        let t = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(|| {
+                let levels = 50_000;
+                let mut data = [0x30, 0x80].repeat(levels);
+                data.extend(std::iter::repeat_n(0u8, 2 * levels));
+                let deep = parse(&data).map(|_| ());
+                // the same for an OCTET STRING sent in pieces inside pieces (definite lengths, so read() is fine
+                // but octets() would recurse once per level)
+                // built from the inside out: a header per level, each length counting everything inside it
+                let inner = octet_string(b"x");
+                let mut len = inner.len();
+                let mut headers = Vec::new();
+                for _ in 0..50_000 {
+                    let mut h = vec![0x24];
+                    h.extend(len_bytes(len));
+                    len += h.len();
+                    headers.push(h);
+                }
+                headers.reverse();
+                let mut o = headers.concat();
+                o.extend(inner);
+                let pieces = parse(&o).unwrap().octets().map(|_| ());
+                (deep, pieces)
+            })
+            .unwrap();
+        let (deep, pieces) = t.join().unwrap();
+        assert_eq!(deep, Err(TOO_DEEP));
+        assert_eq!(pieces, Err(TOO_DEEP));
+        // nesting within the limit still reads
+        let mut ok = [0x30, 0x80].repeat(MAX_DEPTH);
+        ok.extend(std::iter::repeat_n(0u8, 2 * MAX_DEPTH));
+        assert!(parse(&ok).is_ok());
     }
 }

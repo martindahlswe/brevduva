@@ -3,7 +3,7 @@
 //! self-signature, a subkey counts while its newest binding signature holds and it isn't expired or revoked, and the
 //! key used for encrypting or signing is the newest subkey fit for it, else the primary key.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 
 use pgp::composed::{Deserializable, DetachedSignature, Message, MessageBuilder, PublicOrSecret, SignedPublicKey, SignedSecretKey};
 use pgp::crypto::hash::HashAlgorithm;
@@ -538,8 +538,44 @@ fn parse_known(known: &[StoredKey]) -> Vec<(StoredKey, SignedPublicKey)> {
     known.iter().filter_map(|k| read_public(&k.public_data).map(|p| (k.clone(), p))).collect()
 }
 
+/// The most bytes a decrypted message may unpack to. A message can be compressed, and a few KB of compressed zeros
+/// can unpack to gigabytes, which would use up the computer's memory and crash the app (a "decompression bomb").
+/// Messages bigger than 100 MB aren't opened at all (BREVDUVA_MAX_MESSAGE_MB in core/src/reading.rs), and real mail
+/// compresses by a few times at most, so 256 MB is far more than any real message needs.
+const MAX_DECRYPTED_BYTES: u64 = 256 * 1024 * 1024;
+
+/// How many compression layers (compressed data inside compressed data) a message may have. Mail programs compress
+/// once; more layers only serve to multiply a bomb or to stack up readers. 2 leaves room for an odd sender.
+const MAX_COMPRESSION_LAYERS: usize = 2;
+
+/// Takes off the compression and reads the contents of a decrypted message: at most `max_bytes` bytes (the app uses
+/// MAX_DECRYPTED_BYTES, tests a smaller number) and MAX_COMPRESSION_LAYERS layers. The message is handed back, read to
+/// the end, so its signature can be checked.
+fn unpack(mut m: Message<'_>, max_bytes: u64) -> Result<(Message<'_>, Vec<u8>), String> {
+    let mut layers = 0;
+    while m.is_compressed() {
+        layers += 1;
+        if layers > MAX_COMPRESSION_LAYERS {
+            return Err(format!("it is compressed more than {MAX_COMPRESSION_LAYERS} times"));
+        }
+        m = m.decompress().map_err(err_text)?;
+    }
+    // read at most one byte more than allowed: getting that byte means the message is too big
+    let mut data = Vec::new();
+    (&mut m).take(max_bytes + 1).read_to_end(&mut data).map_err(err_text)?;
+    if data.len() as u64 > max_bytes {
+        return Err(format!("it unpacks to more than {} MB", max_bytes / 1024 / 1024));
+    }
+    Ok((m, data))
+}
+
 /// Decrypts with whichever of your private keys the message was encrypted to.
 pub fn pgp_decrypt(armored: &str, mine: &[StoredKey], known: &[StoredKey], from: &str) -> PgpDecrypted {
+    decrypt_limited(armored, mine, known, from, MAX_DECRYPTED_BYTES)
+}
+
+/// `pgp_decrypt`, refusing a message that unpacks to more than `max_bytes`.
+fn decrypt_limited(armored: &str, mine: &[StoredKey], known: &[StoredKey], from: &str, max_bytes: u64) -> PgpDecrypted {
     let fail = |status, m: String| PgpDecrypted { data: None, info: enc(status, m), signature: None };
     let msg = match Message::from_string(armored) {
         Ok((m, _)) => m,
@@ -562,11 +598,8 @@ pub fn pgp_decrypt(armored: &str, mine: &[StoredKey], known: &[StoredKey], from:
     let secrets: Vec<SignedSecretKey> = candidates.iter().filter_map(|k| read_private(k).ok()).collect();
     let empty = Password::empty();
     let r = (|| -> Result<(Vec<u8>, Option<SignatureInfo>), String> {
-        let mut m = msg.decrypt_with_keys(secrets.iter().map(|_| &empty).collect(), secrets.iter().collect()).map_err(err_text)?;
-        while m.is_compressed() {
-            m = m.decompress().map_err(err_text)?;
-        }
-        let data = m.as_data_vec().map_err(err_text)?;
+        let m = msg.decrypt_with_keys(secrets.iter().map(|_| &empty).collect(), secrets.iter().collect()).map_err(err_text)?;
+        let (m, data) = unpack(m, max_bytes)?;
         let mut signature = None;
         if let Message::Signed { reader, .. } = &m
             && reader.num_signatures() > 0
@@ -734,6 +767,60 @@ mod tests {
         assert_eq!(v.status, SignatureStatus::Valid);
         // short passphrases are refused
         assert!(pgp_generate("A", &["a@b.se".into()], "short").is_err());
+    }
+
+    /// Security audit F-f5d7b5109a: an encrypted message whose compressed contents unpack to more than the limit is
+    /// refused, without first reading it all into memory. The limit here is 16 MB instead of the app's 256 MB, so the
+    /// test doesn't spend minutes compressing zeros; the code path is the same.
+    #[test]
+    fn decompression_bomb_is_refused() {
+        const LIMIT: u64 = 16 * 1024 * 1024;
+        let g = pgp_generate("Ada", &["ada@example.org".into()], "a long passphrase").unwrap();
+        let me = g.key.stored("x");
+        let public = read_public(&me.public_data).unwrap();
+        let sub = &public.public_subkeys[encryption_key(&public, now_secs()).unwrap().unwrap()].key;
+        // zeros, a little more than allowed, compressed (to a few hundred KB) and encrypted to the key
+        let zeros = std::io::repeat(0).take(LIMIT + 1024 * 1024);
+        let mut rng = rand::thread_rng();
+        let mut b = MessageBuilder::from_reader("", zeros).seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
+        b.compression(pgp::types::CompressionAlgorithm::ZLIB);
+        b.encrypt_to_key(&mut rng, sub).unwrap();
+        let bomb = b.to_armored_string(&mut rng, Default::default()).unwrap();
+        assert!(bomb.len() < 256 * 1024, "the bomb itself is small: {} bytes", bomb.len());
+        let open = decrypt_limited(&bomb, std::slice::from_ref(&me), &[], "ada@example.org", LIMIT);
+        assert!(open.data.is_none(), "the bomb was opened");
+        assert_eq!(open.info.status, EncryptionStatus::Failed);
+        assert!(open.info.message.contains("unpacks to more than 16 MB"), "{}", open.info.message);
+        // a normal compressed message still opens
+        let mut b = MessageBuilder::from_bytes("", b"hello compressed".to_vec()).seipd_v1(&mut rng, SymmetricKeyAlgorithm::AES256);
+        b.compression(pgp::types::CompressionAlgorithm::ZLIB);
+        b.encrypt_to_key(&mut rng, sub).unwrap();
+        let fine = b.to_armored_string(&mut rng, Default::default()).unwrap();
+        assert_eq!(pgp_decrypt(&fine, std::slice::from_ref(&me), &[], "").data.as_deref(), Some(&b"hello compressed"[..]));
+    }
+
+    /// Security audit F-f5d7b5109a: compressed data inside compressed data inside ... is refused past
+    /// MAX_COMPRESSION_LAYERS. The layers here use the "uncompressed" method, so each costs only a few bytes.
+    #[test]
+    fn many_compression_layers_are_refused() {
+        // an OpenPGP packet (new format) with this tag and contents
+        fn packet(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut p = vec![0xc0 | tag, 0xff];
+            p.extend((body.len() as u32).to_be_bytes());
+            p.extend_from_slice(body);
+            p
+        }
+        // literal data: binary, no file name, no date, then the text
+        let literal = packet(11, b"b\0\0\0\0\0hi");
+        let layered = |n: usize| (0..n).fold(literal.clone(), |inner, _| packet(8, &[[0u8].as_slice(), &inner].concat()));
+        let open = |data: Vec<u8>| unpack(Message::from_bytes(Cursor::new(data)).unwrap(), MAX_DECRYPTED_BYTES).map(|(_, d)| d);
+        assert_eq!(open(layered(MAX_COMPRESSION_LAYERS)).unwrap(), b"hi");
+        let e = open(layered(MAX_COMPRESSION_LAYERS + 1)).unwrap_err();
+        assert!(e.contains("compressed more than"), "{e}");
+        // thousands of layers fail the same way (and quickly), on a normal 2 MB stack
+        let deep = layered(10_000);
+        let r = std::thread::Builder::new().stack_size(2 << 20).spawn(move || open(deep).is_err()).unwrap().join().unwrap();
+        assert!(r);
     }
 
     #[test]

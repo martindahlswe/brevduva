@@ -287,8 +287,12 @@ impl Core {
     }
 
     pub(crate) async fn store_body(&self, id: i64, mut body: Cached) -> Result<Cached, Error> {
-        if body.body.html.is_some() && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION) {
-            body.safe = body.body.html.as_deref().map(|h| sanitize::sanitize(h, true));
+        if let Some(html) = body.body.html.clone()
+            && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION)
+        {
+            // cleaning a big HTML body is slow CPU work: it runs on a blocking thread, as in safe_html_of, so a heavy
+            // mail (prefetched with no one opening it) never holds up one of the few async threads the core runs on
+            body.safe = Some(blocking(move || sanitize::sanitize(&html, true)).await?);
         }
         let sealed = self.secrets.seal_bound(&serde_json::to_string(&body).expect("a body serialises"), &bound(id))?;
         // the message may be gone meanwhile (moved, deleted): then there's nothing to keep
@@ -963,5 +967,47 @@ mod tests {
         assert_eq!(unfold_headers("A: 1\r\n  2\r\nB: 3"), "A: 1 2\r\nB: 3");
         assert_eq!(cut_utf16("a😀b", 2), "a");
         assert_eq!(cut_utf16("a😀b", 3), "a😀");
+    }
+
+    /// Security audit X-c86da043ce: store_body (reached by prefetch, with no one opening the mail) cleaned the HTML
+    /// right on the async thread, so a heavy mail stopped everything else the core was doing until it finished. A
+    /// ticker task on the same (single-threaded) runtime must keep ticking while a slow body is stored.
+    #[tokio::test]
+    async fn storing_a_heavy_body_does_not_hold_up_the_async_thread() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        // the attack from the report (a 20,000-declaration rule and 100,000 matching tags), plus a big plain body so
+        // cleaning takes a while even with the style limits
+        let decls: String = (0..20_000).map(|i| format!("a{i}:x;")).collect();
+        let html = format!("<style>p{{{decls}}}</style>{}{}", "<p>".repeat(100_000), "<div>word</div>".repeat(100_000));
+        let alone = Instant::now();
+        sanitize::sanitize(&html, true);
+        let alone = alone.elapsed();
+
+        let ticks = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        let ticker = tokio::spawn({
+            let ticks = ticks.clone();
+            async move {
+                loop {
+                    ticks.lock().unwrap().push(Instant::now());
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        });
+        tokio::task::yield_now().await;
+        let body = Body { html: Some(html), text: String::new(), attachments: vec![], headers: Default::default() };
+        let start = Instant::now();
+        let stored = core.store_body(1, Cached { body, safe: None }).await.unwrap();
+        let took = start.elapsed();
+        ticker.abort();
+        assert!(stored.safe.is_some());
+        let ticks = ticks.lock().unwrap();
+        let during = ticks.iter().filter(|t| **t >= start).count() as u32;
+        assert!(took < Duration::from_secs(30), "storing took {took:?}");
+        // the ticker kept running for at least a quarter of the time the cleaning takes (one tick per 5 ms, or a bit fewer)
+        let expected = (alone.as_millis() / 5) as u32;
+        assert!(during > expected / 4, "the ticker ticked {during} times while storing took {took:?}; cleaning alone takes {alone:?}");
     }
 }

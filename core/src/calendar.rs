@@ -61,8 +61,8 @@ const FREE_BUSY_WAIT: Duration = Duration::from_secs(8);
 /// People asked about at once, and the longest range (ms).
 const FREE_BUSY_PEOPLE: usize = 30;
 const FREE_BUSY_RANGE: i64 = 8 * DAY_MS;
-/// Events one .ics file may bring in.
-const MAX_IMPORT: usize = 5000;
+/// Events one .ics file may bring in (import_objects refuses a file with more before it does much else).
+const MAX_IMPORT: usize = events::MAX_IMPORT;
 
 /// Looks like an address mail can go to: one @, something on each side, no spaces or brackets.
 fn email_ok(a: &str) -> bool {

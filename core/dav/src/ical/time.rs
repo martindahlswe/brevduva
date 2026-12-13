@@ -95,9 +95,21 @@ pub fn adjust(t: &mut Raw, days: i64, hours: i64, minutes: i64, seconds: i64) {
     };
     t.year += years_overflow;
     t.month -= 12 * years_overflow;
-    let mut day = t.day + days + days_overflow;
+    let mut day = t.day.saturating_add(days).saturating_add(days_overflow);
+    // Month by month, as ical.js does, but whole cycles of years at once when the day count is that large: 400 years
+    // are always 146,097 days in the Gregorian calendar (after 1752 here), 4 years 1461 in the Julian one (up to 1752).
+    // So a day count of any size is put right at once instead of in a hundred trillion rounds.
     if day > 0 {
         loop {
+            if day > 146_097 && t.year > 1752 {
+                let q = (day - 1) / 146_097;
+                t.year += 400 * q;
+                day -= 146_097 * q;
+            } else if day > 1461 && t.year + 4 <= 1752 {
+                let q = ((day - 1) / 1461).min((1752 - t.year) / 4);
+                t.year += 4 * q;
+                day -= 1461 * q;
+            }
             let dim = days_in_month(t.month, t.year);
             if day <= dim {
                 break;
@@ -111,6 +123,18 @@ pub fn adjust(t: &mut Raw, days: i64, hours: i64, minutes: i64, seconds: i64) {
         }
     } else {
         while day <= 0 {
+            if day <= -146_097 && t.year - 400 > 1752 {
+                let q = (-day / 146_097).min((t.year - 1753) / 400);
+                t.year -= 400 * q;
+                day += 146_097 * q;
+            } else if day <= -1461 && t.year <= 1752 {
+                let q = -day / 1461;
+                t.year -= 4 * q;
+                day += 1461 * q;
+            }
+            if day > 0 {
+                break;
+            }
             if t.month == 1 {
                 t.year -= 1;
                 t.month = 12;
@@ -606,7 +630,9 @@ impl Duration {
     }
 
     pub fn to_seconds(&self) -> i64 {
-        let s = self.seconds + 60 * self.minutes + 3600 * self.hours + 86400 * self.days + 7 * 86400 * self.weeks;
+        // saturating: a duration is at most limits::MAX_DURATION_SECS when read, but one made in code could be anything
+        let s = self.seconds.saturating_add(self.minutes.saturating_mul(60)).saturating_add(self.hours.saturating_mul(3600))
+            .saturating_add(self.days.saturating_mul(86400)).saturating_add(self.weeks.saturating_mul(7 * 86400));
         if self.neg { -s } else { s }
     }
 
@@ -639,6 +665,12 @@ impl Duration {
         }
         if chunks < 2 {
             return err(format!("invalid duration value: Not enough duration components in \"{v}\""));
+        }
+        // P99999999999999999D is read, but a time that far off takes for ever to put right and its seconds don't fit
+        if [d.seconds, d.minutes, d.hours, d.days, d.weeks].iter().any(|n| n.unsigned_abs() > super::limits::MAX_DURATION_SECS as u64)
+            || (Duration { neg: false, ..d }).to_seconds() > super::limits::MAX_DURATION_SECS
+        {
+            return err(format!("invalid duration value: longer than 100 years \"{v}\""));
         }
         Ok(d)
     }
@@ -712,8 +744,13 @@ impl Tz {
         let empty = self.changes.borrow().is_empty();
         if empty || self.expanded_until.get() < year {
             let mut changes = self.changes.borrow_mut();
+            // worked out again from the start: without this each later year asked for added every change once more
+            changes.clear();
             for c in &self.comp.comps {
                 expand_component(c, end, &mut changes);
+            }
+            if changes.len() >= super::limits::MAX_TZ_CHANGES {
+                eprintln!("brevduva: time zone {} has more than {} offset changes; only those are used", self.tzid, super::limits::MAX_TZ_CHANGES);
             }
             changes.sort_by(|a, b| cmp_change(&a.r, &b.r).cmp(&0));
             self.expanded_until.set(end);
@@ -784,6 +821,9 @@ fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
         return;
     }
     for p in c.all("rdate") {
+        if changes.len() >= super::limits::MAX_TZ_CHANGES {
+            return;
+        }
         let Ok(mut t) = p.time(&none, &c.name) else { continue };
         let f = t.fields();
         let s = dtstart.fields();
@@ -814,6 +854,9 @@ fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
     }
     let Ok(mut it) = super::recur::RecurIterator::new(Rc::new(rule), dtstart) else { return };
     while let Ok(Some(mut occ)) = it.next() {
+        if changes.len() >= super::limits::MAX_TZ_CHANGES {
+            return;
+        }
         let f = occ.fields();
         if f.year > year {
             break;
@@ -827,6 +870,83 @@ fn expand_component(c: &Comp, year: i64, changes: &mut Vec<Change>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// adjust as ical.js has it: a month at a time.
+    fn adjust_month_by_month(t: &mut Raw, days: i64) {
+        let mut day = t.day + days;
+        if day > 0 {
+            while day > days_in_month(t.month, t.year) {
+                day -= days_in_month(t.month, t.year);
+                t.month += 1;
+                if t.month > 12 {
+                    t.year += 1;
+                    t.month = 1;
+                }
+            }
+        } else {
+            while day <= 0 {
+                if t.month == 1 {
+                    t.year -= 1;
+                    t.month = 12;
+                } else {
+                    t.month -= 1;
+                }
+                day += days_in_month(t.month, t.year);
+            }
+        }
+        t.day = day;
+    }
+
+    #[test]
+    fn whole_cycles_of_years_give_the_same_dates() {
+        // the shortcut in adjust must land where the month-by-month walk does, over the Julian/Gregorian change too
+        let mut seed: u64 = 1;
+        let mut rnd = |n: i64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) % n as u64) as i64
+        };
+        for _ in 0..3000 {
+            let start = Raw { year: 1000 + rnd(1600), month: 1 + rnd(12), day: 1 + rnd(28), is_date: true, ..Raw::default() };
+            let days = rnd(2_000_000) - 1_000_000;
+            let (mut a, mut b) = (start, start);
+            adjust(&mut a, days, 0, 0, 0);
+            adjust_month_by_month(&mut b, days);
+            assert_eq!((a.year, a.month, a.day), (b.year, b.month, b.day), "{start:?} + {days}");
+        }
+    }
+
+    #[test]
+    fn huge_durations_are_refused_and_huge_day_counts_take_no_time() {
+        // F-f8564e556d: DURATION:P99999999999999999D made putting a time right take about 3e15 rounds
+        for v in ["P99999999999999999D", "PT99999999999999999H", "P99999999999999999W", "-PT99999999999999999S", "P36600DT99999999H"] {
+            assert!(Duration::from_string(v).is_err(), "{v}");
+        }
+        assert_eq!(Duration::from_string("P100W").unwrap().to_seconds(), 100 * 7 * 86400);
+        assert_eq!(Duration { days: i64::MAX, ..Duration::default() }.to_seconds(), i64::MAX);
+        let s = crate::limit_tests::quickly(5, || {
+            let mut t = Time::new(2024, 1, 1, 0, 0, 0, false, Zone::Utc);
+            t.adjust(99_999_999_999_999_999, 0, 0, 0);
+            t.adjust(-99_999_999_999_999_999, 0, 0, 0);
+            t.to_string()
+        });
+        assert_eq!(s, "2024-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn a_time_zone_with_endless_offset_changes_is_cut_short() {
+        // F-6f2f86b116: a part changing every second since 1970 made about 1.9e9 changes when a time was converted
+        let src = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:19700101T000000\r\n\
+            RRULE:FREQ=SECONDLY\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19700101T000000\r\n\
+            RRULE:FREQ=SECONDLY;INTERVAL=2\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nEND:VCALENDAR";
+        let n = crate::limit_tests::quickly(20, move || {
+            let root = super::super::parse(src).unwrap();
+            let tz = Rc::new(Tz::new("X", root.comps[0].clone()));
+            Time::new(2024, 7, 1, 12, 0, 0, false, Zone::Tz(tz.clone())).utc_offset();
+            Time::new(2030, 7, 1, 12, 0, 0, false, Zone::Tz(tz.clone())).utc_offset();
+            tz.changes.borrow().len()
+        });
+        assert!(n <= super::super::limits::MAX_TZ_CHANGES, "{n}");
+    }
 
     #[test]
     fn times() {

@@ -200,7 +200,11 @@ fn rule_of(c: &Comp) -> String {
 }
 
 fn strip_mailto(v: &str) -> String {
-    if v.len() >= 7 && v[..7].eq_ignore_ascii_case("mailto:") { v[7..].to_string() } else { v.to_string() }
+    // get(): byte 7 may fall inside a letter such as é, and slicing there would panic
+    match v.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("mailto:") => v[7..].to_string(),
+        _ => v.to_string(),
+    }
 }
 
 fn attendees(c: &Comp) -> Vec<Attendee> {
@@ -354,15 +358,20 @@ fn start_near(m: &Comp, start: &Time, end: &Time, from: i64) -> R<(Time, bool)> 
         return Ok((start.clone(), false));
     }
     let length = when(end) - when(start);
-    let n = ((from - when(start) - length - 2 * DAY_MS) as f64 / (period * r.interval) as f64).floor() as i64; // a margin for DST and long events
+    // INTERVAL is at most ical::limits::MAX_INTERVAL, but the products are checked anyway: one that doesn't fit leaves
+    // the start where it is (the step limits then apply) instead of wrapping round to a wild day count
+    let Some(step) = period.checked_mul(r.interval) else { return Ok((start.clone(), false)) };
+    let n = ((from - when(start) - length - 2 * DAY_MS) as f64 / step as f64).floor() as i64; // a margin for DST and long events
     if n <= 0 {
         return Ok((start.clone(), false));
     }
+    let unit = if r.freq.as_deref() == Some("WEEKLY") { 7 } else { 1 };
+    let Some(by) = n.checked_mul(r.interval).and_then(|x| x.checked_mul(unit)) else { return Ok((start.clone(), false)) };
     let mut t = start.clone();
     if r.freq.as_deref() == Some("HOURLY") {
-        t.adjust(0, n * r.interval, 0, 0);
+        t.adjust(0, by, 0, 0);
     } else {
-        t.adjust(n * r.interval * if r.freq.as_deref() == Some("WEEKLY") { 7 } else { 1 }, 0, 0, 0);
+        t.adjust(by, 0, 0, 0);
     }
     Ok((t, true))
 }
@@ -376,12 +385,25 @@ pub fn expand(data: &str, from: i64, to: i64, budget: &mut Budget) -> R<Vec<Occu
     let overlaps = |s: i64, e: i64| s < to && (e > from || (e == s && s >= from));
     let masters: Vec<usize> = all.iter().copied().filter(|&i| is_master(&root.comps[i])).collect();
     let exceptions: Vec<usize> = all.iter().copied().filter(|&i| !is_master(&root.comps[i])).collect();
+    // worked out once, not once per series: an object with thousands of series and changed occurrences would otherwise
+    // read every RECURRENCE-ID thousands of times over
+    let mut by_uid: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for &i in &exceptions {
+        by_uid.entry(root.comps[i].text("uid")).or_default().push(i);
+    }
+    let mut all_rel = Related { by_id: Default::default(), ranges: Vec::new() };
+    relate(&root, &exceptions, &z, &mut all_rel)?;
+    let master_uids: std::collections::HashSet<String> = masters.iter().map(|&m| root.comps[m].text("uid")).collect();
     for &mi in &masters {
+        // copying what all_rel holds is work too: charged to the request's budget, one step per 64 entries
+        if !(0..=exceptions.len() / 64).all(|_| budget.spend()) {
+            eprintln!("brevduva: a calendar object has too many series and changed occurrences to show them all");
+            break;
+        }
         let m = &root.comps[mi];
         let uid = m.text("uid");
-        let own: Vec<usize> = exceptions.iter().copied().filter(|&i| root.comps[i].text("uid") == uid).collect();
-        let mut rel = Related { by_id: Default::default(), ranges: Vec::new() };
-        relate(&root, &exceptions, &z, &mut rel)?;
+        let own: Vec<usize> = by_uid.get(&uid).cloned().unwrap_or_default();
+        let mut rel = Related { by_id: all_rel.by_id.clone(), ranges: all_rel.ranges.clone() };
         relate(&root, &own, &z, &mut rel)?;
         let Some(start) = start_of(m, &z)? else { return no_start() };
         let end = end_of(m, &z)?;
@@ -429,8 +451,7 @@ pub fn expand(data: &str, from: i64, to: i64, budget: &mut Budget) -> R<Vec<Occu
     // an occurrence changed by someone who was invited to just that one, without the series: an event of its own here
     for &xi in &exceptions {
         let x = &root.comps[xi];
-        let uid = x.text("uid");
-        if masters.iter().any(|&m| root.comps[m].text("uid") == uid) {
+        if master_uids.contains(&x.text("uid")) {
             continue;
         }
         let Some(start) = start_of(x, &z)? else { return no_start() };
@@ -1559,12 +1580,10 @@ pub fn bounds(data: &str) -> R<(Option<i64>, Option<i64>)> {
 // ---- .ics files: a calendar or an event out, a file in ----
 
 /// The TZIDs a component's times name, its subcomponents' too.
-fn tzids_in(c: &Comp, out: &mut Vec<String>) {
+fn tzids_in(c: &Comp, out: &mut std::collections::HashSet<String>) {
     for p in &c.props {
-        if let Some(t) = p.param("tzid")
-            && !out.contains(&t)
-        {
-            out.push(t);
+        if let Some(t) = p.param("tzid") {
+            out.insert(t);
         }
     }
     for x in &c.comps {
@@ -1607,18 +1626,37 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
         Ok(r) if r.name == "vcalendar" => r,
         _ => return refuse(400, "This is not an iCalendar (.ics) file."),
     };
+    // grouped through a map of UID to place, and refused as soon as there are more events than one import may bring
+    // in, before any more work is done on them
     let mut groups: Vec<(String, Vec<Comp>)> = Vec::new();
+    let mut place: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut vevents = 0;
     for ev in root.subs("vevent") {
+        vevents += 1;
+        if vevents > MAX_IMPORT_VEVENTS || groups.len() > MAX_IMPORT {
+            return refuse(400, format!("This file has more than {MAX_IMPORT} events; at most {MAX_IMPORT} can be imported at once."));
+        }
         let mut ev = ev.clone();
         let mut uid = ev.text("uid").trim().to_string();
         if uid.is_empty() {
             uid = new_uid();
             ev.update_text("uid", &uid);
         }
-        match groups.iter_mut().find(|g| g.0 == uid) {
-            Some(g) => g.1.push(ev),
-            None => groups.push((uid, vec![ev])),
+        match place.get(&uid) {
+            Some(&i) => groups[i].1.push(ev),
+            None => {
+                place.insert(uid.clone(), groups.len());
+                groups.push((uid, vec![ev]));
+            }
         }
+    }
+    if groups.len() > MAX_IMPORT {
+        return refuse(400, format!("This file has {} events; at most {MAX_IMPORT} can be imported at once.", groups.len()));
+    }
+    // TZID -> where its VTIMEZONEs are in the file
+    let mut zones: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (i, c) in root.comps.iter().enumerate().filter(|(_, c)| c.name == "vtimezone") {
+        zones.entry(c.text("tzid")).or_default().push(i);
     }
     let mut out = Vec::new();
     for (uid, list) in groups {
@@ -1628,11 +1666,14 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
         if root.has("calscale") {
             obj.props.extend(root.all("calscale").cloned());
         }
-        let mut ids = Vec::new();
+        let mut ids = std::collections::HashSet::new();
         for e in &list {
             tzids_in(e, &mut ids);
         }
-        obj.comps.extend(root.subs("vtimezone").filter(|z| ids.contains(&z.text("tzid"))).cloned());
+        // the zones these events name, in the file's order
+        let mut named: Vec<usize> = ids.iter().filter_map(|id| zones.get(id)).flatten().copied().collect();
+        named.sort_unstable();
+        obj.comps.extend(named.into_iter().map(|i| root.comps[i].clone()));
         // the series first, as servers expect
         let (masters, rest): (Vec<Comp>, Vec<Comp>) = list.into_iter().partition(is_master);
         obj.comps.extend(masters);
@@ -1641,6 +1682,11 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
     }
     Ok(out)
 }
+
+/// Events (series, each with its changed occurrences) one .ics file may bring in.
+pub const MAX_IMPORT: usize = 5000;
+/// VEVENTs one .ics file may hold, changed occurrences included: ten for each event allowed.
+const MAX_IMPORT_VEVENTS: usize = 10 * MAX_IMPORT;
 
 // ---- free and busy ----
 
@@ -2261,5 +2307,123 @@ mod series {
         assert_eq!(busy_times(&fb.replace("\r\n", "\n")).unwrap().len(), 3);
         let req = free_busy_request("q", "me@example.org", &["ann@example.org".into()], at("2026-12-14T00:00:00Z"), at("2026-12-15T00:00:00Z"));
         assert!(req.contains("METHOD:REQUEST\r\n") && req.contains("DTSTART:20261214T000000Z\r\nDTEND:20261215T000000Z\r\n") && req.contains("ATTENDEE:mailto:ann@example.org\r\n"), "{req}");
+    }
+}
+
+/// What others' calendar data can make expanding and importing do: each attack from the security audit, which hung or
+/// crashed before.
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use crate::limit_tests::quickly;
+
+    fn object(lines: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:x\r\nDTSTART:20240101T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n")
+    }
+
+    /// Expands an object over 2025, on a 2 MB stack, in at most 20 s.
+    fn expand_2025(data: String) -> R<Vec<Occurrence>> {
+        quickly(20, move || {
+            let (from, to) = (js_date_parse("2025-01-01").unwrap(), js_date_parse("2026-01-01").unwrap());
+            let _ = bounds(&data);
+            expand(&data, from, to, &mut Budget::default())
+        })
+    }
+
+    #[test]
+    fn a_letter_across_byte_7_of_an_attendee_is_no_panic() {
+        // F-9c503c3cc5: the calendar view panicked on this event every time
+        let ev = expand_2025(object("DTEND:20240101T100000Z\r\nRRULE:FREQ=DAILY\r\nORGANIZER:abcdef\u{e9}@x\r\nATTENDEE:abcdef\u{e9}@x\r\nATTENDEE:MAILTO:a@x\r\n")).unwrap();
+        assert_eq!(ev.len(), 365);
+        assert_eq!(strip_mailto("abcdef\u{e9}@x"), "abcdef\u{e9}@x");
+        assert_eq!(strip_mailto("MailTo:a@x"), "a@x");
+    }
+
+    #[test]
+    fn an_interval_that_wraps_the_fast_forward_takes_no_time() {
+        // X-8fa5416b7f: 86,400,000 x INTERVAL wrapped round to 1024, which moved the start by about 9e18 days
+        let mut inv: u64 = 84_375; // the inverse of 84375 mod 2^64 (Newton's method), so 86,400,000 x I = 1024
+        for _ in 0..6 {
+            inv = inv.wrapping_mul(2u64.wrapping_sub(84_375u64.wrapping_mul(inv)));
+        }
+        let i = inv & ((1 << 54) - 1);
+        assert_eq!(86_400_000u64.wrapping_mul(i), 1024);
+        let r = expand_2025(object(&format!("DTEND:20240101T100000Z\r\nRRULE:FREQ=DAILY;INTERVAL={i}\r\n")));
+        assert!(r.is_err(), "{r:?}");
+        // the largest interval read still finds its (single) occurrence in the range
+        let r = expand_2025(object(&format!("DTEND:20240101T100000Z\r\nRRULE:FREQ=HOURLY;INTERVAL={}\r\n", ical::limits::MAX_INTERVAL)));
+        assert_eq!(r.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn huge_rule_values_take_no_time() {
+        // F-4c580f6308, F-ce04055509, X-6e9592d694: each made expanding the event spin for hours or years
+        for rule in [
+            "FREQ=DAILY;INTERVAL=99999999999999999",
+            "FREQ=WEEKLY;INTERVAL=99999999999999999",
+            "FREQ=SECONDLY;INTERVAL=99999999999999999",
+            "FREQ=DAILY;BYHOUR=99999999999999999x",
+            "FREQ=DAILY;BYHOUR=99999999999999999e-17",
+            "FREQ=MONTHLY;BYMONTHDAY=-99999999999999999e-17",
+            "FREQ=YEARLY;BYYEARDAY=99999999999999999x",
+            // X-43da82c437
+            "FREQ=MONTHLY;INTERVAL=48;BYDAY=5MO",
+        ] {
+            let data = object(&format!("DTEND:20240101T100000Z\r\nRRULE:{rule}\r\n")).replace("20240101T", "20250201T");
+            let _ = expand_2025(data);
+        }
+    }
+
+    #[test]
+    fn a_huge_duration_takes_no_time() {
+        // F-f8564e556d
+        for d in ["P99999999999999999D", "PT99999999999999999H", "-P99999999999999999W"] {
+            assert!(expand_2025(object(&format!("DURATION:{d}\r\nRRULE:FREQ=DAILY\r\n"))).is_err(), "{d}");
+        }
+    }
+
+    #[test]
+    fn a_time_zone_that_changes_every_second_takes_no_time() {
+        // F-6f2f86b116, reached through the event's own VTIMEZONE
+        let data = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:X\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+            DTSTART:19700101T000000\r\nRRULE:FREQ=SECONDLY\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:x\r\n\
+            DTSTART;TZID=X:20250301T090000\r\nDTEND;TZID=X:20250301T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert_eq!(expand_2025(data.into()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn many_series_with_many_changes_stay_within_the_budget() {
+        // F-c96e938e55: every series read every changed occurrence again (masters x exceptions)
+        let mut data = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+        for i in 0..20_000 {
+            data.push_str(&format!("BEGIN:VEVENT\r\nUID:s{i}\r\nDTSTART:20250101T090000Z\r\nDTEND:20250101T100000Z\r\nRRULE:FREQ=WEEKLY;COUNT=2\r\nEND:VEVENT\r\n"));
+            data.push_str(&format!("BEGIN:VEVENT\r\nUID:o{i}\r\nRECURRENCE-ID:20250108T090000Z\r\nDTSTART:20250108T110000Z\r\nDTEND:20250108T120000Z\r\nEND:VEVENT\r\n"));
+        }
+        data.push_str("END:VCALENDAR\r\n");
+        let t = Instant::now();
+        let ev = expand_2025(data).unwrap();
+        assert!(t.elapsed() < StdDuration::from_secs(6), "{:?}", t.elapsed());
+        assert!(!ev.is_empty());
+    }
+
+    #[test]
+    fn an_import_of_too_many_events_is_refused_before_the_work() {
+        // F-ac09b4a33d: 200,000 events were grouped by comparing each UID with every one before
+        let mut ics = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n");
+        for i in 0..200_000 {
+            ics.push_str(&format!("BEGIN:VEVENT\r\nUID:u{i}\r\nDTSTART:20250101T090000Z\r\nEND:VEVENT\r\n"));
+        }
+        ics.push_str("END:VCALENDAR\r\n");
+        let e = quickly(20, move || import_objects(&ics, String::new)).unwrap_err();
+        assert_eq!(e.status, 400);
+        // up to the limit they are imported, each with the zones it names
+        let mut ics = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:A\r\nEND:VTIMEZONE\r\nBEGIN:VTIMEZONE\r\nTZID:B\r\nEND:VTIMEZONE\r\n");
+        for i in 0..MAX_IMPORT {
+            ics.push_str(&format!("BEGIN:VEVENT\r\nUID:u{i}\r\nDTSTART;TZID={}:20250101T090000\r\nEND:VEVENT\r\n", if i % 2 == 0 { "B" } else { "A" }));
+        }
+        ics.push_str("END:VCALENDAR\r\n");
+        let objs = quickly(20, move || import_objects(&ics, String::new)).unwrap();
+        assert_eq!(objs.len(), MAX_IMPORT);
+        assert!(objs[0].1.contains("TZID:B") && !objs[0].1.contains("TZID:A\r\n"));
     }
 }

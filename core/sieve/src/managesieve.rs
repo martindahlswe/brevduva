@@ -14,6 +14,13 @@ use tokio::net::TcpStream;
 use brevduva_mail::Security;
 
 pub const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+/// The most lines one reply may have before its final OK / NO / BYE. Every line is kept in memory until the reply
+/// ends, so a server sending short lines for the whole read deadline could otherwise fill gigabytes. The longest
+/// real reply is LISTSCRIPTS: one line per script, and people have a handful of scripts.
+const MAX_RESPONSE_LINES: usize = 10_000;
+/// The most bytes all lines of one reply may add up to. The biggest real reply is GETSCRIPT: one script, sent as a
+/// literal of at most [`MAX_RESPONSE`] (2 MB) bytes, so twice that is plenty.
+const MAX_RESPONSE_TOTAL: usize = 2 * MAX_RESPONSE;
 const IDLE: Duration = Duration::from_secs(20);
 const CONNECT: Duration = Duration::from_secs(10);
 
@@ -250,11 +257,19 @@ impl ManageSieve {
     /// Lines until the final OK / NO / BYE.
     async fn read(&mut self) -> Result<Response, SieveError> {
         let mut lines = Vec::new();
+        let mut total = 0;
         let deadline = Instant::now() + read_deadline();
         loop {
             match self.parse()? {
                 Parsed::Line(tokens, used) => {
                     self.buf.drain(..used);
+                    total += used;
+                    if lines.len() >= MAX_RESPONSE_LINES || total > MAX_RESPONSE_TOTAL {
+                        // the rest of this reply is still coming, so the connection can't be used for more commands
+                        let e = err("The Sieve server sent more than a reply can hold");
+                        self.closed = Some(e.clone());
+                        return Err(e);
+                    }
                     let first = tokens.first().map(|t| t.to_ascii_uppercase()).unwrap_or_default();
                     let status = match first.as_str() {
                         "OK" => Some(Status::Ok),
@@ -369,5 +384,33 @@ mod tests {
         ];
         assert_eq!(extensions_of(&lines).unwrap(), ["fileinto", "reject", "envelope", "body", "imap4flags"]);
         assert_eq!(extensions_of(&lines[..1]), None);
+    }
+
+    /// Security audit F-248cd64a05: a server that answers LISTSCRIPTS with endless lines (short ones, or long ones)
+    /// must make that command fail soon, not fill the memory until the read deadline.
+    #[tokio::test]
+    async fn endless_reply_is_cut_off() {
+        for line in [b"a\r\n".to_vec(), [b"\"".as_slice(), &[b'x'; 1000], b"\"\r\n"].concat()] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut cmd = [0u8; 64];
+                let _ = s.read(&mut cmd).await;
+                let chunk = line.repeat(65536 / line.len());
+                // lines, never an OK, until the client hangs up
+                while s.write_all(&chunk).await.is_ok() {}
+            });
+            let tcp = TcpStream::connect(addr).await.unwrap();
+            let mut m = ManageSieve { io: Conn::Plain(tcp), buf: Vec::new(), closed: None, extensions: Vec::new() };
+            let started = Instant::now();
+            let e = m.list().await.map(|_| ()).unwrap_err();
+            assert_eq!(e.message, "The Sieve server sent more than a reply can hold");
+            assert!(started.elapsed() < Duration::from_secs(20), "cut off soon, not at the read deadline");
+            // the connection is not used again
+            assert!(m.list().await.is_err());
+            drop(m);
+            server.await.unwrap();
+        }
     }
 }

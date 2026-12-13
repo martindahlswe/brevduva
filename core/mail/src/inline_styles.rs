@@ -9,9 +9,28 @@
 //! <html> or <body>; at-rules (@media, @font-face, @page) and other selectors are left out. An element's own style comes
 //! after, so it still wins. What comes out is cleaned as before: only the allowed properties and values are kept.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use regex::{Captures, Regex};
+use regex::Regex;
+
+// Limits on the work inlining may do. A mail sender writes the <style> block and the tags, so without them one small
+// mail could make the reader work for hours and fill memory (a 0.5 MB mail could ask for about 14 GB of output). When a
+// limit is passed the message is shown without its <style> rules inlined, exactly as before this feature existed: the
+// cleaner drops the <style> block either way, so only the look changes, never the text.
+
+/// Most bytes of <style> text (all blocks of one message together) that are inlined: 64 KB. Real newsletters and
+/// Outlook mails carry a few KB to about 30 KB.
+const MAX_STYLE_BYTES: usize = 64 * 1024;
+/// Most simple rules (one per selector, `p, li {..}` counts two) that are inlined: 2,000. Real mails have tens to a
+/// few hundred.
+const MAX_RULES: usize = 2_000;
+/// Most declarations (`margin:0` is one) over all those rules: 10,000. Real mails have a few hundred to a few thousand.
+const MAX_DECLS: usize = 10_000;
+/// The inlined HTML may grow to at most 4 times the original plus 1 MB. Real mails grow by a fraction; a mail that
+/// would grow past this is shown without inlining.
+const MAX_GROWTH_FACTOR: usize = 4;
+const MAX_GROWTH_EXTRA: usize = 1024 * 1024;
 
 struct Rule {
     tag: Option<String>,
@@ -36,7 +55,15 @@ static SELF_CLOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/\s*$").unw
 /// CSS without at-rules that have a block (nested blocks included).
 fn without_at_rules(css: &str) -> String {
     let c: Vec<char> = css.chars().collect();
-    let find = |from: usize, ch: char| c[from..].iter().position(|x| *x == ch).map(|p| p + from);
+    // For every position, where the next '{' and the next ';' are (or None), worked out once from the end backwards.
+    // Searching forward again for each '@' made a long run of "@;" take quadratic time.
+    let mut next_brace = vec![None; c.len() + 1];
+    let mut next_semi = vec![None; c.len() + 1];
+    for k in (0..c.len()).rev() {
+        next_brace[k] = if c[k] == '{' { Some(k) } else { next_brace[k + 1] };
+        next_semi[k] = if c[k] == ';' { Some(k) } else { next_semi[k + 1] };
+    }
+    let find = |from: usize, ch: char| if ch == '{' { next_brace[from] } else { next_semi[from] };
     let mut out = String::with_capacity(css.len());
     let mut i = 0;
     while i < c.len() {
@@ -76,9 +103,16 @@ fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
-fn rules_of(html: &str) -> Vec<Rule> {
+/// The message's simple rules, or None when its style text passes one of the limits above (then nothing is inlined).
+fn rules_of(html: &str) -> Option<Vec<Rule>> {
+    let style_bytes: usize = STYLE_BLOCK.captures_iter(html).map(|b| b[1].len()).sum();
+    if style_bytes > MAX_STYLE_BYTES {
+        eprintln!("brevduva: a message's <style> text is {style_bytes} bytes, over {MAX_STYLE_BYTES}: not inlined");
+        return None;
+    }
     let mut rules = Vec::new();
     let mut order = 0;
+    let mut decl_count = 0;
     for block in STYLE_BLOCK.captures_iter(html) {
         let text = COMMENT_MARK.replace_all(&block[1], "");
         let css = without_at_rules(&CSS_COMMENT.replace_all(&text, ""));
@@ -106,13 +140,18 @@ fn rules_of(html: &str) -> Vec<Rule> {
                 }
                 let cls = m.get(2).map(|c| c.as_str().to_lowercase());
                 let specificity = if cls.is_some() { 10 } else { 0 } + u8::from(tag.is_some());
+                decl_count += decls.len();
+                if rules.len() >= MAX_RULES || decl_count > MAX_DECLS {
+                    eprintln!("brevduva: a message has over {MAX_RULES} style rules or {MAX_DECLS} declarations: not inlined");
+                    return None;
+                }
                 rules.push(Rule { tag, cls, specificity, order, decls: decls.clone() });
                 order += 1;
             }
         }
     }
     rules.sort_by_key(|r| (r.specificity, r.order));
-    rules
+    Some(rules)
 }
 
 fn attr_text(s: &str, quote: char) -> String {
@@ -124,50 +163,71 @@ pub fn inline_styles(html: &str) -> String {
     if !HAS_STYLE.is_match(html) {
         return html.to_string();
     }
-    let rules = rules_of(html);
+    let Some(rules) = rules_of(html) else { return html.to_string() };
     if rules.is_empty() {
         return html.to_string();
     }
-    TAG.replace_all(html, |c: &Captures<'_>| {
-        let (whole, name, attrs) = (&c[0], &c[1], &c[2]);
-        let tag = name.to_lowercase();
-        let classes: Vec<String> = CLASS
-            .captures(attrs)
-            .and_then(|m| m.get(1).or(m.get(2)).or(m.get(3)))
-            .map(|m| m.as_str().to_lowercase())
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
-        let hit: Vec<&Rule> = rules
-            .iter()
-            .filter(|r| r.tag.as_ref().is_none_or(|t| *t == tag) && r.cls.as_ref().is_none_or(|k| classes.contains(k)))
-            .collect();
-        if hit.is_empty() {
-            return whole.to_string();
+    let max_out = html.len().saturating_mul(MAX_GROWTH_FACTOR).saturating_add(MAX_GROWTH_EXTRA);
+    let mut out = String::with_capacity(html.len());
+    let mut last = 0;
+    for c in TAG.captures_iter(html) {
+        let m = c.get(0).expect("group 0 is the whole match");
+        out.push_str(&html[last..m.start()]);
+        last = m.end();
+        out.push_str(&styled_tag(&c[0], &c[1], &c[2], &rules));
+        if out.len() > max_out {
+            eprintln!("brevduva: inlining a message's styles would make it over {max_out} bytes: not inlined");
+            return html.to_string();
         }
-        // a Map in insertion order where a later value for a property moves it last
-        let mut merged: Vec<(&str, &str)> = Vec::new();
-        for r in &hit {
-            for (k, v) in &r.decls {
-                merged.retain(|(x, _)| x != k);
-                merged.push((k, v));
-            }
-        }
-        let css = merged.iter().map(|(k, v)| format!("{k}:{v}")).collect::<Vec<_>>().join(";");
-        if let Some(st) = STYLE_ATTR.captures(attrs) {
-            let (quote, old) = match st.get(1) {
-                Some(v) => ('"', v.as_str()),
-                None => ('\'', st.get(2).map_or("", |v| v.as_str())),
-            };
-            let replaced = attrs.replacen(&st[0], &format!(" style={quote}{};{old}{quote}", attr_text(&css, quote)), 1);
-            return format!("<{name}{replaced}>");
-        }
-        let self_closing = SELF_CLOSING.is_match(attrs);
-        let rest = if self_closing { SELF_CLOSING.replace(attrs, "").into_owned() } else { attrs.to_string() };
-        format!("<{name}{rest} style=\"{}\"{}>", attr_text(&css, '"'), if self_closing { " /" } else { "" })
-    })
-    .into_owned()
+    }
+    out.push_str(&html[last..]);
+    out
+}
+
+/// One tag with the rules that match it written into its style attribute (or the tag unchanged when none match).
+fn styled_tag(whole: &str, name: &str, attrs: &str, rules: &[Rule]) -> String {
+    let tag = name.to_lowercase();
+    let classes: Vec<String> = CLASS
+        .captures(attrs)
+        .and_then(|m| m.get(1).or(m.get(2)).or(m.get(3)))
+        .map(|m| m.as_str().to_lowercase())
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let hit: Vec<&Rule> = rules
+        .iter()
+        .filter(|r| r.tag.as_ref().is_none_or(|t| *t == tag) && r.cls.as_ref().is_none_or(|k| classes.contains(k)))
+        .collect();
+    if hit.is_empty() {
+        return whole.to_string();
+    }
+    // A Map in insertion order where a later value for a property moves it last: keep each declaration only if it is
+    // the last one for its property. The map remembers where that last one is, so this is one pass, not one per
+    // declaration.
+    let all: Vec<(&str, &str)> = hit.iter().flat_map(|r| r.decls.iter().map(|(k, v)| (k.as_str(), v.as_str()))).collect();
+    let mut last_of: HashMap<&str, usize> = HashMap::new();
+    for (i, (k, _)) in all.iter().enumerate() {
+        last_of.insert(k, i);
+    }
+    let css = all
+        .iter()
+        .enumerate()
+        .filter(|(i, (k, _))| last_of[k] == *i)
+        .map(|(_, (k, v))| format!("{k}:{v}"))
+        .collect::<Vec<_>>()
+        .join(";");
+    if let Some(st) = STYLE_ATTR.captures(attrs) {
+        let (quote, old) = match st.get(1) {
+            Some(v) => ('"', v.as_str()),
+            None => ('\'', st.get(2).map_or("", |v| v.as_str())),
+        };
+        let replaced = attrs.replacen(&st[0], &format!(" style={quote}{};{old}{quote}", attr_text(&css, quote)), 1);
+        return format!("<{name}{replaced}>");
+    }
+    let self_closing = SELF_CLOSING.is_match(attrs);
+    let rest = if self_closing { SELF_CLOSING.replace(attrs, "").into_owned() } else { attrs.to_string() };
+    format!("<{name}{rest} style=\"{}\"{}>", attr_text(&css, '"'), if self_closing { " /" } else { "" })
 }
 
 #[cfg(test)]
@@ -195,6 +255,23 @@ mod tests {
         assert!(out.contains(r#"<p class="b a" style="margin:1px;color:red">x"#), "{out}");
         assert!(out.contains(r#"<p style="color:green;margin:1px">y"#), "{out}");
         assert!(out.contains(r#"<img class="a" style="color:blue" />"#), "{out}");
+    }
+
+    /// Security audit F-926eb5150d: a 20,000-declaration rule and 100,000 matching tags (about 0.5 MB of mail) made
+    /// about 14 GB of output and hung; a long run of "@;" took quadratic time. Both now finish at once.
+    #[test]
+    fn a_huge_style_block_is_not_inlined() {
+        let decls: String = (0..20_000).map(|i| format!("a{i}:x;")).collect();
+        let html = format!("<style>p{{{decls}}}</style>{}", "<p>".repeat(100_000));
+        let start = std::time::Instant::now();
+        assert_eq!(inline_styles(&html), html);
+        // Under the style limit, but the output would pass 4x the input: also left as it is.
+        let decls: String = (0..5_000).map(|i| format!("a{i}:x;")).collect();
+        let html = format!("<style>p{{{decls}}}</style>{}", "<p>".repeat(100_000));
+        assert_eq!(inline_styles(&html), html);
+        let html = format!("<style>{}p{{margin:0}}</style><p>x</p>", "@;".repeat(30_000));
+        assert!(inline_styles(&html).contains("<p style=\"margin:0\">x"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     #[test]

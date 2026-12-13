@@ -582,9 +582,22 @@ impl Session {
     }
 
     /// Where copied or moved messages landed (COPYUID, where the server has UIDPLUS): (source UID, new UID) pairs.
-    fn landed(&mut self, tagged: Option<Code<'static>>) -> Vec<(u32, u32)> {
-        let expand = |s: &imap_next::imap_types::extensions::uidplus::UidSet| -> Vec<u32> {
-            use imap_next::imap_types::extensions::uidplus::UidElement;
+    /// `sent` is how many UIDs the command named: the server can't have copied more than that, so a COPYUID naming
+    /// more (a range such as 1:4294967295 would be 4 billion UIDs, 2 x 17 GB) is ignored, as if the server had not
+    /// said where they landed, instead of being written out in memory.
+    fn landed(&mut self, tagged: Option<Code<'static>>, sent: usize) -> Vec<(u32, u32)> {
+        use imap_next::imap_types::extensions::uidplus::{UidElement, UidSet};
+        // how many UIDs a set names, counted without writing them out
+        let count = |s: &UidSet| -> u64 {
+            s.0.as_ref()
+                .iter()
+                .map(|e| match e {
+                    UidElement::Single(_) => 1,
+                    UidElement::Range(a, b) => u64::from(a.get().abs_diff(b.get())) + 1,
+                })
+                .sum()
+        };
+        let expand = |s: &UidSet| -> Vec<u32> {
             s.0.as_ref()
                 .iter()
                 .flat_map(|e| match e {
@@ -600,6 +613,11 @@ impl Session {
         for c in self.untagged_codes.drain(..).chain(tagged) {
             if let Code::CopyUid { uid_validity, source, destination } = c {
                 self.copied_into = Some(uid_validity.get());
+                let room = (sent - out.len().min(sent)) as u64;
+                if count(&source) > room || count(&destination) > room {
+                    eprintln!("brevduva: the mail server's COPYUID names more UIDs than were copied; ignored");
+                    continue;
+                }
                 out.extend(expand(&source).into_iter().zip(expand(&destination)));
             }
         }
@@ -613,7 +631,7 @@ impl Session {
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
             let (_, status) = self.run(CommandBody::Copy { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
-            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+            out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
     }
@@ -630,7 +648,7 @@ impl Session {
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
             let (_, status) = self.run(CommandBody::Move { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
-            out.extend(self.landed(status.code.map(IntoStatic::into_static)));
+            out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
     }
@@ -1214,6 +1232,22 @@ mod tests {
         s.delete(5).await.unwrap();
         assert_eq!(s.move_many(&[6], "Archive").await.unwrap(), vec![(6, 900)]);
         assert_eq!(s.copied_into(), Some(77));
+    }
+
+    /// Security audit F-4b659d2463: a COPYUID of 1:4294967295 made the app write out 4 billion UIDs twice (about
+    /// 2 x 17 GB) from one short line. Now a COPYUID naming more UIDs than were copied is ignored.
+    #[tokio::test]
+    async fn a_copyuid_wider_than_the_copy_is_ignored() {
+        let start = std::time::Instant::now();
+        let port = scripted(script(vec![
+            ("UID COPY 6:7 Archive", vec!["{tag} OK [COPYUID 77 1:4294967295 1:4294967295] copied"]),
+            ("UID COPY 6:7 Archive", vec!["{tag} OK [COPYUID 77 6:7 900:901] copied"]),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        assert_eq!(s.copy_many(&[6, 7], "Archive").await.unwrap(), vec![]);
+        assert_eq!(s.copy_many(&[6, 7], "Archive").await.unwrap(), vec![(6, 900), (7, 901)]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     /// UIDs kept from an earlier sync are acted on only while the folder keeps its UIDVALIDITY (RFC 3501 §2.3.1.1).
