@@ -2,96 +2,87 @@
 
 # Brevduva
 
-**Mail, calendar and contacts on your desktop, for Nextcloud and any IMAP server.** *Brevduva* is Swedish for carrier
-pigeon.
+**Mail, calendar, contacts and tasks on your desktop, for Nextcloud and any IMAP server.** *Brevduva* is Swedish for
+carrier pigeon.
 
-Brevduva is a desktop app that runs on its own: no Nextcloud, server or Docker needed. Add your IMAP/SMTP accounts and go. If you use Nextcloud, connect it to attach and save files
-there, use its contacts and calendars, and open Nextcloud Talk meetings in the Talk app you use.
+Brevduva runs on its own: no server, no Docker and no Nextcloud needed. Add your IMAP/SMTP accounts and go. If you use
+Nextcloud, connect it to attach and save files there and to use its calendars, contacts, tasks and Talk.
 
-- **Mail** from any IMAP/SMTP server: fast search over a local copy of your headers, threads, labels, filters and
-  vacation replies (Sieve), shared folders, OpenPGP and S/MIME
-- **Calendar** by day, week, month or agenda, from your Nextcloud or any CalDAV server (Fastmail, iCloud, mailbox.org,
-  Posteo, Radicale, Baïkal…), with invitations you answer from the mail
-- **Contacts** from your Nextcloud or any CardDAV address book: look people up, add and edit them, write to them, and
-  get them suggested as you write
-- **Signed mail you can trust**: S/MIME certificates of people you keep in your keychain (macOS), the Windows
-  certificate store, or the shared NSS database on Linux count as trusted for their addresses
-- **Works offline**: the last 30 days of mail and your calendars stay readable without a connection, and what you
-  change meanwhile (read, star, move, delete, calendar edits) is sent once you are back online
-- **Nextcloud Talk**: meeting links open in [Hubbub](https://github.com/tobberydberg/hubbub) or the Nextcloud Talk
-  desktop app, whichever you have, or in the browser
-- **Looks at home** on macOS, KDE and GNOME (native window, system accent colour, light and dark), or in one of the
-  other themes
-- **Desktop extras**: a dock badge with unread mail, notifications for new mail, `mailto:` links, native save dialogs,
-  Settings where your system has them (Brevduva > Settings… with Cmd+, on a Mac, File > Settings on Windows, Edit >
-  Preferences on Linux, both Ctrl+,) and View > Mail, Calendar and Contacts (Cmd/Ctrl+1, 2, 3)
+- **Mail** from any IMAP/SMTP server: fast local search, conversations, a split inbox with a Screener for new
+  senders, labels, VIPs, filters and vacation replies (Sieve), shared folders, OpenPGP and S/MIME
+- **Calendar** by day, week, month, year or agenda, from Nextcloud or any CalDAV server (Fastmail, iCloud,
+  mailbox.org, Posteo, Radicale, Baïkal…), with invitations you answer from the mail
+- **Contacts and tasks** from Nextcloud or any CardDAV and CalDAV server
+- **Works offline**: the last 30 days of mail and your calendars stay readable, and what you change meanwhile is sent
+  once you are back online
+- **Smart features on your own computer** (off by default): summaries, to-do lists and searches in plain words from
+  a local language model; your mail never leaves the computer
+- **Looks at home** on macOS, KDE and GNOME (system accent colour, light and dark), or in one of the other themes; in
+  English or Swedish
+- **Desktop extras**: unread count on the dock or taskbar and in the tray, notifications you can answer, `mailto:`
+  links, a command palette (Cmd/Ctrl+K) and shortcuts you can change
 
-## Download
+See [CHANGELOG.md](CHANGELOG.md) for everything in each release.
 
-Packages for macOS, Windows and Linux are attached to each
-[release](https://github.com/martindahlswe/brevduva/releases). The macOS app is not notarized yet: open it with
-right-click > Open the first time.
+## Install
 
-On Linux:
+Download the package for your system from the [latest release](https://github.com/martindahlswe/brevduva/releases/latest).
+Releases are built for Apple silicon Macs, 64-bit Windows and 64-bit (x86_64) Linux.
 
+- **macOS:** the `.dmg`. The app is not notarized, so open it with right-click > Open the first time. Keep it in a
+  folder you can write to, such as Applications, so it can update itself.
+- **Windows:** the `-setup.exe`. It installs for your user only. The installer is not signed, so SmartScreen may warn.
 - **Debian and Ubuntu:** `sudo apt install ./Brevduva-<version>-amd64.deb`
 - **Fedora:** `sudo dnf install ./Brevduva-<version>-x86_64.rpm`
-- **NixOS and Nix:** `nix run github:martindahlswe/brevduva`, or add the flake's package (`packages.x86_64-linux.brevduva`,
-  or `overlays.default`) to your configuration. Nix updates it, not the app.
-- **Anything else:** the AppImage.
+- **NixOS and Nix:** `nix run github:martindahlswe/brevduva`, or add the flake's package
+  (`packages.x86_64-linux.brevduva`, or `overlays.default`) to your configuration.
+- **Any other Linux:** the AppImage.
 
-Brevduva updates itself from the latest release here: it checks a minute after it starts and every six hours, downloads
-the package for your system, checks that it is signed with Brevduva's release key for that version, and installs it
-when you quit (or choose **Restart now** in the notice under the update button in the header). On macOS keep the app in
-a folder you can write to, such as Applications. After an update the window says once what changed. Switch the checks
-off with **Check for Updates Automatically** in the Brevduva menu (Help on Windows and Linux).
+### Updates
+
+Brevduva updates itself from the latest release. It checks a minute after it starts and every six hours, downloads the
+package for your system, checks that it is signed with Brevduva's release key, and installs it when you quit (or when
+you choose **Restart now**). Turn the checks off with **Check for Updates Automatically** in the Brevduva menu (the Help
+menu on Windows and Linux). A Nix install is updated by Nix, not by the app.
 
 ## Private by design
 
 Everything runs on your computer and only for you:
 
-- **One local database** (SQLite, in the app's data folder) keeps your settings, accounts and the searchable copy of
-  your headers. Nothing else runs beside the window: no database server and no background service.
-- **No network port**: the page talks to the app's Rust core inside the app itself, over the app's own scheme, so
-  other programs and web pages on the machine cannot reach your mail through it.
-- **Passwords and cached mail** are encrypted with a key kept in the system keychain (the login keychain on macOS, the
+- **One local database** (SQLite, in the data folder) holds your settings, accounts and the searchable copy of your
+  mail. No database server or background service runs beside the window.
+- **No network port.** The window talks to the app's Rust core inside the app, so other programs and web pages on the
+  machine cannot reach your mail through it.
+- **Passwords and cached mail are encrypted** with a key kept in the system keychain (the login keychain on macOS, the
   Credential Manager on Windows, the Secret Service on Linux).
 
 ## Nextcloud (optional)
 
-Under **Settings > Nextcloud**, enter the address you open your Nextcloud at and choose **Connect to Nextcloud**:
-Nextcloud opens in your browser, you approve there, and Brevduva gets an app password (never your own password; revoke
-it any time in Nextcloud under Settings > Security). Then:
+Under **Settings > Nextcloud**, enter your Nextcloud's address and choose **Connect to Nextcloud**. Nextcloud opens in
+your browser; approve there, and Brevduva gets an app password (never your own password; revoke it any time in
+Nextcloud under Settings > Security). Then:
 
-- **From Nextcloud** in the composer attaches files from your Nextcloud, next to Attach for files on your computer
-- **Save to Nextcloud** on an attachment puts it in a Nextcloud folder, next to Download for your computer
-- your Nextcloud calendars and address books are connected by themselves, and can be switched on and off under
-  **Settings > Calendars and contacts**
+- **From Nextcloud** in the composer attaches files from your Nextcloud, and **Save to Nextcloud** saves an attachment
+  there.
+- Your calendars, address books and task lists are added by themselves. Switch them on and off under **Settings >
+  Calendars and contacts**.
+- Talk meeting links open in [Hubbub](https://github.com/tobberydberg/hubbub) or the Nextcloud Talk desktop app,
+  whichever you have, or in the browser.
 
 Plain `http://` is accepted only for a Nextcloud on your own machine or local network.
 
-## How it is built
-
-Brevduva is a [Tauri](https://tauri.app) app: a Rust shell (`src-tauri/`) around its own UI (`ui/`, React) in the
-system's web view. Mail, calendars and contacts are handled by the Rust core (`core/`) on SQLite, which runs inside the
-app: the page's requests go to it over the app's own scheme (`adapters/tauri`), with no port and no separate process.
-`migrate/` moves a 0.12 install's PostgreSQL data into SQLite once, on the first start of 1.0 or later; the PostgreSQL
-binaries ship only for that move ([docs/rust-tauri-plan.md](docs/rust-tauri-plan.md)). The UI talks to the shell through
-the bridge in `ui/src/embed.ts`.
+## Your data
 
 | | |
 | --- | --- |
-| `src-tauri/src/main.rs` | opens the windows, menus, `mailto:` links, default mail app |
-| `src-tauri/src/service.rs`, `adapters/tauri/` | starts the Rust core and answers the page's requests in-process |
-| `core/` | mail (IMAP, SMTP), calendars and contacts (CalDAV, CardDAV), filters (Sieve), OpenPGP and S/MIME, the SQLite store |
-| `migrate/` | the one-time move from 0.12's PostgreSQL |
-| `src-tauri/src/notify.rs`, `tray.rs`, `menubar.rs` | notifications, the tray and menu bar icon, the dock badge |
-| `src-tauri/src/updater.rs` | updates from the latest GitHub release ([docs/releasing-tauri.md](docs/releasing-tauri.md)) |
-| `src-tauri/src/keystore.rs` | the data key in the system keychain |
-| `src-tauri/src/pagestore.rs`, `leftovers.rs`, `src-tauri/legacy/safestorage.mjs` | moving over from the Electron app (0.11 and earlier) |
-| `src-tauri/stage.mjs` | stages the resources and builds the app and its release files |
+| Data folder | `~/Library/Application Support/Brevduva` on macOS, `%APPDATA%\Brevduva` on Windows, `~/.config/Brevduva` on Linux (Help > Show Data Folder) |
+| Logs | the `logs` folder in there (Help > Open Logs Folder) |
 
-## Build
+Back up the data folder to keep your settings. The mail itself stays on your mail servers: if the folder is lost, add
+the accounts again and they sync back. Stored passwords need the key in the keychain, so a copy of the folder on
+another computer asks for the passwords again.
+
+## Build from source
 
 You need Node.js 22 or later, pnpm, git and Rust, plus what [Tauri needs on your
 system](https://tauri.app/start/prerequisites/).
@@ -101,26 +92,19 @@ git clone --recurse-submodules https://github.com/martindahlswe/brevduva.git
 cd brevduva
 pnpm install
 pnpm build
-node src-tauri/stage.mjs --bundle   # a test build, "Brevduva Test", that sits beside the installed app
+node src-tauri/stage.mjs --bundle
 ```
 
-`node src-tauri/stage.mjs --release` builds the real app and its release files into `release/tauri/`; it needs the
-release key ([docs/releasing-tauri.md](docs/releasing-tauri.md)). The macOS build is signed ad hoc.
+The last step builds a test app, **Brevduva Test**, with a data folder of its own, so it can sit beside an installed
+Brevduva without touching its data. [CONTRIBUTING.md](CONTRIBUTING.md) explains development builds, the checks to run
+and how the code is laid out.
 
-`pnpm test` runs Brevduva's own tests, and `cargo test` the Rust ones (the core's mail, calendar and contacts tests
-among them).
+## More
 
-## Where things are
-
-| | |
-| --- | --- |
-| Data, database and key | `~/Library/Application Support/Brevduva` on macOS, `%APPDATA%\Brevduva` on Windows, `~/.config/Brevduva` on Linux (Help > Show Data Folder) |
-| Logs | the `logs` folder in there (Help > Open Logs Folder) |
-| Development builds | `Brevduva (development)`, kept apart from the installed app |
-
-Back up the data folder to keep your settings. The mail itself stays on your mail servers; if the folder is lost, add
-the accounts again and they sync back. The key in the keychain is needed to read the stored passwords, so a copy of the
-folder on another computer asks for the passwords again.
+- [CONTRIBUTING.md](CONTRIBUTING.md): setting up, checks, pull requests and releases
+- [SECURITY.md](SECURITY.md): reporting a security problem
+- [docs/releasing-tauri.md](docs/releasing-tauri.md): the updater, the release key and the release files
+- [docs/rust-tauri-plan.md](docs/rust-tauri-plan.md): why Brevduva is built the way it is
 
 ## License
 
