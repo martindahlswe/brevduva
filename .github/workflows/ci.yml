@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
+# A pull request's newer push cancels its older run. On main every merge is checked to the end (and saves the Rust
+# build for pull requests to start from): a newer merge waits for the run before it instead of cancelling it.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # llama.cpp (the smart features): x86_64 builds use AVX2, FMA and F16C instead of plain SSE; the app checks the
 # processor at run time and keeps the smart features off without them. ggml ignores these on Apple silicon.
@@ -24,6 +26,48 @@ env:
   CMAKE_DISABLE_FIND_PACKAGE_OpenSSL: "ON"
 
 jobs:
+  changes:
+    name: What the change touches
+    # A pull request that changes only documentation (docs/, any .md file, CHANGELOG.md included) or nix/source.json
+    # can't change what the packages, the app or the data move do: those jobs are skipped for it (a skipped job counts
+    # as passed). The Nix job runs only when the Nix files or this workflow change: it builds the released package
+    # that nix/source.json names, not this checkout. Pushes to main run everything.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+      nix: ${{ steps.diff.outputs.nix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          # the pull request's merge commit and its first parent, main as it is now
+          fetch-depth: 2
+      - id: diff
+        name: The files changed
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"; echo "nix=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          files="$(git diff --name-only HEAD^1 HEAD)"
+          echo "$files"
+          code=false; nix=false
+          # no list of files (should not happen): check everything
+          [ -n "$files" ] || { code=true; nix=true; }
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              docs/*|*.md|nix/source.json) ;;
+              *) code=true ;;
+            esac
+            case "$f" in
+              flake.nix|flake.lock|nix/*|.github/workflows/ci.yml) nix=true ;;
+            esac
+          done <<< "$files"
+          echo "code=$code nix=$nix"
+          echo "code=$code" >> "$GITHUB_OUTPUT"; echo "nix=$nix" >> "$GITHUB_OUTPUT"
+
   checks:
     name: Typecheck and tests
     runs-on: ubuntu-24.04
@@ -54,6 +98,8 @@ jobs:
     # The Tauri app on each system, on every change: packaging catches what breaks a release (something a bundle cannot
     # include, a missing PostgreSQL binary), and starting it on an empty data folder what breaks the app (its database,
     # mail service and window come up)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -99,8 +145,9 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: node src-tauri/stage.mjs --bundle --bench
+      # the ci profile: release optimisation without LTO, whose link step made this step 10 to 18 minutes long
       - name: The shell's tests, and the core's (phase 2)
-        run: cargo test --release -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http -p brevduva-mail -p brevduva-nextcloud
+        run: cargo test --profile ci -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http -p brevduva-mail -p brevduva-nextcloud
       - name: The core has no HTTP, Tauri or UI dependencies
         if: runner.os == 'Linux'
         run: bash scripts/check-core.sh
@@ -164,6 +211,8 @@ jobs:
   nix:
     name: Nix package
     # flake.nix builds from the release named in nix/source.json; the app is started as on NixOS
+    needs: changes
+    if: needs.changes.outputs.nix == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -187,6 +236,8 @@ jobs:
     # What the arm64 VM checked before 1.0, on the x64 Linux that the release ships for: the mail servers of the test
     # stack, a 0.12 data folder (NCMail on its PostgreSQL) moved by the Rust service and by the app itself, and the Rust
     # service's answers beside NCMail's (adapters/http/conformance)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -209,6 +260,10 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
+      - name: The Rust build from main's last run (only main saves it; a pull request starts from main's)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: The test stack's mail servers
         # Docker Hub now and then refuses a pull for a moment: three tries
         run: |
@@ -225,3 +280,19 @@ jobs:
         run: xvfb-run -a dbus-run-session -- node adapters/http/conformance/move.mjs --app
       - name: The Rust service answers as NCMail does
         run: node adapters/http/conformance/compare.mjs
+
+  passed:
+    name: CI passed
+    # One check for the ruleset to require: every job above passed, or was skipped because the change can't affect it
+    # (the changes job). A failed or cancelled job fails it.
+    if: always()
+    needs: [changes, checks, package, distros, nix, linux-x64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed or was skipped
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null

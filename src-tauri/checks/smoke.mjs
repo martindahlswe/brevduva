@@ -23,7 +23,8 @@ const done = new Promise((resolve) => {
   app.stdout.on("data", take);
   app.stderr.on("data", take);
   app.on("exit", () => resolve(/\[test main\] done/.test(out)));
-  setTimeout(() => resolve(false), 240_000);
+  // unref: the limit alone doesn't keep the check running (before, it waited out the 4 minutes after the app quit)
+  setTimeout(() => resolve(false), 240_000).unref();
 });
 const finished = await done;
 const started = out.match(/\[test main\] (started: .*|not started.*)/)?.[1] ?? "no word from the page";
