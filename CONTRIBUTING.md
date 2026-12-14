@@ -14,7 +14,6 @@ calendars and contacts are handled by a Rust core on SQLite, which runs inside t
 | `core/` | `brevduva-core`: IMAP, SMTP, CalDAV, CardDAV, Sieve, OpenPGP, S/MIME, Nextcloud, the local model, the SQLite store. It knows nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks this) |
 | `adapters/http/` | the routes and JSON the UI uses, on axum. Also run on its own as `brevduva-service` for tests |
 | `adapters/tauri/` | answers the page's requests in-process, over the app's own URI scheme: no port, no token |
-| `migrate/` | the one-time move of a 0.x data folder (PostgreSQL, Electron's keychain key) into SQLite |
 
 `testing/` holds the throwaway mail, calendar and contacts servers the checks use (`pnpm test:up`). The old Node mail
 service, NCMail, is no longer part of the repository: the comparison holds the Rust service to the answers it recorded
@@ -30,7 +29,7 @@ git clone https://github.com/martindahlswe/brevduva.git
 cd brevduva
 pnpm install
 pnpm build                # the UI
-node src-tauri/stage.mjs  # the app's resources: the UI build and PostgreSQL
+node src-tauri/stage.mjs  # the app's resources: the UI build
 cargo run                 # a development build
 ```
 
