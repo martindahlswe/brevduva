@@ -743,10 +743,14 @@ impl Core {
         Ok((text, link))
     }
 
+    /// The note of a task or event made from a message. The sender's name and the subject are the sender's words: a
+    /// control character in them (a line break from an encoded word) is a blank here, so each stays on its own line.
     fn describe(m: &crate::reading::Msg, link: &str, note: &str) -> String {
-        let from = if m.from_name.is_empty() { m.from_addr.clone() } else { format!("{} <{}>", m.from_name, m.from_addr) };
+        let one_line = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+        let (name, addr, subject) = (one_line(&m.from_name), one_line(&m.from_addr), one_line(&m.subject));
+        let from = if name.is_empty() { addr } else { format!("{name} <{addr}>") };
         let date = chrono::DateTime::from_timestamp_millis(m.date).unwrap_or_default().format("%a, %d %b %Y %H:%M:%S GMT");
-        let subject = if m.subject.is_empty() { "(no subject)" } else { &m.subject };
+        let subject = if subject.is_empty() { "(no subject)" } else { &subject };
         [note.trim().to_string(), format!("From: {from}"), format!("Date: {date}"), format!("Subject: {subject}"), format!("Open in Mail: {link}")]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -1210,6 +1214,34 @@ mod tests {
         lock(&core.cloud.pending).insert("two".into(), pending("https://b.example.com"));
         core.nextcloud_disconnect().await.unwrap();
         assert!(lock(&core.cloud.pending).is_empty());
+    }
+
+    #[test]
+    fn a_line_break_in_a_subject_stays_on_its_line_in_a_task() {
+        let m = crate::reading::Msg {
+            id: 1,
+            folder_id: 1,
+            uid: 1,
+            mirror_uid: 1,
+            subject: "Hi\rATTENDEE:mailto:x@y.z\nBEGIN:VALARM".into(),
+            from_name: "Bo\r\nORGANIZER:mailto:me@x.org".into(),
+            from_addr: "bo@example.org".into(),
+            date: 0,
+            flags: Vec::new(),
+            has_attachments: false,
+            size: 0,
+            message_id: None,
+            to: Value::Null,
+            cc: Value::Null,
+            account_id: "a".into(),
+            folder_path: "INBOX".into(),
+            folder_special: None,
+            folder_uidvalidity: None,
+        };
+        let d = Core::describe(&m, "https://x.test/m/1", "");
+        assert_eq!(d.lines().count(), 4, "{d:?}");
+        assert!(!d.contains('\r'));
+        assert!(d.lines().all(|l| ["From: ", "Date: ", "Subject: ", "Open in Mail: "].iter().any(|p| l.starts_with(p))), "{d:?}");
     }
 
     #[test]

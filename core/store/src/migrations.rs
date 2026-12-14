@@ -561,6 +561,20 @@ const MIGRATIONS: &[&str] = &[
     // DAV owner says: others can write into it, so its cards don't make a sender known to the Screener nor stand in
     // for a group's members. Rows from before count as yours until the next sync of the account's collections.
     "alter table dav_collections add column shared integer not null default 0;",
+    // 30 (1.2.7, invitations): who you invited to an event from this app (by calendar and UID), as they are the only
+    // people the app mails an invitation, change or cancellation to; and the mail accounts whose invitations you
+    // stopped adding by themselves, kept apart from the calendar they went to, so the choice outlives that calendar
+    // (its connection removed, Nextcloud connected again). An account that had stopped them keeps that choice.
+    "create table invited_here (
+       collection_id text not null references dav_collections(id) on delete cascade,
+       uid text not null,
+       email text not null,
+       primary key (collection_id, uid, email)
+     ) strict;
+     create table invite_import_off (
+       account_id text primary key references accounts(id) on delete cascade
+     ) strict;
+     insert into invite_import_off (account_id) select account_id from calendar_links where not auto_import;",
 ];
 
 pub(crate) const fn latest() -> i64 {
@@ -584,6 +598,26 @@ pub(crate) fn run(conn: &mut rusqlite::Connection) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An account whose invitations were stopped before the choice was kept on its own still has them stopped.
+    #[test]
+    fn stopped_invitations_stay_stopped_after_the_upgrade() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        c.create_collation("text", crate::text_order).unwrap();
+        let before = MIGRATIONS.len() - 1;
+        for sql in &MIGRATIONS[..before] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.pragma_update(None, "user_version", before as i64).unwrap();
+        c.execute_batch(
+            "pragma foreign_keys = off;
+             insert into calendar_links (account_id, auto_import, created_at) values ('off', 0, 0), ('on', 1, 0);",
+        )
+        .unwrap();
+        run(&mut c).unwrap();
+        let off: Vec<String> = c.prepare("select account_id from invite_import_off").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(off, ["off"]);
+    }
 
     /// A database from before 27 keeps its queued changes and snoozes; they have no UIDVALIDITY (null).
     #[test]

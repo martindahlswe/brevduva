@@ -30,6 +30,9 @@ const MAX_ATTEMPTS: i64 = 12;
 /// Folders whose new mail is not looked at: what you sent or are writing, mail you did not want, Gmail's All Mail.
 const SKIP_FOLDERS: [&str; 5] = ["\\Sent", "\\Drafts", "\\Junk", "\\Trash", "\\All"];
 const DAY_MS: i64 = 86_400_000;
+/// Invitations one message adds by itself (an invitation usually comes one to a message; Outlook may send it twice, as
+/// iCalendar and as winmail.dat). The rest wait for the Add to calendar button, so one message can't fill a calendar.
+const AUTO_PARTS: usize = 3;
 const NO_CALENDAR: &str = "Choose a calendar for invitations first under Settings > Calendars and contacts > Invitations.";
 const NO_NEXTCLOUD: &str = "Connect your Nextcloud first under Settings > Nextcloud.";
 
@@ -58,6 +61,21 @@ struct Link {
     base_url: String,
     creds: Creds,
     use_connection: bool,
+    /// Where to ask what the calendar's server knows you by, and under which name that answer is kept for a while.
+    sched_home: String,
+    sched_key: String,
+}
+
+/// How an invitation is being added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// By itself, as mail comes in.
+    Auto,
+    /// To answer it from the message: as the Add to calendar button, but never over an event in the calendar that has
+    /// another organizer.
+    Answer,
+    /// The Add to calendar button: also re-adds what you deleted and takes changes from anyone.
+    Button,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -317,16 +335,20 @@ impl Core {
             Err(e) => return Err(e),
         };
         let Ok(creds) = self.dav_creds(&col.account).await else { return Ok(None) };
+        let sched_home = if col.account.calendar_home.is_empty() { col.url.clone() } else { col.account.calendar_home.clone() };
         Ok(Some(Link {
             account_id: account_id.into(),
-            calendar_url: col.url,
-            calendar_name: col.name,
             auto_import,
             collection_id: Some(col.id),
             is_default,
             base_url: col.account.base_url,
             creds,
             use_connection: false,
+            sched_home,
+            // the same answer the calendar view keeps for this connection
+            sched_key: col.account.id,
+            calendar_url: col.url,
+            calendar_name: col.name,
         }))
     }
 
@@ -335,7 +357,33 @@ impl Core {
         self.read(move |c| c.query_row("select exists (select 1 from accounts where id = ?1)", [i], |r| r.get(0))).await
     }
 
+    /// Whether you stopped adding this account's invitations by themselves. Kept apart from the calendar they go to, so
+    /// it holds whatever becomes of that calendar.
+    async fn auto_import_off(&self, account_id: &str) -> Result<bool, Error> {
+        let a = account_id.to_string();
+        self.read(move |c| c.query_row("select exists (select 1 from invite_import_off where account_id = ?1)", [a], |r| r.get(0))).await
+    }
+
+    /// Writes down whether this account's invitations are added by themselves.
+    async fn set_auto_import(&self, account_id: &str, on: bool) -> Result<(), Error> {
+        let a = account_id.to_string();
+        self.read(move |c| {
+            if on {
+                c.execute("delete from invite_import_off where account_id = ?1", [a])
+            } else {
+                c.execute("insert into invite_import_off (account_id) values (?1) on conflict do nothing", [a])
+            }
+        })
+        .await?;
+        Ok(())
+    }
+
     async fn get_link(&self, account_id: &str) -> Result<Option<Link>, Error> {
+        let off = self.auto_import_off(account_id).await?;
+        self.get_link_as_stored(account_id).await.map(|l| l.map(|l| Link { auto_import: l.auto_import && !off, ..l }))
+    }
+
+    async fn get_link_as_stored(&self, account_id: &str) -> Result<Option<Link>, Error> {
         let a = account_id.to_string();
         type Row = (Option<String>, bool, String, String, bool, String, String, Option<String>);
         let row: Option<Row> = self
@@ -370,6 +418,8 @@ impl Core {
             }
             return Ok(Some(Link {
                 account_id: account_id.into(),
+                sched_home: href.clone(),
+                sched_key: format!("invitations:{account_id}"),
                 calendar_url: href,
                 calendar_name: name,
                 auto_import,
@@ -390,6 +440,8 @@ impl Core {
         };
         Ok(Some(Link {
             account_id: account_id.into(),
+            sched_home: href.clone(),
+            sched_key: format!("invitations:{account_id}"),
             calendar_url: href,
             calendar_name: name,
             auto_import,
@@ -415,6 +467,23 @@ impl Core {
         Ok(out)
     }
 
+    /// Every address that is you in an invitation for this link's calendar: the account's sender addresses and your
+    /// Nextcloud address ([`Core::my_emails`]), the calendar's login when it is an address, and what the calendar's server
+    /// knows you by (its calendar-user-address-set) when it sends invitations itself. One list for adding invitations
+    /// and for answering them, so "you organized this" and your own answer left open look at every address the server
+    /// would act on.
+    async fn invite_mine(&self, link: &Link) -> Result<Vec<String>, Error> {
+        let emails = self.my_emails(&link.account_id).await?;
+        let known = match self.scheduling_at(&link.sched_key, &link.creds, &link.sched_home).await {
+            Ok(s) => s.addresses,
+            // out of reach: tried again later (adding to the calendar would fail as well)
+            Err(e) if e.unreachable => return Err(dav_refused(e)),
+            // a server that doesn't answer the question doesn't send invitations by itself
+            Err(_) => Vec::new(),
+        };
+        Ok(all_mine(emails, &link.creds.username, &known))
+    }
+
     /// Where the calendar keeps an object with this UID, if it has one: its copy here is looked at first (a calendar from
     /// Calendars and contacts, as the .ics import does), then the server is asked. None also when the server can't say.
     async fn href_of_uid(&self, link: &Link, uid: &str) -> Result<Option<String>, Error> {
@@ -438,11 +507,12 @@ impl Core {
         }
     }
 
-    /// Puts one invitation (a whole .ics) into the calendar. `force` is for the manual button: it also re-adds what you
-    /// deleted and accepts changes from anyone. Automatic changes to an event already in the calendar are only applied
-    /// when they come from its organizer, proven by the receiving server (RFC 5546).
+    /// Puts one invitation (a whole .ics) into the calendar. The manual button (and answering from the message) also
+    /// re-adds what you deleted and accepts changes from anyone ([`How`]). Automatic changes to an event already in the
+    /// calendar are only applied when they come from its organizer, proven by the receiving server (RFC 5546).
     #[allow(clippy::too_many_arguments)]
-    async fn import_ics(&self, link: &Link, text: &str, mine: &[String], message_id: Option<i64>, force: bool, sender: &str, verified: bool) -> Result<ImportResult, Error> {
+    async fn import_ics(&self, link: &Link, text: &str, mine: &[String], message_id: Option<i64>, how: How, sender: &str, verified: bool) -> Result<ImportResult, Error> {
+        let force = how != How::Auto;
         let parsed = ics::parse_ics(text);
         let method = if parsed.method.is_empty() { "PUBLISH".to_string() } else { parsed.method.clone() };
         let Some(ev) = parsed.events.first() else { return Ok(skipped("no event", None)) };
@@ -454,7 +524,8 @@ impl Core {
         if !["REQUEST", "PUBLISH", "CANCEL"].contains(&method.as_str()) {
             return Ok(skipped(format!("{} messages are not added", method.to_lowercase()), uid));
         }
-        if ev.organizer.as_ref().is_some_and(|o| mine.contains(&o.email)) {
+        // in any form: a server that sends invitations itself would send this one's in your name
+        if organized_by(&parsed.events, mine) {
             return Ok(skipped("you organized this", uid));
         }
         let cancel = method == "CANCEL";
@@ -497,6 +568,12 @@ impl Core {
         }
         if tagged.is_none() && cancel {
             return Ok(skipped("cancelled, and it was never in your calendar", uid));
+        }
+        // answering from a message acts on the event in the calendar only when it is the same organizer's
+        if let (Some((existing, _)), How::Answer) = (&tagged, how)
+            && ics::parse_ics(existing).events.first().map(org_of).unwrap_or_default() != org_of(ev)
+        {
+            return Ok(skipped(OTHER_ORGANIZER, uid));
         }
         let keep = tagged.as_ref().map(|(existing, _)| if rid.is_empty() { ics::my_answer(existing, mine) } else { ics::my_answer_for(existing, mine, &ev.recurrence_id) });
         if let (Some((existing, _)), Some((_, kept_seq)), false) = (&tagged, &keep, force) {
@@ -552,13 +629,20 @@ impl Core {
         Ok(ImportResult { action, reason: None, uid: Some(ev.uid.clone()) })
     }
 
-    async fn import_message(&self, link: &Link, raw: &[u8], message_id: Option<i64>, force: bool) -> Result<Vec<ImportResult>, Error> {
-        let mine = self.my_emails(&link.account_id).await?;
+    async fn import_message(&self, link: &Link, raw: &[u8], message_id: Option<i64>, how: How) -> Result<Vec<ImportResult>, Error> {
         let trusted = self.trusted_authserv_ids(&link.account_id).await?;
         let (parts, sender, verified) = read_message(raw, &trusted);
+        if parts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mine = self.invite_mine(link).await?;
         let mut out = Vec::new();
-        for t in parts {
-            out.push(self.import_ics(link, &t, &mine, message_id, force, &sender, verified).await?);
+        for (n, t) in parts.iter().enumerate() {
+            if n >= parts_to_add(parts.len(), how) {
+                out.push(skipped(format!("only the first {AUTO_PARTS} invitations in a message are added by themselves; use Add to calendar for the rest"), None));
+                continue;
+            }
+            out.push(self.import_ics(link, t, &mine, message_id, how, &sender, verified).await?);
         }
         Ok(out)
     }
@@ -680,7 +764,7 @@ impl Core {
                 let (acc, list) = (acc.clone(), list.iter().map(|r| ImportRow { uid: r.uid.clone(), recurrence_id: r.recurrence_id.clone(), href: r.href.clone(), answer: r.answer.clone(), message_id: r.message_id }).collect::<Vec<_>>());
                 tasks.push(tokio::spawn(async move {
                     let Some(link) = core.get_link(&acc).await? else { return Ok::<(), Error>(()) };
-                    let mine = core.my_emails(&acc).await?;
+                    let mine = core.invite_mine(&link).await?;
                     for r in &list {
                         if let Err(e) = core.sync_answer(&link, r, &mine).await {
                             crate::note!("calendar answer check failed: {e}");
@@ -838,7 +922,7 @@ impl Core {
                         if raw.len() as i64 > INVITE_MAX_BYTES {
                             return Err(refuse(Refusal::TooLarge, "The message is too large to hold an invitation."));
                         }
-                        for r in self.import_message(&link, &raw, Some(id), false).await? {
+                        for r in self.import_message(&link, &raw, Some(id), How::Auto).await? {
                             if r.reason.as_deref().is_some_and(|x| x.starts_with("not sent by the organizer")) {
                                 crate::note!("a calendar update was not applied automatically ({})", r.reason.unwrap_or_default());
                             }
@@ -886,6 +970,7 @@ impl Core {
     /// `GET /api/accounts/:id/calendar`: where the account's invitations go.
     pub async fn invite_calendar(&self, account_id: &str) -> Result<Value, Error> {
         let l = self.get_link(account_id).await?;
+        let off = self.auto_import_off(account_id).await?;
         let legacy = l.as_ref().is_some_and(|l| l.collection_id.is_none());
         Ok(json!({
             "linked": l.is_some(),
@@ -896,7 +981,7 @@ impl Core {
             "username": if legacy { l.as_ref().map(|l| l.creds.username.clone()).unwrap_or_default() } else { String::new() },
             "calendarUrl": l.as_ref().map(|l| l.calendar_url.clone()).unwrap_or_default(),
             "calendarName": l.as_ref().map(|l| l.calendar_name.clone()).unwrap_or_default(),
-            "autoImport": l.as_ref().is_none_or(|l| l.auto_import),
+            "autoImport": l.as_ref().map_or(!off, |l| l.auto_import),
             "suggestedUrl": self.nextcloud().await?.url,
         }))
     }
@@ -936,6 +1021,7 @@ impl Core {
             c.execute("delete from calendar_imports where account_id = ?1 and substr(href, 1, length(?2)) <> ?2", params![a, col.url])
         })
         .await?;
+        self.set_auto_import(account_id, auto_import).await?;
         Ok(json!({ "ok": true }))
     }
 
@@ -1017,15 +1103,18 @@ impl Core {
             db.execute("delete from calendar_imports where account_id = ?1 and substr(href, 1, length(?2)) <> ?2", params![a, url])
         })
         .await?;
+        self.set_auto_import(account_id, auto_import).await?;
         Ok(json!({ "ok": true }))
     }
 
     /// `DELETE /api/accounts/:id/calendar`: stop adding invitations by themselves. The calendar stays (Add to calendar
-    /// still uses it); with none chosen, the default one is written down, switched off, so it doesn't start again.
+    /// still uses it); with none chosen, the default one is written down, switched off. The choice itself is kept for the
+    /// account, apart from any calendar, so it doesn't start again when that calendar goes.
     pub async fn stop_invite_import(&self, account_id: &str) -> Result<(), Error> {
         if !self.account_exists(account_id).await? {
             return Err(refuse(Refusal::NotFound, "Account not found"));
         }
+        self.set_auto_import(account_id, false).await?;
         let a = account_id.to_string();
         let changed = self.read(move |c| c.execute("update calendar_links set auto_import = 0 where account_id = ?1", [a])).await?;
         if changed == 0
@@ -1083,7 +1172,7 @@ impl Core {
         let mut answer = imp.as_ref().map(|i| i.0.answer.clone()).unwrap_or_default();
         if let (Some((row, _)), Some(l)) = (&imp, &link) {
             // the calendar out of reach: what was last known
-            if let Ok(mine) = self.my_emails(&m.account_id).await
+            if let Ok(mine) = self.invite_mine(l).await
                 && let Ok(a) = self.sync_answer(l, row, &mine).await
             {
                 answer = a;
@@ -1116,7 +1205,7 @@ impl Core {
         let m = self.load_message(id).await?;
         let link = self.get_link(&m.account_id).await?.ok_or_else(|| refuse(Refusal::BadInput, NO_CALENDAR))?;
         let raw = self.fetch_raw(&m).await?;
-        let results = self.import_message(&link, &raw, Some(m.id), true).await?;
+        let results = self.import_message(&link, &raw, Some(m.id), How::Button).await?;
         Ok(json!({ "results": results }))
     }
 
@@ -1150,7 +1239,8 @@ impl Core {
         let m = self.load_message(id).await?;
         let link = self.get_link(&m.account_id).await?.ok_or_else(|| refuse(Refusal::BadInput, NO_CALENDAR))?;
         let raw = self.fetch_raw(&m).await?;
-        let (parts, _, _) = read_message(&raw, &[]);
+        let trusted = self.trusted_authserv_ids(&m.account_id).await?;
+        let (parts, sender, verified) = read_message(&raw, &trusted);
         let parsed = parts.iter().map(|p| ics::parse_ics(p)).find(|p| !p.events.is_empty()).ok_or_else(|| refuse(Refusal::BadInput, "This message has no invitation to answer."))?;
         let e = &parsed.events[0];
         if parsed.method == "CANCEL" || e.status == "CANCELLED" {
@@ -1166,7 +1256,7 @@ impl Core {
         let mut obj = fetch(&imp).await?;
         if obj.is_none() {
             // not in the calendar yet (or removed from it): added first
-            let results = self.import_message(&link, &raw, Some(m.id), true).await?;
+            let results = self.import_message(&link, &raw, Some(m.id), How::Answer).await?;
             imp = self.import_row(&m.account_id, &e.uid, &occurrence_key(&parsed.events)).await?;
             obj = fetch(&imp).await?;
             if obj.is_none() {
@@ -1175,10 +1265,13 @@ impl Core {
             }
         }
         let (Some(imp), Some((ics_text, etag))) = (imp, obj) else { return Err(refuse(Refusal::BadInput, "It could not be added to your calendar.")) };
-        let mut mine = self.my_emails(&m.account_id).await?;
-        if link.creds.username.contains('@') {
-            mine.push(link.creds.username.to_lowercase());
+        let stored = ics::parse_ics(&ics_text).events.first().and_then(|s| s.organizer.as_ref()).map(|o| o.email.clone()).unwrap_or_default();
+        let from_this = imp.message_id == Some(m.id);
+        let theirs = e.organizer.as_ref().map(|o| o.email.as_str()).unwrap_or_default();
+        if !may_answer(&stored, theirs, from_this, &sender, verified) {
+            return Err(refuse(Refusal::BadInput, if stored.eq_ignore_ascii_case(theirs) { NOT_FROM_ORGANIZER } else { OTHER_ORGANIZER_ANSWER }));
         }
+        let mine = self.invite_mine(&link).await?;
         let updated = crate::dav::events::set_answer(&ics_text, &mine, &partstat).map_err(crate::calendar::ical_refused)?;
         if put_ics(&link.creds, &imp.href, &updated, false, &etag).await.map_err(dav_refused)? == Put::Changed {
             return Err(refuse(Refusal::Conflict, "The calendar entry changed meanwhile. Try again."));
@@ -1191,6 +1284,43 @@ impl Core {
         let answer = self.sync_answer(&link, &row, &mine).await?;
         Ok(json!({ "answer": answer }))
     }
+}
+
+const OTHER_ORGANIZER: &str = "the event in your calendar has another organizer; use Add to calendar to replace it";
+const OTHER_ORGANIZER_ANSWER: &str = "The event in your calendar has another organizer than this invitation, so it is not answered from here. Answer it in the calendar instead.";
+const NOT_FROM_ORGANIZER: &str = "The event in your calendar did not come from this message, and the message isn't proven to come from its organizer. Answer it in the calendar instead.";
+
+/// Your addresses for invitations, each once, lower case: `emails` ([`Core::my_emails`]), the calendar login when it is
+/// an address, and what the calendar server knows you by.
+fn all_mine(emails: Vec<String>, login: &str, known: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in emails.into_iter().chain(Some(login.to_string())).chain(known.iter().cloned()) {
+        let e = e.trim().to_lowercase();
+        if e.contains('@') && !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// How many of a message's invitation parts are added ([`AUTO_PARTS`] by themselves, all by hand).
+fn parts_to_add(n: usize, how: How) -> usize {
+    if how == How::Auto { n.min(AUTO_PARTS) } else { n }
+}
+
+/// Whether any event of an invitation names you as its organizer, in any form (a group in front of ORGANIZER too).
+fn organized_by(events: &[ics::IcsEvent], mine: &[String]) -> bool {
+    events.iter().flat_map(|e| e.organizers.iter().chain(e.organizer.as_ref().map(|o| &o.email))).any(|o| mine.contains(&o.to_lowercase()))
+}
+
+/// Whether an answer from a message may go on the event in the calendar: it must have the message's organizer, and
+/// unless it was put there from this very message, the message must be proven (by the receiving server) to come from
+/// that organizer. Otherwise anyone who knows a meeting's UID could have you answer it to what they wrote.
+fn may_answer(stored_organizer: &str, message_organizer: &str, from_this_message: bool, sender: &str, verified: bool) -> bool {
+    if !stored_organizer.eq_ignore_ascii_case(message_organizer) {
+        return false;
+    }
+    from_this_message || (!stored_organizer.is_empty() && verified && sender.eq_ignore_ascii_case(stored_organizer))
 }
 
 /// An answered invitation's mail: its id, its folder's special use, the account's Trash and Archive.
@@ -1210,6 +1340,85 @@ mod tests {
         assert_eq!(answered_to(Some(3), Some(4)), Some(3));
         assert_eq!(answered_to(None, Some(4)), Some(4));
         assert_eq!(answered_to(None, None), None);
+    }
+
+    /// The addresses that are you, for adding and answering alike: sender addresses, the calendar login and what the
+    /// calendar server knows you by; an organizer behind a group counts.
+    #[test]
+    fn you_organized_it_in_any_form_and_under_any_of_your_addresses() {
+        let mine = all_mine(vec!["me@x.org".into()], "Login@Cloud.example", &["Cal@Cloud.example".into(), "me@x.org".into()]);
+        assert_eq!(mine, vec!["me@x.org".to_string(), "login@cloud.example".into(), "cal@cloud.example".into()]);
+        assert_eq!(all_mine(vec![], "justaname", &[]), Vec::<String>::new());
+        let invite = |org: &str| format!("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u\r\n{org}\r\nATTENDEE:mailto:victim@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        for org in ["X.ORGANIZER:mailto:me@x.org", "ORGANIZER:mailto:CAL@cloud.example", "ORGANIZER:mailto:login@cloud.example"] {
+            assert!(organized_by(&ics::parse_ics(&invite(org)).events, &mine), "{org}");
+        }
+        assert!(!organized_by(&ics::parse_ics(&invite("ORGANIZER:mailto:bo@example.org")).events, &mine));
+        // and your own answer starts open on every one of them
+        let accepted = invite("ORGANIZER:mailto:bo@example.org").replace("ATTENDEE:mailto:victim@example.org", "ATTENDEE;PARTSTAT=ACCEPTED:mailto:cal@cloud.example");
+        assert!(ics::to_calendar_object(&accepted, &mine, false, None).contains("PARTSTAT=NEEDS-ACTION:mailto:cal@cloud.example"));
+    }
+
+    #[test]
+    fn one_message_adds_only_a_few_invitations_by_itself() {
+        assert_eq!(parts_to_add(1, How::Auto), 1);
+        assert_eq!(parts_to_add(5000, How::Auto), AUTO_PARTS);
+        assert_eq!(parts_to_add(5000, How::Button), 5000);
+        assert_eq!(parts_to_add(5000, How::Answer), 5000);
+    }
+
+    /// An answer from a message goes on the calendar's event only when it has the message's organizer, and the event
+    /// came from this message or the message is proven to come from that organizer.
+    #[test]
+    fn answering_needs_the_same_organizer() {
+        assert!(may_answer("bo@example.org", "Bo@example.org", true, "", false));
+        assert!(may_answer("bo@example.org", "bo@example.org", false, "BO@example.org", true));
+        assert!(!may_answer("bo@example.org", "eve@example.org", true, "eve@example.org", true));
+        assert!(!may_answer("bo@example.org", "bo@example.org", false, "bo@example.org", false));
+        assert!(!may_answer("bo@example.org", "bo@example.org", false, "eve@example.org", true));
+        assert!(!may_answer("", "", false, "", true));
+    }
+
+    /// Stopping invitations being added by themselves holds for the account, whatever becomes of the calendar they went
+    /// to (or when there was none yet); choosing a calendar with them switched on starts them again.
+    #[tokio::test]
+    async fn stopping_automatic_invitations_outlives_the_calendar() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.read(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0);",
+            )
+        })
+        .await
+        .unwrap();
+        // no calendar at all yet
+        core.stop_invite_import("a").await.unwrap();
+        let add_calendar = |core: Core| async move {
+            let (d, c) = (store::new_id(), store::new_id());
+            let (dd, cc) = (d.clone(), c.clone());
+            core.read(move |db| {
+                db.execute("insert into dav_accounts (id, name, base_url, created_at) values (?1, 'D', 'https://dav.test/', 0)", [&dd])?;
+                db.execute("insert into dav_collections (id, dav_account_id, kind, url, name) values (?1, ?2, 'calendar', 'https://dav.test/cal/', 'Cal')", params![cc, dd])
+            })
+            .await
+            .unwrap();
+            (d, c)
+        };
+        let (d, _) = add_calendar(core.clone()).await;
+        let l = core.get_link("a").await.unwrap().unwrap();
+        assert!(l.is_default && !l.auto_import);
+        // stopped again with that one as the default: then its connection is removed and another calendar comes
+        core.stop_invite_import("a").await.unwrap();
+        core.read(move |db| db.execute("delete from dav_accounts where id = ?1", [d])).await.unwrap();
+        let (_, c2) = add_calendar(core.clone()).await;
+        let l = core.get_link("a").await.unwrap().unwrap();
+        assert!(!l.auto_import);
+        assert_eq!(core.invite_calendar("a").await.unwrap()["autoImport"], json!(false));
+        // chosen again, switched on
+        core.set_invite_collection("a", json!({ "collectionId": c2, "autoImport": true })).await.unwrap();
+        assert!(core.get_link("a").await.unwrap().unwrap().auto_import);
     }
 
     #[test]
