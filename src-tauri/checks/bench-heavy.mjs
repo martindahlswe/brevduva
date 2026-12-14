@@ -1,6 +1,7 @@
 // Runs checks/heavy-screens.js in both shells, a few times each, on fresh copies of a seeded data folder, and prints the
 // results side by side (docs/webview-spike.md). From src-tauri/:
-//   node legacy/build.mjs && node legacy/dist/seed.mjs <dir>/seeded/"Brevduva (development)"
+//   a seeded data folder in <dir>/seeded/"Brevduva (development)" (until 1.3 made by legacy/seed.mjs on PostgreSQL; now a
+//   bench build seeds an Inbox itself with BREVDUVA_BENCH_SEED, core/src/seed.rs)
 //   cargo build --release --features bench
 //   node checks/bench-heavy.mjs <dir> [runs] [script in checks/, heavy-screens.js by default]
 // Tauri: the release build with the `bench` feature, its test hook running the script. Electron: the repository's

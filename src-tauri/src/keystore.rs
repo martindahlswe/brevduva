@@ -1,8 +1,8 @@
 //! The key that encrypts stored passwords, in the app's own keychain entry (docs/rust-tauri-plan.md, "Moving people over
-//! from Electron", item 3). Under Electron it's in `secret-key.enc`, encrypted with Chromium's safeStorage; the launcher
-//! reads that once (legacy/safestorage.mjs), hands the key to the shell in its ready line, and the shell keeps it here.
-//! From then on the launcher gets it from the shell, and Electron's keychain item and `Local State` (Windows) are no
-//! longer needed. `secret-key.enc` stays as it is, so an Electron Brevduva could still read the folder.
+//! from Electron", item 3). Under Electron it's in `secret-key.enc`, encrypted with Chromium's safeStorage; the app
+//! reads that once (safestorage.rs, service.rs `data_key`) and keeps it here. From then on Electron's keychain item and
+//! `Local State` (Windows) are no longer needed. `secret-key.enc` stays as it is, so an Electron Brevduva could still
+//! read the folder.
 //!
 //! An entry is for one data folder (its path), and `secret-key.check` in the folder holds a hash of the key: an entry
 //! whose key doesn't match it (an old one for a folder since made anew) is not used.
@@ -59,10 +59,6 @@ impl Backend for System {
 }
 
 /// The key kept for this folder, if there is one and it matches the folder's check.
-pub fn get(data: &Path) -> Option<String> {
-    get_in(&System, data)
-}
-
 pub fn get_in(store: &dyn Backend, data: &Path) -> Option<String> {
     if !store.used() {
         return None;
@@ -75,14 +71,6 @@ pub fn get_in(store: &dyn Backend, data: &Path) -> Option<String> {
 /// Whether a key was ever kept in the keychain for this folder (its check is there).
 pub fn kept_before(data: &Path) -> bool {
     data.join(CHECK).is_file()
-}
-
-/// Keeps the key for this folder. Says how it went, without the key.
-pub fn set(data: &Path, key: &str) {
-    match keep(&System, data, key) {
-        Ok(()) => eprintln!("[shell] the key is now kept in the app's own keychain entry"),
-        Err(e) => eprintln!("[shell] could not keep the key in the keychain ({e}): it's read from secret-key.enc again next time"),
-    }
 }
 
 /// Keeps the key for this folder and reads it back the way the next start will: Ok only when that gives the same

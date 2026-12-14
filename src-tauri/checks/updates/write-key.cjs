@@ -1,6 +1,7 @@
 // Run by the real Electron (the version Brevduva 0.11 has): keeps a made-up key (or BD_KEY's) in <dir>/secret-key.enc with
-// safeStorage, as src/main.ts does, for an app named Brevduva whose data folder is <dir>. read-key.mjs then reads it the
-// way the Tauri app does (src-tauri/legacy/safestorage.mjs).
+// safeStorage, as src/main.ts does, for an app named Brevduva whose data folder is <dir>. The app's reader
+// (src-tauri/src/safestorage.rs) then reads it back: BREVDUVA_SAFESTORAGE_FIXTURES=<parent of dir>
+// cargo test -p brevduva the_real_electrons_blobs -- --ignored
 //   electron write-key.cjs <dir> [--password-store=gnome-libsecret|basic]   (Linux: which keyring Chromium uses)
 const { app, safeStorage } = require("electron");
 const { writeFileSync } = require("node:fs");

@@ -1,7 +1,10 @@
 //! Reads what Electron's safeStorage wrote (Chromium's os_crypt): the data key of a folder the Electron app (0.11 and
-//! before) made, kept in `secret-key.enc` (docs/rust-tauri-plan.md, "Moving people over from Electron", 3). A port of
-//! 0.12's `src-tauri/legacy/safestorage.mjs`. Read only: nothing is written back, so an Electron Brevduva could still
-//! read the folder.
+//! before) made, kept in `secret-key.enc` (docs/rust-tauri-plan.md, "Moving people over from Electron", 3). Read only:
+//! nothing is written back, so an Electron Brevduva could still read the folder.
+//!
+//! Still needed with PostgreSQL gone (1.3): a folder 1.x moved over from Electron keeps its key here where the app's
+//! own keychain entry can't be kept (Linux without a keyring reads it from `secret-key.enc` at every start), so this is
+//! the key of data already in SQLite, not only of data still in PostgreSQL.
 //!   macOS    "v10" + AES-128-CBC; key = PBKDF2-SHA1(keychain password, "saltysalt", 1003, 16); the password is the
 //!            keychain item "<name> Safe Storage" (account "<name> Key")
 //!   Windows  "v10" + 12-byte nonce + AES-256-GCM (16-byte tag at the end); the key is in the profile's "Local State"
@@ -292,7 +295,7 @@ mod tests {
     }
 
     /// macOS: the keychain lookup the app makes, on a throwaway item (made by `security` itself, so reading it back
-    /// asks nothing, and deleted afterwards): `cargo test -p brevduva-migrate keychain -- --ignored`.
+    /// asks nothing, and deleted afterwards): `cargo test -p brevduva keychain -- --ignored`.
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]

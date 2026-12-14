@@ -2,14 +2,12 @@
 //!
 //! What it does, in the order src/main.ts did it under Electron:
 //!  1. opens the window on a splash page, with the page's header as the title bar on a Mac (inset traffic lights, vibrancy);
-//!  2. opens the mail service in the app: the Rust core (service.rs), after moving 0.12's PostgreSQL data into SQLite once;
+//!  2. opens the mail service in the app: the Rust core (service.rs); a data folder from 0.x that no 1.x moved yet gets a
+//!     screen instead, pointing to Brevduva 1.2.8 (oldfolder.rs);
 //!  3. loads the page from the app's own scheme, whose requests the core's routes answer in-process (adapters/tauri):
 //!     no port and no token (the first time, what the page remembered on the loopback origin comes along: pagemove.rs);
 //!  4. gives the page window.brevduvaDesktop (bridge.js) and the menus that drive it (View > Mail, Calendar, Contacts…);
 //!  5. draws the menu bar icon and the dock badge (tray.rs, menubar.rs) and passes on the system accent colour (accent.rs).
-//!
-//! With BREVDUVA_BACKEND=node it runs as 0.12 did instead, for comparing: PostgreSQL and NCMail's service through
-//! legacy/backend.mjs (Node), and the page on the loopback proxy that adds the service's token (proxy.rs).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -21,32 +19,23 @@ mod pagemove;
 mod keystore;
 mod lang;
 mod leftovers;
+mod oldfolder;
 mod pagestore;
-mod proxy;
 mod quick;
+mod safestorage;
 mod service;
 mod smart;
 mod spotlight;
 mod tray;
 mod updater;
 
-use std::{
-    path::PathBuf,
-    process::Stdio,
-    sync::Mutex,
-    time::Duration,
-};
+use std::{path::PathBuf, sync::Mutex};
 
 use base64::Engine;
-use rand::{distr::Alphanumeric, Rng};
 use serde_json::{json, Value};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     AppHandle, Emitter, Manager, RunEvent, State, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
-};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    process::{Child, Command},
 };
 
 const APP_NAME: &str = "Brevduva";
@@ -55,13 +44,11 @@ const MAIN: &str = "main";
 /// What lives as long as the app.
 #[derive(Default)]
 struct Shared {
-    /// legacy/backend.mjs: PostgreSQL and the service. Closing its stdin stops both.
-    backend: Mutex<Option<Child>>,
-    /// The Rust core and its routes (service.rs), when it runs in place of the launcher.
+    /// The Rust core and its routes (service.rs).
     core: Mutex<Option<service::Running>>,
-    /// Lines for the launcher's stdin ("certs": read the certificate store again). Dropping it closes the stdin.
+    /// Lines for the service ("certs": read the certificate store again).
     to_backend: Mutex<Option<tokio::sync::mpsc::UnboundedSender<&'static str>>>,
-    /// The page's origin (the app's scheme, or with the launcher the proxy's), once it's up.
+    /// The page's origin (the app's scheme), once it's up.
     origin: Mutex<Option<String>>,
     /// Requests to open something, held until the page says it is ready (as in src/main.ts).
     nav: Mutex<Nav>,
@@ -79,10 +66,6 @@ struct Shared {
 struct Nav {
     ready: bool,
     pending: Vec<Value>,
-}
-
-fn random(len: usize) -> String {
-    rand::rng().sample_iter(&Alphanumeric).take(len).map(char::from).collect()
 }
 
 fn platform() -> &'static str {
@@ -110,16 +93,6 @@ fn data_dir(app: &AppHandle) -> PathBuf {
         APP_NAME.to_string()
     };
     app.path().config_dir().expect("a config folder").join(name)
-}
-
-#[cfg(unix)]
-/// Another copy of Brevduva (the Electron app, or this one) has the data folder open: its PostgreSQL is running.
-/// Starting a second PostgreSQL on the same folder is refused by PostgreSQL itself, but the shared start-up code would
-/// first stop the one it finds, under the other app's feet. So this app doesn't start at all then.
-fn folder_in_use(data: &std::path::Path) -> Option<u32> {
-    let pid: u32 = std::fs::read_to_string(data.join("postgres").join("postmaster.pid")).ok()?.lines().next()?.trim().parse().ok()?;
-    let alive = std::process::Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
-    alive.then_some(pid)
 }
 
 /// The repository: the spike runs the service and the web build from it.
@@ -423,45 +396,15 @@ fn set_menubar(app: AppHandle, webview: tauri::WebviewWindow, state: Value) {
 
 // ---- start-up ----
 
-/// Node for the spike's backend: BREVDUVA_NODE, else the PATH, else the usual places. An app opened from Finder gets
-/// neither the shell's PATH nor nvm's, so those are looked through too (the newest nvm version first).
-fn node_binary() -> PathBuf {
-    if let Some(n) = std::env::var_os("BREVDUVA_NODE") {
-        return PathBuf::from(n);
-    }
-    let on_path = std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .map(|d| d.join("node"))
-        .find(|p| p.is_file());
-    if let Some(p) = on_path {
-        return p;
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path().join("bin/node")).filter(|p| p.is_file()).collect())
-        .unwrap_or_default();
-    nvm.sort_by_key(|p| {
-        // v26.14.0 → (26, 14, 0)
-        let v = p.parent().and_then(|b| b.parent()).and_then(|d| d.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        v.trim_start_matches('v').split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>()
-    });
-    nvm.pop()
-        .into_iter()
-        .chain(["/opt/homebrew/bin/node", "/usr/local/bin/node"].map(PathBuf::from))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("node"))
-}
-
-/// A bundled app's resources (the web build and PostgreSQL, for moving 0.12's data; src-tauri/stage.mjs), or None when
+/// A bundled app's resources (the web build; src-tauri/stage.mjs), or None when
 /// it runs from the repository.
 fn bundled(app: &AppHandle) -> Option<PathBuf> {
     app.path().resource_dir().ok().map(plain_path).filter(|r| r.join("web").join("index.html").is_file())
 }
 
-/// Windows: a path without the long-path prefix (\\?\C:\... becomes C:\...), which Tauri's resource folder has. Node
-/// can't start a script from such a path ("EISDIR: illegal operation on a directory, lstat 'C:'"), and the paths go on
-/// to PostgreSQL and the service. Elsewhere, and for a path that needs the prefix (a share), unchanged.
+/// Windows: a path without the long-path prefix (\\?\C:\... becomes C:\...), which Tauri's resource folder has (some
+/// programs, Node among them, can't start from such a path). Elsewhere, and for a path that needs the prefix (a share),
+/// unchanged.
 fn plain_path(p: PathBuf) -> PathBuf {
     match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
@@ -502,107 +445,21 @@ fn utc_now() -> String {
 }
 
 
-/// Starts legacy/backend.mjs (PostgreSQL and NCMail's service) and waits for its "ready" line.
-async fn start_launcher(app: &AppHandle, token: &str) -> Result<String, String> {
-    let root = repo_root();
-    // A bundled app carries Node, the launcher, the service, the web build and PostgreSQL in its resources
-    // (src-tauri/stage.mjs); otherwise they come from the repository.
-    let bundled = bundled(app);
-    let (node, script) = match &bundled {
-        Some(res) => (res.join("node").join(if cfg!(windows) { "node.exe" } else { "node" }), res.join("backend").join("backend.mjs")),
-        None => (node_binary(), root.join("src-tauri/legacy/dist/backend.mjs")),
-    };
-    if !script.exists() {
-        // 1.0's bundle has no Node, launcher or NCMail service (BREVDUVA_BACKEND=node is for the repository's build)
-        return Err(format!("{} is missing: run node src-tauri/legacy/build.mjs", script.display()));
-    }
-    let data = data_dir(app);
-    eprintln!("[spike] data folder: {}", data.display());
-    #[cfg(unix)]
-    if folder_in_use(&data).is_some() {
-        return Err(lang::trf("Brevduva is already open (its database in {0} is running). Quit the other Brevduva, then open this one again.", &[&data.display().to_string()]));
-    }
-    let mut cmd = Command::new(node);
-    // Windows: Node is a console program, and one started from a window-only app gets a console window of its own
-    // unless asked not to (CREATE_NO_WINDOW). The service and PostgreSQL it starts share that hidden console.
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    if let Some(res) = &bundled {
-        cmd.env("BREVDUVA_PG_BIN", res.join("postgres").join("bin"))
-            .env("BREVDUVA_SERVICE", res.join("service").join("server.mjs"))
-            .env("BREVDUVA_WEB", res.join("web"))
-            .env("BREVDUVA_VERSION", app.package_info().version.to_string());
-    }
-    // the key that encrypts stored passwords, once the app keeps it itself (keystore.rs); else the launcher reads Electron's
-    let data_for_key = data.clone();
-    if let Some(key) = tauri::async_runtime::spawn_blocking(move || keystore::get(&data_for_key)).await.ok().flatten() {
-        cmd.env("BREVDUVA_SECRET_KEY", key);
-    }
-    let mut child = cmd
-        .arg(&script)
-        .env("BREVDUVA_DATA", &data)
-        .env("BREVDUVA_TOKEN", token)
-        .env("BREVDUVA_ROOT", &root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("could not run node: {e}"))?;
-    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
-    // the stdin belongs to a task that writes what it's sent, and closes it when the sender goes (stop_backend)
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
-    tauri::async_runtime::spawn(async move {
-        while let Some(line) = rx.recv().await {
-            if stdin.write_all(line.as_bytes()).await.is_err() {
-                break;
-            }
-        }
-    });
-    *app.state::<Shared>().to_backend.lock().unwrap() = Some(tx);
-    *app.state::<Shared>().backend.lock().unwrap() = Some(child);
-    while let Ok(Some(line)) = lines.next_line().await {
-        let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
-        if msg["ready"] == true {
-            // Electron's key, read once: kept in the app's own entry from now on
-            if let Some(key) = msg["key"].as_str().map(str::to_owned) {
-                let data = data.clone();
-                tauri::async_runtime::spawn_blocking(move || keystore::set(&data, &key));
-            }
-            return msg["origin"].as_str().map(str::to_owned).ok_or_else(|| "no origin".into());
-        }
-        return Err(msg["error"].as_str().unwrap_or("the backend did not start").to_owned());
-    }
-    Err("the backend stopped before it was ready".into())
-}
-
 async fn start(app: AppHandle) {
-    let token = random(43);
-    let secret = random(43);
+    // a data folder from 0.x that no 1.x moved yet: the screen pointing to 1.2.8, and nothing in the folder touched
+    // (oldfolder.rs); "Start fresh instead" comes back here
+    if oldfolder::look(&data_dir(&app)) == oldfolder::Folder::Old {
+        oldfolder::show(&app);
+        return;
+    }
     let result = async {
         // the Rust core in the app (service.rs): the page on the app's own scheme, no port and no token
-        if service::rust() {
-            let origin = service::start(&app).await?;
-            let adapter = service::adapter(&app).ok_or("the mail service stopped")?;
-            // what the page remembered on the loopback origin, moved over once (pagemove.rs)
-            let old = pagemove::read_old(&app).await;
-            let url = Url::parse(&pagemove::first_page(&app, &origin, old)).map_err(|e| e.to_string())?;
-            return Ok::<_, String>((origin, url, tray::Service::Core(Box::new(adapter))));
-        }
-        // with BREVDUVA_BACKEND=node, 0.12's launcher behind the loopback proxy
-        let upstream = start_launcher(&app, &token).await?;
-        // the same port as last time (config.json "port", shared with the Electron app): the page's origin, and with it what
-        // the page remembers (theme, layout, last folder), stays the same between starts
-        let port = read_config(&app)["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(0);
-        let origin = proxy::start(upstream.clone(), token.clone(), secret.clone(), port).await.map_err(|e| e.to_string())?;
-        if let Some(p) = Url::parse(&origin).ok().and_then(|u| u.port()) {
-            if u64::from(p) != read_config(&app)["port"].as_u64().unwrap_or(0) {
-                write_config(&app, "port", json!(p));
-            }
-        }
-        let url = Url::parse(&format!("{origin}{}?k={secret}", proxy::AUTH_PATH)).map_err(|e| e.to_string())?;
-        Ok((origin, url, tray::Service::Http { origin: upstream, token: token.clone() }))
+        let origin = service::start(&app).await?;
+        let adapter = service::adapter(&app).ok_or("the mail service stopped")?;
+        // what the page remembered on the loopback origin, moved over once (pagemove.rs)
+        let old = pagemove::read_old(&app).await;
+        let url = Url::parse(&pagemove::first_page(&app, &origin, old)).map_err(|e| e.to_string())?;
+        Ok::<_, String>((origin, url, tray::Service::Core(Box::new(adapter))))
     }
     .await;
     match result {
@@ -836,7 +693,6 @@ fn mailto(url: &Url) -> Value {
 /// The app's own pages stay in the window; web and mail links go to the system.
 fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
     // a download on the app's scheme, which WebKit wouldn't make: the shell saves it (service.rs)
-    // (with the launcher the page is on the loopback proxy, where the webview downloads by itself: on_download)
     if service::adapter(app).is_some() && is_own(app, url) && service::is_download(url) {
         service::download(app, url.clone());
         return false;
@@ -1607,26 +1463,17 @@ fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
-/// Stops the backend: closing its stdin makes it stop the service, then PostgreSQL (cleanly).
+/// Stops the mail service.
 fn stop_backend(app: &AppHandle) {
     service::stop(app);
     drop(app.state::<Shared>().to_backend.lock().unwrap().take());
-    let child = app.state::<Shared>().backend.lock().unwrap().take();
-    if let Some(mut child) = child {
-        tauri::async_runtime::block_on(async {
-            if tokio::time::timeout(Duration::from_secs(20), child.wait()).await.is_err() {
-                eprintln!("[spike] the backend did not stop in time: killing it");
-                let _ = child.kill().await;
-            }
-        });
-    }
 }
 
 fn main() {
     // a panic anywhere (this thread or a background task) leaves a crash report in logs/crashes, offered at the next
     // start (core/src/crash.rs); nothing is ever sent
     brevduva_core::crash::install(env!("CARGO_PKG_VERSION"));
-    // HTTPS (the tray's reads, the updater, the proxy) uses rustls with ring, as the core does: no OpenSSL to link to
+    // HTTPS (the tray's reads, the updater) uses rustls with ring, as the core does: no OpenSSL to link to
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut builder = tauri::Builder::default();
@@ -1650,7 +1497,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
         // the system-wide New Message shortcut (quick.rs), registered once the service is up
         .plugin(quick::plugin())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_language, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, quick::quick_compose, smart::pick_model_file])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_language, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, oldfolder::old_folder, oldfolder::old_folder_start_fresh, quick::quick_compose, smart::pick_model_file])
         // the core's routes, for the page on the app's own scheme (adapters/tauri)
         .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| service::answer(ctx.app_handle(), req, responder))
         .menu(|app| {
@@ -1680,7 +1527,7 @@ fn main() {
             }
             match event {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => note_bounds(window),
-                // a certificate saved meanwhile counts at once, as under Electron (legacy/backend.mjs)
+                // a certificate saved meanwhile counts at once, as under Electron
                 WindowEvent::Focused(true) => {
                     if let Some(tx) = &*window.app_handle().state::<Shared>().to_backend.lock().unwrap() {
                         let _ = tx.send("certs\n");

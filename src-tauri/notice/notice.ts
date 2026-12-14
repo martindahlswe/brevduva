@@ -1,5 +1,5 @@
 // The update notice for the Tauri window: what src/preload.ts does under Electron, with the same drawing
-// (src/noticeview.ts) and the app's commands instead of IPC (updater.rs). legacy/build.mjs bundles it into
+// (src/noticeview.ts) and the app's commands instead of IPC (updater.rs). notice/build.mjs bundles it into
 // src/notice.js, which main.rs gives the window as an initialization script. Only the app's own page asks; the app
 // answers only the main window.
 import type { Notice } from "../../src/notice.ts";
@@ -7,8 +7,8 @@ import { HEADER_SLOT, showNotice, type NoticeAction } from "../../src/noticeview
 
 declare const window: Window & { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: object) => Promise<any> }; __TAURI__: { event: { listen: (e: string, fn: (ev: { payload: any }) => void) => void } } };
 
-// the app's own page: on its scheme (bridge.js), or with BREVDUVA_BACKEND=node on the loopback proxy
-const own = location.protocol === "brevduva-app:" || location.host === "brevduva-app.localhost" || (location.protocol === "http:" && location.hostname === "127.0.0.1");
+// the app's own page, on its scheme (bridge.js)
+const own = location.protocol === "brevduva-app:" || location.host === "brevduva-app.localhost";
 if (own) {
   const invoke = (cmd: string, args?: object) => window.__TAURI_INTERNALS__.invoke(cmd, args ?? {});
   let shown: Notice | null = null;
