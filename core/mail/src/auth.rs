@@ -18,8 +18,8 @@ pub struct AuthResult {
     pub dkim_domain: String,
     pub spf_domain: String,
     /// The message names more than one sender (several From addresses or headers): which one the checks were about
-    /// can't be told, so it never counts as authenticated.
-    #[serde(default)]
+    /// can't be told, so it never counts as authenticated. Only an input to that verdict: not sent to the page.
+    #[serde(default, skip_serializing)]
     pub several_from: bool,
 }
 
