@@ -1,20 +1,32 @@
-// Step 10 fixtures for compare.mjs: throwaway PGP keys (openpgp.js) and S/MIME certificates (node-forge), made fresh for
-// every run with NCMail's own libraries, and signed or encrypted messages built with NCMail's own secure/ code.
+// Step 10 fixtures for compare.mjs: throwaway PGP keys (openpgp.js) and S/MIME certificates (node-forge), and signed or
+// encrypted messages built with NCMail's secure/ code (copied into judge/). Made once (--record) and kept in
+// recorded/test-only-keys-and-mail.json, so every run gives the services the same keys and mail as the run that recorded NCMail's answers;
+// the certificates are valid for a hundred years. Test keys only: nothing in them belongs to anyone.
 import { createRequire } from "node:module";
 import { generateKeyPairSync } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export async function secureFixtures(root) {
-  const api = join(root, "ncmail", "apps", "api");
-  const need = createRequire(join(api, "package.json"));
-  const openpgp = need("openpgp");
-  const forge = need("node-forge");
-  const sec = (f) => import(join(api, "src", "secure", f));
-  const { parsePgp, pgpDecrypt, pgpVerify } = await sec("pgp.ts");
-  const { parseSmime, smimeSign, smimeEncrypt, smimeDecrypt, readSigned } = await sec("smime.ts");
-  const mime = await sec("mime.ts");
-  const b64 = (s) => Buffer.from(s).toString("base64");
+const here = import.meta.dirname;
+const FILE = join(here, "recorded", "test-only-keys-and-mail.json");
+const need = createRequire(join(here, "judge", "mime.ts"));
+const openpgp = need("openpgp");
+const forge = need("node-forge");
+const { parsePgp, pgpDecrypt, pgpVerify } = await import("./judge/pgp.ts");
+const { parseSmime, smimeSign, smimeEncrypt, smimeDecrypt, readSigned } = await import("./judge/smime.ts");
+const mime = await import("./judge/mime.ts");
+const b64 = (s) => Buffer.from(s).toString("base64");
+const stored = (pem, privPem) => ({ ...parseSmime([{ name: "x", data: Buffer.from(pem + (privPem ?? "")) }]).keys[0], id: "x" });
 
+/** The fixtures: made fresh with `make`, else those kept in recorded/test-only-keys-and-mail.json. */
+export async function secureFixtures({ make = false } = {}) {
+  if (!make && !existsSync(FILE)) throw new Error(`${FILE} is missing: make it with --record`);
+  const kept = make ? await made() : JSON.parse(readFileSync(FILE, "utf8"));
+  if (make) writeFileSync(FILE, `${JSON.stringify(kept, null, 1)}\n`);
+  return { messages: kept.messages.map((m) => Buffer.from(m, "base64")), vars: kept.vars, judge: await judgeWith(kept.parties) };
+}
+
+async function made() {
   // ---- PGP: your own key (protected by a passphrase), Bo's, and Carol's (never imported)
   const gen = (name, email, passphrase) => openpgp.generateKey({ type: "ecc", userIDs: [{ name, email }], format: "armored", ...(passphrase ? { passphrase } : {}) });
   const own = await gen("Uno Uno", "uno@example.test", "pw");
@@ -39,7 +51,7 @@ export async function secureFixtures(root) {
     c.publicKey = keys.publicKey;
     c.serialNumber = `0${serial++}`;
     c.validity.notBefore = new Date(Date.now() - day);
-    c.validity.notAfter = new Date(Date.now() + 30 * day);
+    c.validity.notAfter = new Date(Date.now() + 36500 * day);
     c.setSubject(subject);
     c.setIssuer(issuer ? issuer.cert.subject.attributes : subject);
     c.setExtensions(ext);
@@ -63,8 +75,8 @@ export async function secureFixtures(root) {
   const web = person("web.example.test", "web@example.test", { name: "extKeyUsage", serverAuth: true });
   const p12 = forge.asn1.toDer(forge.pkcs12.toPkcs12Asn1(me.keys.privateKey, [me.cert, ca.cert], "pw", { algorithm: "3des" })).getBytes();
   const caPem = forge.pki.certificateToPem(ca.cert);
-  const stored = (pem, keys) => ({ ...parseSmime([{ name: "x", data: Buffer.from(pem + (keys ? forge.pki.privateKeyToPem(keys.privateKey) : "")) }]).keys[0], id: "x" });
-  const meStored = stored(me.pem + caPem), daveStored = stored(dave.pem + caPem, dave.keys), erinStored = stored(erin.pem + caPem, erin.keys);
+  const priv = (who) => forge.pki.privateKeyToPem(who.keys.privateKey);
+  const meStored = stored(me.pem + caPem), daveStored = stored(dave.pem + caPem, priv(dave)), erinStored = stored(erin.pem + caPem, priv(erin));
 
   // ---- messages, as they would arrive
   const crlf = (l) => l.join("\r\n");
@@ -130,10 +142,18 @@ export async function secureFixtures(root) {
     garbage: b64("not a key at all"),
   };
 
-  // ---- the judge of what a service sent: read with NCMail's own code and every party's keys
+  // ---- every party's keys, for the judge
+  const parties = { pgp: { uno: [own.privateKey, "pw"], bo: [bo.privateKey], carol: [carol.privateKey] },
+    smime: { uno: [me.pem + caPem, priv(me)], dave: [dave.pem + caPem, priv(dave)] } };
+  return { messages: messages.map((m) => m.toString("base64")), vars, parties };
+}
+
+/** The judge of what a service sent: read with NCMail's code (judge/) and every party's keys. */
+async function judgeWith(parties) {
   const pgpKey = async (armored, pw) => ({ ...(await parsePgp(Buffer.from(armored), pw)).keys[0], id: "x" });
-  const pgpParties = { uno: await pgpKey(own.privateKey, "pw"), bo: await pgpKey(bo.privateKey), carol: await pgpKey(carol.privateKey) };
-  const smimeParties = { uno: stored(me.pem + caPem, me.keys), dave: daveStored };
+  const pgpParties = {};
+  for (const [who, [k, pw]] of Object.entries(parties.pgp)) pgpParties[who] = await pgpKey(k, pw);
+  const smimeParties = Object.fromEntries(Object.entries(parties.smime).map(([who, [pem, privPem]]) => [who, stored(pem, privPem)]));
   // the words of a message: each part decoded (boundaries are random, so left out)
   const words = (b) => {
     const { head, body } = mime.splitMessage(b);
@@ -177,5 +197,5 @@ export async function secureFixtures(root) {
     }
     return { ...out, readers, inner };
   }
-  return { messages, vars, judge };
+  return judge;
 }

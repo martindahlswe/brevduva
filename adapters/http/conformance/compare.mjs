@@ -1,15 +1,16 @@
-// Side by side: the same requests to NCMail's service (as the app runs it: one person, with the app's token) and to the
-// Rust service (adapters/http, brevduva-service), whose answers must match: status, JSON and the event stream's start.
-// The routes are the ones the Rust service has so far (phase 2, docs/rust-tauri-plan.md); step 2's run as one story
-// against the test stack's mail servers (add an account, its identities, edit it, remove it); step 3's sync runs against
-// a mailbox seeded here (user u02: folders, messages with flags and an attachment), then after changes on the server. Ids and times differ by
-// nature: each service's ids are numbered in the order they first appear, and times are left out. Needs the NCMail test
-// stack (pnpm --dir ncmail test:up) and a build of the Rust service (cargo build -p brevduva-http). Run from the
-// repository:
+// The Rust service (adapters/http, brevduva-service) held to NCMail's service (as the app ran it: one person, with the
+// app's token), answer by answer: status, JSON and the event stream's start. NCMail's answers were recorded by the last
+// run with its service beside the Rust one (--record, before 1.3 took NCMail out of the repository) and are kept in
+// recorded/answers.json, in the order of the checks below; the keys and signed or encrypted mail of step 10 in
+// recorded/test-only-keys-and-mail.json. Step 2's run as one story against the test stack's mail servers (add an account, its
+// identities, edit it, remove it); step 3's sync runs against a mailbox seeded here (user u02: folders, messages with
+// flags and an attachment), then after changes on the server. Ids and times differ by nature: ids are numbered in the
+// order they first appear, and times are left out. Needs the test stack (pnpm test:up, testing/) and a build of the
+// Rust service (cargo build -p brevduva-http). Run from the repository:
 //   node adapters/http/conformance/compare.mjs
 // (SHOW=<part of a check's label> also prints the answers that match.)
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -20,17 +21,8 @@ import { fakeNextcloud } from "./fake-nextcloud.mjs";
 const root = join(import.meta.dirname, "..", "..", "..");
 const TOKEN = "conformance-token-0123456789abcdefghijklmnopqrstuvwxyz";
 const KEY = Buffer.alloc(32, 7).toString("base64");
-const PG = process.env.TEST_PG_URL || "postgres://ncmail:ncmail@127.0.0.1:15432";
 const data = mkdtempSync(join(tmpdir(), "brevduva-conformance-"));
-
-// NCMail's service gets a database of its own on the test stack's PostgreSQL
-const pg = createRequire(join(root, "ncmail", "apps", "api", "package.json"))("pg");
-const admin = new pg.Client({ connectionString: `${PG}/ncmail_test` });
-await admin.connect();
-// a fresh one each run, as the Rust service gets a fresh data folder
-await admin.query("drop database if exists ncmail_conformance with (force)");
-await admin.query("create database ncmail_conformance");
-await admin.end();
+const RECORDED = join(import.meta.dirname, "recorded", "answers.json");
 
 /** Starts a service and waits until it answers its health check (with the token). */
 async function start(name, cmd, args, opts, url, header) {
@@ -55,12 +47,6 @@ async function start(name, cmd, args, opts, url, header) {
 // mail server, which here is 127.0.0.1)
 const AUTHSERV_ID = "mx.example.test";
 
-// NCMail as Brevduva ships it (brevduva-patches.mjs: the changes the bundle makes that change answers)
-const node = await start("NCMail", process.execPath, ["--no-deprecation", "--import", join(import.meta.dirname, "brevduva-patches.mjs"), "--import", "tsx", "src/server.ts"], {
-  cwd: join(root, "ncmail", "apps", "api"),
-  env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3",
-    NCMAIL_OFFLINE_CHANGES: "1", NCMAIL_SNOOZE_TICK_MS: "1000", NCMAIL_AUTHSERV_ID: AUTHSERV_ID },
-}, "http://127.0.0.1:4191", "x-ncmail-desktop");
 const rust = await start("Rust", join(root, "target", "debug", "brevduva-service"), [], {
   env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3",
     BREVDUVA_SNOOZE_TICK_MS: "1000", BREVDUVA_AUTHSERV_ID: AUTHSERV_ID },
@@ -164,7 +150,7 @@ const account = { name: "Work", senderName: "Uno Uno", email: "u01@example.test"
 const nobody = "00000000-0000-4000-8000-000000000000";
 
 // step 3: a mailbox of its own for the sync, seeded with imapflow (NCMail's IMAP library) straight on the server
-const { ImapFlow } = createRequire(join(root, "ncmail", "apps", "api", "package.json"))("imapflow");
+const { ImapFlow } = createRequire(import.meta.url)("imapflow");
 const U2 = { host: "127.0.0.1", port: 11143, secure: false, auth: { user: "u02@example.test", pass: "test" }, logger: false };
 async function onServer(f) {
   const c = new ImapFlow(U2);
@@ -325,30 +311,11 @@ await onServer(async (c) => {
   await c.mailboxCreate("Kvitto");
   for (const m of [asking("node"), asking("rust"), listMail]) await c.append("Kvitto", m, []);
 });
-/**
- * Brings the same folders of two mailboxes (one per service) to the same next UID, so what is added next gets the same UIDs
- * in both: a run that stopped halfway leaves one ahead of the other. The filler messages go with the seeding's clear-out.
- */
-async function alignUids(users, folders) {
-  const conns = await Promise.all(users.map(async (user) => { const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } }); await c.connect(); return c; }));
-  try {
-    for (const f of folders) {
-      const next = await Promise.all(conns.map((c) => c.status(f, { uidNext: true }).then((s) => s.uidNext, () => null)));
-      if (next.includes(null)) continue;
-      const top = Math.max(...next);
-      for (const [i, c] of conns.entries()) {
-        for (let n = next[i]; n < top; n++) await c.append(f, crlf(["Subject: filler", "", "x", ""]), ["\\Deleted"]);
-        if (next[i] < top) { const lock = await c.getMailboxLock(f); try { await c.messageDelete("1:*").catch(() => {}); } finally { lock.release(); } }
-      }
-    }
-  } finally { for (const c of conns) await c.logout(); }
-}
-await alignUids(["u05@example.test", "u06@example.test"], ["INBOX", "Trash", "Junk", "Sent", "Drafts", "Archive"]);
-// step 7: a mailbox for each service (u05 for NCMail, u06 for Rust), the same in both, reached through a proxy of its own
+// step 7: a mailbox of its own (u06; NCMail's was u05), reached through a proxy of its own
 // that can be cut, so changes made while the mail server can't be reached are queued and sent later
 const ch = (date, subject, id) => crlf([`Date: ${date} Jan 2027 10:00:00 +0000`, "From: Bo <bo@example.test>", "To: me@example.test",
   `Subject: ${subject}`, `Message-ID: <${id}@example.test>`, "", `Om ${subject}.`, ""]);
-for (const user of ["u05@example.test", "u06@example.test"]) {
+for (const user of ["u06@example.test"]) {
   const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
   await c.connect();
   try {
@@ -364,7 +331,7 @@ for (const user of ["u05@example.test", "u06@example.test"]) {
   } finally { await c.logout(); }
 }
 const net = await import("node:net");
-// step 9: a mailbox for each service again (u07 for NCMail, u08 for Rust) with no folders of its own, no filters and a
+// step 9: another mailbox of its own (u08; NCMail's was u07) with no folders of its own, no filters and a
 // fresh "Delad" (so it is shared with nobody)
 async function sieveReset(user) {
   const sock = net.connect(14190, "127.0.0.1");
@@ -378,7 +345,7 @@ async function sieveReset(user) {
   }
   sock.destroy();
 }
-for (const user of ["u07@example.test", "u08@example.test"]) {
+for (const user of ["u08@example.test"]) {
   const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
   await c.connect();
   try {
@@ -390,12 +357,11 @@ for (const user of ["u07@example.test", "u08@example.test"]) {
   } finally { await c.logout(); }
   await sieveReset(user);
 }
-// step 10: signed and encrypted mail, made fresh with NCMail's own libraries (secure-fixtures.mjs), in a mailbox for each
-// service (u41 for NCMail, u42 for Rust; NCMail's own tests use u01–u20) whose account sends as uno@example.test, the address the keys are issued for
+// step 10: signed and encrypted mail (secure-fixtures.mjs: the recorded test keys and messages), in a mailbox of its own
+// (u42; NCMail's was u41) whose account sends as uno@example.test, the address the keys are issued for
 const { secureFixtures } = await import("./secure-fixtures.mjs");
-const sec10 = await secureFixtures(root);
-await alignUids(["u41@example.test", "u42@example.test"], ["INBOX", "Drafts", "Sent", "Trash"]);
-for (const user of ["u41@example.test", "u42@example.test"]) {
+const sec10 = await secureFixtures();
+for (const user of ["u42@example.test"]) {
   const c = new ImapFlow({ ...U2, auth: { user, pass: "test" } });
   await c.connect();
   try {
@@ -444,7 +410,7 @@ function proxy(port) {
   const down = () => new Promise((r) => { for (const x of open) x.destroy(); open.clear(); srv.close(() => r()); });
   return { up, down };
 }
-const proxies = [proxy(11205), proxy(11206)];
+const proxies = [proxy(11206)];
 for (const p of proxies) await p.up();
 const acc9 = { name: "Filter", senderName: "Filter", email: "{mbox9}",
   imap: { host: "127.0.0.1", port: 11143, security: "none", username: "{mbox9}", password: "test" },
@@ -470,7 +436,7 @@ const bySubject = (prefix) => (b) => Object.fromEntries(b.items.map((i) => [`${p
 /** A message waiting for an offline move has a placeholder UID of its own row (minus its id). */
 const waiting = (a) => ({ ...a, body: a.body && { ...a.body, items: a.body.items?.map((i) => ({ ...i, uid: Number(i.uid) < 0 ? "(waiting)" : i.uid })) } });
 
-// step 8: a calendar and an address book for each service on the test stack's Radicale (dav1 for NCMail, dav2 for Rust),
+// step 8: a calendar and an address book on the test stack's Radicale (dav2; NCMail's was dav1),
 // the same in both
 const RADICALE = "http://127.0.0.1:15232";
 async function radicale(user, path, method, body, headers = {}) {
@@ -500,8 +466,11 @@ const EVENTS = {
   "daily.ics": ics(["BEGIN:VEVENT", "UID:daily", "SUMMARY:Promenad", "DTSTART:20291220T070000Z", "DTEND:20291220T073000Z", "RRULE:FREQ=DAILY", "END:VEVENT"]),
   "broken.ics": ics(["BEGIN:VEVENT", "UID:broken", "SUMMARY:Trasig", "DTSTART:2030XXXX", "END:VEVENT"]),
 };
-for (const user of ["dav1", "dav2"]) {
-  for (const c of ["work/", "contacts/", "home/"]) await radicale(user, c, "DELETE");
+for (const user of ["dav2"]) {
+  // every collection of the user, those an earlier run added (a task list, say) too
+  const listed = await fetch(`${RADICALE}/${user}/`, { method: "PROPFIND", headers: { depth: "1", authorization: `Basic ${Buffer.from(`${user}:test`).toString("base64")}` } });
+  const own = [...(await listed.text()).matchAll(new RegExp(`<href>/${user}/([^<]+/)</href>`, "g"))].map((m) => m[1]);
+  for (const c of new Set(["work/", "contacts/", "home/", ...own])) await radicale(user, c, "DELETE");
   await radicale(user, "work/", "MKCALENDAR", `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/"><d:set><d:prop><d:displayname>Jobb</d:displayname><ic:calendar-color>#2E9E6AFF</ic:calendar-color></d:prop></d:set></c:mkcalendar>`);
   await radicale(user, "home/", "MKCALENDAR", `<?xml version="1.0"?><c:mkcalendar xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:set><d:prop><d:displayname>Hemma</d:displayname></d:prop></d:set></c:mkcalendar>`);
   await radicale(user, "contacts/", "MKCOL", `<?xml version="1.0"?><d:mkcol xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:set><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>Folk</d:displayname></d:prop></d:set></d:mkcol>`);
@@ -509,10 +478,12 @@ for (const user of ["dav1", "dav2"]) {
   for (const [name, ev] of Object.entries(EVENTS)) await radicale(user, `work/${name}`, "PUT", ev, { "content-type": "text/calendar" });
   await radicale(user, "home/semester.ics", "PUT", ics(["BEGIN:VEVENT", "UID:semester", "SUMMARY:Semester", "DTSTART;VALUE=DATE:20300114", "DTEND;VALUE=DATE:20300119", "END:VEVENT"]), { "content-type": "text/calendar" });
 }
-// step 11: a Nextcloud for each service (fake-nextcloud.mjs), its calendars and contacts those of that service's Radicale user
-const ncs = [await fakeNextcloud(18601, "dav1", RADICALE), await fakeNextcloud(18602, "dav2", RADICALE)];
-const ncOf = (v) => ncs[v.who === "node" ? 0 : 1];
+// step 11: a Nextcloud (fake-nextcloud.mjs), its calendars and contacts those of the Radicale user
+const ncs = [await fakeNextcloud(18602, "dav2", RADICALE)];
+const ncOf = () => ncs[0];
 // step 8: invitations by mail ("Inbjudan"), older than the two weeks that are added by themselves, so the checks add them
+// (a day before this run, to the second: the date of the newest invitation, and so of what lists it)
+const DAY_AGO = new Date(Math.floor((Date.now() - 86_400_000) / 1000) * 1000).toISOString();
 const AUTH_BO = "Authentication-Results: mx.example.test; spf=pass smtp.mailfrom=bo@example.test; dkim=pass header.d=example.test; dmarc=pass header.from=example.test";
 const invite = ({ subject, id, method, seq, extra = [], uid = "planering-2030", date = "Tue, 10 Nov 2026 09:00:00 +0000" }) => crlf([
   AUTH_BO, `Date: ${date}`, "From: Bo Ek <bo@example.test>", "To: u02@example.test", `Subject: ${subject}`,
@@ -544,7 +515,7 @@ await onServer(async (c) => {
   for (const m of [invite({ subject: "Inbjudan", id: "inv-req", method: "REQUEST", seq: 0 }), invite({ subject: "Ändrad", id: "inv-upd", method: "REQUEST", seq: 1, extra: ["COMMENT:nu kl 10"] }),
     invite({ subject: "Inställd", id: "inv-cancel", method: "CANCEL", seq: 2 }), vcsMail, tnefMail, plain,
     // new mail: added by itself
-    invite({ subject: "Ny inbjudan", id: "inv-new", method: "REQUEST", seq: 0, uid: "ny-2030", date: new Date(Date.now() - 86_400_000).toUTCString() })]) await c.append("Inbjudan", m, []);
+    invite({ subject: "Ny inbjudan", id: "inv-new", method: "REQUEST", seq: 0, uid: "ny-2030", date: new Date(DAY_AGO).toUTCString() })]) await c.append("Inbjudan", m, []);
 });
 /** Events that start at the same time come in the order the database keeps them, which neither service defines (their ids,
  * numbered in the order they came, are left out). */
@@ -671,7 +642,9 @@ const checks = [
     await c.mailboxRename("Arkiv/2026", "Arkiv/Gammalt");
   }) },
   { method: "POST", path: "/api/accounts/{u2}/sync" },
-  { path: "/api/folders/{inbox}/messages", until: listing(4) },
+  // still four, so wait for the changes themselves: the new one there, the one read seen
+  { path: "/api/folders/{inbox}/messages", until: (b) => listing(4)(b) && b.items.some((i) => i.subject === "Räkning 9")
+    && b.items.some((i) => i.subject === "Räkning 3" && i.seen) },
   { path: "/api/accounts/{u2}/folders", until: (b) => synced(b) && b.some((f) => f.path === "Arkiv/Gammalt") },
   { method: "POST", path: "/api/folders/{skrap}/sync" },
   { path: "/api/folders/{skrap}", until: (b) => !!b?.lastSyncedAt && !b.syncing },
@@ -1414,7 +1387,8 @@ const checks = [
   { run: async () => {
     // keys sorted: each service writes a request body's keys in its own order
     const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
-    const [a, b] = ncs.map((n) => JSON.stringify(sorted(n.state.written)).replace(/dav[12]/g, "(user)"));
+    const b = JSON.stringify(sorted(ncs[0].state.written)).replace(/dav[12]/g, "(user)");
+    const a = recorded.written;
     if (a !== b) failed++;
     console.log(`${a === b ? "same" : "DIFFERENT"}  what each service wrote to its Nextcloud${a === b ? "" : `\n  NCMail: ${a}\n  Rust:   ${b}`}`);
     if (a === b && process.env.SHOW === "written") console.log(`  both:   ${a}`);
@@ -1452,13 +1426,43 @@ const noPhoto = (v) => Array.isArray(v) ? v.map(noPhoto)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "photo").map(([k, x]) => [k, noPhoto(x)]))
   : v;
 let failed = 0;
-const state = new Map([[node, { ids: new Map(), vars: { who: "node", mbox9: "u07@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u05@example.test", pport: 11205, davuser: "dav1", mbox10: "u41@example.test", nc: "http://127.0.0.1:18601" } }], [rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test", nc: "http://127.0.0.1:18602" } }]]);
+// NCMail's answers, as the last run with its service recorded them, in the order of the checks: each with how many ids
+// it had numbered by then (where that drifts, the answers after it can't match), what it wrote to its Nextcloud, and the
+// date that run called a day ago
+const recorded = JSON.parse(readFileSync(RECORDED, "utf8"));
+let at = 0, drifted = false;
+/**
+ * An answer as kept (JSON: no undefined), with its UIDs numbered by first appearance in it and the day-old date of this
+ * run (or the recording's) named. The UIDs the mail server gives go on rising from run to run (the test mailboxes are
+ * emptied, not made anew), so a recorded one is never seen again.
+ */
+function settled(v, dayAgo) {
+  const seen = new Map();
+  // (a UID is one folder's: in a list of several folders' messages, each says which)
+  const walk = (x, key, folder = "") => {
+    if (key === "uid" && (typeof x === "string" ? /^\d+$/.test(x) : Number.isInteger(x) && x > 0)) {
+      const k = `${folder}:${x}`;
+      if (!seen.has(k)) seen.set(k, `(uid ${seen.size + 1})`);
+      return seen.get(k);
+    }
+    if (x === dayAgo) return "(a day ago)";
+    if (Array.isArray(x)) return x.map((y) => walk(y));
+    if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, y]) => [k, walk(y, k, x.folderId ?? "")]));
+    return x;
+  };
+  return walk(v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+}
+const state = new Map([[rust, { ids: new Map(), vars: { who: "rust", mbox9: "u08@example.test", nope: "00000000-0000-4000-8000-000000000000", mbox: "u06@example.test", pport: 11206, davuser: "dav2", mbox10: "u42@example.test", nc: "http://127.0.0.1:18602" } }]]);
 try {
   for (const c of checks) {
     if (c.run) { await c.run(); continue; }
     const { method = "GET", path, body, save, compare = (x) => x, token = "ok", until, known, mail, upload, before } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
+    const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     const answers = [];
-    for (const svc of [node, rust]) {
+    const r = recorded.answers[at++];
+    if (r?.label !== label) throw new Error(`the recorded answers are for other checks: ${JSON.stringify(r?.label)} where this run asks ${label}`);
+    answers.push(r.answer);
+    for (const svc of [rust]) {
       const st = state.get(svc);
       if (before) await before(st.vars);
       const fill = (s) => s.replace(/\{(\w+)\}/g, (_, k) => st.vars[k] ?? `{${k}}`);
@@ -1477,16 +1481,21 @@ try {
       // and opened by the judge (NCMail's own code, with every party's keys)
       if (c.inspect) a = { ...a, judged: await judged(c.inspect) };
       const own = noPhoto(svc === rust ? newer(a) : a);
-      answers.push(compare(strip(colourWritten ? noCalendarColour(own) : own, st.ids)));
+      // only what is compared is numbered: ids in what a check leaves out (a list it only asks the status of) would
+      // otherwise count, and the recorded side saw those lists in a mailbox both services shared
+      answers.push(strip(compare(colourWritten ? noCalendarColour(own) : own), st.ids));
     }
-    const [a, b] = answers;
+    if (state.get(rust).ids.size !== r.ids && !drifted) {
+      drifted = true;
+      console.log(`numbering drifts at ${label}: ${r.ids} ids recorded by now, ${state.get(rust).ids.size} here`);
+    }
+    const [a, b] = answers.map((x, i) => settled(x, i === 0 ? recorded.dayAgo : DAY_AGO));
     const same = isDeepStrictEqual(a, b);
     if (!same && known) {
       console.log(`known     ${method} ${path}: ${known}`);
       continue;
     }
     if (!same) failed++;
-    const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  NCMail: ${JSON.stringify(a)}\n  Rust:   ${JSON.stringify(b)}`}`);
     // SHOW=<text>: print the (matching) answer of checks whose label contains it
     if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${String(JSON.stringify(a)).slice(0, Number(process.env.SHOW_CHARS) || 600)}`);
@@ -1494,10 +1503,10 @@ try {
 } finally {
   for (const p of proxies) await p.down().catch(() => {});
   for (const n of ncs) await n.close().catch(() => {});
-  node.child.kill();
   rust.child.kill();
   rmSync(data, { recursive: true, force: true });
 }
 const asked = checks.filter((c) => !c.run).length;
+if (at !== recorded.answers.length) { failed++; console.log(`${recorded.answers.length - at} recorded answers were not asked for`); }
 console.log(failed ? `${failed} of ${asked} answers differ` : `all ${asked} answers are the same`);
 process.exit(failed ? 1 : 0);

@@ -1,9 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changelogSection, changesUrl, highlights, justUpdated, manualDownload, noticeFor, noticeKey, previousVersion } from "../src/notice.ts";
+import { changelogSection, changesUrl, highlights, justUpdated, manualDownload, noticeFor, noticeKey, previousVersion, type UpdateState } from "../src/notice.ts";
 import { noticeContent } from "../src/noticeview.ts";
 import type { Release } from "../src/update.ts";
-import type { UpdateState } from "../src/updater.ts";
 
 const release: Release = {
   tag_name: "v1.2.0", html_url: "https://github.com/martindahlswe/brevduva/releases/tag/v1.2.0",
