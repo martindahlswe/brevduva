@@ -17,6 +17,7 @@ import { desktop } from "./embed.ts";
 import { usePref } from "./prefs.ts";
 import { useSplitInbox } from "./screener.ts";
 import { LIST_LAYOUTS, LayoutIcon } from "./listLayout.tsx";
+import { DEFAULT_COLS, SHOW_FIELDS, parseCols, parseShow, stringifyCols } from "./listColumns.ts";
 import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
@@ -322,6 +323,9 @@ function MessageListSettings() {
   const [groups, setGroups] = useSavedPref("listGroupDates");
   const [lines, setLines] = useSavedPref("listPreviewLines");
   const [pane, setPane] = useSavedPref("readingPane");
+  const [colsRaw, setColsRaw] = useSavedPref("listColumns");
+  const [showRaw, setShowRaw] = useSavedPref("listShow");
+  const show = parseShow(showRaw);
   return (
     <section className="card">
       <h3>{t("Message list")}</h3>
@@ -340,6 +344,19 @@ function MessageListSettings() {
           <div className="seg w-auto">
             <button className={lines === 1 ? "on" : ""} aria-pressed={lines === 1} onClick={() => setLines(1)}>{tn("{count} line", "{count} lines", 1)}</button>
             <button className={lines === 2 ? "on" : ""} aria-pressed={lines === 2} onClick={() => setLines(2)}>{tn("{count} line", "{count} lines", 2)}</button>
+          </div>
+        </Field>
+      )}
+      {layout === "table" ? (
+        <Field group label={t("Columns")} hint={t("Right-click the column headings, or choose View › Columns… above the list, to pick, order and size them.")}>
+          <div><button className="btn sm" disabled={stringifyCols(parseCols(colsRaw)) === stringifyCols(DEFAULT_COLS)} onClick={() => setColsRaw("")}>{t("Reset columns")}</button></div>
+        </Field>
+      ) : (
+        <Field group label={t("Show in list")} hint={t("Also in the list's View menu.")}>
+          <div className="show-checks">
+            {SHOW_FIELDS.map((f) => { const on = show[layout][f.id]; return (
+              <label key={f.id}><input type="checkbox" checked={on} onChange={() => setShowRaw(JSON.stringify({ ...show, [layout]: { ...show[layout], [f.id]: !on } }))} />{t(f.label)}</label>
+            ); })}
           </div>
         </Field>
       )}

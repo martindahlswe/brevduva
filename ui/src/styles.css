@@ -333,7 +333,8 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .layout-compact .msg-subject { grid-area: subject; min-width: 0; }
 .layout-compact .msg-date { grid-area: date; }
 /* Table: columns, sortable from their headings */
-.layout-table { --tcols: 16px 16px minmax(90px, 22%) minmax(0, 1fr) minmax(0, 13%) minmax(72px, auto) 58px; }
+/* the columns: MailView sets --tcols on the list pane from the saved choice (listColumns.ts: tableTemplate); this is the default */
+.layout-table { --tcols: 16px 16px 200px minmax(0, 1fr) 120px 110px 64px; }
 .table-head, .layout-table .msg-row .msg { display: grid; grid-template-columns: var(--tcols); align-items: center; column-gap: 10px; padding: 0 12px 0 46px; }
 .layout-table .msg-row .msg { flex-direction: row; }
 .layout-table .msg-row { border-bottom-color: color-mix(in srgb, var(--c-text) 6%, var(--c-bg)); }
@@ -347,6 +348,36 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .layout-table .tc-size, .table-head .tc-size { justify-self: end; font-size: 12px; color: var(--c-muted); font-variant-numeric: tabular-nums; }
 .layout-table .msg.unseen .msg-date { color: var(--c-text); font-weight: 600; }
 .layout-table .list-scroll { border-top: 0; }
+.table-head .th-cell { position: relative; display: flex; align-items: center; min-width: 0; height: 100%; }
+.table-head .th-cell.tc-size { justify-self: stretch; justify-content: flex-end; }
+.table-head .th-cell.tc-attach { justify-content: center; }
+.col-handle { position: absolute; top: 5px; bottom: 5px; right: -8px; width: 6px; z-index: 2; cursor: col-resize; border-radius: 3px; touch-action: none; }
+.col-handle::after { content: ""; position: absolute; left: 2.5px; top: 0; bottom: 0; width: 1px; background: var(--c-border-strong); }
+.col-handle:hover, .col-handle:focus-visible, body.resizing .col-handle:active { background: var(--c-primary); }
+.col-handle:hover::after, .col-handle:focus-visible::after { display: none; }
+.col-handle:focus-visible { outline: none; box-shadow: var(--ring); }
+.layout-table .tc-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--c-muted); }
+.msg-size { color: var(--c-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.menu-heading { padding: 6px 10px 2px 34px; font-size: 11.5px; font-weight: 600; color: var(--c-muted); }
+/* Settings › Message list › Show in list */
+.show-checks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.show-checks label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+/* the Columns menu (TableColumns.tsx) */
+.cols-menu { position: fixed; z-index: 90; width: 270px; padding: 10px; background: var(--c-bg); border-radius: var(--r-lg); box-shadow: var(--shadow-md); font-size: 13px; }
+.cols-title { font-weight: 600; }
+.cols-hint { font-size: 12px; margin-top: 2px; }
+.cols-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 1px; }
+.cols-row { display: flex; align-items: center; gap: 4px; padding: 1px 2px 1px 4px; border-radius: 6px; }
+.cols-row:hover { background: var(--c-hover); }
+.cols-row.dragging { opacity: .45; }
+.cols-row.drop-before { box-shadow: inset 0 2px 0 var(--c-primary); }
+.cols-row.drop-after { box-shadow: inset 0 -2px 0 var(--c-primary); }
+.cols-grip { align-self: stretch; display: grid; place-items: center; width: 16px; cursor: grab; color: var(--c-muted); font-size: 10px; letter-spacing: -3px; user-select: none; touch-action: none; }
+.cols-row.dragging .cols-grip { cursor: grabbing; }
+.cols-check { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; cursor: pointer; }
+.cols-check .hint { font-size: 11.5px; }
+.cols-check .icon { color: var(--c-muted); }
+.cols-foot { display: flex; justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--c-border); }
 /* Settings: the layout picker */
 .layout-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .layout-pick button { display: grid; justify-items: start; gap: 4px; padding: 10px 12px; border: 1px solid var(--c-border-strong); border-radius: var(--r); background: var(--c-bg); color: var(--c-text); text-align: left; cursor: pointer; font: inherit; font-size: 13px; }

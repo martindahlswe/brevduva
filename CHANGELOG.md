@@ -6,6 +6,17 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Columns in the Table layout.** Drag a column's right edge to make it wider or narrower (double-click puts it
+  back; with the keyboard, focus the edge and use the arrow keys). Right-click the column headings, or choose
+  View › Columns…, to pick which columns show (Attachment, From, Subject, Labels, Account, Folder, Date, Size) and
+  their order: drag them, or use Move up / Move down (Alt+Up / Alt+Down). Reset columns brings back the defaults.
+  There is no To column: the message list doesn't carry the recipients.
+- **Show in list.** The Comfortable, Compact and With preview layouts each have their own choice of what a row
+  shows besides sender, subject and date: labels, the attachment icon, the size and the account. It's in the View
+  menu and in Settings › Appearance › Message list, where With preview also picks one or two lines of preview text.
+
 ## [1.2.6] - 2026-12-14
 
 ### Security

@@ -139,6 +139,8 @@ export function DialogProvider({ children }: { children: React.ReactNode }) {
 
 // ------------------------------------------------------------------ menus
 export interface MenuItem { label: string; icon?: IconName; onClick?: () => void; checked?: boolean; danger?: boolean; hint?: string; /** secondary text such as a time ("Tue 08:00"), shown plain, not as a key */ detail?: string; disabled?: boolean; divider?: boolean; /** a submenu (right-click menus) */ children?: MenuItem[]; /** with `children`: a type-to-filter box */ filterable?: boolean;
+  /** a section's heading inside a menu (not chosen; `label` is its text) */
+  heading?: boolean;
   /** right-click menus: a row of icon buttons (each needs an icon; its label is the tooltip). `label` names the row for screen readers. */
   row?: MenuItem[] }
 
@@ -154,8 +156,8 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
   useEffect(() => { if (!open) { setQ(""); setHi(0); } }, [open]);
   const showFilter = !!filterable && items.length > 7;
   const needle = q.trim().toLowerCase();
-  const visible = needle ? items.filter((it) => !it.divider && it.label.toLowerCase().includes(needle)) : items;
-  const pickable = visible.filter((it) => !it.divider && !it.disabled);
+  const visible = needle ? items.filter((it) => !it.divider && !it.heading && it.label.toLowerCase().includes(needle)) : items;
+  const pickable = visible.filter((it) => !it.divider && !it.disabled && !it.heading);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLDivElement>(null);
@@ -198,7 +200,7 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
               }} />
           )}
           {needle && visible.length === 0 && <div className="hint" style={{ padding: "8px 10px" }}>{t("Nothing matches “{query}”", { query: q })}</div>}
-          {visible.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : (
+          {visible.map((it, i) => it.divider ? <div key={i} className="menu-sep" role="separator" /> : it.heading ? <div key={i} className="menu-heading" role="presentation">{it.label}</div> : (
             <button key={i} {...itemRole(it)} tabIndex={-1} className={`menu-item${it.danger ? " danger" : ""}${showFilter && needle && pickable[hi] === it ? " hi" : ""}`} disabled={it.disabled} onClick={() => choose(it)}>
               <span className="menu-check">{it.checked && <Icon name="check" size={14} />}</span>
               {it.icon && <Icon name={it.icon} size={15} />}
