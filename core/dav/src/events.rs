@@ -1620,7 +1620,10 @@ pub fn merge(objects: &[String], name: &str) -> String {
 
 /// The events of an iCalendar file as calendar objects to store, one per UID (a series with its changed
 /// occurrences), each with the time zones it names: (UID, object). An event without a UID gets one from `new_uid`.
-/// METHOD (an invitation's) is left out: what is imported is the events, not an answer to give.
+/// METHOD (an invitation's) is left out: what is imported is the events, not an answer to give. So are the organizer
+/// and the people invited (in any form, with a group in front of the name too): a calendar server that sends
+/// invitations itself (RFC 6638) would otherwise email everyone the file names, in your name, when the file names you
+/// as the organizer. An imported event is your own copy, with nobody invited.
 pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(String, String)>> {
     let root = match ical::parse(ics) {
         Ok(r) if r.name == "vcalendar" => r,
@@ -1637,6 +1640,7 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
             return refuse(400, format!("This file has more than {MAX_IMPORT} events; at most {MAX_IMPORT} can be imported at once."));
         }
         let mut ev = ev.clone();
+        drop_people(&mut ev);
         let mut uid = ev.text("uid").trim().to_string();
         if uid.is_empty() {
             uid = new_uid();
@@ -1681,6 +1685,19 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
         out.push((uid, obj.to_ics()));
     }
     Ok(out)
+}
+
+/// The organizer and attendee lines taken out of a component and everything inside it (an email alarm names people
+/// too). A name is compared without a group in front (`X.ATTENDEE`) and without blanks around it, as a server may read it.
+fn drop_people(c: &mut Comp) {
+    c.props.retain(|p| {
+        let name = p.name.trim();
+        let bare = name.rsplit('.').next().unwrap_or(name).trim();
+        !bare.eq_ignore_ascii_case("organizer") && !bare.eq_ignore_ascii_case("attendee")
+    });
+    for sub in &mut c.comps {
+        drop_people(sub);
+    }
 }
 
 /// Events (series, each with its changed occurrences) one .ics file may bring in.
@@ -2287,6 +2304,21 @@ mod series {
         assert_eq!(objs.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["new1", "w"]);
         assert!(!objs[0].1.contains("METHOD") && objs[0].1.contains("UID:new1"));
         assert_eq!(import_objects("hello", String::new).unwrap_err().status, 400);
+    }
+
+    /// An imported file names nobody to invite, so a server that sends invitations itself has no one to email.
+    #[test]
+    fn an_imported_event_invites_nobody() {
+        let file = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:spam\r\nDTSTART:20261201T100000Z\r\nSUMMARY:Hi\r\n\
+            ORGANIZER;CN=Me:mailto:me@x.org\r\nATTENDEE;RSVP=TRUE:mailto:a@victims.example\r\nX.ATTENDEE:mailto:b@victims.example\r\n\
+            grp.Organizer:mailto:me@x.org\r\nBEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT5M\r\nATTENDEE:mailto:c@victims.example\r\nEND:VALARM\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let objs = import_objects(file, String::new).unwrap();
+        let o = objs[0].1.to_lowercase();
+        assert!(!o.contains("organizer") && !o.contains("attendee") && !o.contains("victims"), "{o}");
+        assert!(o.contains("summary:hi") && o.contains("begin:valarm"), "{o}");
+        let (org, people) = people(&objs[0].1).unwrap();
+        assert!(org.is_empty() && people.is_empty());
     }
 
     #[test]

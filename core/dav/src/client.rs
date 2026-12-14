@@ -105,7 +105,7 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
 }
 
-/// One request; redirects are followed (for /.well-known) only on the same host and never from https to http.
+/// One request; redirects are followed (for /.well-known) only on the same origin (scheme, host and port).
 pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response, DavError> {
     let mut u = Url::parse(url).map_err(|_| fail(400, "That is not a web address."))?;
     let http = client();
@@ -131,11 +131,13 @@ pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response
         if init.follow && [301, 302, 303, 307, 308].contains(&status) && hop < 5 {
             let Some(loc) = r.headers().get("location").and_then(|v| v.to_str().ok()) else { break };
             let next = u.join(loc).map_err(|_| fail(502, format!("{host} kept redirecting.")))?;
-            if next.host_str() != u.host_str() {
-                return Err(fail(400, format!("{host} sends calendar and contacts requests to {}. Enter that address instead.", host_of(&next))));
-            }
             if u.scheme() == "https" && next.scheme() != "https" {
                 return Err(fail(400, format!("{host} redirects to an unencrypted address, so the sign-in was stopped.")));
+            }
+            // the password goes along, so only on the same origin: another host, port or scheme is another server
+            if next.origin() != u.origin() {
+                let to = if next.host_str() == u.host_str() { format!("{}://{}", next.scheme(), host_of(&next)) } else { host_of(&next) };
+                return Err(fail(400, format!("{host} sends calendar and contacts requests to {to}. Enter that address instead.")));
             }
             u = next;
             continue;
@@ -467,6 +469,10 @@ pub struct Collection {
     pub name: String,
     pub color: String,
     pub read_only: bool,
+    /// Someone else owns it (the server names an owner other than you): a book or calendar shared with you, or one the
+    /// server makes up (as Nextcloud's of everyone's profiles). Others can write into it, so what it holds is not taken
+    /// as yours. False when the server doesn't say.
+    pub shared: bool,
     /// What a calendar may hold ("VEVENT", "VTODO"…, upper case); empty when the server doesn't say.
     pub components: Vec<String>,
 }
@@ -499,14 +505,29 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
     let r = request(
         c,
         home,
-        Request::xml("PROPFIND", "1", propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>")),
+        Request::xml(
+            "PROPFIND",
+            "1",
+            propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/>"),
+        ),
     )
     .await?;
     if r.status != 207 {
         return Err(fail(502, format!("The server answered {} when listing your {}.", r.status, if kind == "calendar" { "calendars" } else { "address books" })));
     }
+    Ok(collections_in(&r.body, &r.url, kind))
+}
+
+/// A principal's address, to compare two of them: absolute, decoded, without a trailing slash. None when there's none
+/// or it's on another origin.
+fn principal_of(href: &str, base: &str) -> Option<String> {
+    same_origin(href, base).map(|u| decode_component(&u).trim_end_matches('/').to_string())
+}
+
+/// The collections of `kind` in a home's PROPFIND answer (`base`: the address that answered).
+fn collections_in(body: &str, base: &str, kind: &str) -> Vec<Collection> {
     let mut out = Vec::new();
-    for x in multistatus(&r.body) {
+    for x in multistatus(body) {
         let types: Vec<String> = x.prop("resourcetype").map(|p| p.children.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
         if !types.iter().any(|t| t == kind) {
             continue;
@@ -526,14 +547,20 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
             }
             None => false,
         };
-        let Some(url) = same_origin(&x.href, &r.url) else { continue };
+        // the owner (RFC 3744 §5.1) against who you are: only when the server says both, so a server that doesn't
+        // keeps every collection as yours
+        let shared = match (principal_of(&x.href_in("owner"), base), principal_of(&x.href_in("current-user-principal"), base)) {
+            (Some(owner), Some(me)) => owner != me,
+            _ => false,
+        };
+        let Some(url) = same_origin(&x.href, base) else { continue };
         let ct = x.text("calendar-color");
         let color = color_of(&ct);
         let last = url.trim_end_matches('/').rsplit('/').next().map(decode_component).unwrap_or_default();
         let name = [x.text("displayname"), last, if kind == "calendar" { "Calendar".into() } else { "Contacts".into() }].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-        out.push(Collection { url, name, color, read_only, components });
+        out.push(Collection { url, name, color, read_only, shared, components });
     }
-    Ok(out)
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -707,6 +734,49 @@ mod tests {
         assert_eq!(schedule_response(answer)[0].recipient, "mailto\u{e9}x@y");
     }
 
+    /// A server that answers each request with `answer(request)` and sends what it was asked over the channel.
+    async fn answering(answer: impl Fn(&str) -> String + Send + 'static) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut t, _)) = l.accept().await {
+                let mut buf = vec![0; 8192];
+                let n = t.read(&mut buf).await.unwrap_or(0);
+                let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = t.write_all(answer(&asked).as_bytes()).await;
+                let _ = tx.send(asked);
+            }
+        });
+        (port, rx)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_port_does_not_take_the_password_along() {
+        const DONE: &str = "HTTP/1.1 207 Multi-Status\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let moved = |to: &str| format!("HTTP/1.1 301 Moved\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let (other, mut other_seen) = answering(|_| DONE.into()).await;
+        let elsewhere = moved(&format!("http://127.0.0.1:{other}/dav/"));
+        let (port, _) = answering(move |_| elsewhere.clone()).await;
+        let c = Creds { username: "me".into(), password: "secret".into() };
+        let mut req = Request::new("PROPFIND");
+        req.follow = true;
+        let e = request(&c, &format!("http://127.0.0.1:{port}/.well-known/caldav"), req).await.err().expect("refused");
+        assert_eq!(e.status, 400);
+        assert!(e.message.contains(&format!("127.0.0.1:{other}")), "{}", e.message);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(other_seen.try_recv().is_err(), "the other port was asked");
+        // on the same origin the redirect is followed, password and all
+        let (port, mut seen) = answering(move |asked| if asked.contains("/.well-known/") { moved("/dav/") } else { DONE.into() }).await;
+        let mut req = Request::new("PROPFIND");
+        req.follow = true;
+        let r = request(&c, &format!("http://127.0.0.1:{port}/.well-known/caldav"), req).await.unwrap();
+        assert_eq!((r.status, r.url), (207, format!("http://127.0.0.1:{port}/dav/")));
+        seen.recv().await.unwrap();
+        assert!(seen.recv().await.unwrap().to_ascii_lowercase().contains("authorization: basic"));
+    }
+
     #[test]
     fn answers() {
         let body = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response><d:href>/cal/u/work/</d:href>
@@ -727,6 +797,32 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         assert_eq!(dav_url("dav.example.com/x").unwrap(), "https://dav.example.com/x");
         assert_eq!(dav_url("ftp://x").unwrap_err().status, 400);
         assert_eq!(decode_component("Min%20kalender"), "Min kalender");
+    }
+
+    #[test]
+    fn a_book_someone_else_owns_is_marked_shared() {
+        // as Nextcloud (Sabre) lists an address book home: your own book, one Bo shared with you (writable), the
+        // server's book of everyone's profiles, and a book of a server that names no owner
+        let book = |href: &str, owner: Option<&str>, me: Option<&str>| {
+            format!(
+                r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>
+                <d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege></d:current-user-privilege-set>{}{}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#,
+                owner.map(|o| format!("<d:owner><d:href>{o}</d:href></d:owner>")).unwrap_or_default(),
+                me.map(|m| format!("<d:current-user-principal><d:href>{m}</d:href></d:current-user-principal>")).unwrap_or_default(),
+            )
+        };
+        let me = Some("/remote.php/dav/principals/users/ann/");
+        let body = format!(
+            r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">{}{}{}{}</d:multistatus>"#,
+            book("/remote.php/dav/addressbooks/users/ann/contacts/", Some("/remote.php/dav/principals/users/ann"), me),
+            book("/remote.php/dav/addressbooks/users/ann/team_shared_by_bo/", Some("/remote.php/dav/principals/users/bo/"), me),
+            book("/remote.php/dav/addressbooks/users/ann/z-server-generated--system/", Some("https://cloud.test/remote.php/dav/principals/system/system/"), me),
+            book("/remote.php/dav/addressbooks/users/ann/other/", None, me),
+        );
+        let found = collections_in(&body, "https://cloud.test/remote.php/dav/addressbooks/users/ann/", "addressbook");
+        let shared: Vec<(&str, bool)> = found.iter().map(|c| (c.name.as_str(), c.shared)).collect();
+        assert_eq!(shared, [("contacts", false), ("team_shared_by_bo", true), ("z-server-generated--system", true), ("other", false)]);
+        assert!(found.iter().all(|c| !c.read_only));
     }
 
     #[test]

@@ -62,14 +62,19 @@ pub(crate) fn cancel_replied(c: &rusqlite::Connection, account: Option<&str>) ->
     c.execute(&format!("delete from follow_ups as f where (?1 is null or f.account_id = ?1) and {REPLIED}"), params![account])
 }
 
-/// Where a copy of the sent message is: (folder id, path, UID, in the Inbox), the Inbox's first, then Sent's.
+/// Where a copy of the sent message is: (folder id, path, UID, in the Inbox), Sent's first, then the Inbox's (a message
+/// sent to yourself when Sent has no copy). It must be your own: the one in Sent, or one from one of your addresses.
+/// Anyone who got the message knows its Message-ID and can send a message of their own with it, which must never be
+/// brought back as yours.
 fn copy_of(c: &rusqlite::Connection, account: &str, key: &str) -> rusqlite::Result<Option<(i64, String, i64, bool)>> {
     c.query_row(
         "select f.id, f.path, m.uid, coalesce(f.special_use, '') = '\\Inbox' from thread_keys k
            join messages m on m.thread_id = k.thread_id join folders f on f.id = m.folder_id
          where k.account_id = ?1 and k.msgid = ?2 and f.account_id = ?1 and lower(m.message_id) = ?2 and m.uid > 0
            and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\Drafts')
-         order by coalesce(f.special_use, '') = '\\Inbox' desc, coalesce(f.special_use, '') = '\\Sent' desc, m.id limit 1",
+           and (coalesce(f.special_use, '') = '\\Sent'
+                or lower(m.from_addr) in (select lower(email) from identities where account_id = ?1 union select lower(email) from accounts where id = ?1))
+         order by coalesce(f.special_use, '') = '\\Sent' desc, coalesce(f.special_use, '') = '\\Inbox' desc, m.id limit 1",
         params![account, key],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )
@@ -285,7 +290,7 @@ impl Core {
 
     /// Puts the sent message `key` back at the top of the account's Inbox, unread: a copy of it is added to the Inbox
     /// with today's Date (and so today's arrival time), so it sorts as new mail and is announced as such. A copy that
-    /// was in the Inbox already (sent to yourself) is replaced by the new one.
+    /// was in the Inbox already (sent to yourself, with no copy in Sent) is replaced by the new one.
     async fn bring_back(&self, account_id: &str, key: &str) -> Result<(), Missed> {
         let (a, k) = (account_id.to_string(), key.to_string());
         let found = self.read(move |c| copy_of(c, &a, &k)).await.map_err(Missed::Later)?;
@@ -478,14 +483,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_sent_copy_is_found_inbox_first() {
+    fn the_sent_copy_is_found_sent_first() {
         let c = db();
-        add(&c, 2, 7, "<me1@x.test>", "", &[], "me@x.test", 10_000);
-        assert_eq!(copy_of(&c, "a", "<me1@x.test>").unwrap(), Some((2, "Sent".into(), 7, false)));
-        // a copy to yourself in the Inbox is the one marked unread
+        // a copy to yourself in the Inbox is the one brought back when Sent has none
         add(&c, 1, 3, "<me1@x.test>", "", &[], "me@x.test", 10_000);
         assert_eq!(copy_of(&c, "a", "<me1@x.test>").unwrap(), Some((1, "INBOX".into(), 3, true)));
+        add(&c, 2, 7, "<me1@x.test>", "", &[], "me@x.test", 10_000);
+        assert_eq!(copy_of(&c, "a", "<me1@x.test>").unwrap(), Some((2, "Sent".into(), 7, false)));
         assert_eq!(copy_of(&c, "a", "<nothere@x.test>").unwrap(), None);
+    }
+
+    #[test]
+    fn a_strangers_message_with_the_same_message_id_is_never_brought_back() {
+        let c = db();
+        // someone who got my message sends one of their own with its Message-ID: it is not my sent message
+        add(&c, 1, 4, "<me1@x.test>", "", &[], "eva@z.test", 9_000);
+        assert_eq!(copy_of(&c, "a", "<me1@x.test>").unwrap(), None);
+        // my own copy in Sent is the one, even when theirs is in the Inbox
+        add(&c, 2, 7, "<me1@x.test>", "", &[], "me@x.test", 10_000);
+        assert_eq!(copy_of(&c, "a", "<me1@x.test>").unwrap(), Some((2, "Sent".into(), 7, false)));
     }
 
     #[tokio::test]

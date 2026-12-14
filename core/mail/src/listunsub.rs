@@ -233,6 +233,9 @@ mod tests {
         assert_eq!(offer(Some(&u), &[], None, "a@shop.test").unwrap(), Offer { method: "mail", target: "u@shop.test".into() });
         assert!(offer(Some(&u), &[], Some("\\Junk"), "a@shop.test").is_none());
         assert_eq!(mailto_address(Some("mailto:a%40b.test")), Some("a@b.test".into()));
+        // a line break written into the address is no address (it would add a header line to the mail sent)
+        assert_eq!(mailto_address(Some("mailto:u@shop.test%0D%0ABcc:%20x@y.test")), None);
+        assert_eq!(mailto_address(Some("mailto:u%0D@shop.test")), None);
         assert_eq!(parse_list_post(&lines(&[("list-post", "List-Post: <mailto:list@x.test>")])), Some("list@x.test".into()));
         assert_eq!(parse_list_post(&lines(&[("list-post", "List-Post: NO")])), None);
     }

@@ -285,8 +285,10 @@ fn mail_in(i: &mut In, draft: bool) -> Mail {
         subject: i.string("subject").unwrap_or_default(),
         text: i.string("text").unwrap_or_default(),
         html,
-        in_reply_to: i.string("inReplyTo"),
-        references: i.strings("references"),
+        // copied from the message replied to, so from its sender: an id that isn't one clean <id> (a line break in it
+        // would add a header line to the reply) is left out, and the reply goes without it
+        in_reply_to: i.string("inReplyTo").and_then(|r| compose::msg_id(&r)),
+        references: i.strings("references").iter().filter_map(|r| compose::msg_id(r)).collect(),
         attachments: attachments_in(i),
         read_receipt: i.bool("readReceipt").unwrap_or(false),
         autocrypt: None,
@@ -935,6 +937,26 @@ mod tests {
         let m = mail_in(&mut i, false);
         assert_eq!(m.to.len(), 1);
         assert_eq!(i.issues.len(), 1);
+    }
+
+    /// The ids a reply carries come from the message replied to: one with a line break or white space in it, or
+    /// more than one id in one, is left out (the reply is still sent), and the rest go on as they were.
+    #[tokio::test]
+    async fn a_reply_to_a_message_with_a_broken_id_goes_without_it() {
+        let v = json!({
+            "to": ["bo@example.test"], "text": "Hej",
+            "inReplyTo": "<a@x.test\rX-Added: 1>",
+            "references": ["<ok@x.test>", "<b@x.test\nBcc: evil@x.test>", "<c d@x.test>", "<e@x.test> <f@x.test>"],
+        });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, false);
+        i.done().unwrap();
+        assert_eq!(m.in_reply_to, None);
+        assert_eq!(m.references, vec!["<ok@x.test>".to_string()]);
+        let v = json!({ "to": ["bo@example.test"], "inReplyTo": "<a@x.test>", "references": ["b@x.test"] });
+        let mut i = In::new(&v);
+        let m = mail_in(&mut i, true);
+        assert_eq!((m.in_reply_to.as_deref(), m.references), (Some("<a@x.test>"), vec!["<b@x.test>".to_string()]));
     }
 
     fn me() -> Sender {

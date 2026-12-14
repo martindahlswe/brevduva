@@ -37,6 +37,7 @@ import { listWaitsForSplit } from "./splitStore.ts";
 import { useVips, vipMenuItem, VIP_FOLDER } from "./vips.tsx";
 import { fmtNumber, serverText, t, tn, tNode, useLang } from "./i18n.ts";
 import { locale } from "./format.ts";
+import { BULK, MESSAGE, startMailDrag } from "./mailDrag.ts";
 
 const PAGE = 50;
 const LATER_PAGE = 150;
@@ -874,11 +875,11 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   // dragging a selected row drags the whole selection onto a folder in the sidebar
   const dragPayload = (m: MessageItem, key: string) => {
     if (checked.has(key) && checked.size > 1 && !wholeFolder) {
-      return { type: "text/ncmail-bulk", data: JSON.stringify({
+      return { type: BULK, data: JSON.stringify({
         messageIds: selectedItems.filter((i) => !(threadMode && i.threadId)).map((i) => i.id),
         threadIds: selectedItems.filter((i) => threadMode && i.threadId).map((i) => i.threadId), folderId: folder.id }) };
     }
-    return { type: "text/ncmail-message", data: m.id };
+    return { type: MESSAGE, data: m.id };
   };
 
   // ---- keyboard ----
@@ -992,7 +993,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       openRow(index);
     },
     toggle: toggleRow, context: onRowContext, hover: prefetchSoon, leave: () => clearTimeout(hoverTimer.current),
-    drag: (e, m, key) => { const d = dragPayload(m, key); e.dataTransfer.setData(d.type, d.data); e.dataTransfer.effectAllowed = "move"; },
+    drag: (e, m, key) => { const d = dragPayload(m, key); e.dataTransfer.setData(d.type, d.data); e.dataTransfer.effectAllowed = "move"; startMailDrag(d.type, d.data); },
     unsubscribe: (m) => { unsubscribeRow(m.id, dialog, toast); },
   };
   const rowFns = useMemo<RowFns>(() => ({

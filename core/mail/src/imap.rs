@@ -106,6 +106,10 @@ pub enum ImapError {
 /// command fails as a lost connection (the next sync connects again); the rest of the sync goes on.
 const MAX_UNTAGGED: usize = 2_000_000;
 
+/// Said when the server advertises LOGINDISABLED: it takes no password on an unencrypted connection.
+pub(crate) const LOGIN_DISABLED: &str =
+    "The mail server doesn't accept a password on an unencrypted connection. Choose TLS or STARTTLS for it under Security.";
+
 /// A signed-in connection.
 pub struct Session {
     stream: Stream,
@@ -145,6 +149,8 @@ impl Session {
         let tcp = TcpStream::connect((server.host.as_str(), server.port))
             .await
             .map_err(|e| ImapError::Connect(crate::connect_error(WHAT, &server.host, server.port, &e)))?;
+        // without encryption a password only goes to this computer or the local network: the address connected to
+        let plain_ok = server.security != Security::None || tcp.peer_addr().is_ok_and(|a| crate::password_may_go_plain(a.ip()));
         let mut s = match server.security {
             Security::Tls => Session::new(Stream::tls(upgrade(tcp, &server.host).await?), false),
             Security::Starttls | Security::None => Session::new(Stream::insecure(tcp), false),
@@ -158,21 +164,40 @@ impl Session {
             s = Session::new(Stream::tls(upgrade(tcp, &server.host).await?), true);
         }
         if greeting.kind != GreetingKind::PreAuth {
+            // what may be done before signing in: unknown when the greeting didn't say, and after STARTTLS
+            if s.capabilities.is_empty() {
+                s.ask_capabilities().await?;
+            }
+            // the server takes no password on this connection (RFC 9051 §6.2.3: LOGIN must not be sent)
+            if s.has("LOGINDISABLED") {
+                return Err(ImapError::Refused(LOGIN_DISABLED.into()));
+            }
+            if !plain_ok {
+                return Err(ImapError::Refused(crate::plain_password_refused(WHAT, &server.host)));
+            }
             let login = CommandBody::login(server.username.clone(), server.password.clone()).map_err(|_| {
                 ImapError::Refused("The user name or password has characters the mail server can't be sent.".into())
             })?;
+            // what a server supports may change on signing in (RFC 9051 §7.1.2): learnt anew, from its OK or by asking
             let (_, ok) = s.run(login).await.map_err(signing_in)?;
+            s.capabilities.clear();
             s.take_capabilities_from(ok.code.as_ref());
         }
         if s.capabilities.is_empty() || !s.capabilities.iter().any(|c| c.starts_with("IMAP4")) {
-            let (data, _) = s.run(CommandBody::Capability).await?;
-            for d in data {
-                if let Data::Capability(caps) = d {
-                    s.capabilities = caps.as_ref().iter().map(|c| c.to_string().to_ascii_uppercase()).collect();
-                }
-            }
+            s.ask_capabilities().await?;
         }
         Ok(s)
+    }
+
+    /// CAPABILITY: what the server supports now.
+    async fn ask_capabilities(&mut self) -> Result<(), ImapError> {
+        let (data, _) = self.run(CommandBody::Capability).await?;
+        for d in data {
+            if let Data::Capability(caps) = d {
+                self.capabilities = caps.as_ref().iter().map(|c| c.to_string().to_ascii_uppercase()).collect();
+            }
+        }
+        Ok(())
     }
 
     fn new(stream: Stream, discard_greeting: bool) -> Session {
@@ -551,6 +576,35 @@ mod tests {
         assert!(matches!(e, ImapError::Lost(ref m) if m.contains("answers to one command")), "{e}");
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
     }
+
+    /// LOGINDISABLED (RFC 9051 §6.2.3): no password is sent; asked for first when the greeting doesn't list it.
+    #[tokio::test]
+    async fn no_password_when_login_is_disabled() {
+        use crate::scripted::{scripted_from, server};
+        let port = scripted_from("* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] ready", vec![]).await;
+        assert!(matches!(Session::open(&server(port)).await, Err(ImapError::Refused(m)) if m == LOGIN_DISABLED));
+        let port = scripted_from("* OK ready", vec![("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 LOGINDISABLED", "{tag} OK done"])]).await;
+        assert!(matches!(Session::open(&server(port)).await, Err(ImapError::Refused(m)) if m == LOGIN_DISABLED));
+        let port = scripted_from("* OK [CAPABILITY IMAP4rev1 STARTTLS LOGINDISABLED] ready", vec![]).await;
+        let acl = crate::acl::AclSession::open(&server(port)).await;
+        assert!(matches!(acl, Err(ImapError::Refused(m)) if m == LOGIN_DISABLED));
+    }
+
+    /// Signing in may change what the server supports (RFC 9051 §7.1.2): the short list of the greeting is not kept.
+    #[tokio::test]
+    async fn capabilities_are_learnt_again_after_signing_in() {
+        use crate::scripted::{scripted_from, server};
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
+            vec![("LOGIN", vec!["{tag} OK in"]), ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE MOVE QRESYNC UIDPLUS", "{tag} OK done"])],
+        )
+        .await;
+        let s = Session::open(&server(port)).await.unwrap();
+        assert!(s.has("UIDPLUS") && s.capabilities().move_ && s.capabilities().qresync);
+        // the OK's own list counts, without asking
+        let port = scripted_from("* OK [CAPABILITY IMAP4rev1] ready", vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"])]).await;
+        assert!(Session::open(&server(port)).await.unwrap().capabilities().idle);
+    }
 }
 
 /// Signing in over TLS against a real server: run by core/mail/tests/tls/run.sh, which starts a Dovecot with TLS on
@@ -597,8 +651,11 @@ mod tls_tests {
             println!("{security:?} to {host}:{port}: the ACL client signed in too");
         }
         // without TLS the server won't take the password
+        // Dovecot says LOGINDISABLED without TLS: the password is never sent (RFC 9051 §6.2.3)
         let plain = Session::open(&server(12143, Security::None, "localhost")).await.err().expect("refused");
-        assert!(plain.to_string().contains("did not accept the sign-in"), "{plain}");
+        assert_eq!(plain.to_string(), LOGIN_DISABLED);
+        let plain = crate::acl::AclSession::open(&server(12143, Security::None, "localhost")).await.err().expect("refused");
+        assert_eq!(plain.to_string(), LOGIN_DISABLED);
         println!("no TLS: {plain}");
         let bad = Session::open(&Server { password: "wrong".into(), ..server(12993, Security::Tls, "localhost") }).await.err().expect("refused");
         assert!(bad.to_string().contains("did not accept the sign-in"), "{bad}");

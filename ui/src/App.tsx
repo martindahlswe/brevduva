@@ -123,6 +123,15 @@ function MailApp() {
     for (const f of list) toast({ kind: "error", ttl: 15000, message: t("A change made offline could not be made on the mail server ({action}): {error}", { action: f.action, error: serverText(f.error) }) });
   }, [toast]);
   usePendingChanges(onPendingFailed);
+  // the desktop app couldn't keep the data key in the keychain, so it stays in a file: said once (settings.rs)
+  useEffect(() => {
+    if (!desktop) return;
+    api<{ show: boolean }>("/data-key/notice").then((n) => {
+      if (!n.show) return;
+      toast({ kind: "info", ttl: 60000, message: t("The key that protects your stored passwords is kept in a file in Brevduva's data folder, because this computer's keychain could not be used. Brevduva works as before and tries to move the key into the keychain each time it starts. Until then, anyone with a copy of the data folder could read your stored passwords.") });
+      api("/data-key/notice", { method: "POST" }).catch(() => {});
+    }).catch(() => {});
+  }, [toast]);
   // "Show in calendar" on an invitation: the calendar, at that day
   const [calendarDay, setCalendarDay] = useState<string | null>(null);
   useEffect(() => {

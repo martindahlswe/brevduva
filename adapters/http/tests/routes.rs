@@ -155,6 +155,25 @@ async fn accounts_and_identities_answer_as_ncmail() {
     assert_eq!(json(app.oneshot(get("/api/accounts", None)).await.unwrap()).await, json!([]));
 }
 
+/// The account's mail server name has a route of its own: read it, set it, and a name that isn't one is refused.
+#[tokio::test]
+async fn the_mail_server_name_has_a_route_of_its_own() {
+    use serde_json::json;
+    let (core, _dir) = core().await;
+    let app = router(core, None);
+    let server = |port| json!({ "host": "imap.example.test", "port": port, "security": "none", "username": "me@example.test", "password": "pw" });
+    let a = json(app.clone().oneshot(send("POST", "/api/accounts", json!({ "name": "Work", "email": "me@example.test", "imap": server(143), "smtp": server(25) }))).await.unwrap()).await;
+    let path = format!("/api/accounts/{}/authserv", a["id"].as_str().unwrap());
+    let r = json(app.clone().oneshot(get(&path, None)).await.unwrap()).await;
+    assert_eq!((&r["ids"], &r["host"], &r["suggestion"]), (&json!([]), &json!("imap.example.test"), &json!(null)));
+    let r = app.clone().oneshot(send("PUT", &path, json!({ "ids": "mx.example.test" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await["ids"], json!(["mx.example.test"]));
+    let r = app.clone().oneshot(send("PUT", &path, json!({ "ids": "mx example" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(app.oneshot(get("/api/accounts/nope/authserv", None)).await.unwrap().status(), StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn follow_ups_and_muting_have_routes_of_their_own() {
     let (core, _dir) = core().await;
