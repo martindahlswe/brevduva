@@ -94,6 +94,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/threads/{id}", get(routes::thread))
         .route("/api/accounts/{id}/search", get(routes::search))
         .route("/api/accounts/{id}/index", get(routes::index_status).patch(routes::set_index))
+        .route("/api/accounts/{id}/authserv", get(routes::authserv).put(routes::set_authserv))
         .route("/api/dav/accounts", get(routes::dav_accounts).post(routes::add_dav_account))
         .route("/api/dav/accounts/{id}", patch(routes::update_dav_account).delete(routes::remove_dav_account))
         .route("/api/dav/accounts/{id}/refresh", post(routes::refresh_dav_account))

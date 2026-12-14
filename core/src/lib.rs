@@ -13,6 +13,7 @@ pub use brevduva_sieve as sieve;
 pub use brevduva_store as store;
 
 pub mod accounts;
+pub mod authserv;
 pub mod log;
 pub mod crash;
 pub mod spotlight;

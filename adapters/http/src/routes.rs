@@ -309,6 +309,15 @@ pub(crate) async fn set_index(State(app): Shared, Path(id): Path<String>, Body(i
     answer(app.core.set_index(&id, input).await)
 }
 
+/// The account's mail server name (whose sender checks are believed), and a suggestion when none is set.
+pub(crate) async fn authserv(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.authserv(&id).await)
+}
+
+pub(crate) async fn set_authserv(State(app): Shared, Path(id): Path<String>, Body(input): Body<serde_json::Value>) -> Response {
+    answer(app.core.set_authserv(&id, input).await)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InFolder {

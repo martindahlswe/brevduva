@@ -553,6 +553,10 @@ const MIGRATIONS: &[&str] = &[
     // made under the folder's UIDVALIDITY as the mirror has it.
     "alter table pending_changes add column uidvalidity integer;
      alter table snoozes add column uidvalidity integer;",
+    // 28: the name the account's own receiving server writes in its Authentication-Results (its authserv-id, RFC 8601),
+    // as the person set it: only results under one of these names are believed. Several are separated by commas; null
+    // when not set (the mail server's host name is believed then, as before).
+    "alter table accounts add column authserv_ids text;",
 ];
 
 pub(crate) const fn latest() -> i64 {

@@ -169,7 +169,7 @@ fn too_large() -> Error {
     )
 }
 
-fn bound(id: i64) -> Vec<u8> {
+pub(crate) fn bound(id: i64) -> Vec<u8> {
     format!("body:{id}").into_bytes()
 }
 
@@ -408,13 +408,12 @@ impl Core {
     }
 
     /// The authserv-ids of the account's own receiving server, whose Authentication-Results are believed: the ones
-    /// set in the environment, and the account's mail server's host name (the name such servers usually write).
+    /// set in the environment, else the ones set for the account, else its mail server's host name (the name such
+    /// servers usually write). Read each time, so a changed setting holds for mail read before, invitations and
+    /// unsubscribing alike.
     pub(crate) async fn trusted_authserv_ids(&self, account_id: &str) -> Result<Vec<String>, Error> {
-        let a = account_id.to_string();
-        let host: Option<String> = self.read(move |c| c.query_row("select imap_host from accounts where id = ?1", [a], |r| r.get(0)).optional()).await?;
-        let mut ids = auth::configured_authserv_ids();
-        ids.extend(host.map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()));
-        Ok(ids)
+        let (host, saved) = self.authserv_of(account_id).await?.unwrap_or_default();
+        Ok(auth::trusted_authserv_ids(&auth::configured_authserv_ids(), &saved, &host))
     }
 
     /// What the account's receiving server said about the sender, worked out from the headers each time it's asked.
