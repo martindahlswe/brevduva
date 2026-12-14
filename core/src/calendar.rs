@@ -836,7 +836,11 @@ impl Core {
 
     async fn tell_people_now(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool) -> Result<Option<&'static str>, String> {
         let read = |d: Option<&str>| d.map(events::people).transpose().map(Option::unwrap_or_default).map_err(|e| e.message);
-        let ((org_b, was), (org_a, now)) = (read(before)?, read(after)?);
+        let ((org_b, mut was), (org_a, mut now)) = (read(before)?, read(after)?);
+        // the guest list comes from the calendar object, which others can write: an address that isn't one (a line
+        // break in it would add a header line to the mail) is nobody to mail
+        was.retain(|p| email_ok(&p.email));
+        now.retain(|p| email_ok(&p.email));
         if was.is_empty() && now.is_empty() {
             return Ok(None);
         }
@@ -1252,7 +1256,7 @@ fn telling(s: Option<&client::Scheduling>, org: &str, queued: bool) -> Telling {
 /// An invitation, change or cancellation as an email (RFC 6047): a few plain words, and the iCalendar part calendar
 /// apps act on (text/calendar with its METHOD).
 fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics: &str) -> Vec<u8> {
-    use crate::mail::compose::{encode_header_text, new_message_id};
+    use crate::mail::compose::{encode_header_text, new_message_id, one_line};
     let root = crate::dav::ical::parse(ics).ok();
     let ev = root.as_ref().and_then(|r| r.subs("vevent").next());
     let field = |k: &str| ev.map(|e| e.text(k)).unwrap_or_default();
@@ -1284,7 +1288,9 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let mut rnd = [0u8; 12];
     let _ = getrandom::fill(&mut rnd);
     let boundary = format!("--_brevduva_itip_{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    let name = from_name.trim().replace(['"', '\\', '\r', '\n'], "");
+    let name = one_line(from_name).trim().replace(['"', '\\'], "");
+    let from_email = one_line(from_email);
+    let from_email = from_email.trim();
     let from = match name.as_str() {
         "" => from_email.to_string(),
         n if n.is_ascii() => format!("\"{n}\" <{from_email}>"),
@@ -1294,8 +1300,8 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let ics = ics.replace("\r\n", "\n").replace('\n', "\r\n");
     let head = [
         format!("From: {from}"),
-        format!("To: {}", to.join(",\r\n ")),
-        format!("Subject: {}", encode_header_text(&subject.replace(['\r', '\n'], " "))),
+        format!("To: {}", to.iter().map(|t| one_line(t)).collect::<Vec<_>>().join(",\r\n ")),
+        format!("Subject: {}", encode_header_text(&one_line(&subject))),
         format!("Message-ID: {}", new_message_id(from_email)),
         format!("Date: {}", date.format("%a, %d %b %Y %H:%M:%S +0000")),
         "MIME-Version: 1.0".into(),
@@ -1392,6 +1398,19 @@ mod tests {
         assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Åsa Ek"));
         let cancel = String::from_utf8(itip_mail("", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
         assert!(cancel.contains("Subject: Cancelled: Planning") && cancel.contains("method=CANCEL"));
+    }
+
+    #[test]
+    fn a_line_break_in_a_name_or_guest_address_adds_no_header_line_to_an_invitation() {
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Plan\\nX-Evil: 1\r\nDTSTART:20260319T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        let raw = String::from_utf8(itip_mail("Åsa\rX-Evil: 2", "asa@example.org\nX-Evil: 3", &["ann@example.org\r\nX-Evil: 4".into()], "REQUEST", ics)).unwrap();
+        let head = raw.split("\r\n\r\n").next().unwrap();
+        assert!(!head.split(['\r', '\n']).any(|l| l.trim_start().starts_with("X-Evil")), "{head}");
+        let raw = String::from_utf8(itip_mail("Ann \"A\"\r\nX-Evil: 5", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
+        let head = raw.split("\r\n\r\n").next().unwrap();
+        assert!(!head.split(['\r', '\n']).any(|l| l.trim_start().starts_with("X-Evil")), "{head}");
+        // a guest whose address isn't one is nobody to mail
+        assert!(!email_ok("ann@example.org\rX-Evil: 6") && email_ok("ann@example.org"));
     }
 
     #[tokio::test]

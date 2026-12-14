@@ -191,8 +191,10 @@ fn unesc(s: &str) -> String {
     out
 }
 
+/// A text value escaped for a card line; every line end (a lone CR too) becomes \n, so no value can start a line of
+/// its own.
 fn esc(s: &str) -> String {
-    s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace("\r\n", "\\n").replace('\n', "\\n")
+    s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace("\r\n", "\\n").replace(['\r', '\n'], "\\n")
 }
 
 /// A structured value (N, ADR, ORG) split at the semicolons that are not escaped.
@@ -697,8 +699,9 @@ pub fn build_card(fields: &ContactFields, existing: Option<&str>, uid: &str, now
         out.push(format!("item{g}.{prop}{}:{value}", if prop == "EMAIL" && !v4 { ";TYPE=INTERNET" } else { "" }));
         out.push(format!("item{g}.X-ABLabel:{}", esc(t.trim())));
     };
+    // an address has no line ends or control characters; one decoded from a card (\n) would add lines of its own
     for e in &f.emails {
-        put(&mut out, "EMAIL", &e.kind, e.value.clone());
+        put(&mut out, "EMAIL", &e.kind, e.value.chars().filter(|c| !c.is_control()).collect());
     }
     for p in &f.phones {
         put(&mut out, "TEL", &p.kind, esc(&p.value));
@@ -707,7 +710,7 @@ pub fn build_card(fields: &ContactFields, existing: Option<&str>, uid: &str, now
         put(&mut out, "ADR", &a.kind, format!(";;{};{};{};{};{}", esc(&a.street), esc(&a.city), esc(&a.region), esc(&a.postcode), esc(&a.country)));
     }
     for u in &f.urls {
-        put(&mut out, "URL", &u.kind, u.value.replace("\r\n", "").replace('\n', ""));
+        put(&mut out, "URL", &u.kind, u.value.replace(['\r', '\n'], ""));
     }
     if !f.birthday.is_empty() {
         out.push(if let Some(md) = f.birthday.strip_prefix("--") {
@@ -1190,6 +1193,29 @@ mod tests {
         assert_eq!(back, vec![built.clone()]);
         assert_eq!(parse_card(&back[0]), parse_card(&built));
         assert!(split_cards("no cards here").is_empty());
+    }
+
+    #[test]
+    fn a_line_break_in_a_merged_card_adds_no_line_to_the_kept_card() {
+        let mine = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:mine\r\nFN:Bo\r\nEMAIL:bo@x.test\r\nEND:VCARD\r\n";
+        let theirs = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:theirs\r\nFN:Bo\r\nEMAIL:bo@x.test\\nNOTE:added\\nUID:other\r\nEND:VCARD\r\n";
+        let merged = merge(&[mine, theirs], 0, None);
+        let built = build_card(&merged, Some(mine), "mine", 0);
+        let lines: Vec<&str> = built.split(['\r', '\n']).collect();
+        assert!(!lines.iter().any(|l| l.starts_with("NOTE:added") || l.starts_with("UID:other")), "{built}");
+        assert_eq!(lines.iter().filter(|l| l.starts_with("UID:")).count(), 1, "{built}");
+        // a lone CR in a text value or a link is no line end either
+        let f = ContactFields {
+            name: "Bo".into(),
+            note: "a\rUID:other".into(),
+            urls: vec![Typed { kind: String::new(), value: "https://x.test/\rUID:other".into() }],
+            emails: vec![Typed { kind: String::new(), value: "bo@x.test\rUID:other".into() }],
+            ..ContactFields::default()
+        };
+        let built = build_card(&f, None, "u1", 0);
+        assert!(!built.replace("\r\n", "").contains('\r'), "{built:?}");
+        assert_eq!(built.split(['\r', '\n']).filter(|l| l.starts_with("UID:")).count(), 1, "{built}");
+        assert_eq!(parse_card(&built).note, "a\nUID:other");
     }
 
     #[test]

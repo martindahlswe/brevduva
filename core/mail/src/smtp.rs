@@ -250,6 +250,16 @@ pub fn refused(code: u16, said: &str) -> SmtpError {
 mod tests {
     use super::*;
 
+    /// The envelope's addresses go through lettre's own address check: a line break in one can't add a command.
+    #[test]
+    fn an_envelope_address_with_a_line_break_is_refused() {
+        use lettre::address::Address;
+        for bad in ["a@x.test\r\nRCPT TO:<b@y.test>", "a\r@x.test", "a@x.test\n", "a b@x.test"] {
+            assert!(bad.parse::<Address>().is_err(), "{bad:?}");
+        }
+        assert!("a@x.test".parse::<Address>().is_ok());
+    }
+
     #[test]
     fn a_busy_server_is_tried_again() {
         let e = refused(421, "4.7.0 Try again later");
