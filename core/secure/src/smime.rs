@@ -7,7 +7,7 @@
 //!  - Encrypting and decrypting are RSA only (NCMail used node-forge): an ECDSA certificate can sign and check
 //!    signatures, but not be encrypted to or decrypt.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use cbc::cipher::{BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
@@ -234,7 +234,7 @@ pub fn parse_smime(files: &[SmimeFile<'_>], password: Option<&str>) -> ParseResu
             unique.push(e);
         }
     }
-    ParseResult { keys: out, errors: unique, needs_password }
+    ParseResult { keys: out, revoked: Vec::new(), errors: unique, needs_password }
 }
 
 // ------------------------------------------------------------------ sign (RSA, ECDSA) / encrypt / decrypt (RSA)
@@ -325,6 +325,18 @@ fn attribute(oid: &str, value: Vec<u8>) -> Vec<u8> {
 /// Detached CMS signature over `entity`, with the certificate chain embedded so recipients can check it.
 pub fn smime_sign(entity: &[u8], key: &StoredKey) -> Result<Vec<u8>, String> {
     sign_cms(entity, key, false)
+}
+
+/// The multipart/signed `micalg` for a signature by this key: the digest [`smime_sign`] uses with it (RFC 8551
+/// §3.5.3.2), as a reader may check the signature against it.
+pub fn smime_micalg(key: &StoredKey) -> Result<&'static str, String> {
+    Ok(match SigningKey::of(key)?.hash() {
+        Hash::Sha256 => "sha-256",
+        Hash::Sha384 => "sha-384",
+        Hash::Sha512 => "sha-512",
+        Hash::Sha224 => "sha-224",
+        Hash::Sha1 => "sha-1",
+    })
 }
 
 /// The SignedData itself. With `embed` the content travels inside it (opaque signing); the app only
@@ -425,10 +437,9 @@ pub fn smime_decrypt(data: &[u8], mine: &[StoredKey]) -> Result<Decrypted, Strin
     let ed = top.child(1).and_then(|c| c.child(0)).map_err(|e| e.to_string())?;
     let f = ed.children().map_err(|e| e.to_string())?;
     let infos = f.get(1).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
-    let mut recipients = Vec::new();
-    for ri in infos.children().map_err(|e| e.to_string())? {
-        recipients.push(recipient_of(ri).ok_or("Cannot read PKCS#7 RecipientInfo. ASN.1 object is not an PKCS#7 RecipientInfo.")?);
-    }
+    // only key transport (by issuer and serial) is read; another kind for another recipient (key agreement for an EC
+    // certificate, a subject key identifier, RFC 5652 §6.2) is passed over rather than failing the whole message
+    let recipients: Vec<_> = infos.children().map_err(|e| e.to_string())?.into_iter().filter_map(recipient_of).collect();
     let eci = f.get(2).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
     let ec = eci.children().map_err(|e| e.to_string())?;
     let alg = ec.get(1).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
@@ -541,8 +552,10 @@ fn gcm_open(key: &[u8], nonce: &[u8], aad: &[u8], buf: &mut [u8], tag: &[u8]) ->
 
 // ------------------------------------------------------------------ verify
 
+/// The certificates a chain may end in, apart from a Mac: the web's roots, the nearest list there is for email.
+#[cfg(not(target_os = "macos"))]
 fn roots() -> &'static Vec<Cert> {
-    static ROOTS: OnceLock<Vec<Cert>> = OnceLock::new();
+    static ROOTS: std::sync::OnceLock<Vec<Cert>> = std::sync::OnceLock::new();
     ROOTS.get_or_init(|| webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| Cert::from_der(c.as_ref()).ok()).collect())
 }
 
@@ -552,7 +565,13 @@ pub struct SystemCert {
     pub cert: Cert,
     pub fingerprint: String,
     pub emails: Vec<String>,
+    /// The computer says not to trust it (Windows' "Untrusted Certificates", NSS's distrust flag): revoked, or
+    /// distrusted by you. Written to the file as "DISTRUSTED CERTIFICATE", which older versions pass over.
+    pub distrusted: bool,
 }
+
+/// The PEM label of a certificate the computer distrusts.
+pub const DISTRUSTED_LABEL: &str = "DISTRUSTED CERTIFICATE";
 
 type SystemCache = Option<(std::time::SystemTime, u64, Vec<SystemCert>)>;
 
@@ -584,12 +603,17 @@ pub fn system_certs() -> Vec<SystemCert> {
         return certs.clone();
     }
     let Ok(text) = std::fs::read_to_string(&path) else { return cache.as_ref().map(|c| c.2.clone()).unwrap_or_default() };
-    let certs: Vec<SystemCert> = x509::cert_pems(&text)
+    let certs: Vec<SystemCert> = x509::pem_blocks(&text)
         .into_iter()
-        .filter_map(|cert| {
+        .filter_map(|(label, der, _)| {
+            let distrusted = label.starts_with(DISTRUSTED_LABEL);
+            if !distrusted && !x509::is_cert_label(&label) {
+                return None;
+            }
+            let cert = Cert::from_der(&der).ok()?;
             let emails = cert.emails();
-            // only people's certificates: a CA's would otherwise seem to vouch for itself
-            (!emails.is_empty() && !cert.is_ca()).then(|| SystemCert { fingerprint: cert.fingerprint(), emails, cert })
+            // only people's certificates: a CA's would otherwise seem to vouch for itself (a distrusted CA counts)
+            (distrusted || (!emails.is_empty() && !cert.is_ca())).then(|| SystemCert { fingerprint: cert.fingerprint(), emails, cert, distrusted })
         })
         .collect();
     *cache = Some((mtime, size, certs.clone()));
@@ -605,6 +629,7 @@ fn system_source() -> String {
 
 /// Whether `c` may issue the certificate below it: a CA allowed to sign certificates, valid at `at`, and with no more
 /// intermediates below it than its path length allows.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn can_issue(c: &Cert, below: u64, at: i64) -> bool {
     if !c.is_ca() || at < c.not_before - CLOCK_SKEW_MS || at > c.not_after + CLOCK_SKEW_MS {
         return false;
@@ -631,30 +656,73 @@ enum Trust {
 }
 
 /// Who vouches for the signer: a kept certificate (exact match only), the computer's, or a chain to a system root.
-fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], at: i64) -> (Trust, String) {
+/// On a Mac a certificate merely kept in a keychain vouches for nothing (Mail and others keep every one they see):
+/// macOS judges it with the rest, and a certificate you chose to trust in Keychain Access passes there.
+fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], distrusted: &[String], at: i64) -> (Trust, String) {
     let fp = signer.fingerprint();
     let issuer_cn = cn(&signer.issuer.text());
     if pinned.contains(&fp) {
         return (Trust::Pinned, issuer_cn);
     }
-    if system.contains(&fp) {
+    if !cfg!(target_os = "macos") && system.contains(&fp) {
         return (Trust::System, issuer_cn);
     }
-    let rs = roots();
-    let is_root = |c: &Cert| rs.iter().any(|r| r.raw == c.raw);
+    match root_for(signer, pool, distrusted, at) {
+        Some(root) => (Trust::Trusted, root),
+        None => (Trust::None, issuer_cn),
+    }
+}
+
+/// The root a signer's chain ends in, if it is trusted for email. On a Mac, macOS judges it, with its roots and
+/// yours in Keychain Access.
+#[cfg(target_os = "macos")]
+fn root_for(signer: &Cert, pool: &[Cert], _distrusted: &[String], at: i64) -> Option<String> {
+    let pool: Vec<&[u8]> = pool.iter().map(|c| c.raw.as_slice()).collect();
+    crate::mactrust::smime_trusted(&signer.raw, &pool, at, None)
+}
+
+/// Elsewhere, a chain to the list of web roots: the nearest there is without an e-mail list.
+#[cfg(not(target_os = "macos"))]
+fn root_for(signer: &Cert, pool: &[Cert], distrusted: &[String], at: i64) -> Option<String> {
+    chain_to(signer, pool, roots(), distrusted, at)
+}
+
+/// A chain from `signer` through `pool` to one of `roots`, judged as RFC 5280 §6 asks for email: every CA on the way
+/// may issue certificates, is meant for email if it says what it is for (extended key usage), and allows the
+/// signer's names (name constraints); no certificate on the way has a critical extension this program doesn't know,
+/// or is one the computer distrusts. Returns the root's name.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn chain_to(signer: &Cert, pool: &[Cert], roots: &[Cert], distrusted: &[String], at: i64) -> Option<String> {
+    let is_root = |c: &Cert| roots.iter().any(|r| r.raw == c.raw);
+    let sound = |c: &Cert| !c.unknown_critical() && !distrusted.contains(&c.fingerprint());
+    let for_email = |c: &Cert| c.eku().is_none_or(|e| e.is_empty() || e.iter().any(|o| o == EMAIL_PROTECTION || o == ANY_EKU));
+    let (emails, forms) = (signer.emails(), signer.alt_name_forms());
+    if !sound(signer) {
+        return None;
+    }
+    // the certificates below the one being looked for, the signer first: a CA's constraints hold for all of them
+    let mut below: Vec<&Cert> = vec![signer];
     let mut cur = signer;
     for depth in 0..6u64 {
         if is_root(cur) {
-            return (Trust::Trusted, issuer_cn);
+            return Some(cn(&cur.issuer.text()));
         }
-        let up = pool.iter().chain(rs.iter()).find(|c| c.raw != cur.raw && cur.issued_by(c) && can_issue(c, depth, at) && cur.signed_by(&c.key));
-        let Some(up) = up else { break };
+        let allows = |c: &Cert| {
+            c.name_constraints().is_none_or(|nc| {
+                below.iter().enumerate().all(|(i, b)| if i == 0 { nc.allow(&emails, &b.subject, &forms) } else { nc.allow(&[], &b.subject, &[]) })
+            })
+        };
+        let up = pool
+            .iter()
+            .chain(roots.iter())
+            .find(|c| c.raw != cur.raw && cur.issued_by(c) && can_issue(c, depth, at) && sound(c) && for_email(c) && allows(c) && cur.signed_by(&c.key))?;
         if is_root(up) {
-            return (Trust::Trusted, cn(&up.subject.text()));
+            return Some(cn(&up.subject.text()));
         }
+        below.push(up);
         cur = up;
     }
-    (Trust::None, issuer_cn)
+    None
 }
 
 /// How many certificates sent inside one signature are looked at. A signed mail carries the signer's certificate and
@@ -764,7 +832,7 @@ impl CmsSigned {
         let known509: Vec<Cert> = known.iter().flat_map(|s| x509::cert_pems(&s.public_data)).collect();
         let sys = system_certs();
         let pss = (self.sig_alg == RSA_PSS).then(|| x509::pss_params(&self.sig_params).map_or(hash_len(hash), |p| p.1));
-        let mut candidates: Vec<&Cert> = certs.iter().chain(known509.iter()).chain(sys.iter().map(|s| &s.cert)).collect();
+        let mut candidates: Vec<&Cert> = certs.iter().chain(known509.iter()).chain(sys.iter().filter(|s| !s.distrusted).map(|s| &s.cert)).collect();
         // the certificate the signer names first (a stable sort keeps the rest in their order)
         if let Some((issuer, serial)) = &self.sid {
             candidates.sort_by_key(|c| !(c.issuer.raw == *issuer && same_serial(&c.serial, serial)));
@@ -813,9 +881,16 @@ impl CmsSigned {
             return with(SignatureStatus::Mismatch, "The signature is correct, but the certificate contains no email address, so it cannot be tied to the sender.".into());
         }
         let sender = from.to_lowercase();
+        let distrusted: Vec<String> = sys.iter().filter(|x| x.distrusted).map(|x| x.fingerprint.clone()).collect();
+        if distrusted.contains(&who.fingerprint) {
+            return with(
+                SignatureStatus::Untrusted,
+                format!("The signature is correct, but {} marks the certificate as not to be trusted (it may have been revoked).", system_source()),
+            );
+        }
         let pinned: Vec<String> = known.iter().filter(|s| s.emails.contains(&sender)).map(|s| s.fingerprint.clone()).collect();
-        let system: Vec<String> = sys.iter().filter(|x| x.emails.contains(&sender)).map(|x| x.fingerprint.clone()).collect();
-        let (trust, issuer) = trust_of(signer, &certs, &pinned, &system, at);
+        let system: Vec<String> = sys.iter().filter(|x| !x.distrusted && x.emails.contains(&sender)).map(|x| x.fingerprint.clone()).collect();
+        let (trust, issuer) = trust_of(signer, &certs, &pinned, &system, &distrusted, at);
         if hash == Hash::Sha1 {
             return with(SignatureStatus::Untrusted, "The signature uses SHA-1, which is no longer safe: it cannot vouch for this message.".into());
         }
@@ -839,12 +914,14 @@ fn hash_len(h: Hash) -> usize {
 mod tests {
     use super::*;
 
-    fn sign_and_check(pem: &str) {
+    fn sign_and_check(pem: &str, micalg: &str) {
         let r = parse_smime(&[SmimeFile { name: "ec.pem", data: pem.as_bytes() }], None);
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let k = r.keys.into_iter().next().unwrap();
         assert!(k.has_private && k.can_sign && !k.can_encrypt);
         let me = k.stored("me");
+        // the multipart/signed label names the digest the signature really uses (RFC 8551 §3.5.3.2)
+        assert_eq!(smime_micalg(&me).unwrap(), micalg);
         let entity = b"Content-Type: text/plain\r\n\r\nhello\r\n";
         let sig = smime_sign(entity, &me).unwrap();
         let v = read_signed(&sig).unwrap().verify(Some(entity), std::slice::from_ref(&me), "ec@example.org");
@@ -916,18 +993,99 @@ mod tests {
         assert!(some.sid.is_some(), "the signer named its certificate");
     }
 
+    /// The test chain: a root; CAs constrained to mail at allowed.example, meant only for websites, with a critical
+    /// extension nobody knows, and a plain one; and a person's certificate under each.
+    fn test_chain() -> Vec<Cert> {
+        x509::cert_pems(include_str!("../testdata/smime-chain.pem"))
+    }
+
+    /// A chain counts for email only when every CA on it allows the signer's address, is meant for email, and has no
+    /// critical extension that isn't understood; a certificate the computer distrusts breaks the chain.
+    #[test]
+    fn chains_follow_the_rules_for_email() {
+        let c = test_chain();
+        let (root, cas, people) = (&c[0..1], &c[1..5], &c[5..]);
+        let (alice, ceo, bob, carol, dave) = (&people[0], &people[1], &people[2], &people[3], &people[4]);
+        let now = now_ms();
+        let chain = |who: &Cert, distrusted: &[String]| chain_to(who, cas, root, distrusted, now);
+        assert_eq!(chain(dave, &[]).as_deref(), Some("Brevduva Test Chain Root"));
+        assert_eq!(chain(alice, &[]).as_deref(), Some("Brevduva Test Chain Root"), "within the CA's name constraints");
+        assert_eq!(chain(ceo, &[]), None, "outside the CA's name constraints");
+        assert_eq!(chain(bob, &[]), None, "under a CA meant only for websites");
+        assert_eq!(chain(carol, &[]), None, "under a CA with an unknown critical extension");
+        assert_eq!(chain(dave, &[dave.fingerprint()]), None, "the signer distrusted");
+        assert_eq!(chain(dave, &[cas[3].fingerprint()]), None, "its CA distrusted");
+    }
+
+    /// The certificates the computer keeps: on a Mac, one merely kept in a keychain vouches for nothing by itself;
+    /// elsewhere the desktop app writes only ones trusted for email, and those vouch for their addresses. One the
+    /// computer distrusts (perhaps revoked) is never Valid, even when it is in your contacts.
+    #[test]
+    fn the_computers_certificates() {
+        let r = parse_smime(&[SmimeFile { name: "dave.pem", data: include_str!("../testdata/smime-dave.pem").as_bytes() }], None);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let dave = r.keys.into_iter().next().unwrap().stored("dave");
+        let text = b"Content-Type: text/plain\r\n\r\nhello\r\n";
+        let signed = read_signed(&sign_cms(text, &dave, true).unwrap()).unwrap();
+        let cert = x509::cert_pems(&dave.public_data).remove(0);
+        let dir = std::env::temp_dir().join(format!("brevduva-syscerts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("trusted-certs.pem");
+        set_system_certs(file.clone(), "the test store");
+        std::fs::write(&file, cert.pem()).unwrap();
+        let v = signed.verify(None, &[], "dave@example.org");
+        if cfg!(target_os = "macos") {
+            assert_eq!(v.status, SignatureStatus::Untrusted, "{}", v.message);
+        } else {
+            assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+        }
+        assert_eq!(signed.verify(None, std::slice::from_ref(&dave), "dave@example.org").status, SignatureStatus::Valid);
+        std::fs::write(&file, x509::to_pem(DISTRUSTED_LABEL, &cert.raw)).unwrap();
+        let v = signed.verify(None, std::slice::from_ref(&dave), "dave@example.org");
+        assert_eq!(v.status, SignatureStatus::Untrusted, "{}", v.message);
+        assert!(v.message.contains("not to be trusted"), "{}", v.message);
+        set_system_certs(std::path::PathBuf::new(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn ecdsa_p256_signs() {
-        sign_and_check(include_str!("../testdata/ec-prime256v1.pem"));
+        sign_and_check(include_str!("../testdata/ec-prime256v1.pem"), "sha-256");
     }
 
     #[test]
     fn ecdsa_p384_signs() {
-        sign_and_check(include_str!("../testdata/ec-secp384r1.pem"));
+        sign_and_check(include_str!("../testdata/ec-secp384r1.pem"), "sha-384");
     }
 
     #[test]
     fn ecdsa_p521_signs() {
-        sign_and_check(include_str!("../testdata/ec-secp521r1.pem"));
+        sign_and_check(include_str!("../testdata/ec-secp521r1.pem"), "sha-512");
+    }
+
+    /// A message encrypted to several people, one of them by key agreement (an EC certificate, RFC 5652 §6.2.2),
+    /// still opens for the one with an RSA key: the entry it can't read is passed over.
+    #[test]
+    fn other_recipient_kinds_are_passed_over() {
+        let r = parse_smime(&[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }], None);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let me = r.keys.into_iter().next().unwrap().stored("me");
+        let entity = b"Content-Type: text/plain\r\n\r\nfor several\r\n";
+        let sealed = smime_encrypt(entity, std::slice::from_ref(&me)).unwrap();
+        let open = |data: &[u8]| match smime_decrypt(data, std::slice::from_ref(&me)) {
+            Ok(Decrypted::Data(d)) => d,
+            Ok(Decrypted::NoKey) => panic!("no key"),
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(open(&sealed), entity);
+        // the same, with a KeyAgreeRecipientInfo ([1], version 3) ahead of ours in the set
+        let top = der::parse(&sealed).unwrap();
+        let ed = top.child(1).and_then(|c| c.child(0)).unwrap();
+        let f = ed.children().unwrap();
+        let ours = f[1].children().unwrap()[0].raw.to_vec();
+        let kari = der::element(CONTEXT, true, 1, &[der::small_int(3), der::explicit(0, &der::seq(&[der::oid("1.2.840.10045.2.1")]))].concat());
+        let ed2 = der::seq(&[f[0].raw.to_vec(), der::set(&[kari, ours]), f[2].raw.to_vec()]);
+        let mixed = der::seq(&[der::oid(ENVELOPED_DATA), der::explicit(0, &ed2)]);
+        assert_eq!(open(&mixed), entity);
     }
 }

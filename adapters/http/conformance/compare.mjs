@@ -50,15 +50,20 @@ async function start(name, cmd, args, opts, url, header) {
   throw new Error(`${name} did not start:\n${log}`);
 }
 
+// The test stack's receiving server, as its Authentication-Results name it (the mail to read below): both services believe
+// only that server's results, as a user's own server is believed (Brevduva by default only one named as the account's
+// mail server, which here is 127.0.0.1)
+const AUTHSERV_ID = "mx.example.test";
+
 // NCMail as Brevduva ships it (brevduva-patches.mjs: the changes the bundle makes that change answers)
 const node = await start("NCMail", process.execPath, ["--no-deprecation", "--import", join(import.meta.dirname, "brevduva-patches.mjs"), "--import", "tsx", "src/server.ts"], {
   cwd: join(root, "ncmail", "apps", "api"),
   env: { ...process.env, DATABASE_URL: `${PG}/ncmail_conformance`, SECRET_KEY: KEY, API_PORT: "4191", NCMAIL_DESKTOP_TOKEN: TOKEN, NEXTCLOUD_URL: "", NCMAIL_MAX_MESSAGE_MB: "3",
-    NCMAIL_OFFLINE_CHANGES: "1", NCMAIL_SNOOZE_TICK_MS: "1000" },
+    NCMAIL_OFFLINE_CHANGES: "1", NCMAIL_SNOOZE_TICK_MS: "1000", NCMAIL_AUTHSERV_ID: AUTHSERV_ID },
 }, "http://127.0.0.1:4191", "x-ncmail-desktop");
 const rust = await start("Rust", join(root, "target", "debug", "brevduva-service"), [], {
   env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3",
-    BREVDUVA_SNOOZE_TICK_MS: "1000" },
+    BREVDUVA_SNOOZE_TICK_MS: "1000", BREVDUVA_AUTHSERV_ID: AUTHSERV_ID },
 }, (log) => log.match(/listening on (http:\/\/\S+)/)?.[1], "x-brevduva-desktop");
 
 /** One request to a service, with the token (`ok`), another token, or none. */

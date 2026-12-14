@@ -15,7 +15,7 @@ use crate::listunsub::{Unsubscribe, parse_list_post, parse_unsubscribe};
 use crate::mdn::{ReceiptRequest, parse_receipt_request};
 
 /// Bumped when the cached headers gain something; older cached bodies are parsed again.
-pub const HEADERS_VERSION: u32 = 6;
+pub const HEADERS_VERSION: u32 = 7;
 
 /// Pictures written into the HTML, in bytes, at most (a small message could name one picture thousands of times).
 const INLINE_BUDGET: usize = 20 * 1024 * 1024;
@@ -57,7 +57,18 @@ pub struct BodyHeaders {
     pub list_post: Option<String>,
     pub receipt: Option<ReceiptRequest>,
     pub v: u32,
+    /// What can be said about the sender's authenticity without knowing whose receiving server to trust: only
+    /// Received-SPF's result. The reader works it out each time from `auth_results` (`parse_auth`), so a change of
+    /// whom to trust holds for messages read before.
     pub auth: AuthResult,
+    /// The Authentication-Results values, topmost first.
+    #[serde(default)]
+    pub auth_results: Vec<String>,
+    #[serde(default)]
+    pub received_spf: Option<String>,
+    /// How many sender addresses the From headers name, together.
+    #[serde(default)]
+    pub from_count: usize,
     /// Signed or encrypted (S/MIME or OpenPGP): which kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secure: Option<String>,
@@ -346,6 +357,7 @@ pub fn parse(raw: &[u8]) -> Body {
         .map(|l| l.mailboxes().map(|a| Address { name: a.name().unwrap_or("").to_string(), address: a.address().unwrap_or("").to_string() }).collect())
         .unwrap_or_default();
     let references = rh.references().map(|t| t.iter().map(wrap_id).collect()).unwrap_or_default();
+    let received_spf = header_values(&lines, "received-spf").into_iter().next();
     let headers = BodyHeaders {
         message_id: rh.message_id().map(wrap_id),
         references,
@@ -355,7 +367,10 @@ pub fn parse(raw: &[u8]) -> Body {
         list_post: parse_list_post(&lines),
         receipt: parse_receipt_request(&lines),
         v: HEADERS_VERSION,
-        auth: parse_auth(&header_values(&lines, "authentication-results"), header_values(&lines, "received-spf").first().map(String::as_str)),
+        auth: parse_auth(&[], received_spf.as_deref(), &[]),
+        auth_results: header_values(&lines, "authentication-results"),
+        received_spf,
+        from_count: rh.all("From").map(|h| h.value().as_address().map_or(0, |a| a.mailboxes().count())).sum(),
         secure,
     };
     Body { html: if html.is_empty() { None } else { Some(html) }, text: text.join("\n"), attachments, headers }
@@ -385,6 +400,19 @@ pub fn attachments(raw: &[u8], which: Option<usize>) -> Option<Vec<Attachment>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cached headers hold no verdict drawn from Authentication-Results (whom to believe is decided each time a
+    /// message is read), only the values themselves, and how many senders the message names.
+    #[test]
+    fn auth_results_are_kept_not_judged() {
+        let raw = b"Authentication-Results: mx.example.test; dmarc=pass header.from=bank.test\r\nAuthentication-Results: evil.test; dmarc=pass\r\n\
+            From: a@bank.test, b@evil.test\r\nFrom: c@evil.test\r\nSubject: hi\r\n\r\nhello\r\n";
+        let h = parse(raw).headers;
+        assert!(!h.auth.present && h.auth.dmarc.is_empty());
+        assert_eq!(h.auth_results, ["mx.example.test; dmarc=pass header.from=bank.test", "evil.test; dmarc=pass"]);
+        assert!(h.from_count >= 2, "{}", h.from_count);
+        assert_eq!(parse(b"From: a@bank.test\r\n\r\nhi\r\n").headers.from_count, 1);
+    }
 
     const MIXED: &str = "From: A <a@example.test>\r\nTo: b@example.test\r\nSubject: Hi\r\nMessage-ID: <m1@example.test>\r\n\
 References: <r1@x> <r2@x>\r\nReply-To: Lists <list@example.test>\r\nDelivered-To: b@example.test\r\n\

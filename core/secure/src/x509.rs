@@ -381,6 +381,68 @@ pub fn time_text(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map(|t| t.format("%b %e %H:%M:%S %Y GMT").to_string()).unwrap_or_default()
 }
 
+/// The extensions this program reads, or may pass over even when critical: basic constraints, key usage, extended
+/// key usage, subject and issuer alternative names, name constraints, key identifiers, policies and their
+/// constraints, CRL distribution points, authority information access.
+const UNDERSTOOD_EXTENSIONS: &[&str] = &[
+    "2.5.29.19", "2.5.29.15", "2.5.29.37", "2.5.29.17", "2.5.29.18", "2.5.29.30", "2.5.29.14", "2.5.29.35", "2.5.29.32", "2.5.29.33", "2.5.29.36",
+    "2.5.29.54", "2.5.29.31", "1.3.6.1.5.5.7.1.1",
+];
+
+/// A CA's name constraints: the ones this program checks are on e-mail addresses (rfc822Name) and on the subject
+/// (directoryName).
+#[derive(Debug, Clone, Default)]
+pub struct NameConstraints {
+    /// The kinds of names constrained (GeneralName tags: 1 rfc822Name, 2 dNSName, 4 directoryName, …).
+    pub forms: Vec<u32>,
+    pub permitted: Vec<String>,
+    pub excluded: Vec<String>,
+    pub permitted_dirs: Vec<Name>,
+    pub excluded_dirs: Vec<Name>,
+    /// Something in the extension could not be read: nothing under the CA should be accepted.
+    pub unreadable: bool,
+}
+
+/// Whether `email` falls within the rfc822Name constraint `c` (RFC 5280 §4.2.1.10): a whole mailbox, every mailbox at
+/// one host, or (starting with a dot) every mailbox at hosts within a domain.
+pub fn email_within(c: &str, email: &str) -> bool {
+    let email = email.to_lowercase();
+    let Some((_, host)) = email.rsplit_once('@') else { return false };
+    if c.contains('@') {
+        c == email
+    } else if c.starts_with('.') {
+        host.ends_with(c)
+    } else {
+        host == c
+    }
+}
+
+/// Whether `name` lies within the directoryName constraint `base`: it starts with the base's RDNs.
+fn name_within(base: &Name, name: &Name) -> bool {
+    let same = |a: &Vec<Atv>, b: &Vec<Atv>| {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.oid == y.oid && x.text().trim().to_lowercase() == y.text().trim().to_lowercase())
+    };
+    base.rdns.len() <= name.rdns.len() && base.rdns.iter().zip(&name.rdns).all(|(a, b)| same(a, b))
+}
+
+impl NameConstraints {
+    /// Whether a certificate with these e-mail addresses, this subject and these kinds of alternative names may be
+    /// issued under these constraints. A kind of name constrained that this program doesn't check (DNS names, IP
+    /// addresses, …) is refused when the certificate has names of that kind; an unreadable extension, always.
+    pub fn allow(&self, emails: &[String], subject: &Name, alt_forms: &[u32]) -> bool {
+        if self.unreadable || self.forms.iter().any(|f| *f != 1 && *f != 4 && alt_forms.contains(f)) {
+            return false;
+        }
+        let emails_ok = emails.iter().all(|e| {
+            (self.permitted.is_empty() || self.permitted.iter().any(|c| email_within(c, e))) && !self.excluded.iter().any(|c| email_within(c, e))
+        });
+        let dir_ok = subject.rdns.is_empty()
+            || ((self.permitted_dirs.is_empty() || self.permitted_dirs.iter().any(|b| name_within(b, subject)))
+                && !self.excluded_dirs.iter().any(|b| name_within(b, subject)));
+        emails_ok && dir_ok
+    }
+}
+
 const EMAIL_OID: &str = "1.2.840.113549.1.9.1";
 pub const EMAIL_PROTECTION: &str = "1.3.6.1.5.5.7.3.4";
 pub const ANY_EKU: &str = "2.5.29.37.0";
@@ -522,6 +584,53 @@ impl Cert {
                 !local.is_empty() && local.chars().all(ok) && domain.chars().all(ok) && domain.rfind('.').is_some_and(|d| d > 0 && d + 1 < domain.len())
             })
             .collect()
+    }
+
+    /// Whether the certificate has a critical extension this program doesn't know: such a certificate must not be
+    /// relied on (RFC 5280 §4.2).
+    pub fn unknown_critical(&self) -> bool {
+        self.extensions.iter().any(|e| e.critical && !UNDERSTOOD_EXTENSIONS.contains(&e.oid.as_str()))
+    }
+
+    /// The name constraints of a CA certificate (RFC 5280 §4.2.1.10). None without the extension.
+    pub fn name_constraints(&self) -> Option<NameConstraints> {
+        let e = self.ext("2.5.29.30")?;
+        let mut out = NameConstraints::default();
+        let Ok(n) = der::parse(&e.value) else { return Some(NameConstraints { unreadable: true, ..out }) };
+        for part in n.children().unwrap_or_default() {
+            let excluded = part.is_context(1);
+            if !part.is_context(0) && !excluded {
+                out.unreadable = true;
+                continue;
+            }
+            for subtree in part.children().unwrap_or_default() {
+                let Some(base) = subtree.children().ok().and_then(|c| c.into_iter().next()).filter(|b| b.class == CONTEXT) else {
+                    out.unreadable = true;
+                    continue;
+                };
+                if !out.forms.contains(&base.tag) {
+                    out.forms.push(base.tag);
+                }
+                let (emails, dirs) = if excluded { (&mut out.excluded, &mut out.excluded_dirs) } else { (&mut out.permitted, &mut out.permitted_dirs) };
+                match base.tag {
+                    1 => emails.push(String::from_utf8_lossy(base.body).trim().to_lowercase()),
+                    4 => match base.child(0).and_then(Name::read) {
+                        Ok(name) => dirs.push(name),
+                        Err(_) => out.unreadable = true,
+                    },
+                    _ => {}
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The kinds of names (GeneralName tags) in the subject alternative name.
+    pub fn alt_name_forms(&self) -> Vec<u32> {
+        let Some(n) = self.ext("2.5.29.17").and_then(|e| der::parse(&e.value).ok()) else { return Vec::new() };
+        let mut forms: Vec<u32> = n.children().unwrap_or_default().iter().filter(|g| g.class == CONTEXT).map(|g| g.tag).collect();
+        forms.dedup();
+        forms
     }
 
     /// Whether `issuer` could have issued this certificate (OpenSSL's X509_check_issued): the names match, the

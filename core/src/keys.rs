@@ -66,7 +66,9 @@ fn looks_pgp(data: &[u8]) -> bool {
 /// What the key list shows of a key.
 fn view(k: &KeyRow, now: i64) -> Value {
     let s = &k.key;
-    let status = if !s.usable_at(now) {
+    let status = if k.info.get("revoked").and_then(Value::as_bool) == Some(true) {
+        "revoked"
+    } else if !s.usable_at(now) {
         if s.not_after.is_some_and(|a| a < now) { "expired" } else { "not-yet-valid" }
     } else {
         "valid"
@@ -126,6 +128,22 @@ fn import_in(input: &Value) -> Result<ImportIn, Error> {
 }
 
 impl Core {
+    /// Takes in a key's revocation (`k`, as parsed with it) for the copy kept here, if there is one: it can no longer
+    /// sign or encrypt, and says it was revoked. Returns whether there was a copy.
+    pub(crate) async fn mark_revoked(&self, account_id: &str, k: &ParsedKey) -> Result<bool, Error> {
+        let (a, kind, fp, public) = (account_id.to_string(), k.kind.as_str(), k.fingerprint.clone(), k.public_data.clone());
+        let n = self
+            .read(move |c| {
+                c.execute(
+                    "update crypto_keys set public_data = ?4, can_sign = 0, can_encrypt = 0, info = json_set(info, '$.revoked', json('true'))
+                     where account_id = ?1 and kind = ?2 and fingerprint = ?3",
+                    params![a, kind, fp, public],
+                )
+            })
+            .await?;
+        Ok(n > 0)
+    }
+
     /// Stores a key. `from_message` marks a certificate kept from a signed message: it then only adds its addresses
     /// to an existing row, and an imported key for the same address keeps priority over it. Returns (id, created).
     pub(crate) async fn save_key(&self, account_id: &str, k: &ParsedKey, from_message: bool) -> Result<(String, bool), Error> {
@@ -166,12 +184,13 @@ impl Core {
                     };
                     tx.execute(
                         "update crypto_keys set has_private = has_private or ?2, private_enc = coalesce(?3, private_enc), emails = ?4, from_message = ?5,
-                           name = ?6, public_data = ?7, info = ?8, can_sign = ?9, can_encrypt = ?10, not_before = ?11, not_after = ?12 where id = ?1",
+                           name = ?6, public_data = ?7, info = ?8, can_sign = ?9, can_encrypt = ?10, not_before = ?11, not_after = ?12
+                         where id = ?1 and json_extract(info, '$.revoked') is not 1",
                         params![
                             id, k.has_private, sealed, emails(&list), was_from_message && from_message, k.name, k.public_data, k.info.to_string(), k.can_sign,
                             k.can_encrypt, k.not_before, k.not_after
                         ],
-                    )?;
+                    )?; // (a key known to be revoked stays so: an older copy without the revocation changes nothing)
                     (id, false)
                 }
             };
@@ -260,13 +279,15 @@ impl Core {
         }
         let files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(n, c)| (n, crate::secure::mime::node_base64(c.as_bytes()))).collect();
         let pw = password.clone();
-        let (parsed, mut errors, needs_password) = crate::blocking(move || {
+        let (parsed, revoked, mut errors, needs_password) = crate::blocking(move || {
             let mut parsed: Vec<ParsedKey> = Vec::new();
+            let mut revoked: Vec<ParsedKey> = Vec::new();
             let mut errors: Vec<String> = Vec::new();
             let mut needs = false;
             for (name, data) in files.iter().filter(|f| looks_pgp(&f.1)) {
                 let r = pgp::parse_pgp(data, pw.as_deref());
                 parsed.extend(r.keys);
+                revoked.extend(r.revoked);
                 errors.extend(r.errors.into_iter().map(|e| format!("{name}: {e}")));
                 needs |= r.needs_password;
             }
@@ -277,9 +298,15 @@ impl Core {
                 errors.extend(r.errors);
                 needs |= r.needs_password;
             }
-            (parsed, errors, needs)
+            (parsed, revoked, errors, needs)
         })
         .await?;
+        // a revocation of a key kept here: the copy takes it, and is used no more (RFC 9580 §5.2.1)
+        for k in &revoked {
+            if self.mark_revoked(account_id, k).await? {
+                errors.push(format!("Your copy of the key for {} is now marked as revoked and will not be used.", if k.emails.is_empty() { &k.name } else { &k.emails[0] }));
+            }
+        }
         let mut imported = Vec::new();
         for k in parsed {
             // your own key must belong to one of this account's sender addresses; keys for other people are always fine
