@@ -88,10 +88,11 @@ export function CopyPassword({ password }: { password: string }) {
  */
 export function useAskAboutConversation() {
   const dialog = useDialog();
-  return (title: string, deleting: boolean) => dialog.choose<"keep" | "delete">({
+  // the conversation is named, so it is clear which one would go
+  return (title: string, deleting: boolean, conversation: string) => dialog.choose<"keep" | "delete">({
     title: deleting ? t("Delete “{title}”?", { title }) : t("Remove the Talk meeting from “{title}”?", { title }),
-    message: deleting ? t("The event is deleted from the calendar on the server. The conversation in Talk can stay, or you can delete it with its chat and files for everyone in it.")
-      : t("The link and password come off the event. The conversation in Talk can stay, or you can delete it with its chat and files for everyone in it."),
+    message: deleting ? t("The event is deleted from the calendar on the server. The conversation “{conversation}” in Talk can stay, or you can delete it with its chat and files for everyone in it.", { conversation })
+      : t("The link and password come off the event. The conversation “{conversation}” in Talk can stay, or you can delete it with its chat and files for everyone in it.", { conversation }),
     choices: [{ value: "delete", label: t("Delete the conversation"), danger: true }, { value: "keep", label: t("Keep the conversation") }],
   });
 }

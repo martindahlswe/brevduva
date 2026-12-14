@@ -20,5 +20,13 @@ export function talkLinkIn(base: string, ...texts: (string | null | undefined)[]
   for (const t of texts) for (const m of t ? t.matchAll(LINK) : []) if (onNextcloud(m[0], base)) return m[0];
   return null;
 }
+/**
+ * Whether the calendar may offer to delete (or change the options of) the Talk conversation an event links to: only when
+ * Talk made it for an event and you may do that there. An event's text can link to any conversation, and whoever wrote
+ * the text (a shared calendar, an invitation) need not be the one who may delete it.
+ */
+export function mayManageConversation(room: { eventRoom?: boolean; canDelete?: boolean; canModerate?: boolean } | null | undefined, what: "delete" | "moderate"): boolean {
+  return !!room?.eventRoom && !!(what === "delete" ? room.canDelete : room.canModerate);
+}
 /** Exactly a Talk conversation link on the user's Nextcloud (for links clicked in a message). */
 export const isTalkLink = (href: string, base: string) => talkLinkIn(base, href) === href.replace(/\/$/, "");
