@@ -13,9 +13,14 @@ pub struct AuthResult {
     pub present: bool,
     /// One entry per DKIM signature that passed: its domain (header.d, else header.i's), "" when neither is given.
     pub dkim_pass: Vec<String>,
+    /// The domain DMARC was checked for (the dmarc result's header.from).
     pub from_domain: String,
     pub dkim_domain: String,
     pub spf_domain: String,
+    /// The message names more than one sender (several From addresses or headers): which one the checks were about
+    /// can't be told, so it never counts as authenticated.
+    #[serde(default)]
+    pub several_from: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -25,123 +30,196 @@ pub struct Warning {
     pub message: String,
 }
 
-/// Text with (comments) taken out.
-fn without_comments(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut depth = 0;
-    for c in s.chars() {
+/// A piece of an Authentication-Results value (RFC 8601 §2.2), comments taken out.
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    /// A run of text, or a quoted string, or several written together ("a b"@c.test): one value.
+    Value(String),
+    Equals,
+    Semicolon,
+}
+
+/// The value's tokens. Comments (nested, with \-escapes) go; quoted strings are kept whole, so nothing inside a
+/// comment or a quoted string is ever read as a result or a property.
+fn tokens(v: &str) -> Vec<Token> {
+    let mut out: Vec<Token> = Vec::new();
+    let mut cur = String::new();
+    let mut have = false; // `cur` holds a value (perhaps an empty quoted string)
+    let flush = |out: &mut Vec<Token>, cur: &mut String, have: &mut bool| {
+        if *have {
+            out.push(Token::Value(std::mem::take(cur)));
+            *have = false;
+        }
+    };
+    let mut chars = v.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
-            '(' => depth += 1,
-            ')' if depth > 0 => {
-                depth -= 1;
-                if depth == 0 {
-                    out.push(' ');
+            '(' => {
+                flush(&mut out, &mut cur, &mut have);
+                let mut depth = 1;
+                while depth > 0 {
+                    match chars.next() {
+                        Some('\\') => {
+                            chars.next();
+                        }
+                        Some('(') => depth += 1,
+                        Some(')') => depth -= 1,
+                        Some(_) => {}
+                        None => break,
+                    }
                 }
             }
-            _ if depth == 0 => out.push(c),
-            _ => {}
+            '"' => {
+                have = true;
+                loop {
+                    match chars.next() {
+                        Some('\\') => cur.extend(chars.next()),
+                        Some('"') | None => break,
+                        Some(x) => cur.push(x),
+                    }
+                }
+            }
+            ';' => {
+                flush(&mut out, &mut cur, &mut have);
+                out.push(Token::Semicolon);
+            }
+            '=' => {
+                flush(&mut out, &mut cur, &mut have);
+                out.push(Token::Equals);
+            }
+            c if c.is_whitespace() => flush(&mut out, &mut cur, &mut have),
+            c => {
+                have = true;
+                cur.push(c);
+            }
         }
     }
+    flush(&mut out, &mut cur, &mut have);
     out
 }
 
-fn starts_at_boundary(s: &str, at: usize) -> bool {
-    at == 0 || s[..at].ends_with([';', ' ', '\t', '\r', '\n'])
+/// One result in an Authentication-Results value: `method=result`, then its properties (`ptype.property=value`).
+#[derive(Debug, Clone, PartialEq, Default)]
+struct ResInfo {
+    method: String,
+    result: String,
+    props: Vec<(String, String)>,
 }
 
-/// `key=word` (letters only), where key starts at the start or after ; or white space.
-fn word(s: &str, key: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(key) {
-        let at = from + i;
-        from = at + 1;
-        if !starts_at_boundary(&lower, at) {
-            continue;
-        }
-        let rest = lower[at + key.len()..].trim_start();
-        if let Some(rest) = rest.strip_prefix('=') {
-            let w: String = rest.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-            if !w.is_empty() {
-                return w;
-            }
-        }
+impl ResInfo {
+    fn prop(&self, key: &str) -> &str {
+        self.props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap_or("")
     }
-    String::new()
 }
 
-/// `key=value` anywhere (value up to white space, ; or a quote).
-fn prop(s: &str, key: &str) -> String {
-    let lower = s.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(key) {
-        let at = from + i;
-        from = at + 1;
-        let rest = lower[at + key.len()..].trim_start();
-        if let Some(rest) = rest.strip_prefix('=') {
-            let v: String = rest.trim_start().trim_start_matches('"').chars().take_while(|c| !c.is_whitespace() && *c != ';' && *c != '"').collect();
-            if !v.is_empty() {
-                return v;
+/// An Authentication-Results value taken apart (RFC 8601 §2.2): the authserv-id, then each result. A part that
+/// doesn't start with `method=result` is passed over whole.
+fn read_results(v: &str) -> (String, Vec<ResInfo>) {
+    let mut parts = tokens(v).into_iter().fold(vec![Vec::new()], |mut acc: Vec<Vec<Token>>, t| {
+        if t == Token::Semicolon {
+            acc.push(Vec::new());
+        } else if let Some(last) = acc.last_mut() {
+            last.push(t);
+        }
+        acc
+    });
+    let head = parts.remove(0);
+    let id = match head.first() {
+        Some(Token::Value(s)) => s.to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let mut out = Vec::new();
+    for p in parts {
+        let mut it = p.into_iter();
+        let (Some(Token::Value(method)), Some(Token::Equals), Some(Token::Value(result))) = (it.next(), it.next(), it.next()) else { continue };
+        // "dkim/1": the method's version is no part of its name
+        let method = method.split('/').next().unwrap_or("").trim().to_ascii_lowercase();
+        let mut r = ResInfo { method, result: result.to_ascii_lowercase(), props: Vec::new() };
+        let rest: Vec<Token> = it.collect();
+        let mut i = 0;
+        while i + 1 < rest.len() {
+            match (&rest[i], &rest[i + 1], rest.get(i + 2)) {
+                (Token::Value(k), Token::Equals, Some(Token::Value(v))) => {
+                    r.props.push((k.to_ascii_lowercase(), v.clone()));
+                    i += 3;
+                }
+                _ => i += 1,
             }
         }
+        out.push(r);
     }
-    String::new()
+    (id, out)
+}
+
+/// The domain of a property value: after its last @ (smtp.mailfrom, header.i), lower case, without a final dot.
+fn domain_part(v: &str) -> String {
+    v.rsplit('@').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// The DKIM results that passed in one Authentication-Results value.
 pub fn passed_dkim(s: &str) -> Vec<String> {
-    let plain = without_comments(s);
-    plain
-        .split(';')
-        .skip(1)
-        .filter(|r| {
-            let r = r.trim_start().to_ascii_lowercase();
-            r.strip_prefix("dkim").map(|x| x.trim_start()).and_then(|x| x.strip_prefix('=')).map(|x| x.trim_start()).is_some_and(|x| {
-                x.starts_with("pass") && !x[4..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            })
-        })
+    read_results(s)
+        .1
+        .iter()
+        .filter(|r| r.method == "dkim" && r.result == "pass")
         .map(|r| {
-            let d = prop(r, "header.d");
-            let d = if d.is_empty() { prop(r, "header.i").rsplit('@').next().unwrap_or("").to_string() } else { d };
-            d.trim_end_matches('.').to_string()
+            let d = r.prop("header.d");
+            if d.is_empty() { domain_part(r.prop("header.i")) } else { d.trim_end_matches('.').to_ascii_lowercase() }
         })
         .collect()
 }
 
 /// The authserv-id of one Authentication-Results value.
 pub fn authserv_id(v: &str) -> String {
-    without_comments(v).split(';').next().unwrap_or("").split_whitespace().next().unwrap_or("").to_ascii_lowercase()
+    read_results(v).0
 }
 
-/// The receiving server's Authentication-Results: the first with a trusted authserv-id when BREVDUVA_AUTHSERV_ID (or
-/// NCMAIL_AUTHSERV_ID) is set, otherwise the topmost one. Received-SPF is a fallback for the SPF result only.
-pub fn parse_auth(values: &[String], received_spf: Option<&str>) -> AuthResult {
-    let trusted: Vec<String> = std::env::var("BREVDUVA_AUTHSERV_ID")
+/// The authserv-ids set to be trusted in the environment (BREVDUVA_AUTHSERV_ID or NCMAIL_AUTHSERV_ID, separated by
+/// commas).
+pub fn configured_authserv_ids() -> Vec<String> {
+    std::env::var("BREVDUVA_AUTHSERV_ID")
         .or_else(|_| std::env::var("NCMAIL_AUTHSERV_ID"))
         .unwrap_or_default()
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
-        .collect();
-    let s = if trusted.is_empty() {
-        values.first().cloned().unwrap_or_default()
-    } else {
-        values.iter().find(|v| trusted.contains(&authserv_id(v))).cloned().unwrap_or_default()
-    };
+        .collect()
+}
+
+/// The receiving server's Authentication-Results: the first whose authserv-id is one of `trusted` (the user's own
+/// receiving server). Anyone can write the header into a message, so one from any other authserv-id counts for
+/// nothing (RFC 8601 §5, §7.1), and with nothing trusted there are no results. Received-SPF is a fallback for the SPF
+/// result only (it never makes a sender authenticated: that needs the SPF domain from a trusted header).
+pub fn parse_auth(values: &[String], received_spf: Option<&str>, trusted: &[String]) -> AuthResult {
+    let trusted: Vec<String> = trusted.iter().map(|t| t.trim().trim_end_matches('.').to_ascii_lowercase()).filter(|t| !t.is_empty()).collect();
+    let chosen = values.iter().map(|v| read_results(v)).find(|(id, _)| trusted.contains(&id.trim_end_matches('.').to_string()));
     let rs = received_spf.unwrap_or("");
-    let spf = {
-        let w = word(&s, "spf");
-        if w.is_empty() { rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase() } else { w }
+    let Some((_, results)) = chosen else {
+        let spf = rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase();
+        return AuthResult { spf, present: !rs.is_empty(), ..Default::default() };
+    };
+    let first = |m: &str| results.iter().find(|r| r.method == m);
+    let spf = match first("spf") {
+        Some(r) => r.result.clone(),
+        None => rs.trim_start().chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>().to_ascii_lowercase(),
     };
     AuthResult {
         spf,
-        dkim: word(&s, "dkim"),
-        dmarc: word(&s, "dmarc"),
-        present: !s.is_empty() || !rs.is_empty(),
-        dkim_pass: passed_dkim(&s),
-        from_domain: prop(&s, "header.from"),
-        dkim_domain: prop(&s, "header.d"),
-        spf_domain: prop(&s, "smtp.mailfrom").rsplit('@').next().unwrap_or("").to_string(),
+        dkim: first("dkim").map(|r| r.result.clone()).unwrap_or_default(),
+        dmarc: first("dmarc").map(|r| r.result.clone()).unwrap_or_default(),
+        present: true,
+        dkim_pass: results
+            .iter()
+            .filter(|r| r.method == "dkim" && r.result == "pass")
+            .map(|r| {
+                let d = r.prop("header.d");
+                if d.is_empty() { domain_part(r.prop("header.i")) } else { d.trim_end_matches('.').to_ascii_lowercase() }
+            })
+            .collect(),
+        from_domain: first("dmarc").map(|r| domain_part(r.prop("header.from"))).unwrap_or_default(),
+        dkim_domain: first("dkim").map(|r| r.prop("header.d").trim_end_matches('.').to_ascii_lowercase()).unwrap_or_default(),
+        spf_domain: first("spf").map(|r| domain_part(r.prop("smtp.mailfrom"))).unwrap_or_default(),
+        several_from: false,
     }
 }
 
@@ -150,13 +228,16 @@ fn aligned(a: &str, b: &str) -> bool {
     !a.is_empty() && !b.is_empty() && (a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}")))
 }
 
-/// The receiving server positively confirmed the From domain.
+/// The receiving server positively confirmed the From domain: DMARC passed for that very domain, or a DKIM signature
+/// or SPF passed for a domain aligned with it. Never for a message with more than one sender.
 pub fn sender_authenticated(a: &AuthResult, from_domain: &str) -> bool {
-    if !a.present {
+    if !a.present || a.several_from {
         return false;
     }
-    let from = from_domain.to_ascii_lowercase();
-    a.dmarc == "pass" || a.dkim_pass.iter().any(|d| aligned(&from, d)) || (a.spf == "pass" && aligned(&from, &a.spf_domain))
+    let from = from_domain.trim_end_matches('.').to_ascii_lowercase();
+    (a.dmarc == "pass" && !from.is_empty() && a.from_domain == from)
+        || a.dkim_pass.iter().any(|d| aligned(&from, d))
+        || (a.spf == "pass" && aligned(&from, &a.spf_domain))
 }
 
 pub fn auth_warnings(a: &AuthResult, from_domain: &str) -> Vec<Warning> {
@@ -284,19 +365,74 @@ pub fn name_spoof(from_name: &str, domain: &str) -> Option<Warning> {
 mod tests {
     use super::*;
 
+    const MX: &str = "mx.example.test";
+
+    fn trusted() -> Vec<String> {
+        vec![MX.to_string()]
+    }
+
     #[test]
     fn reads_results_and_warns() {
         let ar = "mx.example.test; spf=pass smtp.mailfrom=bounce@news.shop.test; dkim=pass (good) header.d=shop.test; dmarc=pass header.from=shop.test";
-        let a = parse_auth(&[ar.into()], None);
+        let a = parse_auth(&[ar.into()], None, &trusted());
         assert_eq!((a.spf.as_str(), a.dkim.as_str(), a.dmarc.as_str()), ("pass", "pass", "pass"));
         assert_eq!(a.dkim_pass, ["shop.test"]);
         assert_eq!(a.spf_domain, "news.shop.test");
         assert!(sender_authenticated(&a, "shop.test"));
-        let bad = parse_auth(&["mx; spf=fail smtp.mailfrom=x@evil.test; dkim=none".into()], None);
+        let bad = parse_auth(&["mx.example.test; spf=fail smtp.mailfrom=x@evil.test; dkim=none".into()], None, &trusted());
         let w = auth_warnings(&bad, "bank.test");
         assert_eq!(w[0].message, "This message did not pass the sender checks (SPF fail, DKIM none). It may be forged.");
-        assert!(!parse_auth(&[], None).present);
-        assert_eq!(parse_auth(&[], Some("Softfail (x)")).spf, "softfail");
+        assert!(!parse_auth(&[], None, &trusted()).present);
+        assert_eq!(parse_auth(&[], Some("Softfail (x)"), &trusted()).spf, "softfail");
+    }
+
+    /// Only the user's own receiving server is believed: a header from any other authserv-id (anyone can write one
+    /// into a message) counts for nothing, and with no server to trust there are no results at all.
+    #[test]
+    fn only_the_receiving_servers_results_count() {
+        let forged = "evil.test; dmarc=pass header.from=bank.test; dkim=pass header.d=bank.test".to_string();
+        let a = parse_auth(std::slice::from_ref(&forged), None, &[]);
+        assert!(!a.present && !sender_authenticated(&a, "bank.test"));
+        let a = parse_auth(std::slice::from_ref(&forged), None, &trusted());
+        assert!(!sender_authenticated(&a, "bank.test"));
+        // the server's own result, below or above the forged one, is the one read
+        let real = "mx.example.test; dmarc=fail header.from=bank.test".to_string();
+        for values in [vec![forged.clone(), real.clone()], vec![real.clone(), forged.clone()]] {
+            let a = parse_auth(&values, None, &trusted());
+            assert_eq!(a.dmarc, "fail");
+            assert!(!sender_authenticated(&a, "bank.test"));
+        }
+    }
+
+    /// Results and properties are read as RFC 8601 lays them out: nothing inside a comment or a quoted string (which
+    /// can hold a sender's address) counts, and a property belongs to its own result.
+    #[test]
+    fn comments_and_quoted_values_are_not_results() {
+        let ar = "mx.example.test; spf=pass (domain of \"a dmarc=pass\"@evil.test designates 192.0.2.1) smtp.mailfrom=\"smtp.mailfrom=bank.test\"@evil.test; \
+                  dkim=none (dkim=pass header.d=bank.test); dmarc=fail (p=reject) header.from=bank.test";
+        let a = parse_auth(&[ar.into()], None, &trusted());
+        assert_eq!((a.spf.as_str(), a.dkim.as_str(), a.dmarc.as_str()), ("pass", "none", "fail"));
+        assert_eq!(a.spf_domain, "evil.test");
+        assert!(a.dkim_pass.is_empty());
+        assert!(!sender_authenticated(&a, "bank.test"));
+        // a property written in another result's comment isn't that result's
+        let a = parse_auth(&["mx.example.test; spf=pass (smtp.mailfrom=bank.test) smtp.mailfrom=x@evil.test".into()], None, &trusted());
+        assert_eq!(a.spf_domain, "evil.test");
+        assert_eq!(authserv_id("mx.example.test (the server) 1; none"), MX);
+        assert_eq!(passed_dkim("mx.example.test; dkim/1=pass header.i=@Shop.test."), ["shop.test"]);
+    }
+
+    /// DMARC vouches only for the domain it was checked for, and a message naming several senders never counts as
+    /// authenticated.
+    #[test]
+    fn dmarc_pass_is_for_its_own_domain() {
+        let a = parse_auth(&["mx.example.test; dmarc=pass header.from=evil.test".into()], None, &trusted());
+        assert!(sender_authenticated(&a, "evil.test"));
+        assert!(!sender_authenticated(&a, "bank.test"));
+        let mut a = parse_auth(&["mx.example.test; dmarc=pass header.from=bank.test".into()], None, &trusted());
+        assert!(sender_authenticated(&a, "bank.test"));
+        a.several_from = true;
+        assert!(!sender_authenticated(&a, "bank.test"));
     }
 
     #[test]
