@@ -552,6 +552,7 @@ fn gcm_open(key: &[u8], nonce: &[u8], aad: &[u8], buf: &mut [u8], tag: &[u8]) ->
 
 // ------------------------------------------------------------------ verify
 
+/// The certificates a chain may end in, apart from a Mac: the web's roots, the nearest list there is for email.
 #[cfg(not(target_os = "macos"))]
 fn roots() -> &'static Vec<Cert> {
     static ROOTS: std::sync::OnceLock<Vec<Cert>> = std::sync::OnceLock::new();
@@ -564,7 +565,13 @@ pub struct SystemCert {
     pub cert: Cert,
     pub fingerprint: String,
     pub emails: Vec<String>,
+    /// The computer says not to trust it (Windows' "Untrusted Certificates", NSS's distrust flag): revoked, or
+    /// distrusted by you. Written to the file as "DISTRUSTED CERTIFICATE", which older versions pass over.
+    pub distrusted: bool,
 }
+
+/// The PEM label of a certificate the computer distrusts.
+pub const DISTRUSTED_LABEL: &str = "DISTRUSTED CERTIFICATE";
 
 type SystemCache = Option<(std::time::SystemTime, u64, Vec<SystemCert>)>;
 
@@ -596,12 +603,17 @@ pub fn system_certs() -> Vec<SystemCert> {
         return certs.clone();
     }
     let Ok(text) = std::fs::read_to_string(&path) else { return cache.as_ref().map(|c| c.2.clone()).unwrap_or_default() };
-    let certs: Vec<SystemCert> = x509::cert_pems(&text)
+    let certs: Vec<SystemCert> = x509::pem_blocks(&text)
         .into_iter()
-        .filter_map(|cert| {
+        .filter_map(|(label, der, _)| {
+            let distrusted = label.starts_with(DISTRUSTED_LABEL);
+            if !distrusted && !x509::is_cert_label(&label) {
+                return None;
+            }
+            let cert = Cert::from_der(&der).ok()?;
             let emails = cert.emails();
-            // only people's certificates: a CA's would otherwise seem to vouch for itself
-            (!emails.is_empty() && !cert.is_ca()).then(|| SystemCert { fingerprint: cert.fingerprint(), emails, cert })
+            // only people's certificates: a CA's would otherwise seem to vouch for itself (a distrusted CA counts)
+            (distrusted || (!emails.is_empty() && !cert.is_ca())).then(|| SystemCert { fingerprint: cert.fingerprint(), emails, cert, distrusted })
         })
         .collect();
     *cache = Some((mtime, size, certs.clone()));
@@ -617,7 +629,7 @@ fn system_source() -> String {
 
 /// Whether `c` may issue the certificate below it: a CA allowed to sign certificates, valid at `at`, and with no more
 /// intermediates below it than its path length allows.
-#[cfg(not(target_os = "macos"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn can_issue(c: &Cert, below: u64, at: i64) -> bool {
     if !c.is_ca() || at < c.not_before - CLOCK_SKEW_MS || at > c.not_after + CLOCK_SKEW_MS {
         return false;
@@ -644,16 +656,18 @@ enum Trust {
 }
 
 /// Who vouches for the signer: a kept certificate (exact match only), the computer's, or a chain to a system root.
-fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], at: i64) -> (Trust, String) {
+/// On a Mac a certificate merely kept in a keychain vouches for nothing (Mail and others keep every one they see):
+/// macOS judges it with the rest, and a certificate you chose to trust in Keychain Access passes there.
+fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], distrusted: &[String], at: i64) -> (Trust, String) {
     let fp = signer.fingerprint();
     let issuer_cn = cn(&signer.issuer.text());
     if pinned.contains(&fp) {
         return (Trust::Pinned, issuer_cn);
     }
-    if system.contains(&fp) {
+    if !cfg!(target_os = "macos") && system.contains(&fp) {
         return (Trust::System, issuer_cn);
     }
-    match root_for(signer, pool, at) {
+    match root_for(signer, pool, distrusted, at) {
         Some(root) => (Trust::Trusted, root),
         None => (Trust::None, issuer_cn),
     }
@@ -662,25 +676,50 @@ fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], 
 /// The root a signer's chain ends in, if it is trusted for email. On a Mac, macOS judges it, with its roots and
 /// yours in Keychain Access.
 #[cfg(target_os = "macos")]
-fn root_for(signer: &Cert, pool: &[Cert], at: i64) -> Option<String> {
+fn root_for(signer: &Cert, pool: &[Cert], _distrusted: &[String], at: i64) -> Option<String> {
     let pool: Vec<&[u8]> = pool.iter().map(|c| c.raw.as_slice()).collect();
     crate::mactrust::smime_trusted(&signer.raw, &pool, at, None)
 }
 
 /// Elsewhere, a chain to the list of web roots: the nearest there is without an e-mail list.
 #[cfg(not(target_os = "macos"))]
-fn root_for(signer: &Cert, pool: &[Cert], at: i64) -> Option<String> {
-    let rs = roots();
-    let is_root = |c: &Cert| rs.iter().any(|r| r.raw == c.raw);
+fn root_for(signer: &Cert, pool: &[Cert], distrusted: &[String], at: i64) -> Option<String> {
+    chain_to(signer, pool, roots(), distrusted, at)
+}
+
+/// A chain from `signer` through `pool` to one of `roots`, judged as RFC 5280 §6 asks for email: every CA on the way
+/// may issue certificates, is meant for email if it says what it is for (extended key usage), and allows the
+/// signer's names (name constraints); no certificate on the way has a critical extension this program doesn't know,
+/// or is one the computer distrusts. Returns the root's name.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn chain_to(signer: &Cert, pool: &[Cert], roots: &[Cert], distrusted: &[String], at: i64) -> Option<String> {
+    let is_root = |c: &Cert| roots.iter().any(|r| r.raw == c.raw);
+    let sound = |c: &Cert| !c.unknown_critical() && !distrusted.contains(&c.fingerprint());
+    let for_email = |c: &Cert| c.eku().is_none_or(|e| e.is_empty() || e.iter().any(|o| o == EMAIL_PROTECTION || o == ANY_EKU));
+    let (emails, forms) = (signer.emails(), signer.alt_name_forms());
+    if !sound(signer) {
+        return None;
+    }
+    // the certificates below the one being looked for, the signer first: a CA's constraints hold for all of them
+    let mut below: Vec<&Cert> = vec![signer];
     let mut cur = signer;
     for depth in 0..6u64 {
         if is_root(cur) {
             return Some(cn(&cur.issuer.text()));
         }
-        let up = pool.iter().chain(rs.iter()).find(|c| c.raw != cur.raw && cur.issued_by(c) && can_issue(c, depth, at) && cur.signed_by(&c.key))?;
+        let allows = |c: &Cert| {
+            c.name_constraints().is_none_or(|nc| {
+                below.iter().enumerate().all(|(i, b)| if i == 0 { nc.allow(&emails, &b.subject, &forms) } else { nc.allow(&[], &b.subject, &[]) })
+            })
+        };
+        let up = pool
+            .iter()
+            .chain(roots.iter())
+            .find(|c| c.raw != cur.raw && cur.issued_by(c) && can_issue(c, depth, at) && sound(c) && for_email(c) && allows(c) && cur.signed_by(&c.key))?;
         if is_root(up) {
             return Some(cn(&up.subject.text()));
         }
+        below.push(up);
         cur = up;
     }
     None
@@ -793,7 +832,7 @@ impl CmsSigned {
         let known509: Vec<Cert> = known.iter().flat_map(|s| x509::cert_pems(&s.public_data)).collect();
         let sys = system_certs();
         let pss = (self.sig_alg == RSA_PSS).then(|| x509::pss_params(&self.sig_params).map_or(hash_len(hash), |p| p.1));
-        let mut candidates: Vec<&Cert> = certs.iter().chain(known509.iter()).chain(sys.iter().map(|s| &s.cert)).collect();
+        let mut candidates: Vec<&Cert> = certs.iter().chain(known509.iter()).chain(sys.iter().filter(|s| !s.distrusted).map(|s| &s.cert)).collect();
         // the certificate the signer names first (a stable sort keeps the rest in their order)
         if let Some((issuer, serial)) = &self.sid {
             candidates.sort_by_key(|c| !(c.issuer.raw == *issuer && same_serial(&c.serial, serial)));
@@ -842,9 +881,16 @@ impl CmsSigned {
             return with(SignatureStatus::Mismatch, "The signature is correct, but the certificate contains no email address, so it cannot be tied to the sender.".into());
         }
         let sender = from.to_lowercase();
+        let distrusted: Vec<String> = sys.iter().filter(|x| x.distrusted).map(|x| x.fingerprint.clone()).collect();
+        if distrusted.contains(&who.fingerprint) {
+            return with(
+                SignatureStatus::Untrusted,
+                format!("The signature is correct, but {} marks the certificate as not to be trusted (it may have been revoked).", system_source()),
+            );
+        }
         let pinned: Vec<String> = known.iter().filter(|s| s.emails.contains(&sender)).map(|s| s.fingerprint.clone()).collect();
-        let system: Vec<String> = sys.iter().filter(|x| x.emails.contains(&sender)).map(|x| x.fingerprint.clone()).collect();
-        let (trust, issuer) = trust_of(signer, &certs, &pinned, &system, at);
+        let system: Vec<String> = sys.iter().filter(|x| !x.distrusted && x.emails.contains(&sender)).map(|x| x.fingerprint.clone()).collect();
+        let (trust, issuer) = trust_of(signer, &certs, &pinned, &system, &distrusted, at);
         if hash == Hash::Sha1 {
             return with(SignatureStatus::Untrusted, "The signature uses SHA-1, which is no longer safe: it cannot vouch for this message.".into());
         }
@@ -945,6 +991,61 @@ mod tests {
         let v = some.verify(None, std::slice::from_ref(&alice), "ec@example.org");
         assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
         assert!(some.sid.is_some(), "the signer named its certificate");
+    }
+
+    /// The test chain: a root; CAs constrained to mail at allowed.example, meant only for websites, with a critical
+    /// extension nobody knows, and a plain one; and a person's certificate under each.
+    fn test_chain() -> Vec<Cert> {
+        x509::cert_pems(include_str!("../testdata/smime-chain.pem"))
+    }
+
+    /// A chain counts for email only when every CA on it allows the signer's address, is meant for email, and has no
+    /// critical extension that isn't understood; a certificate the computer distrusts breaks the chain.
+    #[test]
+    fn chains_follow_the_rules_for_email() {
+        let c = test_chain();
+        let (root, cas, people) = (&c[0..1], &c[1..5], &c[5..]);
+        let (alice, ceo, bob, carol, dave) = (&people[0], &people[1], &people[2], &people[3], &people[4]);
+        let now = now_ms();
+        let chain = |who: &Cert, distrusted: &[String]| chain_to(who, cas, root, distrusted, now);
+        assert_eq!(chain(dave, &[]).as_deref(), Some("Brevduva Test Chain Root"));
+        assert_eq!(chain(alice, &[]).as_deref(), Some("Brevduva Test Chain Root"), "within the CA's name constraints");
+        assert_eq!(chain(ceo, &[]), None, "outside the CA's name constraints");
+        assert_eq!(chain(bob, &[]), None, "under a CA meant only for websites");
+        assert_eq!(chain(carol, &[]), None, "under a CA with an unknown critical extension");
+        assert_eq!(chain(dave, &[dave.fingerprint()]), None, "the signer distrusted");
+        assert_eq!(chain(dave, &[cas[3].fingerprint()]), None, "its CA distrusted");
+    }
+
+    /// The certificates the computer keeps: on a Mac, one merely kept in a keychain vouches for nothing by itself;
+    /// elsewhere the desktop app writes only ones trusted for email, and those vouch for their addresses. One the
+    /// computer distrusts (perhaps revoked) is never Valid, even when it is in your contacts.
+    #[test]
+    fn the_computers_certificates() {
+        let r = parse_smime(&[SmimeFile { name: "dave.pem", data: include_str!("../testdata/smime-dave.pem").as_bytes() }], None);
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        let dave = r.keys.into_iter().next().unwrap().stored("dave");
+        let text = b"Content-Type: text/plain\r\n\r\nhello\r\n";
+        let signed = read_signed(&sign_cms(text, &dave, true).unwrap()).unwrap();
+        let cert = x509::cert_pems(&dave.public_data).remove(0);
+        let dir = std::env::temp_dir().join(format!("brevduva-syscerts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("trusted-certs.pem");
+        set_system_certs(file.clone(), "the test store");
+        std::fs::write(&file, cert.pem()).unwrap();
+        let v = signed.verify(None, &[], "dave@example.org");
+        if cfg!(target_os = "macos") {
+            assert_eq!(v.status, SignatureStatus::Untrusted, "{}", v.message);
+        } else {
+            assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+        }
+        assert_eq!(signed.verify(None, std::slice::from_ref(&dave), "dave@example.org").status, SignatureStatus::Valid);
+        std::fs::write(&file, x509::to_pem(DISTRUSTED_LABEL, &cert.raw)).unwrap();
+        let v = signed.verify(None, std::slice::from_ref(&dave), "dave@example.org");
+        assert_eq!(v.status, SignatureStatus::Untrusted, "{}", v.message);
+        assert!(v.message.contains("not to be trusted"), "{}", v.message);
+        set_system_certs(std::path::PathBuf::new(), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

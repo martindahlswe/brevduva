@@ -6,7 +6,7 @@ use core_foundation::base::TCFType;
 use core_foundation::date::CFDate;
 use core_foundation::string::CFStringRef;
 use security_framework::certificate::SecCertificate;
-use security_framework::policy::SecPolicy;
+use security_framework::policy::{RevocationPolicy, SecPolicy};
 use security_framework::trust::SecTrust;
 use security_framework_sys::base::SecPolicyRef;
 use security_framework_sys::certificate::kSecPolicyAppleSMIME;
@@ -21,7 +21,8 @@ const CF_EPOCH: f64 = 978_307_200.0;
 
 /// Whether macOS trusts `signer` (with `pool`, the certificates the message carried, as possible intermediates)
 /// for email at `at_ms`, and if so the name of the root it ends in. `anchors`, for the tests only, replaces the
-/// system's roots. Nothing is fetched over the network: no OCSP or CRL lookups that tell a CA who reads what.
+/// system's roots. Nothing is fetched over the network: no OCSP or CRL lookups that tell a CA who reads what; what
+/// macOS already knows about revoked certificates counts.
 pub fn smime_trusted(signer: &[u8], pool: &[&[u8]], at_ms: i64, anchors: Option<&[&[u8]]>) -> Option<String> {
     let mut certs = vec![SecCertificate::from_der(signer).ok()?];
     certs.extend(pool.iter().filter(|c| **c != signer).filter_map(|c| SecCertificate::from_der(c).ok()));
@@ -34,7 +35,10 @@ pub fn smime_trusted(signer: &[u8], pool: &[&[u8]], at_ms: i64, anchors: Option<
         }
         SecPolicy::wrap_under_create_rule(p)
     };
-    let mut trust = SecTrust::create_with_certificates(&certs, &[policy]).ok()?;
+    // revocation as far as macOS already knows it (answers it has kept, its own lists), never asked over the network:
+    // a certificate it knows to be revoked fails
+    let revocation = SecPolicy::create_revocation(RevocationPolicy::USE_ANY_METHOD_AVAILABLE | RevocationPolicy::NETWORK_ACCESS_DISABLED).ok()?;
+    let mut trust = SecTrust::create_with_certificates(&certs, &[policy, revocation]).ok()?;
     trust.set_network_fetch_allowed(false).ok()?;
     trust.set_trust_verify_date(&CFDate::new(at_ms as f64 / 1000.0 - CF_EPOCH)).ok()?;
     if let Some(a) = anchors {

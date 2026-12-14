@@ -169,6 +169,8 @@ export const EXACT: Record<string, string> = {
   "The signature is correct and the certificate is in your contacts.": "Signaturen är korrekt och certifikatet finns bland dina kontakter.",
   "The signature is correct, but the key had expired.": "Signaturen är korrekt, men nyckeln hade gått ut.",
   "The signature is correct, but its owner has revoked the key, so it no longer vouches for anything.": "Signaturen är korrekt, men ägaren har återkallat nyckeln, så den intygar inte längre något.",
+  "The signature cannot be trusted: the signing key is not part of the sender's key.": "Signaturen går inte att lita på: nyckeln som gjorde den hör inte till avsändarens nyckel.",
+  "The signature cannot be trusted: the key that made it is not meant for signing.": "Signaturen går inte att lita på: nyckeln som gjorde den är inte avsedd för att signera.",
   // ---- signing in without encryption (core/mail imap.rs, acl.rs)
   "The mail server doesn't accept a password on an unencrypted connection. Choose TLS or STARTTLS for it under Security.":
     "E-postservern tar inte emot lösenord över en okrypterad anslutning. Välj TLS eller STARTTLS för den under Säkerhet.",
@@ -493,6 +495,7 @@ export const PATTERNS: [RegExp, string][] = [
   [/^You know someone called (.+) at (.+), but this message comes from a different address \((.+)\)\.$/, "Du känner någon som heter $1 på $2, men det här meddelandet kommer från en annan adress ($3)."],
   [/^The signature is correct\. The certificate was issued by (.+)\.$/, "Signaturen är korrekt. Certifikatet utfärdades av $1."],
   [/^The signature is correct and the certificate is the one (.+) holds for (.+)\.$/, "Signaturen är korrekt och certifikatet är det som $1 har för $2."],
+  [/^The signature is correct, but (.+) marks the certificate as not to be trusted \(it may have been revoked\)\.$/, "Signaturen är korrekt, men $1 markerar certifikatet som att det inte ska litas på (det kan ha återkallats)."],
   [/^The signature is correct, but the certificate belongs to (.+), not the sender \((.+)\)\.$/, "Signaturen är korrekt, men certifikatet tillhör $1, inte avsändaren ($2)."],
   [/^The signature is correct, but the key belongs to (.+), not the sender \((.+)\)\.$/, "Signaturen är korrekt, men nyckeln tillhör $1, inte avsändaren ($2)."],
   [/^The signature is correct, but it was made with a key that came with a message, not the key you have for (.+)\.$/, "Signaturen är korrekt, men den gjordes med en nyckel som kom med ett meddelande, inte den nyckel du har för $1."],
