@@ -188,6 +188,15 @@ export const muteThreads = (messageIds: string[], muted: boolean) =>
 export const undoMove = (token: string) => api<{ restored: number }>(`/undo/${token}`, { method: "POST" });
 
 export const isEmail = (s: string) => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(s);
+/** One recipient for the To field from a contact's name and address ("Name <address>"), or "" when the address isn't
+ * one. A card's name and address are whatever its book says (a shared book, an imported file): a comma, semicolon or
+ * angle bracket in them would add recipients of their own, so the name loses them and such an address is left out. */
+export function recipientOf(name: string, email: string): string {
+  const address = email.trim();
+  if (!isEmail(address) || /[,;"]/.test(address)) return "";
+  const n = name.replace(/[<>,;"\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return n ? `${n} <${address}>` : address;
+}
 /** "Anna <a@b.c>, d@e.f" -> list of entries; entries that are not an address are flagged invalid. */
 export function parseRecipients(s: string): { raw: string; label: string; address: string; valid: boolean }[] {
   return s.split(/[,;]/).map((x) => x.trim()).filter(Boolean).map((raw) => {

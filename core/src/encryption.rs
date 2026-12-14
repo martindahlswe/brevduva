@@ -661,11 +661,14 @@ impl Core {
 
 /// A Web Key Service message: one part of `content_type`.
 fn wks_mail(from: &str, to: &str, subject: &str, content_type: &str, body: &str) -> Vec<u8> {
+    use crate::mail::compose::one_line;
+    // the service's address is read from its website and its messages: no line break of its own goes into a header
+    let (from, to, subject, content_type) = (one_line(from), one_line(to), one_line(subject), one_line(content_type));
     let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S +0000");
     let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
     format!(
         "From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nDate: {date}\r\nMessage-ID: {}\r\nMIME-Version: 1.0\r\nWks-Draft-Version: 3\r\nContent-Type: {content_type}\r\nContent-Transfer-Encoding: 7bit\r\n\r\n{body}",
-        crate::mail::compose::new_message_id(from)
+        crate::mail::compose::new_message_id(&from)
     )
     .into_bytes()
 }

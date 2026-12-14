@@ -33,6 +33,10 @@ pub enum Source {
     Autodiscover,
     /// Hosts that answered as mail servers: likely, not published (check them).
     Guess,
+    /// The domain's DNS records name servers outside the domain. Anyone who can change the DNS answers on the way
+    /// could name their own, so like a guess these are only shown, to be checked (RFC 6186 section 6).
+    #[serde(rename = "srv-elsewhere")]
+    SrvElsewhere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -135,7 +139,8 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
     }
     // 3) DNS
     if let Some(found) = from_srv(&domain).await {
-        return Ok(Some(found.with(Source::Srv, format!("DNS records of {domain}"))));
+        let source = srv_source(&found, &domain);
+        return Ok(Some(found.with(source, format!("DNS records of {domain}"))));
     }
     // 4) autodiscover
     if let (Some(client), Some(email)) = (&client, email) {
@@ -253,7 +258,8 @@ fn servers(xml: &str, element: &str, kind: &str, domain: &str) -> Option<(Found,
         let security = match tag(body, "socketType") {
             "SSL" | "TLS" => Security::Tls,
             "STARTTLS" => Security::Starttls,
-            "plain" => Security::None,
+            // unencrypted: never offered, the password would cross the network readable (as with autodiscover); a
+            // configuration with nothing else finds nothing, and the form asks for the servers by hand
             _ => continue,
         };
         if !public_host(&host) || !(1..65536).contains(&port) {
@@ -407,6 +413,19 @@ async fn guess(domain: &str) -> Option<Servers> {
     Some(Servers { imap: pick(imap, imap_ok)?, smtp: pick(smtp, smtp_ok)?, sieve: None, username: Username::Email, name: None })
 }
 
+/// Whether a server named in the DNS records of `domain` is the domain itself or under it (imap.example.com for
+/// example.com), or the registrable domain it is part of (example.com for mail.example.com).
+fn within_domain(host: &str, domain: &str) -> bool {
+    host == domain || host.ends_with(&format!(".{domain}")) || host == base_domain(domain)
+}
+
+/// Where SRV-found servers count as published: only when each of them is within the domain. DNS answers are not
+/// signed here, so a server elsewhere could have been named by whoever answered; it is offered to be checked.
+fn srv_source(s: &Servers, domain: &str) -> Source {
+    let all = [Some(&s.imap), Some(&s.smtp), s.sieve.as_ref()];
+    if all.into_iter().flatten().all(|f| within_domain(&f.host, domain)) { Source::Srv } else { Source::SrvElsewhere }
+}
+
 async fn from_srv(domain: &str) -> Option<Servers> {
     let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
     let srv = |name: String| {
@@ -518,6 +537,35 @@ mod tests {
         // nothing listening
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
         assert!(!answers(&at(closed), "220").await);
+    }
+
+    #[test]
+    fn an_autoconfig_with_only_unencrypted_servers_finds_nothing() {
+        let plain_imap = XML.replace("<socketType>STARTTLS</socketType><username>", "<socketType>plain</socketType><username>").replace("<socketType>SSL</socketType><username>", "<socketType>plain</socketType><username>");
+        assert!(parse_autoconfig(&plain_imap, "example.com").is_none());
+        let plain_smtp = XML.replace("<port>587</port><socketType>STARTTLS</socketType>", "<port>587</port><socketType>plain</socketType>");
+        assert!(parse_autoconfig(&plain_smtp, "example.com").is_none());
+        // an encrypted server next to a plain one is the one offered
+        let mixed = XML.replace("<port>143</port><socketType>STARTTLS</socketType>", "<port>143</port><socketType>plain</socketType>");
+        assert_eq!(parse_autoconfig(&mixed, "example.com").unwrap().imap.security, Security::Tls);
+    }
+
+    #[test]
+    fn dns_records_naming_servers_elsewhere_are_only_a_guess() {
+        let at = |imap: &str, smtp: &str, sieve: Option<&str>| Servers {
+            imap: Found { host: imap.into(), port: 993, security: Security::Tls },
+            smtp: Found { host: smtp.into(), port: 465, security: Security::Tls },
+            sieve: sieve.map(|h| Found { host: h.into(), port: 4190, security: Security::Starttls }),
+            username: Username::Email,
+            name: None,
+        };
+        assert_eq!(srv_source(&at("imap.example.com", "smtp.example.com", Some("example.com")), "example.com"), Source::Srv);
+        assert_eq!(srv_source(&at("example.com", "mail.example.com", None), "mail.example.com"), Source::Srv);
+        assert_eq!(srv_source(&at("imap.attacker.example", "smtp.example.com", None), "example.com"), Source::SrvElsewhere);
+        assert_eq!(srv_source(&at("imap.example.com", "smtp.example.com.attacker.example", None), "example.com"), Source::SrvElsewhere);
+        assert_eq!(srv_source(&at("imap.example.com", "smtp.example.com", Some("sieve.elsewhere.example")), "example.com"), Source::SrvElsewhere);
+        assert_eq!(srv_source(&at("notexample.com", "smtp.example.com", None), "example.com"), Source::SrvElsewhere);
+        assert_eq!(serde_json::to_value(Source::SrvElsewhere).unwrap(), "srv-elsewhere");
     }
 
     #[test]

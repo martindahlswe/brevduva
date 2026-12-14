@@ -53,6 +53,7 @@ impl Store {
     pub fn open(data_dir: &Path) -> Result<Store, StoreError> {
         std::fs::create_dir_all(data_dir).map_err(|e| StoreError::Folder(data_dir.to_path_buf(), e))?;
         let path = data_dir.join(FILE);
+        private(data_dir, &path);
         let mut conn = rusqlite::Connection::open(&path)?;
         // WAL: readers don't wait for the writer; NORMAL is safe with WAL (a power cut may lose the last commit, never
         // the file); foreign keys are off by default in SQLite
@@ -102,6 +103,32 @@ impl Store {
         Ok(())
     }
 }
+
+/// Keeps the data folder and the database to this user (unix): the folder 0700, the database and its -wal and -shm
+/// files 0600. The database holds mail headers, contacts and the body index in plain text, and the folder sits in a
+/// home folder other local users can often walk through. A new database file is made 0600 before SQLite opens it, so
+/// SQLite gives its -wal and -shm files the same mode; the folders and files of an older install are tightened here
+/// on each open. Best effort: a folder whose file system has no such modes (a network share) still opens, and SQLite
+/// reports anything worse. Elsewhere the system's own per-user folders do this.
+#[cfg(unix)]
+fn private(data_dir: &Path, db: &Path) {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let tighten = |p: &Path, mode: u32| {
+        if let Ok(m) = std::fs::metadata(p) {
+            if m.permissions().mode() & 0o777 & !mode != 0 {
+                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
+            }
+        }
+    };
+    tighten(data_dir, 0o700);
+    let _ = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(db);
+    for f in [db.to_path_buf(), PathBuf::from(format!("{}-wal", db.display())), PathBuf::from(format!("{}-shm", db.display()))] {
+        tighten(&f, 0o600);
+    }
+}
+
+#[cfg(not(unix))]
+fn private(_data_dir: &Path, _db: &Path) {}
 
 /// A new random id (a version 4 UUID, as PostgreSQL's `gen_random_uuid()`).
 pub fn new_id() -> String {
@@ -153,6 +180,44 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    fn mode(p: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_database_and_its_folder_are_for_this_user_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("Brevduva");
+        let store = Store::open(&data).unwrap();
+        store.set_setting("k", Some("v")).unwrap();
+        assert_eq!(mode(&data), 0o700);
+        for f in [FILE, "brevduva.sqlite-wal", "brevduva.sqlite-shm"] {
+            assert_eq!(mode(&data.join(f)), 0o600, "{f}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_install_readable_by_others_is_tightened_on_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("Brevduva");
+        drop(Store::open(&data).unwrap());
+        let open = |p: &Path, m: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        open(&data, 0o755);
+        open(&data.join(FILE), 0o644);
+        std::fs::write(data.join("brevduva.sqlite-wal"), b"").unwrap();
+        open(&data.join("brevduva.sqlite-wal"), 0o644);
+        let store = Store::open(&data).unwrap();
+        assert_eq!(mode(&data), 0o700);
+        assert_eq!(mode(&data.join(FILE)), 0o600);
+        assert_eq!(mode(&data.join("brevduva.sqlite-wal")), 0o600);
+        drop(store);
+    }
 
     #[test]
     fn text_sorts_accents_with_their_letters() {

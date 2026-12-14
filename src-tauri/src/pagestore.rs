@@ -6,7 +6,7 @@
 //! Chromium's layout: one LevelDB database for every origin. An entry's key is `_` + origin + `\0` + the page's key, and
 //! both that key and the value start with a byte that says how the text is stored: 0 is UTF-16LE, 1 is Latin-1.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The entries the page at `origin` (http://127.0.0.1:<port>) had under Electron. If none were kept for that origin but
 /// one other loopback origin has some, that one's (the port changed at some point). Empty when there's nothing to read.
@@ -16,10 +16,13 @@ pub fn electron_entries(data: &Path, origin: &str) -> Vec<(String, String)> {
         return vec![];
     }
     // LevelDB writes while it opens (it replays its log and takes a lock), so it reads a copy: Electron's own files stay
-    // as they are
-    let copy = std::env::temp_dir().join(format!("brevduva-localstorage-{}", std::process::id()));
-    let result = copy_dir(&source, &copy).map_err(|e| e.to_string()).and_then(|_| read(&copy));
-    let _ = std::fs::remove_dir_all(&copy);
+    // as they are. The copy goes in a new folder only this user can open (the temp folder may be shared by every user),
+    // so no one else can read it, swap its files or have it written through a link of theirs
+    let result = brevduva_migrate::fresh_private_dir(&std::env::temp_dir(), "brevduva-localstorage-").map_err(|e| e.to_string()).and_then(|copy| {
+        let read = copy_dir(&source, &copy).map_err(|e| e.to_string()).and_then(|_| read(&copy));
+        let _ = std::fs::remove_dir_all(&copy);
+        read
+    });
     let all = match result {
         Ok(a) => a,
         Err(e) => {
@@ -39,12 +42,14 @@ pub fn electron_entries(data: &Path, origin: &str) -> Vec<(String, String)> {
     }
 }
 
-fn copy_dir(from: &Path, to: &PathBuf) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
+/// Copies the files of `from` into `to`, a folder made for it: each one new (an existing file or link there is an
+/// error, never written through).
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         if entry.file_name() != "LOCK" && entry.file_type()?.is_file() {
-            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+            let mut dest = std::fs::OpenOptions::new().write(true).create_new(true).open(to.join(entry.file_name()))?;
+            std::io::copy(&mut std::fs::File::open(entry.path())?, &mut dest)?;
         }
     }
     Ok(())
@@ -100,6 +105,24 @@ pub fn import_script(entries: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_never_writes_through_a_file_or_link_already_there() {
+        let base = std::env::temp_dir().join(format!("brevduva-pagestore-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let (from, to, other) = (base.join("from"), base.join("to"), base.join("other"));
+        for d in [&from, &to] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(from.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+        std::fs::write(&other, b"keep me").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&other, to.join("CURRENT")).unwrap();
+        #[cfg(not(unix))]
+        std::fs::write(to.join("CURRENT"), b"there before").unwrap();
+        assert!(copy_dir(&from, &to).is_err());
+        assert_eq!(std::fs::read(&other).unwrap(), b"keep me");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn reads_both_text_forms() {

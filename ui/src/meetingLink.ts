@@ -24,15 +24,24 @@ export interface OnlineMeeting {
   dialIn?: DialIn;
 }
 
+/**
+ * Event text comes from anyone who sends an invitation, so every pattern here takes time in proportion to the text (no
+ * part of one can match the same characters as the part after it), and only the first {@link MAX_SCAN} characters of
+ * a location or description are looked at.
+ */
+const MAX_SCAN = 32_000;
 const END = `(?=$|[\\s"'<>)\\]])`;
-// the path may hold escaped JSON (%7b%22Tid%22…); it ends at a space, a quote or an angle bracket
-const TEAMS = `https://(?:teams\\.microsoft\\.com/(?:l/meetup-join/|meet/)|teams\\.live\\.com/meet/)[^\\s"'<>]+?(?=[.,;:!?)\\]]*${END})`;
+// the path may hold escaped JSON (%7b%22Tid%22…); it ends at a space, a quote or an angle bracket (where it really
+// ends is worked out by teamsLink)
+const TEAMS_START = `https://(?:teams\\.microsoft\\.com/(?:l/meetup-join/|meet/)|teams\\.live\\.com/meet/)`;
+const TEAMS = `${TEAMS_START}[^\\s"'<>]+`;
 const MEET = `https://meet\\.google\\.com/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:\\?[^\\s"'<>]*)?${END}`;
 const re = (src: string) => new RegExp(src, "i");
 
 const SERVICES: { service: OnlineMeeting["service"]; name: string; short: string; find: (t: string) => { url: string; shown: string } | null }[] = [
   { service: "teams", name: N_("Microsoft Teams meeting"), short: N_("Teams meeting"), find: (t) => {
-    const m = re(TEAMS).exec(t)?.[0];
+    const found = re(`(${TEAMS_START})[^\\s"'<>]+`).exec(t);
+    const m = found && teamsLink(found[0], found[1]!.length);
     return m ? { url: m, shown: new URL(m).host } : null;
   } },
   { service: "meet", name: "Google Meet", short: "Google Meet", find: (t) => {
@@ -41,26 +50,45 @@ const SERVICES: { service: OnlineMeeting["service"]; name: string; short: string
   } },
 ];
 
+/**
+ * A Teams link as written up to a space, a quote or an angle bracket (`path` is where its path starts): up to the first
+ * ")" or "]" after the path's first character, without the punctuation that ends a sentence (but one character of path
+ * is kept). Worked out here rather than with a lazy pattern, which took time growing with the square of the text.
+ */
+function teamsLink(m: string, path: number): string {
+  let end = m.length;
+  for (let i = path + 1; i < m.length; i++) if (m[i] === ")" || m[i] === "]") { end = i; break; }
+  while (end > path + 1 && ".,;:!?".includes(m[end - 1]!)) end--;
+  return m.slice(0, end);
+}
+
 const one = (re: RegExp, t: string) => re.exec(t)?.[1]?.trim() || undefined;
+/** A phone number: "+", a digit, then groups of digits and ()./- with one space between them. */
+const PHONE = `\\+\\d[\\d()./-]*(?: [\\d()./-]+)*`;
 /** The first number of a dial-in line: "+46 8 123 456 78,,123456789#  Sweden" -> "+46 8 123 456 78". */
-const number = (s: string) => s.replace(/,,.*$/, "").replace(/<[^>]*>/g, "").replace(/[\s().-]+$/, "").trim();
+const number = (s: string) => {
+  const t = s.replace(/,,.*$/, "").replace(/<[^>]*>/g, "");
+  let end = t.length;
+  while (end > 0 && /[\s().-]/.test(t[end - 1]!)) end--;
+  return t.slice(0, end).trim();
+};
 
 /** The Teams or Meet meeting in an event's location and description (or an invitation's), or null. */
 export function meetingIn(location: string | null | undefined, description: string | null | undefined): OnlineMeeting | null {
-  const texts = [location ?? "", description ?? ""];
+  const texts = [(location ?? "").slice(0, MAX_SCAN), (description ?? "").slice(0, MAX_SCAN)];
   for (const s of SERVICES) {
     const found = texts.map(s.find).find(Boolean);
     if (!found) continue;
-    const d = description ?? "";
+    const d = texts[1]!;
     const m: OnlineMeeting = { service: s.service, name: s.name, short: s.short, ...found };
     if (s.service === "teams") {
-      m.meetingId = one(/^[ \t]*Meeting ID:[ \t]*([\d ]{6,})[ \t]*$/im, d);
+      m.meetingId = one(/^[ \t]*Meeting ID:[ \t]*((?=[\d ]{6})\d+(?: \d+)*)[ \t]*$/im, d);
       m.passcode = one(/^[ \t]*Passcode:[ \t]*(\S+)[ \t]*$/im, d);
-      const tel = /^[ \t]*(\+\d[\d ()./-]{5,}?)(?:,,[\d#]*)?(?:<tel:[^>]*>)?(?:[ \t]{2,}|[ \t]+[A-Z(]|[ \t]*$)/m.exec(d);
-      const conf = one(/^[ \t]*(?:Phone )?Conference ID:[ \t]*([\d ]+#?)[ \t]*$/im, d);
+      const tel = new RegExp(`^[ \\t]*((?=\\+\\d[\\d ()./-]{5})${PHONE})(?:,,[\\d#]*)?(?:<tel:[^>]*>)?(?:[ \\t]{2,}|[ \\t]+[A-Z(]|[ \\t]*$)`, "m").exec(d);
+      const conf = one(/^[ \t]*(?:Phone )?Conference ID:[ \t]*(\d+(?: \d+)*#?)[ \t]*$/im, d);
       if (tel && conf) m.dialIn = { number: number(tel[1]!), label: N_("Conference ID"), code: conf };
     } else {
-      const dial = /^[ \t]*Or dial:[ \t]*(?:\([A-Z]{2}\)[ \t]*)?(\+\d[\d ()./-]+?)[ \t]+PIN:[ \t]*([\d ]+#?)[ \t]*$/im.exec(d);
+      const dial = new RegExp(`^[ \\t]*Or dial:[ \\t]*(?:\\([A-Z]{2}\\)[ \\t]*)?(${PHONE})[ \\t]+PIN:[ \\t]*(\\d+(?: \\d+)*#?)[ \\t]*$`, "im").exec(d);
       if (dial) m.dialIn = { number: number(dial[1]!), label: N_("PIN"), code: dial[2]!.trim() };
     }
     return m;

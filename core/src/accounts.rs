@@ -397,6 +397,7 @@ impl Core {
         let (imap_pw, smtp_pw) = (seal(&a.imap, &cur_imap)?, seal(&a.smtp, &cur_smtp)?);
         let resynced = !a.imap.host.eq_ignore_ascii_case(&cur_imap.host)
             || a.imap.username.to_lowercase() != cur_imap.username.to_lowercase();
+        let moved = (!a.imap.host.trim().eq_ignore_ascii_case(cur_imap.host.trim())).then(|| cur_imap.host.clone());
         let (store, id) = (self.store.clone(), id.to_string());
         let account = blocking(move || {
             store.with(|c| -> Result<Account, Error> {
@@ -446,6 +447,15 @@ impl Core {
                         (None, Some(_)) => Ok(0),
                     };
                     r.map_err(store::StoreError::from)?;
+                }
+                // a filter login of its own saved without a server was for the mail server as it was: it stays with
+                // that one rather than going to the new server
+                if let Some(old_host) = &moved {
+                    tx.execute(
+                        "update sieve_settings set host = ?2 where account_id = ?1 and host = '' and username <> '' and password_enc is not null",
+                        params![id, old_host],
+                    )
+                    .map_err(store::StoreError::from)?;
                 }
                 // another mailbox: the mirror belongs to the old one (messages cascade)
                 if resynced {
