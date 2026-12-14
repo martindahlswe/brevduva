@@ -1,5 +1,5 @@
 import { createPortal } from "react-dom";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { AccountSummary } from "@brevduva/shared";
 import { load as cload, peek, prefetch, listPath } from "./cache.ts";
@@ -14,6 +14,8 @@ import { EmptyState, IconButton, Menu, useDialog, useToast, type MenuItem } from
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
 import { usePref, setPref, type ListLayout } from "./prefs.ts";
 import { LIST_LAYOUTS } from "./listLayout.tsx";
+import { COLS, DEFAULT_SHOW, SHOW_FIELDS, parseCols, parseShow, shownCols, stringifyCols, tableTemplate, type ColId, type ShowField, type TableCols } from "./listColumns.ts";
+import { ColumnsMenu, TableHead } from "./TableColumns.tsx";
 import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -111,7 +113,10 @@ interface RowFns {
   unsubscribe: (m: MessageItem) => void;
 }
 /** How the rows look: MailView's layout settings, one object per combination (so rows stay memoized). */
-interface RowLook { layout: ListLayout; pictures: boolean; previewLines: 1 | 2; /** rows offer Unsubscribe (the Newsletters tab) */ unsub: boolean }
+interface RowLook { layout: ListLayout; pictures: boolean; previewLines: 1 | 2; /** rows offer Unsubscribe (the Newsletters tab) */ unsub: boolean;
+  /** the Table layout: its columns shown, in order */ cols: ColId[];
+  /** the other layouts: what a row shows besides sender, subject and date */ show: Record<ShowField, boolean>;
+  /** the folder's own account's name, for rows whose list does not say (a folder of one account) */ account: string }
 const GROUP_HEAD = 30;
 
 /** The date heading a message falls under ("Today", "Last week", "November 2026"); weeks start on Monday. */
@@ -139,8 +144,11 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   useLang();
   const who = many ? (m.names ?? []).slice(0, 3).join(", ") : m.fromName || m.fromAddr;
   const table = look.layout === "table";
-  const chips = (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; });
-  const places = <>{showFolder && m.folderName && <span className="folder-chip">{m.folderName}</span>}{showAccount && m.accountName && <span className="folder-chip" title={t("Account")}>{m.accountName}</span>}</>;
+  const chips = !table && !look.show.labels ? null : (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; });
+  // in the table, a folder or account with a column of its own is not repeated among the labels
+  const folderChip = showFolder && !(table && look.cols.includes("folder")), accountChip = (showAccount || (!table && look.show.account)) && !(table && look.cols.includes("account"));
+  const accountName = m.accountName || look.account;
+  const places = <>{folderChip && m.folderName && <span className="folder-chip">{m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title={t("Account")}>{accountName}</span>}</>;
   const from = <span className="msg-from">{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span></span>;
   const subject = (many ? stripSubject(m.subject) : m.subject) || t("(no subject)");
   return (
@@ -155,22 +163,28 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
         className={`msg${m.seen ? "" : " unseen"}${active ? " active" : ""}${many ? " thread" : ""}`} onClick={(e) => fns.open(e, index)}>
         {table ? <>
           <span className="tc-icon">{m.flagged && <Icon name="star" size={12} filled className="star-on" title={t("Starred")} />}</span>
-          <span className="tc-icon">{m.hasAttachments && <Icon name="paperclip" size={12} title={t("Has attachments")} />}</span>
-          {from}
-          <span className="msg-subject">{m.muted && <Icon name="bellOff" size={12} className="muted-on" title={t("Muted")} />}<span>{subject}</span></span>
-          <span className="tc-labels">{chips}{places}</span>
-          <span className="msg-date">{fmtDate(m.date)}</span>
-          <span className="tc-size">{m.size ? fmtSize(m.size) : ""}</span>
+          {look.cols.map((id) => {
+            switch (id) {
+              case "attach": return <span key={id} className="tc-icon">{m.hasAttachments && <Icon name="paperclip" size={12} title={t("Has attachments")} />}</span>;
+              case "from": return <Fragment key={id}>{from}</Fragment>;
+              case "subject": return <span key={id} className="msg-subject">{m.muted && <Icon name="bellOff" size={12} className="muted-on" title={t("Muted")} />}<span>{subject}</span></span>;
+              case "labels": return <span key={id} className="tc-labels">{chips}{places}</span>;
+              case "account": return <span key={id} className="tc-text">{accountName}</span>;
+              case "folder": return <span key={id} className="tc-text">{m.folderName ?? ""}</span>;
+              case "date": return <span key={id} className="msg-date">{fmtDate(m.date)}</span>;
+              case "size": return <span key={id} className="tc-size">{m.size ? fmtSize(m.size) : ""}</span>;
+            }
+          })}
         </> : <>
         <span className="msg-top">
           {from}
-          <span className="msg-date">{places}{fmtDate(m.date)}</span>
+          <span className="msg-date">{places}{look.show.size && m.size ? <span className="msg-size">{fmtSize(m.size)}</span> : null}{fmtDate(m.date)}</span>
         </span>
         <span className="msg-subject">
           {m.muted && <Icon name="bellOff" size={12} className="muted-on" title={t("Muted")} />}
           {m.flagged && <Icon name="star" size={12} filled className="star-on" />}
           <span>{subject}</span>
-          {m.hasAttachments && <Icon name="paperclip" size={12} />}
+          {look.show.attach && m.hasAttachments && <Icon name="paperclip" size={12} title={t("Has attachments")} />}
           {chips}
         </span>
         {look.layout === "preview" && <span className="msg-preview" style={{ WebkitLineClamp: look.previewLines }}>{m.preview}</span>}
@@ -312,7 +326,19 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const [pane, setPane] = usePref("readingPane");
   const pictures = picturesPref && (layout === "comfortable" || layout === "preview");
   const unsub = category === "newsletters";
-  const look = useMemo<RowLook>(() => ({ layout, pictures, previewLines, unsub }), [layout, pictures, previewLines, unsub]);
+  const [colsRaw, setColsRaw] = usePref("listColumns");
+  const [showRaw, setShowRaw] = usePref("listShow");
+  const cols = useMemo(() => parseCols(colsRaw), [colsRaw]);
+  const setCols = (c: TableCols) => setColsRaw(stringifyCols(c));
+  const showAll = useMemo(() => parseShow(showRaw), [showRaw]);
+  const show = layout === "table" ? DEFAULT_SHOW.comfortable : showAll[layout];
+  const setShow = (f: ShowField, on: boolean) => { if (layout !== "table") setShowRaw(JSON.stringify({ ...showAll, [layout]: { ...showAll[layout], [f]: on } })); };
+  const shownKey = shownCols(cols).join(",");
+  const showKey = SHOW_FIELDS.map((f) => (show[f.id] ? 1 : 0)).join("");
+  // (keyed by strings, so a new parse of the same prefs keeps the rows memoized)
+  const ownAccount = accounts.find((a) => a.id === folder.accountId)?.name ?? "";
+  const look = useMemo<RowLook>(() => ({ layout, pictures, previewLines, unsub, cols: shownKey.split(",") as ColId[], show, account: ownAccount }), [layout, pictures, previewLines, unsub, shownKey, showKey, ownAccount]);
+  const [colsMenu, setColsMenu] = useState<{ x: number; y: number } | null>(null);
   const ROW = layout === "compact" ? 34 : layout === "table" ? 32 : layout === "preview" ? (previewLines === 1 ? 84 : 102) : pictures ? 68 : 52;
   const [items, setItems] = useState<MessageItem[]>([]);
   const [next, setNext] = useState<ListPage["next"]>(null);
@@ -1011,6 +1037,18 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     { label: t("Sender pictures"), checked: pictures, disabled: layout === "compact" || layout === "table", onClick: () => setPictures(!picturesPref) },
     { label: t("Group by date"), checked: groupPref, onClick: () => setGroupPref(!groupPref) },
     { label: "", divider: true },
+    ...(layout === "table" ? [
+      { label: t("Columns…"), icon: "rows" as const, onClick: () => {
+        // the Menu put the focus back on its button before this: open beside it
+        const r = (document.activeElement instanceof HTMLElement ? document.activeElement : document.querySelector(".list-pane"))?.getBoundingClientRect();
+        setColsMenu({ x: r ? r.right - 260 : 100, y: r ? r.bottom + 6 : 100 });
+      } },
+    ] : [
+      { label: t("Show in list"), heading: true },
+      ...SHOW_FIELDS.map((f) => ({ label: t(f.label), checked: show[f.id], onClick: () => setShow(f.id, !show[f.id]) })),
+      ...(layout === "preview" ? ([1, 2] as const).map((n) => ({ label: tn("Preview text: {count} line", "Preview text: {count} lines", n), checked: previewLines === n, onClick: () => setPref("listPreviewLines", n) })) : []),
+    ]),
+    { label: "", divider: true },
     { label: t("More in Settings…"), onClick: () => window.dispatchEvent(new CustomEvent("brevduva:open-settings", { detail: { kind: "look" } })) },
   ];
   /** A table column's heading: sorts by it (Date flips between newest and oldest first). */
@@ -1031,7 +1069,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     <div className={`mail pane-${pane}${reading ? " reading" : ""}`}>
       {/* phones: the folder sidebar with "New message" is a drawer, so writing gets its own round button */}
       <button className="fab" title={t("New message")} aria-label={t("New message")} onClick={() => onCompose({ accountId: accounts.some((a) => a.id === folder.accountId) ? folder.accountId : undefined })}><Icon name="compose" size={20} /></button>
-      <section className={`list-pane layout-${layout}${pictures ? "" : " no-pics"}`} aria-label={t("Messages")}>
+      <section className={`list-pane layout-${layout}${pictures ? "" : " no-pics"}`} aria-label={t("Messages")} style={layout === "table" ? { "--tcols": tableTemplate(cols) } as React.CSSProperties : undefined}>
         {anyChecked ? (
           <div className="list-head bulk-head" role="toolbar" aria-label={t("Bulk actions")}>
             <label className="sel-all" title={t("Select / clear all loaded")}>
@@ -1144,10 +1182,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
           </div>
         )}
         {layout === "table" && (
-          <div className="table-head" role="group" aria-label={t("Sort by column")}>
-            <span /><span />{sortHead(t("From"), "from")}{sortHead(t("Subject"), "subject")}<span className="th">{t("Labels")}</span>{sortHead(t("Date"), "date")}{sortHead(t("Size"), "size", "tc-size")}
-          </div>
+          <TableHead cols={cols} onCols={setCols} onMenu={(x, y) => setColsMenu({ x, y })}
+            head={(id) => { const c = COLS[id]; return c.sort ? sortHead(t(c.label), c.sort) : id === "attach" ? <span className="th" title={t(c.label)} aria-label={t(c.label)}><Icon name="paperclip" size={12} /></span> : <span className="th">{t(c.label)}</span>; }} />
         )}
+        {layout === "table" && colsMenu && <ColumnsMenu x={colsMenu.x} y={colsMenu.y} cols={cols} onCols={setCols} onClose={() => setColsMenu(null)} />}
         {category === "screener" ? (
           <div className="list-scroll">
             <ScreenerList senders={screener?.senders ?? null} activeId={selection?.messageId} onOpen={openWaiting} onDecide={decideSender} />

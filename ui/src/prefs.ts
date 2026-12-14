@@ -7,6 +7,8 @@ const DEFAULTS = {
   /** Before the list layouts: "compact" was the comfortable rows without sender pictures (now listPictures off). */
   density: "comfortable" as "comfortable" | "compact",
   listLayout: "comfortable" as ListLayout, listPictures: true, listGroupDates: false, listPreviewLines: 2 as 1 | 2,
+  /** The Table layout's columns (order, hidden, widths) and what the other layouts show on a row, as JSON (listColumns.ts: parseCols, parseShow); "" is the defaults. */
+  listColumns: "", listShow: "",
   /** Where an opened message is shown: beside the list, under it, or over it (Back returns to the list). */
   readingPane: "right" as "right" | "below" | "off",
   /** The Inbox's offer to switch the split inbox on was answered or put away. */
