@@ -7,6 +7,7 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import { prefetch, openingListPath } from "./cache.ts";
 import { Icon, folderIcon } from "./icons.tsx";
 import { IconButton, useDialog, useToast, type MenuItem } from "./ui.tsx";
+import { BULK, MESSAGE, droppedMail, endMailDrag } from "./mailDrag.ts";
 const bulkMove = bulk;
 const SPECIAL_ORDER = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 
@@ -254,18 +255,20 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
             onClick={() => (selectable ? onSelect(f!.id) : toggle(n.key))}
             onMouseEnter={() => { if (selectable) { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => prefetch(openingListPath(f!.id)), 150); } }}
             onMouseLeave={() => clearTimeout(hoverTimer.current)}
-            onDragOver={(e) => { if (selectable && can(f, "i") && f!.id !== activeId && (e.dataTransfer.types.includes("text/ncmail-message") || e.dataTransfer.types.includes("text/ncmail-bulk"))) { e.preventDefault(); setDropTarget(f!.id); } }}
+            onDragOver={(e) => { if (selectable && can(f, "i") && f!.id !== activeId && (e.dataTransfer.types.includes(MESSAGE) || e.dataTransfer.types.includes(BULK))) { e.preventDefault(); setDropTarget(f!.id); } }}
             onDragLeave={() => setDropTarget((d) => (d === f?.id ? null : d))}
             onDrop={async (e) => {
               e.preventDefault(); setDropTarget(null);
-              const bulk = e.dataTransfer.getData("text/ncmail-bulk");
-              if (bulk && selectable && can(f, "i") && f!.id !== activeId) {
-                const r = await bulkMove({ ...JSON.parse(bulk), action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
+              // only a drag this window started, and only its messages and conversations
+              const drop = droppedMail((type) => e.dataTransfer.getData(type));
+              endMailDrag();
+              if (!drop || !selectable || !can(f, "i") || f!.id === activeId) return;
+              if (e.dataTransfer.types.includes(BULK)) {
+                const r = await bulkMove({ messageIds: drop.messageIds, threadIds: drop.threadIds, folderId: drop.folderId, action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
                 if (r) { moved(r.affected, f!, r.undo); window.dispatchEvent(new Event("brevduva:bulkmoved")); onMoved(); }
                 return;
               }
-              const id = e.dataTransfer.getData("text/ncmail-message");
-              if (!id || !selectable || !can(f, "i") || f!.id === activeId) return;
+              const id = drop.messageIds[0]!;
               const r = await bulkMove({ messageIds: [id], action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
               if (r) { moved(1, f!, r.undo); window.dispatchEvent(new CustomEvent("brevduva:moved", { detail: id })); onMoved(); }
             }}>

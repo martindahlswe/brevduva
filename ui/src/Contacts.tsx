@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useHints } from "./commands.ts";
 import { withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
-import { api, avatarColor, initials } from "./api.ts";
+import { api, avatarColor, initials, recipientOf } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, Skeleton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
@@ -386,11 +386,11 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   };
   /** Opens the composer to everyone with an address (the preferred one); the composer says how many have none. */
   const writeToAll = (list: { name: string; email: string }[]) => {
-    const withMail = list.filter((p) => p.email);
+    // Name <address>, as the suggestions add them; an address that isn't one counts as none
+    const withMail = list.map((p) => recipientOf(p.name, p.email)).filter(Boolean);
     if (!withMail.length) { toast({ kind: "error", message: t("No one in this group has an email address.") }); return; }
     const skipped = list.length - withMail.length;
-    // Name <address>, as the suggestions add them (a quoted name does not survive in a list of several)
-    onCompose(withMail.map((p) => (p.name ? `${p.name.replace(/[<>,;"]/g, "").trim()} <${p.email}>` : p.email)).join(", "),
+    onCompose(withMail.join(", "),
       skipped ? tn("{count} member has no email address and was left out.", "{count} members have no email address and were left out.", skipped) : undefined);
   };
   const writeToGroup = (g: Group) => writeToAll(g.members.map((r) => ({ name: r.name, email: r.emails[0] ?? "" })));
@@ -417,8 +417,8 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     if (k) step(k.act === "down" ? 1 : -1, k.clearChosen);
   };
 
-  /** "Name" <address>, as the To field takes it. */
-  const writeTo = (name: string, email: string) => onCompose(name ? `"${name.replace(/"/g, "")}" <${email}>` : email);
+  /** Name <address>, as the To field takes it (empty when the address isn't one). */
+  const writeTo = (name: string, email: string) => onCompose(recipientOf(name, email));
   const readOnly = (r: Row) => !!bookName(r.bookId)?.readOnly;
   const edit = async (id: string) => {
     try { const c = card?.id === id ? card : await api<Card>(`/addressbook/card?id=${encodeURIComponent(id)}`); if (!c.readOnly) setEditor({ card: c }); }
@@ -693,14 +693,14 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
         </div>
       </header>
       <div className="con-actions">
-        {card.emails[0] && <button className="btn primary con-write" title={withHint(t("Write to them"), hint("conWrite"))} onClick={() => onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${card.emails[0]!.value}>` : card.emails[0]!.value)}><Icon name="mail" size={15} /> <span>{t("Write to {name}", { name: card.name || card.emails[0].value })}</span></button>}
+        {card.emails[0] && <button className="btn primary con-write" title={withHint(t("Write to them"), hint("conWrite"))} onClick={() => onCompose(recipientOf(card.name, card.emails[0]!.value))}><Icon name="mail" size={15} /> <span>{t("Write to {name}", { name: card.name || card.emails[0].value })}</span></button>}
         <VipStar card={card} />
         {!card.readOnly && <button className="btn" title={withHint(t("Edit"), hint("conEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>}
         <button className="btn" title={t("Download this contact as a .vcf file")} onClick={onExport}><Icon name="download" size={15} /> {t("Export")}</button>
         {!card.readOnly && <IconButton icon="trash" label={t("Delete…")} danger size={15} className="con-delete" onClick={onDelete} />}
       </div>
       <dl className="con-fields">
-        {card.emails.map((e, i) => <Field key={`e${i}`} icon="mail" label={typeText(e.type) || t("Email")}><a href={`mailto:${e.value}`} onClick={(x) => { x.preventDefault(); onCompose(card.name ? `"${card.name.replace(/"/g, "")}" <${e.value}>` : e.value); }}>{e.value}</a></Field>)}
+        {card.emails.map((e, i) => <Field key={`e${i}`} icon="mail" label={typeText(e.type) || t("Email")}><a href={`mailto:${e.value}`} onClick={(x) => { x.preventDefault(); onCompose(recipientOf(card.name, e.value)); }}>{e.value}</a></Field>)}
         {card.phones.map((p, i) => <Field key={`p${i}`} icon="phone" label={typeText(p.type) || t("Phone")}><a href={`tel:${p.value.replace(/[^\d+*#,;]/g, "")}`}>{p.value}</a></Field>)}
         {card.addresses.map((a, i) => <Field key={`a${i}`} icon="mapPin" label={typeText(a.type) || t("Address")}><span className="con-pre">{[a.street, [a.postcode, a.city].filter(Boolean).join(" "), a.region, a.country].filter(Boolean).join("\n")}</span></Field>)}
         {card.urls.map((u, i) => { const href = safeUrl(u.value); return <Field key={`u${i}`} icon="link" label={typeText(u.type) || t("Website")}>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{u.value}</a> : u.value}</Field>; })}
