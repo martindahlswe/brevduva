@@ -9,6 +9,9 @@
 }:
 let
   source = lib.importJSON ./source.json;
+  # up to 1.2.x the .deb also carries PostgreSQL (lib/Brevduva/postgres), only to move 0.x data; 1.3 has none. Until
+  # nix/source.json names 1.3.0 or later, its libraries are still linked, so this file builds the release it names.
+  withPostgres = lib.versionOlder source.version "1.3.0";
 in
 stdenv.mkDerivation {
   pname = "brevduva";
@@ -18,8 +21,8 @@ stdenv.mkDerivation {
   nativeBuildInputs = [ dpkg autoPatchelfHook wrapGAppsHook3 ];
   buildInputs = [
     webkitgtk_4_1 gtk3 glib glib-networking libsoup_3 openssl librsvg gdk-pixbuf cairo pango
-    (lib.getLib stdenv.cc.cc) zlib icu libxml2 xz lz4 zstd readline
-  ];
+    (lib.getLib stdenv.cc.cc) zlib
+  ] ++ lib.optionals withPostgres [ icu libxml2 xz lz4 zstd readline ];
   # the tray icon's library is opened while the app runs
   runtimeDependencies = [ libayatana-appindicator ];
 
@@ -31,8 +34,9 @@ stdenv.mkDerivation {
     runHook postInstall
   '';
   # Tauri finds its resources at bin/../lib/Brevduva; secret-tool keeps the key for the account passwords
-  preFixup = ''
+  preFixup = lib.optionalString withPostgres ''
     addAutoPatchelfSearchPath $out/lib/Brevduva/postgres/lib
+  '' + ''
     gappsWrapperArgs+=(--prefix PATH : ${lib.makeBinPath [ libsecret ]})
   '';
 
@@ -40,8 +44,9 @@ stdenv.mkDerivation {
     description = "A desktop mail app for Nextcloud";
     homepage = "https://github.com/martindahlswe/brevduva";
     # Brevduva is Apache-2.0 (three files MPL-2.0); the .deb also carries third-party code under its own licenses,
-    # listed with their texts in lib/Brevduva/web/THIRD-PARTY-NOTICES.txt (PostgreSQL's libraries include LGPL ones)
-    license = with lib.licenses; [ asl20 mpl20 mit bsd3 postgresql lgpl21Plus ];
+    # listed with their texts in lib/Brevduva/web/THIRD-PARTY-NOTICES.txt (up to 1.2.x, PostgreSQL's libraries too,
+    # some of them LGPL)
+    license = with lib.licenses; [ asl20 mpl20 mit bsd3 ] ++ lib.optionals withPostgres [ postgresql lgpl21Plus ];
     mainProgram = "brevduva";
     platforms = [ "x86_64-linux" ];
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];

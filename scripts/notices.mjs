@@ -2,9 +2,8 @@
 // passed on with it (from the license audit of 2026-12-13). Read from what is already on this computer, so nothing is installed:
 // the Rust crates from `cargo metadata` and their folders in Cargo's registry, the UI's JavaScript packages from
 // node_modules, and the hand-kept texts in scripts/notices/ for the C code and the assets.
-//   node scripts/notices.mjs --out <file> [--target <rust triple>] [--postgres <folder>]
+//   node scripts/notices.mjs --out <file> [--target <rust triple>]
 //       --target   the system the package is for (default: this one); each system's build has its own crates
-//       --postgres the PostgreSQL folder the package carries (1.x only), so its libraries are listed
 //   node scripts/notices.mjs --check [--target <triple>]
 //       fails when a crate or package that ships has no license, or one not on ALLOWED (CI)
 import { execFileSync } from "node:child_process";
@@ -17,7 +16,7 @@ const texts = join(root, "scripts", "notices");
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const check = process.argv.includes("--check");
 const out = arg("--out");
-if (!check && !out) throw new Error("usage: node scripts/notices.mjs --out <file> [--target <triple>] [--postgres <dir>] | --check");
+if (!check && !out) throw new Error("usage: node scripts/notices.mjs --out <file> [--target <triple>] | --check");
 
 /** The licenses a shipped crate or package may use, as we pick them from its license expression. New ones need a look. */
 const ALLOWED = ["MIT", "MIT-0", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "0BSD", "Unicode-3.0", "MPL-2.0", "CDLA-Permissive-2.0", "Unlicense", "BSL-1.0", "CC0-1.0"];
@@ -268,82 +267,6 @@ other.push(["Lucide icons (ui/src/icons.tsx)", [`ISC License\n\nCopyright (c) fo
 other.push(["imapflow 2.12.2's special-use folder names (core/mail/src/special_use_names.rs)", [standard("MIT", "2020-2024 Postal Systems OÜ")]]);
 for (const [label, list] of other) use(label, list);
 
-// PostgreSQL, which the 1.x packages carry to move 0.12's data (stage.mjs); its libraries as this package has them
-const pg = arg("--postgres");
-const pgLines = [];
-if (pg && existsSync(join(pg, "bin"))) {
-  const libs = [join(pg, "lib"), join(pg, "bin")].filter(existsSync).flatMap((d) => readdirSync(d)).join(" ");
-  const has = (re) => re.test(libs);
-  const POSTGRES = `PostgreSQL Database Management System
-(formerly known as Postgres, then as Postgres95)
-
-Portions Copyright (c) 1996-2026, The PostgreSQL Global Development Group
-
-Portions Copyright (c) 1994, The Regents of the University of California
-
-Permission to use, copy, modify, and distribute this software and its
-documentation for any purpose, without fee, and without a written agreement
-is hereby granted, provided that the above copyright notice and this
-paragraph and the following two paragraphs appear in all copies.
-
-IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
-DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
-LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
-DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
-POSSIBILITY OF SUCH DAMAGE.
-
-THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
-INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
-AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
-ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
-PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.`;
-  use("PostgreSQL 17 (postgres/)", [POSTGRES]);
-  // OpenSSL 3 is Apache-2.0; the 1.1 the Linux package carries is under the OpenSSL and SSLeay licenses
-  const openssl11 = has(/libssl\.so\.1\.1|libssl-1_1|libssl\.1\.1/);
-  if (has(/ssl|crypto/) && !openssl11) use("OpenSSL 3 (postgres/lib), Copyright (c) 1998-2025 The OpenSSL Project Authors, Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson", [APACHE]);
-  if (openssl11) pgLines.push("OpenSSL 1.1.1 (libssl, libcrypto): Copyright (c) 1998-2018 The OpenSSL Project and Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com), under the OpenSSL License and the original SSLeay License. Full text: https://www.openssl.org/source/license-openssl-ssleay.txt. This product includes software developed by the OpenSSL Project for use in the OpenSSL Toolkit (http://www.openssl.org/). This product includes cryptographic software written by Eric Young (eay@cryptsoft.com). This product includes software written by Tim Hudson (tjh@cryptsoft.com).");
-  if (has(/xml2/)) use("libxml2 (postgres/lib)", [read(join(texts, "libxml2.txt"))]);
-  if (has(/xslt/)) use("libxslt (postgres/lib)", [read(join(texts, "libxslt.txt"))]);
-  if (has(/libz[.-]|zlib/)) use("zlib (postgres/lib)", [read(join(texts, "zlib.txt"))]);
-  if (has(/zstd/)) use("zstd (postgres/lib)", [read(join(texts, "zstd.txt"))]);
-  if (has(/lz4/)) use("lz4 (postgres/lib)", [standard("BSD-2-Clause", "2011-2020, Yann Collet")]);
-  if (has(/iconv/)) use("GNU libiconv (postgres/lib), Copyright (C) 1999-2023 Free Software Foundation, Inc.; see the source offer above", [read(join(texts, "LGPL-2.1.txt"))]);
-  if (has(/intl/)) use("GNU gettext's libintl (postgres/bin), Copyright (C) Free Software Foundation, Inc.; see the source offer above", [read(join(texts, "LGPL-2.1.txt"))]);
-  if (has(/libedit/)) use("libedit (postgres/lib)", [standard("BSD-3-Clause", "1992, 1993 The Regents of the University of California; The NetBSD Foundation, Inc.")]);
-  if (has(/libuuid/)) use("libuuid from util-linux (postgres/lib)", [standard("BSD-3-Clause", "1996, 1997 Theodore Ts'o")]);
-  if (has(/winpthread/)) use("winpthreads from MinGW-w64 (postgres/bin)", [standard("MIT", "2011 mingw-w64 project")]);
-  if (has(/libcurl/)) use("curl's libcurl (postgres/bin)", [`COPYRIGHT AND PERMISSION NOTICE
-
-Copyright (c) 1996 - 2025, Daniel Stenberg, <daniel@haxx.se>, and many
-contributors, see the THANKS file.
-
-All rights reserved.
-
-Permission to use, copy, modify, and distribute this software for any purpose
-with or without fee is hereby granted, provided that the above copyright
-notice and this permission notice appear in all copies.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF THIRD PARTY RIGHTS. IN
-NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE
-OR OTHER DEALINGS IN THE SOFTWARE.
-
-Except as contained in this notice, the name of a copyright holder shall not
-be used in advertising or otherwise to promote the sale, use or other dealings
-in this Software without prior written authorization of the copyright holder.`]);
-  // texts not on this computer when this was written: the copyright, the license and where its full text is
-  const icu = libs.match(/icu\D{0,8}?(\d{2})(?:\D|$)/)?.[1];
-  if (icu) pgLines.push(`ICU ${icu} (libicu*, icu*.dll): Copyright (c) 1991 and later Unicode, Inc. and others, under the ICU license (Unicode license). Full text: https://github.com/unicode-org/icu/blob/release-${icu}-1/icu4c/LICENSE`);
-  if (has(/krb5|gssapi|com_err/)) pgLines.push("MIT Kerberos (libkrb5, libgssapi_krb5, libk5crypto, libkrb5support, libcom_err): Copyright (C) 1985-2024 by the Massachusetts Institute of Technology and others, under the MIT Kerberos license (BSD-style). Full text: https://web.mit.edu/kerberos/krb5-latest/doc/mitK5license.html");
-  if (has(/ossp-uuid/)) pgLines.push("OSSP uuid (libossp-uuid): Copyright (c) 2004-2008 Ralf S. Engelschall and The OSSP Project, under the OSSP uuid license (MIT-style). Full text: http://www.ossp.org/pkg/lib/uuid/");
-  if (has(/lzma/)) pgLines.push("liblzma (XZ Utils): in the public domain.");
-  if (has(/^wx|\swx/)) pgLines.push("wxWidgets 3.2 (wx*.dll, from EDB's PostgreSQL build): Copyright (c) 1998-2005 Julian Smart, Robert Roebling et al, under the wxWindows Library Licence 3.1 (the GNU LGPL 2 with an exception for binary distribution). Full text: https://www.wxwidgets.org/about/licence/");
-  if (has(/iconv|intl/)) pgLines.push(`${has(/intl/) ? "GNU libiconv and libintl are" : "GNU libiconv is"} under the GNU Lesser General Public License 2.1 or later (text below). You may replace ${has(/intl/) ? "them" : "it"} with your own build of the same library. The source: https://ftp.gnu.org/gnu/libiconv/${has(/intl/) ? " and https://ftp.gnu.org/gnu/gettext/" : ""}; and for three years from the release of this version of Brevduva, we send the exact source of the version in it to anyone who asks at https://github.com/martindahlswe/brevduva/issues.`);
-}
-
 // Linux: the AppImage (not the .deb or .rpm, which use the system's own) also carries system libraries from the Ubuntu
 // it was built on (linuxdeploy). It copies their Debian copyright files in, but not the texts those point to in
 // /usr/share/common-licenses, nor the files of a few packages: both are here (checked on 1.2.2's AppImage)
@@ -395,10 +318,9 @@ body += list(`Rust crates compiled into the app (${crates.length})`, crates.map(
 body += list(`JavaScript packages in the app's interface (${bundled.length})`, bundled.map(([label, { pj }]) => `${label}  (${pj.license})`));
 body += list("Other code in the app", other.map(([label]) => label));
 if (linuxLines.length) body += list("System libraries in the Linux AppImage", linuxLines.flatMap((l) => [l, ""]));
-if (pg && existsSync(join(pg, "bin"))) body += list("PostgreSQL and its libraries (postgres/), only to move data from Brevduva 0.12", [...pgLines, "", "The others (PostgreSQL itself and the libraries not named above) have their license texts below."]);
 body += `\n${rule}\nLicense texts\n${rule}\n`;
 for (const g of [...groups.values()].sort((a, b) => b.users.size - a.users.size)) {
   body += `\n${"-".repeat(100)}\nUsed by: ${[...g.users].join(", ")}\n${"-".repeat(100)}\n\n${g.text}\n`;
 }
 writeFileSync(out, body);
-console.log(`${out}: ${crates.length} crates, ${bundled.length} JavaScript packages, ${other.length} others${pg ? ", PostgreSQL" : ""}; ${groups.size} license texts, ${(body.length / 1024).toFixed(0)} KB`);
+console.log(`${out}: ${crates.length} crates, ${bundled.length} JavaScript packages, ${other.length} others; ${groups.size} license texts, ${(body.length / 1024).toFixed(0)} KB`);

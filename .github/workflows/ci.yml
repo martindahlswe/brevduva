@@ -96,8 +96,8 @@ jobs:
   package:
     name: Package and start (${{ matrix.os }})
     # The Tauri app on each system, on every change: packaging catches what breaks a release (something a bundle cannot
-    # include, a missing PostgreSQL binary), and starting it on an empty data folder what breaks the app (its database,
-    # mail service and window come up)
+    # include, or something it shouldn't: PostgreSQL or Node, which 1.3 dropped), and starting it on an empty data folder
+    # what breaks the app (its database, mail service and window come up)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
@@ -123,7 +123,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev file xvfb dbus-x11
+            librsvg2-dev libxdo-dev libssl-dev file xvfb dbus-x11 rpm
       - name: Rust and Tauri's command-line tool
         shell: bash
         run: |
@@ -145,6 +145,9 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: node src-tauri/stage.mjs --bundle --bench
+      - name: The packages carry no PostgreSQL and no Node
+        shell: bash
+        run: bash src-tauri/checks/bundle-contents.sh
       # the ci profile: release optimisation without LTO, whose link step made this step 10 to 18 minutes long
       - name: The shell's tests, and the core's (phase 2)
         run: cargo test --profile ci -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http -p brevduva-mail -p brevduva-nextcloud
