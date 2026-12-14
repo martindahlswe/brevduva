@@ -467,6 +467,10 @@ pub struct Collection {
     pub name: String,
     pub color: String,
     pub read_only: bool,
+    /// Someone else owns it (the server names an owner other than you): a book or calendar shared with you, or one the
+    /// server makes up (as Nextcloud's of everyone's profiles). Others can write into it, so what it holds is not taken
+    /// as yours. False when the server doesn't say.
+    pub shared: bool,
     /// What a calendar may hold ("VEVENT", "VTODO"…, upper case); empty when the server doesn't say.
     pub components: Vec<String>,
 }
@@ -499,14 +503,29 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
     let r = request(
         c,
         home,
-        Request::xml("PROPFIND", "1", propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/>")),
+        Request::xml(
+            "PROPFIND",
+            "1",
+            propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/>"),
+        ),
     )
     .await?;
     if r.status != 207 {
         return Err(fail(502, format!("The server answered {} when listing your {}.", r.status, if kind == "calendar" { "calendars" } else { "address books" })));
     }
+    Ok(collections_in(&r.body, &r.url, kind))
+}
+
+/// A principal's address, to compare two of them: absolute, decoded, without a trailing slash. None when there's none
+/// or it's on another origin.
+fn principal_of(href: &str, base: &str) -> Option<String> {
+    same_origin(href, base).map(|u| decode_component(&u).trim_end_matches('/').to_string())
+}
+
+/// The collections of `kind` in a home's PROPFIND answer (`base`: the address that answered).
+fn collections_in(body: &str, base: &str, kind: &str) -> Vec<Collection> {
     let mut out = Vec::new();
-    for x in multistatus(&r.body) {
+    for x in multistatus(body) {
         let types: Vec<String> = x.prop("resourcetype").map(|p| p.children.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
         if !types.iter().any(|t| t == kind) {
             continue;
@@ -526,14 +545,20 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
             }
             None => false,
         };
-        let Some(url) = same_origin(&x.href, &r.url) else { continue };
+        // the owner (RFC 3744 §5.1) against who you are: only when the server says both, so a server that doesn't
+        // keeps every collection as yours
+        let shared = match (principal_of(&x.href_in("owner"), base), principal_of(&x.href_in("current-user-principal"), base)) {
+            (Some(owner), Some(me)) => owner != me,
+            _ => false,
+        };
+        let Some(url) = same_origin(&x.href, base) else { continue };
         let ct = x.text("calendar-color");
         let color = color_of(&ct);
         let last = url.trim_end_matches('/').rsplit('/').next().map(decode_component).unwrap_or_default();
         let name = [x.text("displayname"), last, if kind == "calendar" { "Calendar".into() } else { "Contacts".into() }].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-        out.push(Collection { url, name, color, read_only, components });
+        out.push(Collection { url, name, color, read_only, shared, components });
     }
-    Ok(out)
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -727,6 +752,32 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         assert_eq!(dav_url("dav.example.com/x").unwrap(), "https://dav.example.com/x");
         assert_eq!(dav_url("ftp://x").unwrap_err().status, 400);
         assert_eq!(decode_component("Min%20kalender"), "Min kalender");
+    }
+
+    #[test]
+    fn a_book_someone_else_owns_is_marked_shared() {
+        // as Nextcloud (Sabre) lists an address book home: your own book, one Bo shared with you (writable), the
+        // server's book of everyone's profiles, and a book of a server that names no owner
+        let book = |href: &str, owner: Option<&str>, me: Option<&str>| {
+            format!(
+                r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>
+                <d:current-user-privilege-set><d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege></d:current-user-privilege-set>{}{}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#,
+                owner.map(|o| format!("<d:owner><d:href>{o}</d:href></d:owner>")).unwrap_or_default(),
+                me.map(|m| format!("<d:current-user-principal><d:href>{m}</d:href></d:current-user-principal>")).unwrap_or_default(),
+            )
+        };
+        let me = Some("/remote.php/dav/principals/users/ann/");
+        let body = format!(
+            r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">{}{}{}{}</d:multistatus>"#,
+            book("/remote.php/dav/addressbooks/users/ann/contacts/", Some("/remote.php/dav/principals/users/ann"), me),
+            book("/remote.php/dav/addressbooks/users/ann/team_shared_by_bo/", Some("/remote.php/dav/principals/users/bo/"), me),
+            book("/remote.php/dav/addressbooks/users/ann/z-server-generated--system/", Some("https://cloud.test/remote.php/dav/principals/system/system/"), me),
+            book("/remote.php/dav/addressbooks/users/ann/other/", None, me),
+        );
+        let found = collections_in(&body, "https://cloud.test/remote.php/dav/addressbooks/users/ann/", "addressbook");
+        let shared: Vec<(&str, bool)> = found.iter().map(|c| (c.name.as_str(), c.shared)).collect();
+        assert_eq!(shared, [("contacts", false), ("team_shared_by_bo", true), ("z-server-generated--system", true), ("other", false)]);
+        assert!(found.iter().all(|c| !c.read_only));
     }
 
     #[test]

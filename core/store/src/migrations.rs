@@ -557,6 +557,10 @@ const MIGRATIONS: &[&str] = &[
     // as the person set it: only results under one of these names are believed. Several are separated by commas; null
     // when not set (the mail server's host name is believed then, as before).
     "alter table accounts add column authserv_ids text;",
+    // 29 (1.2.7): an address book or calendar someone else owns (shared with you, or made up by the server), as its
+    // DAV owner says: others can write into it, so its cards don't make a sender known to the Screener nor stand in
+    // for a group's members. Rows from before count as yours until the next sync of the account's collections.
+    "alter table dav_collections add column shared integer not null default 0;",
 ];
 
 pub(crate) const fn latest() -> i64 {

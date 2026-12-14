@@ -50,12 +50,19 @@ pub(crate) fn known_sql(a: &str) -> String {
 /// SQL that is true when the lower-case address `a` is known by what you did, whatever the Screener says: you wrote to
 /// them, they are in an address book, you starred or answered their mail, or they are you. Mail from them is never
 /// sent to Junk by a No (nor is a VIP's).
+///
+/// Only what is yours counts: an address book you own and can write (not one shared with you, nor one the server makes
+/// up from everyone's profiles), and mail in your own folders (not a folder someone shares with you, whose flags may be
+/// theirs). Someone else could otherwise put any sender there and so cancel your No, as the `contacts` list
+/// leaves shared folders out (sync.rs).
 pub(crate) fn known_by_you_sql(a: &str) -> String {
     format!(
         "({a} in (select email from contacts where to_count > 0)
           or {a} in (select lower(email) from identities union select lower(email) from accounts)
-          or {a} in (select lower(j.value) from dav_contacts k join dav_collections dc on dc.id = k.collection_id, json_each(k.emails) j where dc.enabled)
-          or {a} in (select lower(from_addr) from messages where flagged or instr(flags, 'Answered') > 0))"
+          or {a} in (select lower(j.value) from dav_contacts k join dav_collections dc on dc.id = k.collection_id, json_each(k.emails) j
+                      where dc.enabled and not dc.read_only and not dc.shared)
+          or {a} in (select lower(km.from_addr) from messages km join folders kf on kf.id = km.folder_id
+                      where kf.namespace = 'personal' and (km.flagged or instr(km.flags, 'Answered') > 0)))"
     )
 }
 
@@ -731,7 +738,7 @@ mod tests {
         assert_eq!(ids_where(&c, &tab_sql("m", Tab::Important)), ids[1..].to_vec());
         // the starred and answered senders are found in the small index of such mail
         let plan: String = c
-            .prepare("explain query plan select 1 where 'x' in (select lower(from_addr) from messages where flagged or instr(flags, 'Answered') > 0)")
+            .prepare(&format!("explain query plan select 1 where {}", known_by_you_sql("'x'")))
             .unwrap()
             .query_map([], |r| r.get::<_, String>(3))
             .unwrap()
@@ -739,6 +746,38 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(plan.contains("messages_kept_from"), "{plan}");
+    }
+
+    #[test]
+    fn a_shared_book_or_folder_does_not_make_a_sender_known() {
+        let c = db();
+        let names = ["shared-book@y.test", "server-book@y.test", "shared-flag@y.test", "own-book@y.test"];
+        let ids: Vec<i64> = names.iter().enumerate().map(|(i, a)| add(&c, 1, i as i64 + 1, &format!("<m{i}@y.test>"), "", &[], a, 1_000)).collect();
+        for &id in &ids {
+            kind(&c, id, "people");
+        }
+        // a book Bo shared with you (that you can write), the server's book of everyone's profiles (read-only), your own
+        // book; and a folder Bo shares with you, where his flags show
+        c.execute_batch(
+            "insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', 'https://d.test', 0);
+             insert into dav_collections (id, dav_account_id, url, kind, name, enabled, shared) values ('s', 'd', 'https://d.test/s', 'addressbook', 'S', 1, 1);
+             insert into dav_collections (id, dav_account_id, url, kind, name, enabled, read_only) values ('r', 'd', 'https://d.test/r', 'addressbook', 'R', 1, 1);
+             insert into dav_collections (id, dav_account_id, url, kind, name, enabled) values ('o', 'd', 'https://d.test/o', 'addressbook', 'O', 1);
+             insert into dav_contacts (collection_id, href, emails) values ('s', '1.vcf', '[\"shared-book@y.test\"]');
+             insert into dav_contacts (collection_id, href, emails) values ('r', '1.vcf', '[\"server-book@y.test\"]');
+             insert into dav_contacts (collection_id, href, emails) values ('o', '1.vcf', '[\"own-book@y.test\"]');
+             insert into folders (id, account_id, path, name, namespace) values (9, 'a', 'Shared/bo/Team', 'Team', 'shared');",
+        )
+        .unwrap();
+        let theirs = add(&c, 9, 1, "<t@y.test>", "", &[], "shared-flag@y.test", 1_000);
+        c.execute("update messages set flagged = 1, flags = '[\"\\\\Answered\"]' where id = ?1", [theirs]).unwrap();
+        // they still wait in the Screener; only your own book's card makes its sender known
+        assert_eq!(ids_where(&c, &screened_sql("m")), ids[..3].to_vec());
+        // and a No for them is kept, not forgiven
+        for a in names {
+            c.execute("insert into screener (address, decision, decided_at) values (?1, 'no', 0)", [a]).unwrap();
+        }
+        assert_eq!(refused_but_known(&c).unwrap(), vec!["own-book@y.test".to_string()]);
     }
 
     #[test]
