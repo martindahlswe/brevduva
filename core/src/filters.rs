@@ -74,7 +74,13 @@ impl Core {
             Some((_, _, _, u, Some(enc))) if separate => (u.clone(), self.secrets.open(enc)?),
             _ => (imap.username.clone(), imap.password.clone()),
         };
-        let host = row.as_ref().map(|s| s.0.clone()).filter(|h| !h.is_empty()).unwrap_or_else(|| imap.host.clone());
+        // the mail password goes only to the mail server it is saved for: a host kept from before the account moved to
+        // another server is not used with it (a separate login keeps the host it was saved with)
+        let host = row
+            .as_ref()
+            .map(|s| s.0.clone())
+            .filter(|h| !h.is_empty() && (separate || h.trim().eq_ignore_ascii_case(imap.host.trim())))
+            .unwrap_or_else(|| imap.host.clone());
         let port = row.as_ref().map(|s| s.1).unwrap_or(4190);
         let security = match &row {
             Some(s) => Security::parse(&s.2).unwrap_or(Security::Starttls),
@@ -218,6 +224,9 @@ impl Core {
             })
             .await?;
         let (imap, _) = self.account_servers(account_id).await?;
+        // a login of its own is kept with the server it is for: left blank, that is the mail server as it is now, and
+        // it doesn't follow the account to another one later
+        let host = if !use_imap_login && host.trim().is_empty() { imap.host.clone() } else { host };
         let wanted = host.trim().to_lowercase();
         let (mut user, mut pw) = (String::new(), None);
         if use_imap_login {
@@ -417,6 +426,47 @@ fn zod_string(i: &mut In<'_>, k: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::{AccountInput, AccountUpdate, ServerInput};
+
+    fn server(host: &str) -> ServerInput {
+        ServerInput { host: host.into(), port: 993, security: "tls".into(), username: "me".into(), password: "imap-pw".into() }
+    }
+
+    #[tokio::test]
+    async fn the_mail_password_goes_only_to_the_mail_server_it_is_saved_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let input = AccountInput { name: "W".into(), sender_name: Some("Me".into()), email: "me@example.com".into(), imap: server("imap.new.example"), smtp: server("smtp.new.example"), sync_months: None };
+        let a = core.add_account(input).await.unwrap().id;
+        // "my mail login", saved while the account was on another server
+        let id = a.clone();
+        core.read(move |c| c.execute("insert into sieve_settings (account_id, host, port, security, username, password_enc) values (?1, 'imap.old.example', 4190, 'starttls', '', null)", [id]))
+            .await
+            .unwrap();
+        let c = core.sieve_conn(&a).await.unwrap();
+        assert_eq!((c.c.host.as_str(), c.c.username.as_str(), c.c.password.as_str(), c.separate), ("imap.new.example", "me", "imap-pw", false));
+        // the mail server's own name, in other letters, is kept as saved
+        let id = a.clone();
+        core.read(move |c| c.execute("update sieve_settings set host = 'IMAP.new.example' where account_id = ?1", [id])).await.unwrap();
+        assert_eq!(core.sieve_conn(&a).await.unwrap().c.host, "IMAP.new.example");
+
+        // a login of its own, saved with the server left blank: kept with the mail server as it is now
+        let own = json!({ "host": "", "port": 4190, "security": "starttls", "useImapLogin": false, "username": "sieve-user", "password": "sieve-pw" });
+        core.set_sieve_connection(&a, own).await.unwrap();
+        let c = core.sieve_conn(&a).await.unwrap();
+        assert_eq!((c.c.host.as_str(), c.c.password.as_str(), c.separate), ("imap.new.example", "sieve-pw", true));
+        let id = a.clone();
+        let kept: String = core.read(move |c| c.query_row("select host from sieve_settings where account_id = ?1", [id], |r| r.get(0))).await.unwrap();
+        assert_eq!(kept, "imap.new.example");
+        // ... and it doesn't follow the account to another server (also for one saved blank by an older version)
+        let id = a.clone();
+        core.read(move |c| c.execute("update sieve_settings set host = '' where account_id = ?1", [id])).await.unwrap();
+        let mut up = AccountUpdate { name: "W".into(), email: "me@example.com".into(), imap: server("imap.third.example"), smtp: server("smtp.new.example") };
+        up.smtp.password.clear();
+        core.update_account(&a, up).await.unwrap();
+        let c = core.sieve_conn(&a).await.unwrap();
+        assert_eq!((c.c.host.as_str(), c.c.password.as_str()), ("imap.new.example", "sieve-pw"));
+    }
 
     #[test]
     fn list_ids() {

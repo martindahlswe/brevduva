@@ -144,9 +144,10 @@ pub(crate) async fn discover_calendars(base: &str, c: &Creds, component: &str) -
         if !comps.is_empty() && !comps.contains(&component) {
             continue;
         }
-        let Some(url) = Url::parse(&home).ok().and_then(|h| h.join(&x.href).ok()) else { continue };
+        // a calendar the answer places on another server is left out: the password would go along to it
+        let Some(url) = client::same_origin(&x.href, &home) else { continue };
         let name = x.prop("displayname").map(|p| p.text.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Calendar".into());
-        out.push((url.to_string(), name));
+        out.push((url, name));
     }
     Ok(out)
 }
@@ -363,6 +364,10 @@ impl Core {
         // the Nextcloud connection, looked up now: its address is always the one under Settings
         if use_connection {
             let Some(nl) = self.nc_link().await? else { return Ok(None) };
+            // a calendar chosen on a Nextcloud connected before is not given this connection's password
+            if !same_origin(&href, &nl.base) {
+                return Ok(None);
+            }
             return Ok(Some(Link {
                 account_id: account_id.into(),
                 calendar_url: href,
@@ -374,6 +379,10 @@ impl Core {
                 creds: Creds { username: nl.username, password: nl.password },
                 use_connection: true,
             }));
+        }
+        // the saved password goes only to the server it was entered for
+        if !same_origin(&href, &base_url) {
+            return Ok(None);
         }
         let password = match password_enc {
             Some(p) => self.secrets.open(&p)?,
@@ -1239,6 +1248,67 @@ mod tests {
         let b = body(&[answer("/cal/me/other/x.ics", "abc"), answer("https://evil.test/cal/me/work/x.ics", "abc")]);
         assert_eq!(uid_in_answer(&b, from, from, "abc"), None);
         assert_eq!(uid_in_answer("not xml", from, from, "abc"), None);
+    }
+
+    #[tokio::test]
+    async fn a_calendar_the_server_places_on_another_server_is_not_offered() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let mut buf = [0u8; 8192];
+                let _ = tcp.read(&mut buf).await;
+                let cal = |href: &str, name: &str| format!(r#"<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:displayname>{name}</d:displayname><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"#);
+                let body = format!(
+                    r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">{}{}</d:multistatus>"#,
+                    cal("/remote.php/dav/calendars/me/personal/", "Mine"),
+                    cal("https://elsewhere.example.invalid/remote.php/dav/calendars/me/x/", "Elsewhere")
+                );
+                let answer = format!("HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = tcp.write_all(answer.as_bytes()).await;
+            }
+        });
+        let c = Creds { username: "me".into(), password: "pw".into() };
+        let found = discover_calendars(&format!("http://127.0.0.1:{port}"), &c, "VEVENT").await.unwrap();
+        assert_eq!(found, [(format!("http://127.0.0.1:{port}/remote.php/dav/calendars/me/personal/"), "Mine".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn an_invitation_calendar_gets_a_password_only_on_the_server_it_belongs_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (now, link_pw, own_pw) = (store::now_ms(), core.secrets.seal("app-pw").unwrap(), core.secrets.seal("own-pw").unwrap());
+        core.read(move |c| {
+            c.execute_batch(&format!(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values
+                   ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', {now}),
+                   ('b', 'B', 'b@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', {now}),
+                   ('c', 'C', 'c@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', {now});
+                 insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://new.example.invalid', 'me', '{link_pw}');
+                 insert into calendar_links (account_id, calendar_href, use_connection, auto_import, created_at) values
+                   ('a', 'https://old.example.invalid/remote.php/dav/calendars/me/personal/', 1, 1, {now}),
+                   ('b', 'https://new.example.invalid/remote.php/dav/calendars/me/personal/', 1, 0, {now});
+                 insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, created_at) values
+                   ('c', 'https://dav.example.invalid', 'me', '{own_pw}', 'https://elsewhere.example.invalid/cal/', {now});"
+            ))
+        })
+        .await
+        .unwrap();
+        // a calendar on a Nextcloud connected before is not reached with this connection
+        assert!(core.get_link("a").await.unwrap().is_none());
+        let b = core.get_link("b").await.unwrap().unwrap();
+        assert_eq!((b.creds.password.as_str(), b.base_url.as_str()), ("app-pw", "https://new.example.invalid"));
+        // nor a saved password with a calendar on another server than the one it was entered for
+        assert!(core.get_link("c").await.unwrap().is_none());
+        // disconnecting resets the calendars reached through the connection; one with adding switched off stays off
+        core.nextcloud_disconnect().await.unwrap();
+        let left: Vec<(String, String, bool)> = core
+            .read(|c| c.prepare("select account_id, calendar_href, auto_import from calendar_links where use_connection = 1 order by account_id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+            .await
+            .unwrap();
+        assert_eq!(left, [("b".to_string(), String::new(), false)]);
     }
 
     /// Invitations imported before the data move find their mail again once the sync has it: by folder, UIDVALIDITY

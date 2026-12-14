@@ -76,7 +76,7 @@ pub(crate) struct Lookups {
     found: HashMap<String, (Instant, Option<Discovery>)>,
 }
 
-const NEXTCLOUD_URL: &str = "nextcloud_url";
+pub(crate) const NEXTCLOUD_URL: &str = "nextcloud_url";
 const QUICK_ON: &str = "quick_compose_enabled";
 const QUICK_KEYS: &str = "quick_compose_shortcut";
 
@@ -264,11 +264,14 @@ impl Core {
         let bad = |e: crate::nextcloud::BadAddress| Error::Refused(Refusal::BadInput, e.0);
         let url = crate::nextcloud::address(input).map_err(bad)?;
         let name = crate::nextcloud::probe(&url).await.map_err(bad)?;
-        // a connection made to another Nextcloud doesn't carry over: forget it (and take its app password back) first
-        if url != self.nextcloud().await?.url && self.nc_link().await?.is_some() {
+        // a connection made to another Nextcloud doesn't carry over: forget it (and take its app password back), along
+        // with sign-ins still waiting and calendars still being connected. After the new address is kept, so nothing
+        // started for the old one can be saved in between.
+        let changed = url != self.nextcloud().await?.url;
+        self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
+        if changed {
             self.nextcloud_disconnect().await?;
         }
-        self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
         Ok(Nextcloud { url, name: Some(name) })
     }
 

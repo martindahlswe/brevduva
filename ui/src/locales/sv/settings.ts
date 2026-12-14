@@ -155,6 +155,8 @@ const sv: Catalogue = {
   "No published settings for {domain}. Choose a provider or enter the servers below; your mail provider's help pages list them.": "Inga publicerade inställningar för {domain}. Välj en leverantör eller ange servrarna nedan; din e-postleverantörs hjälpsidor listar dem.",
   "{imap} and {smtp}": "{imap} och {smtp}",
   "No published settings for {domain}, but mail servers answered at {where}. Check them below before adding the account.": "Inga publicerade inställningar för {domain}, men e-postservrar svarade på {where}. Kontrollera dem nedan innan du lägger till kontot.",
+  "The servers found for {domain} ({where}) don't encrypt the connection, so your password would cross the network readable. Check them below, or choose encrypted servers, before adding the account.": "Servrarna som hittades för {domain} ({where}) krypterar inte anslutningen, så ditt lösenord skulle skickas läsbart över nätverket. Kontrollera dem nedan, eller välj krypterade servrar, innan du lägger till kontot.",
+  "The DNS records of {domain} point to servers elsewhere ({where}). Check them below before adding the account.": "DNS-posterna för {domain} pekar på servrar någon annanstans ({where}). Kontrollera dem nedan innan du lägger till kontot.",
   "its own settings file ({file})": "dess egen inställningsfil ({file})",
   "its DNS records": "dess DNS-poster",
   "its Microsoft autodiscover file ({file})": "dess autodiscover-fil från Microsoft ({file})",

@@ -169,13 +169,25 @@ pub struct Flow {
     pub endpoint: String,
 }
 
-fn host_of(u: &str) -> Option<String> {
-    let u = url::Url::parse(u).ok()?;
-    Some(match u.port() {
-        Some(p) => format!("{}:{p}", u.host_str()?),
-        None => u.host_str()?.to_string(),
-    })
+/// The addresses a sign-in answer names must be the Nextcloud's own: the same scheme, host and port as the address it
+/// was asked at. Comparing the host alone would let an https Nextcloud hand out http addresses, and the poll token and
+/// the app password would then travel unencrypted.
+fn own_addresses(base: &str, urls: &[&str]) -> Result<(), NcError> {
+    let Ok(own) = url::Url::parse(base) else { return Err(fail(502, NOT_OWN)) };
+    for u in urls {
+        let Ok(u) = url::Url::parse(u) else { return Err(fail(502, NOT_OWN)) };
+        if u.origin() == own.origin() {
+            continue;
+        }
+        if own.scheme() == "https" && u.scheme() == "http" && u.host_str() == own.host_str() {
+            return Err(fail(502, "Nextcloud answered with an unencrypted (http) address, so the sign-in was stopped. Connect with an app password instead, or ask whoever runs the Nextcloud to make it use https in its sign-in addresses."));
+        }
+        return Err(fail(502, NOT_OWN));
+    }
+    Ok(())
 }
+
+const NOT_OWN: &str = "Nextcloud answered with an address that is not its own, so the sign-in was stopped.";
 
 /// Asks Nextcloud for a sign-in; the addresses it answers with must be its own.
 pub async fn start_flow(base: &str) -> Result<Flow, NcError> {
@@ -192,12 +204,7 @@ pub async fn start_flow(base: &str) -> Result<Flow, NcError> {
         other => other.to_string(),
     };
     let (login, endpoint) = (text(&j["login"]), text(&j["poll"]["endpoint"]));
-    let own = host_of(base);
-    for u in [&login, &endpoint] {
-        if own.is_none() || host_of(u) != own {
-            return Err(fail(502, "Nextcloud answered with an address that is not its own, so the sign-in was stopped."));
-        }
-    }
+    own_addresses(base, &[&login, &endpoint])?;
     Ok(Flow { login, token: text(&j["poll"]["token"]), endpoint })
 }
 
@@ -230,4 +237,23 @@ pub async fn revoke(base: &str, user: &str, password: &str) {
     }
     let ask = Ask { timeout: Duration::from_secs(8), ..Ask::new("DELETE") }.header("OCS-APIRequest", "true");
     let _ = send(&format!("{base}/ocs/v2.php/core/apppassword"), Some((user, password)), ask).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_answer_must_name_the_nextclouds_own_scheme_host_and_port() {
+        let base = "https://cloud.example.com/nc";
+        assert!(own_addresses(base, &["https://cloud.example.com/nc/index.php/login/v2/flow/abc", "https://cloud.example.com:443/nc/index.php/login/v2/poll"]).is_ok());
+        let http = own_addresses(base, &["https://cloud.example.com/login", "http://cloud.example.com/nc/index.php/login/v2/poll"]).unwrap_err();
+        assert!(http.message.contains("unencrypted"), "{}", http.message);
+        assert!(own_addresses(base, &["http://cloud.example.com/login", "https://cloud.example.com/poll"]).is_err());
+        assert_eq!(own_addresses(base, &["https://cloud.example.com:8443/login", "https://cloud.example.com/poll"]).unwrap_err().message, NOT_OWN);
+        assert_eq!(own_addresses(base, &["https://elsewhere.example/login", "https://cloud.example.com/poll"]).unwrap_err().message, NOT_OWN);
+        assert_eq!(own_addresses(base, &["undefined", "https://cloud.example.com/poll"]).unwrap_err().message, NOT_OWN);
+        // a Nextcloud at home over plain http answers with its own plain http addresses
+        assert!(own_addresses("http://192.168.1.5:8080", &["http://192.168.1.5:8080/login", "http://192.168.1.5:8080/poll"]).is_ok());
+    }
 }

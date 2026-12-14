@@ -232,7 +232,9 @@ impl Core {
     pub(crate) async fn dav_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
         if a.use_nextcloud {
             return match self.nc_link().await? {
-                Some(l) => Ok(Creds { username: l.username, password: l.password }),
+                // only for an account on the connected Nextcloud: one left from another never gets this password
+                Some(l) if crate::cloud::under_link(&a.base_url, &l.base) => Ok(Creds { username: l.username, password: l.password }),
+                Some(_) => Err(refuse(Refusal::BadInput, "This calendar was connected through a Nextcloud you are no longer connected to. Remove it under Settings > Calendars and contacts.")),
                 None => Err(refuse(Refusal::BadInput, "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud.")),
             };
         }

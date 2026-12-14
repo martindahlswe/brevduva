@@ -105,7 +105,7 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
 }
 
-/// One request; redirects are followed (for /.well-known) only on the same host and never from https to http.
+/// One request; redirects are followed (for /.well-known) only on the same origin (scheme, host and port).
 pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response, DavError> {
     let mut u = Url::parse(url).map_err(|_| fail(400, "That is not a web address."))?;
     let http = client();
@@ -131,11 +131,13 @@ pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response
         if init.follow && [301, 302, 303, 307, 308].contains(&status) && hop < 5 {
             let Some(loc) = r.headers().get("location").and_then(|v| v.to_str().ok()) else { break };
             let next = u.join(loc).map_err(|_| fail(502, format!("{host} kept redirecting.")))?;
-            if next.host_str() != u.host_str() {
-                return Err(fail(400, format!("{host} sends calendar and contacts requests to {}. Enter that address instead.", host_of(&next))));
-            }
             if u.scheme() == "https" && next.scheme() != "https" {
                 return Err(fail(400, format!("{host} redirects to an unencrypted address, so the sign-in was stopped.")));
+            }
+            // the password goes along, so only on the same origin: another host, port or scheme is another server
+            if next.origin() != u.origin() {
+                let to = if next.host_str() == u.host_str() { format!("{}://{}", next.scheme(), host_of(&next)) } else { host_of(&next) };
+                return Err(fail(400, format!("{host} sends calendar and contacts requests to {to}. Enter that address instead.")));
             }
             u = next;
             continue;
@@ -730,6 +732,49 @@ mod tests {
         assert!(user_addresses(&ms("<c:calendar-user-address-set><d:href>mailtoéx@y</d:href></c:calendar-user-address-set>")).is_empty());
         let answer = r#"<C:schedule-response xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><C:response><C:recipient><D:href>mailtoéx@y</D:href></C:recipient><C:request-status>2.0</C:request-status></C:response></C:schedule-response>"#;
         assert_eq!(schedule_response(answer)[0].recipient, "mailto\u{e9}x@y");
+    }
+
+    /// A server that answers each request with `answer(request)` and sends what it was asked over the channel.
+    async fn answering(answer: impl Fn(&str) -> String + Send + 'static) -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut t, _)) = l.accept().await {
+                let mut buf = vec![0; 8192];
+                let n = t.read(&mut buf).await.unwrap_or(0);
+                let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = t.write_all(answer(&asked).as_bytes()).await;
+                let _ = tx.send(asked);
+            }
+        });
+        (port, rx)
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_port_does_not_take_the_password_along() {
+        const DONE: &str = "HTTP/1.1 207 Multi-Status\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let moved = |to: &str| format!("HTTP/1.1 301 Moved\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let (other, mut other_seen) = answering(|_| DONE.into()).await;
+        let elsewhere = moved(&format!("http://127.0.0.1:{other}/dav/"));
+        let (port, _) = answering(move |_| elsewhere.clone()).await;
+        let c = Creds { username: "me".into(), password: "secret".into() };
+        let mut req = Request::new("PROPFIND");
+        req.follow = true;
+        let e = request(&c, &format!("http://127.0.0.1:{port}/.well-known/caldav"), req).await.err().expect("refused");
+        assert_eq!(e.status, 400);
+        assert!(e.message.contains(&format!("127.0.0.1:{other}")), "{}", e.message);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(other_seen.try_recv().is_err(), "the other port was asked");
+        // on the same origin the redirect is followed, password and all
+        let (port, mut seen) = answering(move |asked| if asked.contains("/.well-known/") { moved("/dav/") } else { DONE.into() }).await;
+        let mut req = Request::new("PROPFIND");
+        req.follow = true;
+        let r = request(&c, &format!("http://127.0.0.1:{port}/.well-known/caldav"), req).await.unwrap();
+        assert_eq!((r.status, r.url), (207, format!("http://127.0.0.1:{port}/dav/")));
+        seen.recv().await.unwrap();
+        assert!(seen.recv().await.unwrap().to_ascii_lowercase().contains("authorization: basic"));
     }
 
     #[test]
