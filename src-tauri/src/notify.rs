@@ -22,7 +22,9 @@
 //! Windows: toasts that open a brevduva: link when clicked, brevduva:message/<id>, and from their buttons
 //! brevduva:archive/<id>, brevduva:read/<id>, brevduva:reply/<id>, brevduva:join/<id>, brevduva:snooze/<id> (the
 //! installer registers the scheme): Windows starts the app with it, and the copy already running gets it (single
-//! instance), also from the notification centre after a restart. A toast's own click event only fires while the app
+//! instance), also from the notification centre after a restart. Archive, Mark as read and Snooze work without the
+//! window, so their links carry a proof made with a key kept in the data folder (`asked`): any web page can open a
+//! brevduva: link, and one without the proof only opens the message. A toast's own click event only fires while the app
 //! still holds the toast. They go under the app's ID, which the installer's Start menu shortcut registers, tagged with
 //! the notification's id so they can be withdrawn.
 
@@ -31,7 +33,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        LazyLock, Mutex,
+        LazyLock, Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -230,6 +232,110 @@ pub(crate) fn acted(app: &AppHandle, id: &str, action: &str) {
     }
 }
 
+/// The data folder, for the key that proves a notification's links are the app's own (set at start).
+static LINK_FOLDER: OnceLock<std::path::PathBuf> = OnceLock::new();
+static LINK_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+const LINK_KEY_FILE: &str = "notification-key";
+
+/// Where the key for notification links is kept: the data folder (read when first needed).
+pub fn keep_links_in(data: &std::path::Path) {
+    let _ = LINK_FOLDER.set(data.to_path_buf());
+}
+
+/// This install's key for notification links: kept in the data folder, so a toast still in the notification centre
+/// after a restart keeps working. Without the folder, one for this run.
+pub(crate) fn link_key() -> &'static [u8; 32] {
+    LINK_KEY.get_or_init(|| {
+        let file = LINK_FOLDER.get().map(|d| d.join(LINK_KEY_FILE));
+        let read = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| {
+            let t = t.trim();
+            let b: Option<Vec<u8>> = (t.len() == 64).then(|| (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()).flatten();
+            b.and_then(|b| <[u8; 32]>::try_from(b).ok())
+        });
+        if let Some(k) = read {
+            return k;
+        }
+        let mut k = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rng(), &mut k);
+        if let Some(f) = file {
+            let _ = std::fs::remove_file(&f);
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                o.mode(0o600);
+            }
+            use std::io::Write;
+            let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+            if let Err(e) = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| o.open(&f)).and_then(|mut w| w.write_all(hex.as_bytes())) {
+                eprintln!("[spike] could not keep the notification link key: {e}");
+            }
+        }
+        k
+    })
+}
+
+/// The proof in a background button's link that the app made it: HMAC-SHA256 of "<action>/<id>" with the install's
+/// key (hex, the first 128 bits).
+fn proof(key: &[u8; 32], action: &str, id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let pad = |x: u8| -> Vec<u8> {
+        let mut p = [x; 64];
+        p.iter_mut().zip(key).for_each(|(p, k)| *p ^= k);
+        p.to_vec()
+    };
+    let inner = Sha256::new().chain_update(pad(0x36)).chain_update(format!("{action}/{id}")).finalize();
+    let mac = Sha256::new().chain_update(pad(0x5c)).chain_update(inner).finalize();
+    mac.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// The buttons that act without the window: their links must carry the proof.
+const BACKGROUND: [&str; 3] = ["archive", "read", "snooze"];
+
+/// A brevduva: link with the id in it (percent-encoded), and for a background button the proof that the app made it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn link(key: &[u8; 32], what: &str, id: &str) -> String {
+    let enc: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    if BACKGROUND.contains(&what) { format!("brevduva:{what}/{enc}?k={}", proof(key, what, id)) } else { format!("brevduva:{what}/{enc}") }
+}
+
+/// What a brevduva: link asks for.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Asked {
+    /// Open the notification's message or event (a click on it).
+    Click(String),
+    /// A button that acts without the window (Archive, Mark as read, Snooze), from a notification the app showed.
+    Background(&'static str, String),
+    /// A button that opens the window (Reply, Join).
+    Open(&'static str, String),
+    /// Just the window.
+    Show,
+}
+
+/// What a brevduva: link (its path and query) asks for. Anything can open such a link (a web page, a document), so a
+/// background button counts only with the proof the app put in its own notification's link; any other link to one
+/// only opens the message, where the user decides, so nothing in the mailbox changes without them seeing it.
+pub(crate) fn asked(key: &[u8; 32], path: &str, query: Option<&str>) -> Asked {
+    let Some((what, id)) = path.split_once('/') else { return Asked::Show };
+    let id = crate::percent_decode(id);
+    match what {
+        "message" => Asked::Click(id),
+        "archive" | "read" | "snooze" => {
+            let action = BACKGROUND.into_iter().find(|a| *a == what).unwrap_or("read");
+            let given = query.unwrap_or("").split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("");
+            let want = proof(key, action, &id);
+            let same = given.len() == want.len() && given.bytes().zip(want.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
+            if same { Asked::Background(action, id) } else { Asked::Click(id) }
+        }
+        "reply" => Asked::Open("reply", id),
+        "join" => Asked::Open("join", id),
+        // a toast's Send this run no longer holds (after a restart): what was typed is lost, the composer opens
+        "send" => Asked::Open("reply", id),
+        _ => Asked::Show,
+    }
+}
+
 /// Replies that could not be sent, by their notice's id: (the message, what was typed), for a click on the notice.
 static UNSENT: Mutex<Option<HashMap<String, (String, String)>>> = Mutex::new(None);
 
@@ -273,6 +379,15 @@ pub use mac::{delivered, setup, show_note, withdraw};
 pub use linux::{delivered, setup, show_note, withdraw};
 #[cfg(windows)]
 pub use win::{delivered, setup, show_note, withdraw};
+
+/// A Linux notification's body: the subject with the account under it, as there is no subtitle. Notification
+/// services read the body as markup (links, bold, pictures), so &, < and > are written as text: a subject can't add a
+/// link or hide the account line.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_body(body: &str, subtitle: &str) -> String {
+    let text = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    if subtitle.is_empty() { text(body) } else { format!("{}\n{}", text(body), text(subtitle)) }
+}
 
 /// The language changed (lang.rs): the buttons the system keeps (macOS registers them once) take the new words.
 pub fn relabel() {
@@ -538,8 +653,7 @@ mod linux {
             return;
         }
         let (id, title, kind) = (n.id.to_string(), n.title.to_string(), n.kind);
-        // the account under the subject, as there is no subtitle
-        let body = if n.subtitle.is_empty() { n.body.to_string() } else { format!("{}\n{}", n.body, n.subtitle) };
+        let body = super::linux_body(n.body, n.subtitle);
         std::thread::spawn(move || {
             let mut note = notify_rust::Notification::new();
             note.appname(crate::APP_NAME)
@@ -649,10 +763,9 @@ mod win {
         format!("{:016x}", h.finish())
     }
 
-    /// A brevduva: link with the id in it (percent-encoded).
+    /// A brevduva: link with the id in it, and the proof for a background button (see `super::asked`).
     fn link(what: &str, id: &str) -> String {
-        let enc: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        format!("brevduva:{what}/{enc}")
+        super::link(super::link_key(), what, id)
     }
 
     pub fn show_note(n: &Note) {
@@ -745,5 +858,57 @@ mod win {
 
     pub fn delivered(done: impl FnOnce(Vec<String>) + Send + 'static) {
         done(SHOWN.lock().unwrap().clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parts(link: &str) -> (String, Option<String>) {
+        let u = tauri::Url::parse(link).unwrap();
+        (u.path().to_string(), u.query().map(str::to_string))
+    }
+
+    #[test]
+    fn a_toasts_own_background_buttons_still_act() {
+        let key = [3u8; 32];
+        for action in ["archive", "read", "snooze"] {
+            let (path, query) = parts(&link(&key, action, "42"));
+            assert_eq!(asked(&key, &path, query.as_deref()), Asked::Background(action, "42".into()));
+        }
+        let (path, query) = parts(&link(&key, "archive", "a:b/c"));
+        assert_eq!(asked(&key, &path, query.as_deref()), Asked::Background("archive", "a:b/c".into()));
+    }
+
+    #[test]
+    fn a_link_from_elsewhere_only_opens_the_message() {
+        let key = [3u8; 32];
+        assert_eq!(asked(&key, "archive/42", None), Asked::Click("42".into()));
+        assert_eq!(asked(&key, "read/42", Some("k=00000000000000000000000000000000")), Asked::Click("42".into()));
+        // the proof is for one message and one button only
+        let (_, query) = parts(&link(&key, "read", "41"));
+        assert_eq!(asked(&key, "read/42", query.as_deref()), Asked::Click("42".into()));
+        assert_eq!(asked(&key, "archive/41", query.as_deref()), Asked::Click("41".into()));
+        // and for this install only
+        assert_eq!(asked(&[4u8; 32], "read/41", query.as_deref()), Asked::Click("41".into()));
+        // the rest as before
+        assert_eq!(asked(&key, "message/42", None), Asked::Click("42".into()));
+        assert_eq!(asked(&key, "reply/42", None), Asked::Open("reply", "42".into()));
+        assert_eq!(asked(&key, "send/42", None), Asked::Open("reply", "42".into()));
+        assert_eq!(asked(&key, "show", None), Asked::Show);
+    }
+
+    #[test]
+    fn the_proof_is_hmac_sha256() {
+        // as Python's hmac.new(bytes([3] * 32), b"read/42", "sha256").hexdigest()[:32]
+        assert_eq!(proof(&[3u8; 32], "read", "42"), "085503a651d1b5c71baba444df2dc9ce");
+        assert_ne!(proof(&[3u8; 32], "read", "42"), proof(&[3u8; 32], "read", "43"));
+    }
+
+    #[test]
+    fn a_linux_body_is_text_not_markup() {
+        assert_eq!(linux_body("<a href=\"https://x\">Pay</a> & <b>now</b>", ""), "&lt;a href=\"https://x\"&gt;Pay&lt;/a&gt; &amp; &lt;b&gt;now&lt;/b&gt;");
+        assert_eq!(linux_body("Hi", "Work <me>"), "Hi\nWork &lt;me&gt;");
     }
 }
