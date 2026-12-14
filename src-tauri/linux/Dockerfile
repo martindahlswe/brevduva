@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libnss3 libasound2t64 libgbm1 libxss1 libxtst6 \
     && rm -rf /var/lib/apt/lists/*
 
-# Node 24 (the spike's backend and NCMail's service), from nodejs.org
+# Node 24 (stage.mjs, the checks and the seeding scripts; the app itself carries no Node), from nodejs.org
 RUN arch=$(dpkg --print-architecture | sed 's/amd64/x64/') \
     && curl -fsSL https://nodejs.org/dist/v24.11.1/node-v24.11.1-linux-$arch.tar.xz | tar -xJ -C /opt \
     && ln -s /opt/node-v24.11.1-linux-$arch/bin/* /usr/local/bin/
@@ -21,10 +21,6 @@ RUN arch=$(dpkg --print-architecture | sed 's/amd64/x64/') \
 # Rust
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
-
-# PostgreSQL for this architecture, the same build the desktop app bundles
-RUN mkdir -p /opt/pg && cd /opt/pg && npm init -y >/dev/null \
-    && npm install --no-audit --no-fund "@embedded-postgres/linux-$(dpkg --print-architecture | sed 's/amd64/x64/')@17.12.0-beta.19"
 
 # Electron, the version Brevduva uses, to compare under the same conditions
 RUN mkdir -p /opt/electron && cd /opt/electron && npm init -y >/dev/null && npm install --no-audit --no-fund electron@45.5.0 && node node_modules/electron/install.js && test -x node_modules/electron/dist/electron

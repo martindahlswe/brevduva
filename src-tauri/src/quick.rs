@@ -21,7 +21,7 @@ use crate::log;
 
 /// The route with the setting (core/src/settings.rs).
 const ROUTE: &str = "/api/desktop/quick-compose";
-/// Its default, for a service without the route (BREVDUVA_BACKEND=node).
+/// Its default, should the route not answer.
 const DEFAULT: &str = "Ctrl+Alt+KeyN";
 
 /// What is registered now (in Shared).
@@ -95,7 +95,7 @@ pub fn wayland() -> bool {
 /// the system refused are tried again each time.
 pub async fn refresh(app: &AppHandle) -> Option<String> {
     let setting = match crate::tray::service(app) {
-        Some(s) => s.json(&reqwest::Client::new(), false, ROUTE).await,
+        Some(s) => s.json(false, ROUTE).await,
         None => return quick(app).state.lock().unwrap().error.clone(),
     };
     let enabled = setting.as_ref().map_or(true, |v| v["enabled"].as_bool() != Some(false));

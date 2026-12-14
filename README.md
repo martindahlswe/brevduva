@@ -88,7 +88,7 @@ You need Node.js 22 or later, pnpm, git and Rust, plus what [Tauri needs on your
 system](https://tauri.app/start/prerequisites/).
 
 ```bash
-git clone --recurse-submodules https://github.com/martindahlswe/brevduva.git
+git clone https://github.com/martindahlswe/brevduva.git
 cd brevduva
 pnpm install
 pnpm build

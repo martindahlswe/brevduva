@@ -582,17 +582,17 @@ dependencies = [
 
 [[package]]
 name = "brevduva"
-version = "1.2.9"
+version = "1.3.0"
 dependencies = [
- "axum",
+ "aes 0.8.4",
+ "aes-gcm 0.11.1",
  "base64 0.22.1",
  "block2",
  "brevduva-core",
  "brevduva-http",
- "brevduva-migrate",
  "brevduva-tauri-adapter",
+ "cbc",
  "chrono",
- "futures-util",
  "notify-rust",
  "objc2",
  "objc2-app-kit",
@@ -600,8 +600,8 @@ dependencies = [
  "objc2-user-notifications",
  "objc2-web-kit",
  "open",
+ "pbkdf2",
  "rand 0.9.5",
- "reqwest",
  "rfd",
  "rusqlite",
  "rustls",
@@ -609,12 +609,14 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.11.3",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
  "webkit2gtk",
  "webview2-com",
@@ -679,7 +681,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "brevduva-core",
- "brevduva-migrate",
  "brotli",
  "flate2",
  "futures-util",
@@ -725,26 +726,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
-]
-
-[[package]]
-name = "brevduva-migrate"
-version = "0.12.0-dev"
-dependencies = [
- "aes 0.8.4",
- "aes-gcm 0.11.1",
- "base64 0.22.1",
- "brevduva-store",
- "cbc",
- "getrandom 0.3.4",
- "hmac",
- "md-5",
- "pbkdf2",
- "serde_json",
- "sha1",
- "sha2 0.10.8",
- "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -2,23 +2,19 @@
 # Runs inside the Linux container (linux/run.sh starts it): the repository is mounted read-only at /repo, and /work (a
 # volume) holds a copy of what the spike needs, laid out as in the repository, plus the build and the data.
 #   inside.sh build              copy the sources in and build the spike (release, with the bench hook)
-#   inside.sh seed               make /work/bench/seeded with legacy/seed.mjs
+#   inside.sh seed [messages]    make /work/bench/seeded, a 1.x data folder with 50,000 messages (checks/seed-folder.mjs)
 #   inside.sh run <check.js>     run the spike on a virtual display with that check on a fresh copy of the seeded data
 #   inside.sh release <version>  the release files, signed with a throwaway key (see the case for the arguments)
-#   inside.sh update1            0.11 and 0.12 each updating to "release 1.0.0", then 1.0 moving the data
 set -euo pipefail
-arch=$(dpkg --print-architecture | sed 's/amd64/x64/')
 
 sync() {
-  mkdir -p /work/build /work/dist /work/ui /work/node_modules/@embedded-postgres
+  mkdir -p /work/build /work/ui
   rsync -a --delete --exclude target --exclude gen /repo/src-tauri/ /work/src-tauri/
-  for d in core adapters migrate; do rsync -a --delete /repo/$d/ /work/$d/; done
+  for d in core adapters; do rsync -a --delete /repo/$d/ /work/$d/; done
   cp /repo/Cargo.toml /repo/Cargo.lock /work/
   rsync -a --delete /repo/build/ /work/build/
-  rsync -a --delete /repo/dist/ /work/dist/
   rsync -a --delete /repo/ui/dist/ /work/ui/dist/
   cp /repo/package.json /repo/CHANGELOG.md /work/ # (the shell builds the release notes in: updater.rs)
-  ln -sfn /opt/pg/node_modules/@embedded-postgres/linux-$arch /work/node_modules/@embedded-postgres/linux-$arch
 }
 
 case "${1:-}" in
@@ -26,17 +22,32 @@ case "${1:-}" in
     sync
     cd /work/src-tauri && cargo build --release --features bench 2>&1 | grep -vE "^\s+(Compiling|Downloaded|Downloading)" ;;
   seed)
+    # a 1.x data folder (until 1.3, 0.12's on PostgreSQL from legacy/seed.mjs): a key (checks/seed-folder.mjs), a first
+    # start of the bench build, which makes the database, an account on a closed port with its folders, and a second
+    # start, which fills the Inbox (BREVDUVA_BENCH_SEED, core/src/seed.rs). Needs "build" first
+    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
+    d="/work/bench/seeded/Brevduva (development)"
     rm -rf /work/bench/seeded && mkdir -p /work/bench/seeded
-    node /work/src-tauri/legacy/dist/seed.mjs "/work/bench/seeded/Brevduva (development)" 50000 ;;
+    node /work/src-tauri/checks/seed-folder.mjs key "$d"
+    start() { # the bench build on the folder until it has seeded (or found nothing to seed), then it's stopped
+      BREVDUVA_SPIKE_DATA="$d" BREVDUVA_BENCH_SEED="$1" NO_AT_BRIDGE=1 timeout 600 dbus-run-session -- xvfb-run -a \
+        /work/target/release/brevduva > /work/bench/seed-app.log 2>&1 &
+      for i in $(seq 1 600); do grep -q "bench: \|could not start\|panicked" /work/bench/seed-app.log && break; sleep 1; done
+      grep -E "bench: |could not start|panicked" /work/bench/seed-app.log | sed 's/^/  /'
+      sleep 3; pkill -f /work/target/release/brevduva || true; sleep 3
+    }
+    start 0
+    node /work/src-tauri/checks/seed-folder.mjs account "$d"
+    start "${2:-50000}"
+    ls -la "$d" ;;
   run)
     check="$2"
     rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/ # the checks as they are now, without a rebuild
     run=/work/bench/run && rm -rf $run && mkdir -p $run && cp -a "/work/bench/seeded/Brevduva (development)" $run/
     export BREVDUVA_SPIKE_DATA="$run/Brevduva (development)" BREVDUVA_SPIKE_SCRIPT="/work/src-tauri/checks/$check"
     export BREVDUVA_SPIKE_SHOTS=/work/bench/shots && mkdir -p $BREVDUVA_SPIKE_SHOTS
-    # the seeded folder is 0.12's (PostgreSQL): 1.0 moves it into SQLite on the first start, which brings the account
-    # and its folders but not the mail (that syncs again), so a bench build fills the Inbox itself (core/src/seed.rs)
-    export NO_AT_BRIDGE=1 BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin BREVDUVA_BENCH_SEED=${SEED:-50000}
+    # the seeded folder's Inbox is full already; a bench build fills an empty one (core/src/seed.rs)
+    export NO_AT_BRIDGE=1 BREVDUVA_BENCH_SEED=${SEED:-50000}
     # a 1440x900 screen; the window is 1280x820
     timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/target/release/brevduva 2>&1 \
       | grep -E "^\[(spike|test)|panicked|error|Error|WARN|failed" | grep -vE "ECONNREFUSED|IDLE watcher|equality operator" | head -200 || true ;;
@@ -59,7 +70,6 @@ case "${1:-}" in
     export XDG_CACHE_HOME=/work/cache LDAI_RUNTIME_FILE=/work/cache/tauri/runtime-$(uname -m)
     sync
     mkdir -p /work/resources && rsync -a --delete --exclude '*.map' /repo/ui/dist/ /work/resources/web/
-    rm -rf /work/resources/postgres /work/resources/service /work/resources/backend /work/resources/node
     command -v cargo-tauri >/dev/null || cargo install -q tauri-cli --version "^2" --locked
     mkdir -p /work/updates && [ -f /work/updates/test.key ] || cargo tauri signer generate --ci -p test -w /work/updates/test.key >/dev/null
     echo '{"plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}}' > /work/updates/insecure.json
@@ -123,53 +133,6 @@ case "${1:-}" in
           grep -o "new message:.*" $log | head -1 | sed "s/^/'$desk': /"
           pkill -f Brevduva.AppImage; pkill -f "brevduva"; true' || true
     done ;;
-  update1)
-    # the update path to 1.0 (docs/releasing-tauri.md): 0.11 (Electron's updater) and 0.12 (the updater plugin) each
-    # straight to "release 1.0.0" (inside.sh release 1.0.0 --bench --config /work/updates/insecure.json), each on a
-    # seeded 0.12 folder whose key the real Electron kept in secret-key.enc (no keyring, so v10). 1.0's first start reads
-    # that key and moves the data into SQLite. 0.12.2 is files-0.12.2, from an earlier "release 0.12.2".
-    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
-    u=/work/updates
-    export NO_AT_BRIDGE=1 APPIMAGE_EXTRACT_AND_RUN=1 BREVDUVA_UPDATE_DELAY=15 BREVDUVA_UPDATE_ENDPOINT=http://127.0.0.1:8765/latest.json
-    export BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin
-    Xvfb :78 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:78
-    eval "$(dbus-launch --sh-syntax)"
-    node /work/src-tauri/checks/updates/server.mjs $u 8765 1.0.0 1.0.0 > $u/server-1.0.log 2>&1 &
-    sleep 1
-    folder() { # a seeded 0.12 folder, its key in secret-key.enc as Electron keeps it
-      cp -a "/work/bench/seeded/Brevduva (development)" "$1"
-      BD_KEY="$(cat "$1/secret-key")" /opt/electron/node_modules/electron/dist/electron --no-sandbox \
-        /work/src-tauri/checks/updates/write-key.cjs "$1" --password-store=basic 2>/dev/null | grep wrote || true
-      rm "$1/secret-key" "$1/expected.json"
-    }
-    moved() { # what 1.0's first start did with the folder
-      grep -E "the data key came from|read the key with|moved the data over|the mail service is ready|could not|panicked" "$1/data/logs/desktop.log" | sed 's/^/  /' | head -16
-      echo "  data folder: $(ls "$1/data" | grep -E "^(brevduva.sqlite|postgres|postgres-before-1.0|secret-key.*)$" | tr '\n' ' ')"
-    }
-    stop() { pkill -f "$1/Brevduva.AppImage" || true; pkill -f appimage_extracted || true; sleep 3; }
-    echo "--- 0.11 to 1.0"
-    t=$u/to-1.0-from-0.11 && rm -rf $t && mkdir -p $t
-    cp /bin/true $t/Brevduva.AppImage # stands in for the installed 0.11 AppImage: 0.11's updater replaces the file
-    (cd /repo && node --experimental-strip-types src-tauri/checks/updates/old-updater.ts $t/Brevduva.AppImage http://127.0.0.1:8765) | tail -3
-    cmp -s $t/Brevduva.AppImage $u/files-1.0.0/Brevduva-1.0.0-*.AppImage && echo "  0.11's updater installed 1.0.0" || echo "  NOT 1.0.0"
-    folder $t/data
-    BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/started.js $t/Brevduva.AppImage > $t/app.log 2>&1 &
-    for i in $(seq 1 240); do grep -q "\] done\|could not start\|panicked" $t/app.log && break; sleep 1; done
-    grep -E "^\[test" $t/app.log | sed 's/^/  /'; stop $t; moved $t
-    # OLD: the 0.12 release to start from (0.12.2 unless given; 0.12.4 is what users run); it needs a build from its tag
-    # with --config insecure.json, as the server here is http (docs/rust-tauri-plan.md, step 12)
-    echo "--- ${OLD:=0.12.2} to 1.0"
-    t=$u/to-1.0-from-0.12 && rm -rf $t && mkdir -p $t
-    cp $u/files-$OLD/Brevduva-$OLD-*.AppImage $t/Brevduva.AppImage
-    folder $t/data
-    sed 's/^const NEXT = .*/const NEXT = "1.0.0";/' /work/src-tauri/checks/updates/restart.js > $t/restart.js
-    BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=$t/restart.js $t/Brevduva.AppImage > $t/app.log 2>&1 &
-    for i in $(seq 1 "${TIMEOUT:-500}"); do grep -q "UPDATED to\|TIMEOUT" $t/app.log && break; sleep 1; done
-    sleep 15 # it quits itself
-    grep -E "^\[test" $t/app.log | sed 's/^/  /'; stop $t
-    cmp -s $t/Brevduva.AppImage $u/files-1.0.0/Brevduva-1.0.0-*.AppImage && echo "  the AppImage is 1.0.0 now" || echo "  the AppImage is NOT 1.0.0"
-    grep -E "updated from|install|restart" "$t/data/logs/desktop.log" | tail -4 | sed 's/^/  /'; moved $t
-    echo "--- server"; sort $u/server-1.0.log | uniq -c ;;
   update)
     # the update path on Linux (docs/releasing-tauri.md), with the release files of "release 0.12.0" and "release 0.12.1"
     # (built with --bench): Electron 0.11's updater replaces an AppImage with 0.12.0, which then finds 0.12.1 through the
@@ -221,7 +184,7 @@ case "${1:-}" in
     echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
     key=$(cat "$data/secret-key")
     BD_KEY="$key" /opt/electron/node_modules/electron/dist/electron --no-sandbox /work/src-tauri/checks/updates/write-key.cjs "$data" --password-store=gnome-libsecret 2>/dev/null | grep wrote
-    rm "$data/secret-key" "$data/expected.json"
+    rm "$data/secret-key"
     for n in 1 2 3; do
       [ $n = 3 ] && echo 0000 > "$data/secret-key.check"
       BREVDUVA_SPIKE_DATA="$data" BREVDUVA_KEYSTORE=1 /work/target/release/brevduva > $run/app-$n.log 2>&1 &
@@ -266,26 +229,13 @@ case "${1:-}" in
     done < <(grep "RIGHT-CLICK [0-9]" $run/app.log)
     sleep 1; grep -E "context menu|\[test" $run/app.log | head -30
     pkill -f /work/target/release/brevduva || true ;;
-  safestorage)
-    # the real Electron keeps a key with safeStorage (GNOME Keyring, and Chromium's fixed key without one), and the Tauri
-    # app's reader reads it back (checks/updates/write-key.cjs, read-key.mjs)
-    rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/ && rsync -a --delete --exclude dist /repo/src-tauri/legacy/ /work/src-tauri/legacy/
-    export NO_AT_BRIDGE=1
-    dbus-run-session -- bash -c '
-      echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-      for store in gnome-libsecret basic; do
-        d=$(mktemp -d)
-        xvfb-run -a /opt/electron/node_modules/electron/dist/electron --no-sandbox /work/src-tauri/checks/updates/write-key.cjs "$d" --password-store=$store 2>/dev/null | grep wrote
-        node /work/src-tauri/checks/updates/read-key.mjs "$d"
-      done' ;;
   scheme)
-    # 1.0's page on the app's own scheme (adapters/tauri; WebKitGTK): the smoke check, then 0.12's page on the loopback
-    # proxy handing what it remembered over to the scheme, with live updates and a request's body (checks/page-memory.mjs),
-    # and a file up and down again (checks/scheme-files.mjs)
+    # the page on the app's own scheme (adapters/tauri; WebKitGTK): the smoke check, then a file up and down again
+    # (checks/scheme-files.mjs)
     rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
-    export NO_AT_BRIDGE=1 BREVDUVA_EXE=/work/target/release/brevduva BREVDUVA_PG_BIN=/opt/pg/node_modules/@embedded-postgres/linux-$arch/native/bin
+    export NO_AT_BRIDGE=1 BREVDUVA_EXE=/work/target/release/brevduva
     timeout "${TIMEOUT:-900}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" bash -c \
-      'node /work/src-tauri/checks/smoke.mjs; node /work/src-tauri/checks/page-memory.mjs; node /work/src-tauri/checks/scheme-files.mjs' 2>&1 | grep -vE "^\[(tauri|backend|postgres|service|spike|shell|test)" ;;
+      'node /work/src-tauri/checks/smoke.mjs; node /work/src-tauri/checks/scheme-files.mjs' 2>&1 | grep -vE "^\[(tauri|service|spike|shell|test)" ;;
   electron|tauri)
     # a check through checks/bench-heavy.mjs in one shell, on the same virtual display, to compare the two
     rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/

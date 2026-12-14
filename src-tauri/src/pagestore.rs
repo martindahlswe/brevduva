@@ -18,7 +18,7 @@ pub fn electron_entries(data: &Path, origin: &str) -> Vec<(String, String)> {
     // LevelDB writes while it opens (it replays its log and takes a lock), so it reads a copy: Electron's own files stay
     // as they are. The copy goes in a new folder only this user can open (the temp folder may be shared by every user),
     // so no one else can read it, swap its files or have it written through a link of theirs
-    let result = brevduva_migrate::fresh_private_dir(&std::env::temp_dir(), "brevduva-localstorage-").map_err(|e| e.to_string()).and_then(|copy| {
+    let result = fresh_private_dir(&std::env::temp_dir(), "brevduva-localstorage-").map_err(|e| e.to_string()).and_then(|copy| {
         let read = copy_dir(&source, &copy).map_err(|e| e.to_string()).and_then(|_| read(&copy));
         let _ = std::fs::remove_dir_all(&copy);
         read
@@ -102,9 +102,62 @@ pub fn import_script(entries: &[(String, String)]) -> String {
     )
 }
 
+/// A new folder in `parent` that only this user can open, under a random name (after `prefix`), for files that must
+/// not be swapped or read by anyone else. The temp folder may be shared by every user (Linux): an existing folder or
+/// link of that name is never used, as someone else may have put it there, and the folder is made with its mode in one
+/// step, so it is never open to others in between.
+pub fn fresh_private_dir(parent: &Path, prefix: &str) -> std::io::Result<std::path::PathBuf> {
+    let mut last = None;
+    for _ in 0..8 {
+        let b: [u8; 6] = rand::random();
+        let name: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let dir = parent.join(format!("{prefix}{name}"));
+        match make_private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free name")))
+}
+
+/// Makes `dir` (0700 on unix), failing if anything is there already.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_folder_is_new_and_for_this_user_only() {
+        let t = std::env::temp_dir().join(format!("brevduva-private-{}", std::process::id()));
+        std::fs::create_dir_all(&t).unwrap();
+        let (a, b) = (fresh_private_dir(&t, "bd-").unwrap(), fresh_private_dir(&t, "bd-").unwrap());
+        assert_ne!(a, b);
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with("bd-"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        // a folder or link already there is never used
+        assert!(make_private_dir(&a).is_err());
+        #[cfg(unix)]
+        {
+            let link = t.join("link");
+            std::os::unix::fs::symlink(&a, &link).unwrap();
+            assert!(make_private_dir(&link).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&t);
+    }
 
     #[test]
     fn the_copy_never_writes_through_a_file_or_link_already_there() {

@@ -1,4 +1,4 @@
-//! Against the test stack's Dovecot (127.0.0.1:11143, ncmail/testing): QRESYNC against the older way on a folder of a
+//! Against the test stack's Dovecot (127.0.0.1:11143, testing/): QRESYNC against the older way on a folder of a
 //! few thousand messages, and how soon new mail in a folder other than the Inbox arrives with NOTIFY and with extra
 //! IDLE connections. Run with `cargo test -p brevduva-core --lib live_sync -- --ignored --nocapture --test-threads=1`.
 //! Each run makes its own folder for u47 and deletes it at the end.

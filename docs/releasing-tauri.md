@@ -66,10 +66,8 @@ and attach everything to the release.
 
 - Windows needs no more than Rust, Node and Tauri's command-line tool. Where `cargo install tauri-cli` can't build (no C
   compiler), the npm package does: `BREVDUVA_TAURI=<path to its tauri.cmd>`.
-- Linux needs Tauri's usual packages plus `file` (the AppImage tool uses it). PostgreSQL's Python, Perl and Tcl
-  languages are left out of the packages: Brevduva doesn't use them, and they need those languages installed.
-- `--prebuilt` takes the web app in `resources/web` as it is (built once, on another machine) and adds only this
-  system's PostgreSQL.
+- Linux needs Tauri's usual packages plus `file` (the AppImage tool uses it).
+- `--prebuilt` takes the web app in `resources/web` as it is (built once, on another machine).
 
 The Release workflow (`.github/workflows/release.yml`) does all of this for a tag: each system's job runs
 `stage.mjs --release` on macOS arm64, Windows x64 and Linux x64 (Ubuntu 22.04, so the AppImage runs on systems that
