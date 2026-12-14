@@ -174,11 +174,11 @@ async fn fetch_wkd(addr: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// The key published for `addr`, if any.
-async fn wkd_key(addr: &str) -> Option<ParsedKey> {
-    let data = fetch_wkd(addr).await?;
+/// The key published for `addr`, if any, and the keys published there that their owners revoked.
+async fn wkd_key(addr: &str) -> (Option<ParsedKey>, Vec<ParsedKey>) {
+    let Some(data) = fetch_wkd(addr).await else { return (None, Vec::new()) };
     let a = addr.to_string();
-    blocking(move || pgp::public_key_for(&data, &a, true)).await.ok().flatten()
+    blocking(move || pgp::found_keys(&data, &a, true)).await.unwrap_or_default()
 }
 
 /// The provider's submission address, asked once an hour.
@@ -410,7 +410,12 @@ impl Core {
         for a in todo {
             let (core, account) = (self.clone(), account_id.to_string());
             tokio::spawn(async move {
-                let found = wkd_key(&a).await;
+                let (found, revoked) = wkd_key(&a).await;
+                for k in &revoked {
+                    if let Err(e) = core.mark_revoked(&account, k).await {
+                        crate::note!("wkd: {e}");
+                    }
+                }
                 let saved = match found {
                     Some(mut k) => {
                         set_origin(&mut k, "wkd");
@@ -493,6 +498,15 @@ impl Core {
         }
         let values: Vec<&str> = hs.iter().filter(|h| h.name.eq_ignore_ascii_case("autocrypt")).map(|h| h.value.as_str()).collect();
         let header = autocrypt::pick(&values, &from);
+        // a key its owner revoked, sent along: the copy kept here takes the revocation (only the key itself can make
+        // one, so who sent it doesn't matter), whether or not keys from mail are kept
+        if let Some(h) = &header {
+            let data = h.keydata.clone();
+            let (_, revoked) = blocking(move || pgp::found_keys(&data, "", false)).await?;
+            for k in &revoked {
+                self.mark_revoked(account_id, k).await?;
+            }
+        }
         let peer = self.autocrypt_peer(account_id, &from).await?;
         if header.is_none() && peer.is_none() {
             return Ok(());
@@ -658,7 +672,7 @@ fn wks_mail(from: &str, to: &str, subject: &str, content_type: &str, body: &str)
 
 /// The message encrypted to the key `to` publishes, or as it is when it publishes none.
 async fn encrypted_for(to: &str, raw: Vec<u8>) -> Result<Vec<u8>, Error> {
-    let Some(k) = wkd_key(to).await else { return Ok(raw) };
+    let (Some(k), _) = wkd_key(to).await else { return Ok(raw) };
     let key: StoredKey = k.stored("wks");
     blocking(move || {
         let (outer, entity) = mime::entity_of(&raw);
@@ -770,6 +784,23 @@ mod tests {
         assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_none());
         // the old copy again doesn't bring it back
         core.import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": good }] })).await.unwrap();
+        assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_none());
+        let list = core.keys(&account).await.unwrap();
+        assert!(list.to_string().contains("\"status\":\"revoked\""), "{list}");
+    }
+
+    /// A revocation that comes with mail (in its Autocrypt header) marks the kept key as revoked too, as an imported
+    /// one does, even with keys from mail not kept.
+    #[tokio::test]
+    async fn a_revocation_in_mail_disables_the_kept_key() {
+        let (core, account, _dir) = core_with_account().await;
+        let b64 = |s: &str| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, s.as_bytes());
+        core.import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": b64(include_str!("../secure/testdata/rob.asc")) }] })).await.unwrap();
+        assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_some());
+        core.set_encryption(&account, json!({ "keepAutocryptKeys": false })).await.unwrap();
+        let keydata = pgp::autocrypt_keydata(include_str!("../secure/testdata/rob-revoked.asc"), "rob@example.net").unwrap();
+        let header = autocrypt::emit("rob@example.net", false, &keydata);
+        core.note_autocrypt(&account, None, &message("rob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header))).await;
         assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_none());
         let list = core.keys(&account).await.unwrap();
         assert!(list.to_string().contains("\"status\":\"revoked\""), "{list}");
