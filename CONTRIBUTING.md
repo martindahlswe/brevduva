@@ -14,12 +14,10 @@ calendars and contacts are handled by a Rust core on SQLite, which runs inside t
 | `core/` | `brevduva-core`: IMAP, SMTP, CalDAV, CardDAV, Sieve, OpenPGP, S/MIME, Nextcloud, the local model, the SQLite store. It knows nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks this) |
 | `adapters/http/` | the routes and JSON the UI uses, on axum. Also run on its own as `brevduva-service` for tests |
 | `adapters/tauri/` | answers the page's requests in-process, over the app's own URI scheme: no port, no token |
-| `migrate/` | the one-time move of a 0.x data folder (PostgreSQL, Electron's keychain key) into SQLite |
 
-Left over from 0.x, and still built for the tests that compare the Rust core with it: the `ncmail/` submodule (the
-old Node mail service and its test servers), `scripts/build.mjs` (which bundles that service), `src/` (the Electron
-shell) and `src-tauri/legacy/`. PostgreSQL is bundled only for the data move; it leaves in 1.3. Don't change anything
-inside `ncmail/`.
+`testing/` holds the throwaway mail, calendar and contacts servers the checks use (`pnpm test:up`). The old Node mail
+service, NCMail, is no longer part of the repository: the comparison holds the Rust service to the answers it recorded
+(`adapters/http/conformance/`).
 
 ## Setting up
 
@@ -27,11 +25,11 @@ You need Node.js 22 or later, pnpm, git and Rust, plus what [Tauri needs on your
 system](https://tauri.app/start/prerequisites/).
 
 ```bash
-git clone --recurse-submodules https://github.com/martindahlswe/brevduva.git
+git clone https://github.com/martindahlswe/brevduva.git
 cd brevduva
 pnpm install
-pnpm build                # the UI, and the old service the comparison tests use
-node src-tauri/stage.mjs  # the app's resources: the UI build and PostgreSQL
+pnpm build                # the UI
+node src-tauri/stage.mjs  # the app's resources: the UI build
 cargo run                 # a development build
 ```
 
@@ -49,12 +47,12 @@ bash scripts/check-core.sh
 node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
 
-When you change how the core answers the UI, also run the comparison with the old service. It needs Docker for the
-test servers:
+When you change how the core answers the UI, also run the comparison with the answers NCMail's service gave the same
+requests (recorded in `adapters/http/conformance/recorded/`). It needs Docker for the test servers (`testing/`):
 
 ```bash
-pnpm --dir ncmail test:up
-cargo build -p brevduva-http -p brevduva
+pnpm test:up
+cargo build -p brevduva-http
 node adapters/http/conformance/compare.mjs
 ```
 

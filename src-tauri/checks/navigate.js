@@ -1,6 +1,6 @@
 // What the shell asks the page to do (brevduva:navigate: a notification's message, a mailto: link, the menu's views and
 // Settings), sent the way the shell sends it, and checked in the page. Tauri only (it emits the event as the Rust side
-// does); the page's side is the same under Electron. Needs a data folder from legacy/seed.mjs. From src-tauri/:
+// does); the page's side is the same under Electron. Needs a seeded data folder (BREVDUVA_BENCH_SEED in a bench build). From src-tauri/:
 //   BENCH_ONLY=tauri node checks/bench-heavy.mjs <dir> 1 navigate.js
 (async () => {
   if (window.__benchStarted) return;

@@ -1,0 +1,27 @@
+# Throwaway mail, calendar and contacts servers for the checks (adapters/http/conformance/compare.mjs and the Rust tests
+# that need a mail server). Everything lives in memory (tmpfs) on ports of its own, so it never touches real servers.
+# Taken from NCMail's testing/ (Apache-2.0), without its PostgreSQL.
+#   pnpm test:up     start      pnpm test:down   stop
+name: brevduva-test
+services:
+  dovecot:
+    image: dovecot/dovecot:2.3-latest@sha256:547d28f9a893c93a1d2f6dc164880cd7bfa74009106dfa46b36a6a2ee636d921
+    platform: linux/amd64        # the image is amd64-only; runs under emulation on Apple silicon
+    ports: ["127.0.0.1:11143:143", "127.0.0.1:14190:4190"]
+    volumes:
+      - ./dovecot.conf:/etc/dovecot/dovecot.conf:ro
+      - ./users:/etc/dovecot/users:ro
+      - ./global-acl:/etc/dovecot/global-acl:ro
+    tmpfs: ["/srv/vmail:uid=1000,gid=1000"]   # uid/gid of the image's "vmail" user
+
+  mailpit:                        # catches everything the app sends
+    image: axllent/mailpit:latest@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    ports: ["127.0.0.1:11025:1025", "127.0.0.1:18025:8025"]
+
+  radicale:                       # a CalDAV and CardDAV server for the calendar and contacts tests
+    image: tomsquest/docker-radicale:3.5.4.0@sha256:99a1145aafab55f211389a303a553109d06ff2c00f634847a52b8561bd01f172
+    ports: ["127.0.0.1:15232:5232"]
+    volumes:
+      - ./radicale/config:/config/config:ro
+      - ./radicale/users:/config/users:ro
+    tmpfs: ["/data:uid=2999,gid=2999"]   # uid/gid the image runs Radicale as

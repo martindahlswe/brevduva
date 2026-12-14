@@ -6,6 +6,26 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-14
+
+### Changed
+
+- **No more PostgreSQL in the app.** Brevduva has kept its data in SQLite since 1.0; the packages carried PostgreSQL only
+  to move a 0.x data folder over once. It's gone, and so is the Node runtime that came with it: the macOS app is 44 MB
+  instead of 181 MB, and the download is a quarter of the size. Every package is checked in CI to carry neither.
+- **A data folder from Brevduva 0.x that was never moved** now opens a screen instead: a button downloads Brevduva
+  1.2.9 for this system (macOS, Windows or Linux; on NixOS the AppImage), which moves the accounts on its first start.
+  Quit it and open 1.3 again. Or choose "Start fresh instead": Brevduva starts empty and the old data stays on disk,
+  untouched. On NixOS, 1.2.9 also runs with
+  `nix run github:martindahlswe/brevduva/44b2a2fe7cb6faa73990ed5bf9fa519b1b5571bd`.
+- A folder moved by 1.0 to 1.2.x is unaffected; its old database (`postgres-before-1.0/`) is still removed 90 days after
+  the move.
+
+### Removed
+
+- The Electron app's leftovers (`src/`, its build and packaging) and the `BREVDUVA_BACKEND=node` comparison mode.
+- The `ncmail/` submodule. The comparison tests hold the Rust service to the answers NCMail 0.11.3 gave, recorded once
+  and kept in the repository, and the throwaway test servers live in `testing/` (`pnpm test:up`).
 ## [1.2.9] - 2026-12-14
 
 ### Fixed
@@ -782,7 +802,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.9...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.0
 [1.2.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9
 [1.2.8]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.8
 [1.2.7]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.7

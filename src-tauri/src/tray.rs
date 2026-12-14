@@ -52,43 +52,22 @@ pub struct Tray {
 /// The mail service, as the tray and the notifications reach it.
 #[derive(Clone)]
 pub enum Service {
-    /// 0.12's launcher (BREVDUVA_BACKEND=node): NCMail's service on loopback, with the app's token.
-    Http { origin: String, token: String },
     /// The core inside the app: its routes asked in-process, its events read directly.
     Core(Box<brevduva_tauri_adapter::Adapter>),
 }
 
 impl Service {
     /// A route's JSON (GET, or POST with no body).
-    pub async fn json(&self, client: &reqwest::Client, post: bool, path: &str) -> Option<Value> {
+    pub async fn json(&self, post: bool, path: &str) -> Option<Value> {
         match self {
-            Service::Http { origin, token } => {
-                let url = format!("{origin}{path}");
-                let req = if post { client.post(url) } else { client.get(url) };
-                let r = req.header("x-brevduva-desktop", token).send().await.ok()?.error_for_status().ok()?;
-                serde_json::from_slice(&r.bytes().await.ok()?).ok()
-            }
             Service::Core(a) => a.json(if post { tauri::http::Method::POST } else { tauri::http::Method::GET }, path).await,
         }
     }
 
     /// A route's JSON, POSTed with a JSON body (a notification's buttons).
-    pub async fn post(&self, client: &reqwest::Client, path: &str, body: &Value) -> Option<Value> {
+    pub async fn post(&self, path: &str, body: &Value) -> Option<Value> {
         let bytes = serde_json::to_vec(body).ok()?;
         match self {
-            Service::Http { origin, token } => {
-                let r = client
-                    .post(format!("{origin}{path}"))
-                    .header("x-brevduva-desktop", token)
-                    .header("content-type", "application/json")
-                    .body(bytes)
-                    .send()
-                    .await
-                    .ok()?
-                    .error_for_status()
-                    .ok()?;
-                serde_json::from_slice(&r.bytes().await.ok()?).ok()
-            }
             Service::Core(a) => {
                 let req = tauri::http::Request::builder()
                     .method(tauri::http::Method::POST)
@@ -338,9 +317,9 @@ fn badge(app: &AppHandle, unread: u64) {
 }
 
 /// Reads the service's unread count now (soon after a poke, at most every 800 ms; and every minute).
-async fn read_unread(app: &AppHandle, client: &reqwest::Client) {
+async fn read_unread(app: &AppHandle) {
     let Some(service) = tray(app).service.lock().unwrap().clone() else { return };
-    let got = service.json(client, false, "/api/desktop/unread").await.and_then(|v| v["unread"].as_u64());
+    let got = service.json(false, "/api/desktop/unread").await.and_then(|v| v["unread"].as_u64());
     let Some(n) = got else { return };
     badge(app, n);
     let changed = tray(app).unread.lock().unwrap().replace(n) != Some(n);
@@ -357,23 +336,22 @@ async fn read_unread(app: &AppHandle, client: &reqwest::Client) {
 pub fn start(app: &AppHandle, service: Service) {
     *tray(app).service.lock().unwrap() = Some(service.clone());
     draw(app);
-    let client = reqwest::Client::new();
     let poke = tray(app).poke.clone();
     // event reminders, at the turn of each minute
-    tauri::async_runtime::spawn(crate::notify::remind(app.clone(), client.clone()));
+    tauri::async_runtime::spawn(crate::notify::remind(app.clone()));
 
     // the reader: waits for a poke, lets a burst of events settle, reads the count
     {
-        let (app, client, poke) = (app.clone(), client.clone(), poke.clone());
+        let (app, poke) = (app.clone(), poke.clone());
         tauri::async_runtime::spawn(async move {
             loop {
                 poke.notified().await;
                 tokio::time::sleep(Duration::from_millis(800)).await;
-                read_unread(&app, &client).await;
+                read_unread(&app).await;
                 // and the notifications for new mail, as refresh() in src/main.ts does with the count
                 let service = tray(&app).service.lock().unwrap().clone();
                 if let Some(service) = service {
-                    crate::notify::check(&app, &client, &service).await;
+                    crate::notify::check(&app, &service).await;
                 }
             }
         });
@@ -389,40 +367,15 @@ pub fn start(app: &AppHandle, service: Service) {
         });
     }
     // the event stream: any event may have changed the count; reconnects when the stream drops
-    let (origin, token) = match service {
-        Service::Core(a) => {
-            let mut rx = a.core().events();
-            tauri::async_runtime::spawn(async move {
-                use tokio::sync::broadcast::error::RecvError;
-                loop {
-                    match rx.recv().await {
-                        Ok(_) | Err(RecvError::Lagged(_)) => poke.notify_one(),
-                        Err(RecvError::Closed) => return,
-                    }
-                }
-            });
-            return;
-        }
-        Service::Http { origin, token } => (origin, token),
-    };
+    let Service::Core(a) = service;
+    let mut rx = a.core().events();
     tauri::async_runtime::spawn(async move {
-        use futures_util::StreamExt;
+        use tokio::sync::broadcast::error::RecvError;
         loop {
-            let res = client
-                .get(format!("{origin}/api/events"))
-                .header("x-brevduva-desktop", &token)
-                .header("accept", "text/event-stream")
-                .send()
-                .await;
-            if let Ok(r) = res.and_then(|r| r.error_for_status()) {
-                let mut body = r.bytes_stream();
-                while let Some(Ok(chunk)) = body.next().await {
-                    if chunk.windows(5).any(|w| w == b"data:") {
-                        poke.notify_one();
-                    }
-                }
+            match rx.recv().await {
+                Ok(_) | Err(RecvError::Lagged(_)) => poke.notify_one(),
+                Err(RecvError::Closed) => return,
             }
-            tokio::time::sleep(Duration::from_secs(3)).await;
         }
     });
 }

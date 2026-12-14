@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-old-folder-start-fresh"
+description = "Enables the old_folder_start_fresh command without any pre-configured scope."
+commands.allow = ["old_folder_start_fresh"]
+
+[[permission]]
+identifier = "deny-old-folder-start-fresh"
+description = "Denies the old_folder_start_fresh command without any pre-configured scope."
+commands.deny = ["old_folder_start_fresh"]
