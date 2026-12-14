@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-14
+
 ### Security
 
 - **Revoked OpenPGP keys.** When you import a key its owner has revoked, the copy you keep is now marked as revoked:
@@ -668,7 +670,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.5...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.6...HEAD
+[1.2.6]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.6
 [1.2.5]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.5
 [1.2.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.4
 [1.2.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.3
