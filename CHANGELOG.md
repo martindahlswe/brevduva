@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-14
+
 ### Added
 
 - **Mail server name (Settings > account).** Each account can now be given the name its own mail server writes when it
@@ -757,7 +759,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.6...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.7...HEAD
+[1.2.7]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.7
 [1.2.6]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.6
 [1.2.5]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.5
 [1.2.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.4
