@@ -337,6 +337,37 @@ fn chrono_free_iso() -> String {
 }
 
 /// The old database, started for the move.
+/// A new folder in `parent` that only this user can open, under a random name (after `prefix`), for files that must
+/// not be swapped or read by anyone else. The temp folder may be shared by every user (Linux): an existing folder or
+/// link of that name is never used, as someone else may have put it there, and the folder is made with its mode in one
+/// step, so it is never open to others in between.
+pub fn fresh_private_dir(parent: &Path, prefix: &str) -> std::io::Result<PathBuf> {
+    let mut last = None;
+    for _ in 0..8 {
+        let mut b = [0u8; 6];
+        getrandom::fill(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let name: String = b.iter().map(|x| format!("{x:02x}")).collect();
+        let dir = parent.join(format!("{prefix}{name}"));
+        match make_private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free name")))
+}
+
+/// Makes `dir` (0700 on unix), failing if anything is there already.
+fn make_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(dir)
+}
+
 struct OldServer {
     bin: PathBuf,
     pgdata: PathBuf,
@@ -361,12 +392,7 @@ impl OldServer {
         #[cfg(unix)]
         {
             let _ = (&settings, &pg_ctl);
-            let sock_dir = std::env::temp_dir().join(format!("bd-move-{}", std::process::id()));
-            std::fs::create_dir_all(&sock_dir).map_err(io("making the socket folder"))?;
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).map_err(io("making the socket folder private"))?;
-            }
+            let sock_dir = fresh_private_dir(&std::env::temp_dir(), "bd-move-").map_err(io("making the socket folder"))?;
             let log_file = std::fs::File::create(log).map_err(io("making the log"))?;
             let child = Command::new(exe(bin, "postgres"))
                 .arg("-D")
@@ -520,6 +546,33 @@ fn keep_old(data: &Path) -> Result<(), MoveError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_folder_is_new_and_for_this_user_only() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (fresh_private_dir(t.path(), "bd-move-").unwrap(), fresh_private_dir(t.path(), "bd-move-").unwrap());
+        assert_ne!(a, b);
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with("bd-move-"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    #[test]
+    fn a_folder_or_link_already_there_is_never_used() {
+        let t = tempfile::tempdir().unwrap();
+        let theirs = t.path().join("theirs");
+        std::fs::create_dir(&theirs).unwrap();
+        assert!(make_private_dir(&theirs).is_err());
+        #[cfg(unix)]
+        {
+            let link = t.path().join("link");
+            std::os::unix::fs::symlink(&theirs, &link).unwrap();
+            assert!(make_private_dir(&link).is_err());
+        }
+    }
 
     #[test]
     fn values_as_columns_take_them() {
