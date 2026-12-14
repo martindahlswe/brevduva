@@ -4,7 +4,24 @@
  * and a link elsewhere dressed up as "Talk meeting" with a "Join meeting" button would hide where it really goes.
  * (No imports, so it can be tested on its own.)
  */
-const LINK = /https?:\/\/[^\s"'<>]+?\/(?:index\.php\/)?call\/[a-z0-9]{4,64}(?:#message_\d+)?(?=$|[\s"'<>)\].,;])/gi;
+//
+// A web address is taken whole (greedily) and the call part is then looked for inside it, rather than with a lazy pattern
+// over the whole text: on a long run of characters with many "https://" in it the lazy pattern rescanned the rest of the
+// run from each one, which took seconds on crafted event text.
+const URL_RUN = /https?:\/\/[^\s"'<>]+/gi;
+/** A call part in a web address: what ends it must end the address too, or be a closing bracket or punctuation. */
+const CALL = /\/(?:index\.php\/)?call\/[a-z0-9]{4,64}(?:#message_\d+)?(?=$|[)\].,;])/gi;
+/** Longest text looked at: far more than any location or description holds a link in. */
+const MAX_SCAN = 32_000;
+
+/** The Talk links in a text, each ending at its call part (and the message it points to). */
+function* links(text: string): Generator<string> {
+  for (const run of text.slice(0, MAX_SCAN).matchAll(URL_RUN)) {
+    const r = run[0], scheme = r.indexOf("//") + 2;
+    // the first call part with something of the host before it
+    for (const c of r.matchAll(CALL)) if (c.index > scheme) { yield r.slice(0, c.index + c[0].length); break; }
+  }
+}
 
 /** The link is on the Nextcloud at `base` (same origin, inside its path). */
 function onNextcloud(link: string, base: string): boolean {
@@ -17,7 +34,7 @@ function onNextcloud(link: string, base: string): boolean {
 
 /** The first Talk conversation link on the user's Nextcloud (at `base`) in a text (a location, a description), or null. */
 export function talkLinkIn(base: string, ...texts: (string | null | undefined)[]): string | null {
-  for (const t of texts) for (const m of t ? t.matchAll(LINK) : []) if (onNextcloud(m[0], base)) return m[0];
+  for (const t of texts) for (const l of t ? links(t) : []) if (onNextcloud(l, base)) return l;
   return null;
 }
 /**
