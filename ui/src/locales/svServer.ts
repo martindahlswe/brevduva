@@ -456,6 +456,8 @@ export const PATTERNS: [RegExp, string][] = [
   [/^At most (\d+) messages can wait to be sent\. Wait for some to go out, or cancel some first\.$/, "Högst $1 meddelanden kan vänta på att skickas. Vänta tills några har gått iväg, eller avbryt några först."],
   [/^Attachments can be at most (\d+) MB per message$/, "Bilagor kan vara högst $1 MB per meddelande"],
   [/^Files can be at most (\d+) MB$/, "Filer kan vara högst $1 MB"],
+  // a staging folder in the shared temp folder that someone else made, or a link (core/src/uploads.rs ready)
+  [/^the attachment could not be kept: the folder (.+) is not yours alone$/, "bilagan kunde inte sparas: mappen $1 är inte bara din"],
   [/^The last try failed: (.+)$/, "Det sista försöket misslyckades: $1"],
   [/^A change made offline was not saved: (.+)$/, "En ändring som gjordes offline sparades inte: $1"],
   [/^Cannot encrypt: no (.+) for (.+)\. Import their (.+) under Settings > \(account\) > Encryption, or turn encryption off\.$/, "Kan inte kryptera: ingen $1 för $2. Importera deras $3 under Inställningar > (konto) > Kryptering, eller stäng av krypteringen."],
