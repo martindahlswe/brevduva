@@ -265,6 +265,11 @@ fn sql_value(v: &Value, blob: bool) -> Result<Sql, String> {
     })
 }
 
+/// PostgreSQL's "undefined_table" (42P01): the query names a table this database never had.
+fn no_table(e: &PgError) -> bool {
+    matches!(e, PgError::Server(m) if m.ends_with("(42P01)"))
+}
+
 /// Reads the user's data from the old database into a new store in `into` (a folder; the store is made there).
 pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Report, MoveError> {
     let store = Store::open(into)?;
@@ -279,7 +284,16 @@ pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Rep
             read.push((c, Vec::new()));
             continue;
         }
-        let rows = conn.query(&format!("select row_to_json(t)::text from ({}) t", c.sql))?;
+        // a table an older 0.x never made (or a table this one reads joins) holds nothing to copy: an empty copy, not a
+        // failed move
+        let rows = match conn.query(&format!("select row_to_json(t)::text from ({}) t", c.sql)) {
+            Err(e) if no_table(&e) => {
+                report.notes.push(format!("nothing to copy for {}: the old database has no such table ({e})", c.table));
+                read.push((c, Vec::new()));
+                continue;
+            }
+            r => r?,
+        };
         let mut objs = Vec::with_capacity(rows.len());
         for r in rows {
             let text = r.into_iter().next().flatten().unwrap_or_default();
@@ -296,7 +310,12 @@ pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Rep
         ("server presets (Nextcloud only)", "select count(*) from mail_server_config", "the desktop app has none"),
         ("accounts of other users", "select count(*) from accounts where owner <> ''", "a desktop data folder has only its own user"),
     ] {
-        let n: i64 = conn.query(sql)?.first().and_then(|r| r.first().cloned().flatten()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        // only counted for the report: a table an older 0.x never made has nothing in it
+        let rows = match conn.query(sql) {
+            Err(e) if no_table(&e) => continue,
+            r => r?,
+        };
+        let n: i64 = rows.first().and_then(|r| r.first().cloned().flatten()).and_then(|v| v.parse().ok()).unwrap_or(0);
         if n > 0 {
             report.notes.push(format!("not copied: {n} {what} ({why})"));
         }
@@ -631,5 +650,17 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join(OLD).join("PG_VERSION")).unwrap(), "17\n");
         assert!(!d.path().join(FILE).exists() && !d.path().join(WORK).exists() && !d.path().join(KEPT).exists());
         assert_eq!(state(d.path()), State::Move, "tried again at the next start");
+    }
+}
+
+#[cfg(test)]
+mod no_table_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_table_is_recognised_and_other_errors_are_not() {
+        assert!(no_table(&PgError::Server("relation \"invite_queue\" does not exist (42P01)".into())));
+        assert!(!no_table(&PgError::Server("column \"x\" does not exist (42703)".into())));
+        assert!(!no_table(&PgError::Protocol("(42P01)".into())));
     }
 }

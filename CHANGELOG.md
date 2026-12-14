@@ -6,6 +6,14 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-14
+
+### Fixed
+
+- **Moving a data folder from an older 0.x.** The first start of 1.x stopped with "relation … does not exist" when the
+  folder came from a 0.x version that never made one of the tables the move reads (for example `invite_queue`). A table
+  the old database doesn't have now simply has nothing to copy, and the move goes on. Nothing in the old folder changes.
+
 ## [1.2.8] - 2026-12-14
 
 ### Added
@@ -772,7 +780,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.8...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.2.9...HEAD
+[1.2.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9
 [1.2.8]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.8
 [1.2.7]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.7
 [1.2.6]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.6
