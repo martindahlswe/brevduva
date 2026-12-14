@@ -62,8 +62,8 @@ Pull requests go against `main` and are squash-merged.
 
 CI builds the packages for macOS, Linux and Windows from every pull request. A pull request that changes only
 documentation (`docs/`, `.md` files, `CHANGELOG.md`) or `nix/source.json` skips the package, install and data-move
-jobs, and the Nix job runs only when the Nix files change; the `CI passed` check sums up all the jobs. Pushes to main
-run everything.
+jobs, and the Nix job runs only when the Nix files change; the `CI passed` check sums up all the jobs. A merge to main
+is checked the same way.
 
 ## Releasing
 
