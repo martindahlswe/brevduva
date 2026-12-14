@@ -118,10 +118,22 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       setImap((v) => ({ ...v, host: f.imap.host, port: f.imap.port, security: f.imap.security, username: login }));
       setSmtp((v) => ({ ...v, host: f.smtp.host, port: f.smtp.port, security: f.smtp.security, username: login }));
       const where = t("{imap} and {smtp}", { imap: `${f.imap.host}:${f.imap.port}`, smtp: `${f.smtp.host}:${f.smtp.port}` });
+      if (f.imap.security === "none" || f.smtp.security === "none") {
+        // unencrypted: the password would cross the network readable. Never taken silently: shown, with a warning.
+        setManual(true);
+        setLookup({ state: "none", text: t("The servers found for {domain} ({where}) don't encrypt the connection, so your password would cross the network readable. Check them below, or choose encrypted servers, before adding the account.", { domain: r.domain, where }) });
+        return;
+      }
       if (f.source === "guess") {
         // nothing published: hosts that answered as mail servers. Shown, to be checked.
         setManual(true);
         setLookup({ state: "found", text: t("No published settings for {domain}, but mail servers answered at {where}. Check them below before adding the account.", { domain: r.domain, where }) });
+        return;
+      }
+      if (f.source === "srv-elsewhere") {
+        // the DNS records name servers outside the domain, which anyone who can change DNS answers could do. Shown, to be checked.
+        setManual(true);
+        setLookup({ state: "found", text: t("The DNS records of {domain} point to servers elsewhere ({where}). Check them below before adding the account.", { domain: r.domain, where }) });
         return;
       }
       const from = f.source === "autoconfig" ? t("its own settings file ({file})", { file: f.from })

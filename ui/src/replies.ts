@@ -1,11 +1,17 @@
 import type { AccountSummary } from "@brevduva/shared";
 import { escapeHtml, messageAttachment, textToHtml, type MessageFull, type MessageItem } from "./api.ts";
-import type { ComposeInit } from "./Compose.tsx";
+import type { ComposeInit } from "./composeInit.ts";
 import { fmtDateTime } from "./format.ts";
 import { t, tn } from "./i18n.ts";
 
+/** Someone else's HTML with its signature marks renamed: the composer takes a block marked data-signature as your own
+ * signature (shown with its pictures loaded, and swapped or removed with the sender), so a message quoted or forwarded
+ * must never carry one in. The attribute is found as an HTML parser finds an attribute name: after a space, a slash or
+ * a quote, ending at a space, slash, = or >, in any case. */
+export const withoutSignatureMarks = (html: string) => html.replace(/([\s/"'])data-signature(?=[\s/=>]|$)/gi, "$1data-quoted-signature");
+
 /** What the composer starts with when replying to or forwarding a message (used by the reader and the list's right-click menu). */
-const original = (m: MessageFull) => m.html ?? textToHtml(m.text);
+const original = (m: MessageFull) => (m.html != null ? withoutSignatureMarks(m.html) : textToHtml(m.text));
 
 /**
  * Which of your addresses to answer from: the one that sent it (your own sent mail), else the one it was sent to,

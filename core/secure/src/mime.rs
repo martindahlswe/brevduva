@@ -138,19 +138,25 @@ pub fn param<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> 
 }
 
 /// Splits a multipart body at its boundary lines; each part is the exact bytes between the delimiters.
+///
+/// Only the start of each line is compared with the delimiter: looking for it anywhere and then checking for a line
+/// start took time in the body's length times the boundary's (which the sender picks, of any length), so one message
+/// could keep the reader busy for a long time. This way each byte is looked at about once.
 pub fn split_multipart(body: &[u8], boundary: &str) -> Vec<Vec<u8>> {
     let text = body;
     let marker = format!("--{boundary}");
     let m = marker.as_bytes();
     let mut parts = Vec::new();
     let mut start: Option<usize> = None;
-    let mut at = 0;
-    while at <= text.len() {
+    let next_line = |from: usize| text.get(from..).and_then(|t| t.iter().position(|&b| b == b'\n')).map(|i| from + i + 1);
+    let mut line = Some(0);
+    while let Some(pos) = line {
         // a delimiter: at the start of the body or after a line break, then optional "--", spaces or tabs, then a
         // line break or the end
-        let Some(rel) = find(&text[at..], m) else { break };
-        let pos = at + rel;
-        let line_start = pos == 0 || text[pos - 1] == b'\n';
+        if !text[pos..].starts_with(m) {
+            line = next_line(pos);
+            continue;
+        }
         let mut e = pos + m.len();
         let close = text.get(e..e + 2) == Some(b"--");
         if close {
@@ -160,8 +166,8 @@ pub fn split_multipart(body: &[u8], boundary: &str) -> Vec<Vec<u8>> {
             e += 1;
         }
         let ends_line = e == text.len() || text[e] == b'\n' || text.get(e..e + 2) == Some(b"\r\n");
-        if !line_start || !ends_line {
-            at = pos + 1;
+        if !ends_line {
+            line = next_line(pos);
             continue;
         }
         // the match includes the line break before it
@@ -175,7 +181,7 @@ pub fn split_multipart(body: &[u8], boundary: &str) -> Vec<Vec<u8>> {
             break;
         }
         start = Some(if text.get(e..e + 2) == Some(b"\r\n") { e + 2 } else if text.get(e) == Some(&b'\n') { e + 1 } else { e });
-        at = e;
+        line = next_line(e);
     }
     parts
 }
@@ -378,5 +384,23 @@ mod tests {
         assert_eq!(parts[0], b"Content-Type: text/plain\r\n\r\nHello\r\nWorld");
         assert_eq!(part_body(&parts[1]).1, b"SIG");
         assert_eq!(node_base64(b"aGk=x"), b"hi");
+    }
+
+    #[test]
+    fn delimiters_count_only_at_the_start_of_a_line() {
+        let body = b"preamble --b not here\r\n--b\r\none --b\r\n--bx\r\nstill one\n--b  \ntwo\r\n--b--\r\nepilogue";
+        let parts = split_multipart(body, "b");
+        assert_eq!(parts, vec![b"one --b\r\n--bx\r\nstill one".to_vec(), b"two".to_vec()]);
+        assert_eq!(split_multipart(b"--b\r\nonly\r\n--b--", "b"), vec![b"only".to_vec()]);
+        assert!(split_multipart(b"", "b").is_empty());
+    }
+
+    #[test]
+    fn a_long_boundary_is_split_in_time_that_grows_with_the_body_only() {
+        let boundary = format!("{}x", "-".repeat(200_000));
+        let body = vec![b'-'; 4_000_000];
+        let start = std::time::Instant::now();
+        assert!(split_multipart(&body, &boundary).is_empty());
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "took {:?}", start.elapsed());
     }
 }

@@ -76,7 +76,7 @@ pub(crate) struct Lookups {
     found: HashMap<String, (Instant, Option<Discovery>)>,
 }
 
-const NEXTCLOUD_URL: &str = "nextcloud_url";
+pub(crate) const NEXTCLOUD_URL: &str = "nextcloud_url";
 const QUICK_ON: &str = "quick_compose_enabled";
 const QUICK_KEYS: &str = "quick_compose_shortcut";
 
@@ -264,11 +264,14 @@ impl Core {
         let bad = |e: crate::nextcloud::BadAddress| Error::Refused(Refusal::BadInput, e.0);
         let url = crate::nextcloud::address(input).map_err(bad)?;
         let name = crate::nextcloud::probe(&url).await.map_err(bad)?;
-        // a connection made to another Nextcloud doesn't carry over: forget it (and take its app password back) first
-        if url != self.nextcloud().await?.url && self.nc_link().await?.is_some() {
+        // a connection made to another Nextcloud doesn't carry over: forget it (and take its app password back), along
+        // with sign-ins still waiting and calendars still being connected. After the new address is kept, so nothing
+        // started for the old one can be saved in between.
+        let changed = url != self.nextcloud().await?.url;
+        self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
+        if changed {
             self.nextcloud_disconnect().await?;
         }
-        self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
         Ok(Nextcloud { url, name: Some(name) })
     }
 
@@ -320,6 +323,45 @@ fn prefs(row: Option<(bool, String)>) -> Prefs {
     match row {
         Some((n, r)) => Prefs { notify_new_mail: n, read_receipts: if r == "never" { r } else { "ask".into() } },
         None => Prefs { notify_new_mail: true, read_receipts: "ask".into() },
+    }
+}
+
+/// The data key stays in a plain file in the data folder (the desktop app couldn't keep it in the keychain this start).
+const KEY_IN_FILE: &str = "data_key_in_file";
+/// The window has said so once.
+const KEY_NOTICE_SEEN: &str = "data_key_notice_seen";
+
+/// Whether the window should say that the data key stays in a file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataKeyNotice {
+    pub show: bool,
+}
+
+impl Core {
+    /// Where the desktop app keeps the data key this start: in a plain file (`true`, the keychain couldn't be used) or
+    /// in the keychain. In a file, the window says so once ([`Core::data_key_notice`]); once the key is in the
+    /// keychain that is forgotten, so a later fall back to the file is said again.
+    pub async fn set_data_key_in_file(&self, in_file: bool) -> Result<(), Error> {
+        if in_file {
+            self.set_setting(KEY_IN_FILE, Some("true")).await
+        } else {
+            self.set_setting(KEY_IN_FILE, None).await?;
+            self.set_setting(KEY_NOTICE_SEEN, None).await
+        }
+    }
+
+    /// Whether the window should say now that the data key stays in a file: only once.
+    pub async fn data_key_notice(&self) -> Result<DataKeyNotice, Error> {
+        let in_file = self.setting(KEY_IN_FILE).await?.is_some();
+        let seen = self.setting(KEY_NOTICE_SEEN).await?.is_some();
+        Ok(DataKeyNotice { show: in_file && !seen })
+    }
+
+    /// The window has said it.
+    pub async fn data_key_notice_seen(&self) -> Result<DataKeyNotice, Error> {
+        self.set_setting(KEY_NOTICE_SEEN, Some("true")).await?;
+        self.data_key_notice().await
     }
 }
 
@@ -429,5 +471,23 @@ mod tests {
         core.set_split_inbox(serde_json::json!({ "splitInbox": true })).await.unwrap();
         // Bo (known) and Eva (mirrored before kinds were kept); not the Screener's or the newsletter
         assert_eq!(core.desktop_unread().await.unwrap(), Unread { unread: 2 });
+    }
+
+    /// The window says once that the data key stays in a file; once the key is in the keychain that is forgotten, so
+    /// falling back to the file later is said again.
+    #[tokio::test]
+    async fn the_key_in_a_file_is_said_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert!(!core.data_key_notice().await.unwrap().show);
+        core.set_data_key_in_file(true).await.unwrap();
+        assert!(core.data_key_notice().await.unwrap().show);
+        assert!(!core.data_key_notice_seen().await.unwrap().show);
+        core.set_data_key_in_file(true).await.unwrap();
+        assert!(!core.data_key_notice().await.unwrap().show, "said once only");
+        core.set_data_key_in_file(false).await.unwrap();
+        assert!(!core.data_key_notice().await.unwrap().show);
+        core.set_data_key_in_file(true).await.unwrap();
+        assert!(core.data_key_notice().await.unwrap().show, "a new fall back is said again");
     }
 }

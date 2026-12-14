@@ -22,6 +22,9 @@ use crate::{Core, Error, Issue, Refusal};
 const BATCH: i64 = 50;
 /// Bigger messages aren't downloaded for the index.
 const MAX_FETCH_BYTES: i64 = 15 * 1024 * 1024;
+/// The most one FETCH asks for, by the sizes the mirror knows: a batch of big messages is fetched in several goes
+/// (each answer is held in memory whole), always at least one message a go.
+const MAX_FETCH_BATCH_BYTES: i64 = 25 * 1024 * 1024;
 const MAX_TEXT_CHARS: usize = 200_000;
 /// A run stops after a while; the next tick goes on.
 const SLICE: Duration = Duration::from_secs(5 * 60);
@@ -251,18 +254,17 @@ impl Core {
                             }
                             r => r.map_err(crate::sync::refused)?,
                         };
-                        let uids: Vec<u32> = small.iter().map(|r| r.1).collect();
-                        let got: HashMap<u32, Vec<u8>> = s.fetch_raws(&uids).await.map_err(crate::sync::refused)?.into_iter().collect();
-                        for r in small {
-                            // gone from the server since the last sync, too big after all, or unreadable: done, with nothing
-                            let text = match got.get(&r.1) {
-                                Some(raw) if raw.len() as i64 <= MAX_FETCH_BYTES => {
-                                    let raw = raw.clone();
-                                    crate::blocking(move || text_of(&raw)).await?
-                                }
-                                _ => String::new(),
-                            };
-                            self.put_text(r.0, text).await?;
+                        for part in fetch_groups(&small) {
+                            let uids: Vec<u32> = part.iter().map(|r| r.1).collect();
+                            let mut got: HashMap<u32, Vec<u8>> = s.fetch_raws(&uids).await.map_err(crate::sync::refused)?.into_iter().collect();
+                            for r in part {
+                                // gone from the server since the last sync, too big after all, or unreadable: done, with nothing
+                                let text = match got.remove(&r.1) {
+                                    Some(raw) if raw.len() as i64 <= MAX_FETCH_BYTES => crate::blocking(move || text_of(&raw)).await?,
+                                    _ => String::new(),
+                                };
+                                self.put_text(r.0, text).await?;
+                            }
                         }
                     }
                     self.forget_index_counts(account_id);
@@ -277,6 +279,27 @@ impl Core {
     }
 }
 
+/// A batch (id, uid, size, date) in groups for one FETCH each: as many as fit in [`MAX_FETCH_BATCH_BYTES`] by size,
+/// in order, and at least one each.
+fn fetch_groups<'a>(rows: &[&'a (i64, u32, i64, i64)]) -> Vec<Vec<&'a (i64, u32, i64, i64)>> {
+    let mut out: Vec<Vec<&(i64, u32, i64, i64)>> = Vec::new();
+    let mut total = 0;
+    for &r in rows {
+        let size = r.2.max(0);
+        match out.last_mut() {
+            Some(group) if total + size <= MAX_FETCH_BATCH_BYTES => {
+                group.push(r);
+                total += size;
+            }
+            _ => {
+                out.push(vec![r]);
+                total = size;
+            }
+        }
+    }
+    out
+}
+
 /// A message's text for the index: its text (or its HTML as text) and its attachments' names.
 fn text_of(raw: &[u8]) -> String {
     let b = body::parse(raw);
@@ -289,4 +312,26 @@ fn text_of(raw: &[u8]) -> String {
         .map(|a| a.filename.as_str())
         .collect();
     format!("{text} {}", names.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn big_messages_are_fetched_a_few_at_a_time() {
+        const MB: i64 = 1024 * 1024;
+        let rows: Vec<(i64, u32, i64, i64)> = (0..50).map(|i| (i, i as u32, 14 * MB, 0)).collect();
+        let refs: Vec<&(i64, u32, i64, i64)> = rows.iter().collect();
+        let groups = fetch_groups(&refs);
+        // 50 messages of 14 MB: one a go (two would be over 25 MB), every one of them, in order
+        assert_eq!(groups.len(), 50);
+        assert!(groups.iter().all(|g| g.iter().map(|r| r.2).sum::<i64>() <= MAX_FETCH_BATCH_BYTES || g.len() == 1));
+        assert_eq!(groups.concat().iter().map(|r| r.0).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>());
+        // small ones go together; one bigger than the limit still goes, on its own
+        let rows = [(1, 1, 10 * MB, 0), (2, 2, 10 * MB, 0), (3, 3, 10 * MB, 0), (4, 4, 40 * MB, 0), (5, 5, 1000, 0), (6, 6, -1, 0)];
+        let refs: Vec<&(i64, u32, i64, i64)> = rows.iter().collect();
+        let ids: Vec<Vec<i64>> = fetch_groups(&refs).iter().map(|g| g.iter().map(|r| r.0).collect()).collect();
+        assert_eq!(ids, vec![vec![1, 2], vec![3], vec![4], vec![5, 6]]);
+    }
 }

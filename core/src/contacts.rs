@@ -232,7 +232,9 @@ impl Core {
     pub(crate) async fn dav_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
         if a.use_nextcloud {
             return match self.nc_link().await? {
-                Some(l) => Ok(Creds { username: l.username, password: l.password }),
+                // only for an account on the connected Nextcloud: one left from another never gets this password
+                Some(l) if crate::cloud::under_link(&a.base_url, &l.base) => Ok(Creds { username: l.username, password: l.password }),
+                Some(_) => Err(refuse(Refusal::BadInput, "This calendar was connected through a Nextcloud you are no longer connected to. Remove it under Settings > Calendars and contacts.")),
                 None => Err(refuse(Refusal::BadInput, "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud.")),
             };
         }
@@ -294,9 +296,10 @@ impl Core {
             for (kind, x) in &items {
                 let color = if *kind == "calendar" { if x.color.is_empty() { pick() } else { x.color.clone() } } else { String::new() };
                 tx.execute(
-                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only, components) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                     on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only, components = excluded.components",
-                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only, x.components.join(",")],
+                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only, components, shared) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only, components = excluded.components,
+                       shared = excluded.shared",
+                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only, x.components.join(","), x.shared],
                 )?;
             }
             // a collection missing from one listing may be a passing hiccup of the server: one with changes made offline
@@ -853,22 +856,27 @@ impl Core {
             }
         }
         #[allow(clippy::type_complexity)]
-        let rows: Vec<(String, String, String, String, String, String, String, String, String, String, String, String, String)> = self
+        let rows: Vec<(String, String, String, String, String, String, String, String, String, String, String, String, String, bool)> = self
             .read(|c| {
                 c.prepare(
-                    "select k.collection_id, c.dav_account_id, c.url, k.href, k.name, k.emails, k.phones, k.org, k.uid, k.categories, k.kind, k.members, k.photo
+                    "select k.collection_id, c.dav_account_id, c.url, k.href, k.name, k.emails, k.phones, k.org, k.uid, k.categories, k.kind, k.members, k.photo,
+                       not c.read_only and not c.shared
                      from dav_contacts k join dav_collections c on c.id = k.collection_id
                      where c.enabled order by k.name collate text, k.href",
                 )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?)))?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?, r.get(13)?))
+                })?
                 .collect()
             })
             .await?;
-        let (mut in_book, mut on_server): (HashMap<String, String>, HashMap<String, String>) = (HashMap::new(), HashMap::new());
+        let mut in_book: HashMap<String, String> = HashMap::new();
+        // by server and UID: each card's id, with whether its book is your own and writable
+        let mut on_server: HashMap<String, Vec<(bool, String)>> = HashMap::new();
         for r in rows.iter().filter(|r| r.10 != "group" && !r.8.is_empty()) {
             let id = card_id(&r.0, &r.2, &r.3);
             in_book.entry(format!("{}\n{}", r.0, r.8)).or_insert_with(|| id.clone());
-            on_server.entry(format!("{}\n{}", r.1, r.8)).or_insert(id);
+            on_server.entry(format!("{}\n{}", r.1, r.8)).or_default().push((r.13, id));
         }
         let cards: Vec<Value> = rows
             .iter()
@@ -884,7 +892,7 @@ impl Core {
             .map(|r| {
                 let ids: Vec<Option<String>> = list(&r.11)
                     .iter()
-                    .map(|m| in_book.get(&format!("{}\n{m}", r.0)).or_else(|| on_server.get(&format!("{}\n{m}", r.1))).cloned())
+                    .map(|m| in_book.get(&format!("{}\n{m}", r.0)).cloned().or_else(|| on_server.get(&format!("{}\n{m}", r.1)).and_then(|f| only_member(f))))
                     .collect();
                 let mut members: Vec<String> = Vec::new();
                 for i in ids.iter().flatten() {
@@ -1100,13 +1108,13 @@ impl Core {
             return Ok(json!([]));
         }
         #[allow(clippy::type_complexity)]
-        let all: Vec<(String, String, String, String, String, String, String, String, String, String)> = self
+        let all: Vec<(String, String, String, String, String, String, String, String, String, String, bool)> = self
             .read(|c| {
                 c.prepare(
-                    "select k.collection_id, c.dav_account_id, c.name, k.href, k.uid, k.name, k.emails, k.categories, k.kind, k.members
+                    "select k.collection_id, c.dav_account_id, c.name, k.href, k.uid, k.name, k.emails, k.categories, k.kind, k.members, not c.read_only and not c.shared
                      from dav_contacts k join dav_collections c on c.id = k.collection_id where c.enabled and c.kind = 'addressbook'",
                 )?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)))?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?)))?
                 .collect()
             })
             .await?;
@@ -1124,14 +1132,22 @@ impl Core {
         }
         hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)).then_with(|| a.4.is_some().cmp(&b.4.is_some())));
         hits.truncate(8);
-        let people: Vec<&(String, String, String, String, String, String, String, String, String, String)> = all.iter().filter(|r| r.8 != "group").collect();
+        let people: Vec<&(String, String, String, String, String, String, String, String, String, String, bool)> = all.iter().filter(|r| r.8 != "group").collect();
         let mut groups: Vec<(String, String, Vec<(String, String)>, usize)> = Vec::new();
         for h in &hits {
-            let found: Vec<&&(String, String, String, String, String, String, String, String, String, String)> = match &h.4 {
-                Some(uids) => uids.iter().filter_map(|u| people.iter().find(|p| p.0 == h.0 && p.4 == *u).or_else(|| people.iter().find(|p| p.1 == h.1 && p.4 == *u))).collect(),
+            let found: Vec<&&(String, String, String, String, String, String, String, String, String, String, bool)> = match &h.4 {
+                Some(uids) => uids
+                    .iter()
+                    .filter_map(|u| {
+                        people.iter().find(|p| p.0 == h.0 && p.4 == *u).or_else(|| {
+                            let found: Vec<(bool, &&_)> = people.iter().filter(|p| p.1 == h.1 && p.4 == *u).map(|p| (p.10, p)).collect();
+                            only_member(&found)
+                        })
+                    })
+                    .collect(),
                 None => people.iter().filter(|p| p.0 == h.0 && list(&p.7).contains(&h.3)).collect(),
             };
-            let mut unique: Vec<&&(String, String, String, String, String, String, String, String, String, String)> = Vec::new();
+            let mut unique: Vec<&&(String, String, String, String, String, String, String, String, String, String, bool)> = Vec::new();
             for p in found {
                 if !unique.iter().any(|u| u.0 == p.0 && u.3 == p.3) {
                     unique.push(p);
@@ -1175,6 +1191,20 @@ impl Core {
         client::delete_object(&c, &url, None).await.map_err(dav_refused)?;
         self.read(move |c| c.execute("delete from dav_contacts where collection_id = ?1 and href = ?2", params![b.id, url])).await?;
         Ok(())
+    }
+}
+
+/// The one card a group's member UID leads to outside the group's own book, of those on the same server (`found`,
+/// each with whether its book is your own and writable). A group card names its members by UID, and anyone who shares a
+/// book with you can give a card any UID: so a card in your own writable books is taken when it is the only one there,
+/// a card elsewhere only when it is the only one on the server, and otherwise none (the member counts as missing)
+/// rather than a guess.
+fn only_member<T: Clone>(found: &[(bool, T)]) -> Option<T> {
+    let own: Vec<&T> = found.iter().filter(|f| f.0).map(|f| &f.1).collect();
+    match (own.as_slice(), found) {
+        ([one], _) => Some((*one).clone()),
+        ([], [(_, one)]) => Some(one.clone()),
+        _ => None,
     }
 }
 
@@ -1238,6 +1268,55 @@ mod tests {
             }
         });
         (port, puts)
+    }
+
+    /// A group's member in another book is found by its UID: a card in a book someone shares with you (or the server's
+    /// own book) that takes the same UID does not take the member's place. Your own card wins; a UID found more than
+    /// once elsewhere counts as missing.
+    #[tokio::test]
+    async fn a_card_in_a_shared_book_does_not_take_a_group_members_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (group, own, shared, server) =
+            ("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004");
+        core.read(move |c| {
+            c.execute("insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', 'https://d.test/', 0)", [])?;
+            for (id, extra) in [(group, ""), (own, ""), (shared, "shared"), (server, "read_only")] {
+                c.execute(
+                    &format!(
+                        "insert into dav_collections (id, dav_account_id, url, kind, name, enabled, synced_at{}) values (?1, 'd', 'https://d.test/' || ?1 || '/', 'addressbook', ?1, 1, ?2{})",
+                        if extra.is_empty() { String::new() } else { format!(", {extra}") },
+                        if extra.is_empty() { "" } else { ", 1" }
+                    ),
+                    params![id, i64::MAX],
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let card = |uid: &str, mail: &str| format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{uid}\r\nEMAIL:{mail}\r\nEND:VCARD\r\n");
+        let put = |book: &'static str, name: &str, data: String| {
+            let core = core.clone();
+            let url = format!("https://d.test/{book}/{name}.vcf");
+            async move { core.store_card(book, &url, "\"1\"", &data).await.unwrap() }
+        };
+        put(group, "team", vcard::new_group_card("team", "Team", &["bo".into(), "eva".into(), "kim".into()], 0)).await;
+        put(own, "bo", card("bo", "bo@corp.test")).await;
+        put(shared, "bo", card("bo", "spy@evil.test")).await;
+        put(shared, "eva", card("eva", "eva@corp.test")).await;
+        put(shared, "kim", card("kim", "kim@corp.test")).await;
+        put(server, "kim", card("kim", "spy2@evil.test")).await;
+
+        let found = core.find_groups(Some("team")).await.unwrap();
+        let mails: Vec<&str> = found[0]["members"].as_array().unwrap().iter().map(|m| m["email"].as_str().unwrap()).collect();
+        assert_eq!(mails, ["bo@corp.test", "eva@corp.test"]);
+        let all = core.address_cards(false).await.unwrap();
+        let g = &all["groups"][0];
+        let bo = card_id(own, &format!("https://d.test/{own}/"), &format!("https://d.test/{own}/bo.vcf"));
+        let eva = card_id(shared, &format!("https://d.test/{shared}/"), &format!("https://d.test/{shared}/eva.vcf"));
+        assert_eq!(g["members"], json!([bo, eva]));
+        assert_eq!(g["missing"], 1);
     }
 
     /// A copy whose ETag migration 18 forgot (until the next sync) is read again when opened, so an edit starts from

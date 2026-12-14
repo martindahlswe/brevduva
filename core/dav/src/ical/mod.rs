@@ -282,14 +282,23 @@ pub fn unescape(v: &str) -> String {
     out
 }
 
+/// A text value as iCalendar writes it. A line break of any kind (LF, CRLF or a CR on its own) becomes `\n`: a bare CR
+/// left in the value could be read as the end of the line by a server, and what followed it as a property of its own.
 pub fn escape(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
-    for c in v.chars() {
+    let mut it = v.chars().peekable();
+    while let Some(c) = it.next() {
         match c {
             '\\' => out.push_str("\\\\"),
             ';' => out.push_str("\\;"),
             ',' => out.push_str("\\,"),
             '\n' => out.push_str("\\n"),
+            '\r' => {
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                }
+                out.push_str("\\n");
+            }
             c => out.push(c),
         }
     }
@@ -620,6 +629,17 @@ mod tests {
         assert!(e.message.contains("nested"), "{e:?}");
         let ok = format!("{}{}", "BEGIN:X\r\n".repeat(limits::MAX_DEPTH), "END:X\r\n".repeat(limits::MAX_DEPTH));
         assert!(parse(&ok).is_ok());
+    }
+
+    /// A carriage return in a text (a mail's subject made into a task) never ends the line it is written on.
+    #[test]
+    fn a_bare_carriage_return_does_not_survive_escaping() {
+        assert_eq!(escape("a\rATTENDEE:mailto:x@y.z"), "a\\nATTENDEE:mailto:x@y.z");
+        assert_eq!(escape("one\r\ntwo\nthree"), "one\\ntwo\\nthree");
+        let mut c = Comp::new("vtodo");
+        c.update_text("description", "Subject: hi\rBEGIN:VALARM");
+        assert!(!c.to_ics().replace("\r\n", "").contains('\r'));
+        assert_eq!(c.text("description"), "Subject: hi\nBEGIN:VALARM");
     }
 
     #[test]

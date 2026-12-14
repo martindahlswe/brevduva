@@ -107,7 +107,8 @@ pub fn encode_header_text(s: &str) -> String {
 
 /// A name and address for a header: the name encoded or quoted as needed.
 fn mailbox(name: &str, address: &str) -> String {
-    let name = name.trim();
+    let (name, address) = (one_line(name), one_line(address));
+    let (name, address) = (name.trim(), address.trim());
     if name.is_empty() {
         return address.to_string();
     }
@@ -137,10 +138,24 @@ fn header(name: &str, items: &[String], sep: &str) -> String {
     out
 }
 
-/// A Message-ID with its angle brackets.
-fn bracketed(id: &str) -> String {
+/// Text for a header line with every line break and other control character made a space. Any value that comes from
+/// a person or another server goes through this (or [`msg_id`]) before it is written into a header: a CR or LF in it
+/// would end the line there and start a header line of its own.
+pub fn one_line(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() || c == '\u{2028}' || c == '\u{2029}' { ' ' } else { c }).collect()
+}
+
+/// A Message-ID as a header carries it: exactly one `<id>`, its angle brackets added when it has none. None for
+/// anything else (empty, white space, a line break or another control character, more than one id, very long), so a
+/// strange id from a received message is left out of a reply rather than written into its headers.
+pub fn msg_id(id: &str) -> Option<String> {
     let id = id.trim();
-    if id.starts_with('<') { id.to_string() } else { format!("<{id}>") }
+    let inner = match id.strip_prefix('<') {
+        Some(rest) => rest.strip_suffix('>')?,
+        None => id,
+    };
+    let ok = !inner.is_empty() && inner.len() <= 900 && !inner.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>');
+    ok.then(|| format!("<{inner}>"))
 }
 
 fn random_hex(n: usize) -> String {
@@ -149,9 +164,15 @@ fn random_hex(n: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// What of `s` may stand in a Message-ID: no white space, line breaks, control characters or angle brackets.
+fn id_part(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace() && !c.is_control() && *c != '<' && *c != '>').collect()
+}
+
 /// A new Message-ID in the sender's domain.
 pub fn new_message_id(from: &str) -> String {
-    let domain = from.rsplit_once('@').map(|(_, d)| d).filter(|d| !d.is_empty()).unwrap_or("brevduva.local");
+    let domain = id_part(from.rsplit_once('@').map(|(_, d)| d).unwrap_or(""));
+    let domain = if domain.is_empty() { "brevduva.local" } else { &domain };
     let h = random_hex(16);
     format!("<{}-{}-{}-{}-{}@{domain}>", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
@@ -177,7 +198,7 @@ fn base64_lines(b: &[u8]) -> String {
 
 /// A file name for a Content-Type / Content-Disposition parameter: plain when it can be, else RFC 2231 (UTF-8).
 fn filename_param(key: &str, name: &str) -> String {
-    let name = name.replace(['\r', '\n'], " ");
+    let name = one_line(name);
     if name.chars().all(|c| (' '..='~').contains(&c) && c != '"' && c != '\\') {
         format!("{key}=\"{name}\"")
     } else {
@@ -220,9 +241,10 @@ fn text_part(subtype: &str, s: &str) -> Part {
 }
 
 fn file_part(a: &Attachment) -> Part {
-    let ct = if a.content_type.trim().is_empty() { "application/octet-stream" } else { a.content_type.trim() };
+    let ct = one_line(&a.content_type);
+    let ct = if ct.trim().is_empty() { "application/octet-stream" } else { ct.trim() };
     let (disposition, id) = match &a.cid {
-        Some(cid) => ("inline", vec![format!("Content-ID: <{cid}>")]),
+        Some(cid) => ("inline", vec![format!("Content-ID: <{}>", one_line(cid))]),
         None => ("attachment", vec![]),
     };
     // a whole message is attached as it is (message/rfc822 may not be base64-encoded)
@@ -274,7 +296,7 @@ pub fn build(m: &Outgoing) -> Vec<u8> {
     let list = |v: &[Recipient]| v.iter().map(|r| mailbox(&r.name, &r.address)).collect::<Vec<_>>();
     let mut head = vec![format!("From: {}", mailbox(&m.from_name, &m.from_email))];
     if let Some(r) = m.reply_to.as_deref().filter(|r| !r.trim().is_empty()) {
-        head.push(format!("Reply-To: {}", r.trim()));
+        head.push(format!("Reply-To: {}", one_line(r).trim()));
     }
     for (name, v) in [("To", &m.to), ("Cc", &m.cc)] {
         if !v.is_empty() {
@@ -284,17 +306,18 @@ pub fn build(m: &Outgoing) -> Vec<u8> {
     if m.keep_bcc && !m.bcc.is_empty() {
         head.push(header("Bcc", &list(&m.bcc), ", "));
     }
-    head.push(format!("Subject: {}", encode_header_text(&m.subject.replace(['\r', '\n'], " "))));
-    head.push(format!("Message-ID: {}", bracketed(&m.message_id)));
-    if let Some(r) = m.in_reply_to.as_deref().filter(|r| !r.trim().is_empty()) {
-        head.push(format!("In-Reply-To: {}", bracketed(r)));
+    head.push(format!("Subject: {}", encode_header_text(&one_line(&m.subject))));
+    head.push(format!("Message-ID: {}", msg_id(&m.message_id).unwrap_or_else(|| new_message_id(&m.from_email))));
+    // ids from a received message (the one replied to): one that isn't a single clean <id> is left out
+    if let Some(r) = m.in_reply_to.as_deref().and_then(msg_id) {
+        head.push(format!("In-Reply-To: {r}"));
     }
-    let refs: Vec<String> = m.references.iter().filter(|r| !r.trim().is_empty()).map(|r| bracketed(r)).collect();
+    let refs: Vec<String> = m.references.iter().filter_map(|r| msg_id(r)).collect();
     if !refs.is_empty() {
         head.push(header("References", &refs, " "));
     }
     if m.read_receipt {
-        head.push(format!("Disposition-Notification-To: {}", m.from_email));
+        head.push(format!("Disposition-Notification-To: {}", one_line(&m.from_email).trim()));
     }
     let date = chrono::DateTime::from_timestamp_millis(m.date_ms).unwrap_or_default();
     head.push(format!("Date: {}", date.format("%a, %d %b %Y %H:%M:%S +0000")));
@@ -466,7 +489,7 @@ pub struct Mdn<'a> {
 
 /// A read receipt sent by hand (multipart/report; report-type=disposition-notification).
 pub fn build_mdn(o: &Mdn) -> Vec<u8> {
-    let domain = o.from_email.rsplit_once('@').map(|(_, d)| d.to_lowercase()).unwrap_or_default();
+    let domain = id_part(&o.from_email.rsplit_once('@').map(|(_, d)| d.to_lowercase()).unwrap_or_default());
     let boundary = format!("----=_mdn_{}", random_hex(12));
     let utc = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
     let subject = if o.subject.trim().is_empty() { "(no subject)".to_string() } else { o.subject.trim().to_string() };
@@ -487,16 +510,17 @@ pub fn build_mdn(o: &Mdn) -> Vec<u8> {
         report.push(format!("Original-Message-ID: {}", field(id)));
     }
     report.extend(["Disposition: manual-action/MDN-sent-manually; displayed".to_string(), String::new()]);
-    let from = if o.from_name.is_empty() {
-        o.from_email.to_string()
-    } else if !o.from_name.is_ascii() {
-        format!("{} <{}>", encode_header_text(o.from_name), o.from_email)
+    let (from_name, from_email) = (one_line(o.from_name), one_line(o.from_email));
+    let from = if from_name.is_empty() {
+        from_email.clone()
+    } else if !from_name.is_ascii() {
+        format!("{} <{from_email}>", encode_header_text(&from_name))
     } else {
-        format!("\"{}\" <{}>", o.from_name.replace('\\', "\\\\").replace('"', "\\\""), o.from_email)
+        format!("\"{}\" <{from_email}>", from_name.replace('\\', "\\\\").replace('"', "\\\""))
     };
     let mut head = vec![
         format!("From: {from}"),
-        format!("To: {}", o.to),
+        format!("To: {}", one_line(o.to)),
         format!("Subject: {}", encode_header_text(&format!("Read: {}", subject.replace(['\r', '\n'], " ")))),
         format!("Date: {}", utc(o.date_ms).format("%a, %d %b %Y %H:%M:%S +0000")),
         format!("Message-ID: <{}@{domain}>", random_hex(16)),
@@ -579,6 +603,90 @@ mod tests {
         assert!(p.attachments().any(|a| a.attachment_name() == Some("räkning.pdf")));
     }
 
+    /// Every line of a message's header block, split at any CR or LF (as a lenient reader would).
+    fn header_lines(raw: &[u8]) -> Vec<String> {
+        let s = String::from_utf8_lossy(raw);
+        let head = s.split("\r\n\r\n").next().unwrap_or("").to_string();
+        head.split(['\r', '\n']).map(str::to_string).collect()
+    }
+
+    #[test]
+    fn message_ids_are_one_clean_id_or_nothing() {
+        assert_eq!(msg_id(" a@x.test ").as_deref(), Some("<a@x.test>"));
+        assert_eq!(msg_id("<a@x.test>").as_deref(), Some("<a@x.test>"));
+        for bad in ["", "<>", "<a\rX-Added: 1>", "<a\n@x.test>", "<a b@x.test>", "<a@x.test> <b@x.test>", "<a@x.test", "<a\u{0}@x.test>", "<a\u{85}@x.test>"] {
+            assert_eq!(msg_id(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_reply_leaves_out_ids_with_a_line_break_or_white_space() {
+        let m = Outgoing {
+            from_email: "asa@example.test".into(),
+            to: vec![parse_recipient("bo@example.test").unwrap()],
+            message_id: "<x@example.test>".into(),
+            in_reply_to: Some("<a@x.test\rX-Added: 1>".into()),
+            references: vec!["<ok@x.test>".into(), "<b@x.test\nBcc: evil@x.test>".into(), "<c d@x.test>".into(), "<e@x.test> <f@x.test>".into()],
+            date_ms: 1_765_000_000_000,
+            ..Default::default()
+        };
+        let raw = build(&m);
+        let lines = header_lines(&raw);
+        assert!(!lines.iter().any(|l| l.starts_with("X-Added") || l.starts_with("Bcc") || l.starts_with("In-Reply-To")), "{lines:?}");
+        assert!(lines.contains(&"References: <ok@x.test>".to_string()), "{lines:?}");
+        // a bad Message-ID of its own is made anew
+        let raw = build(&Outgoing { message_id: "<x\r\nX-Evil: 1>".into(), ..m });
+        let lines = header_lines(&raw);
+        assert!(lines.iter().any(|l| l.starts_with("Message-ID: <") && l.ends_with("@example.test>")) && !lines.iter().any(|l| l.starts_with("X-Evil")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_line_break_in_a_name_address_or_file_cannot_add_a_header_line() {
+        let m = Outgoing {
+            from_name: "Anna\r\nX-Evil: 1".into(),
+            from_email: "anna@x.test\rX-Evil: 2".into(),
+            reply_to: Some("r@x.test\nX-Evil: 3".into()),
+            to: vec![Recipient { name: "Bo\rX-Evil: 4".into(), address: "bo@x.test" .into() }],
+            cc: vec![Recipient { name: String::new(), address: "cc@x.test\r\nX-Evil: 5".into() }],
+            subject: "Hi\rX-Evil: 6".into(),
+            message_id: "<x@x.test>".into(),
+            read_receipt: true,
+            attachments: vec![
+                Attachment { filename: "a\r\nX-Evil: 7.txt".into(), content_type: "text/plain\r\nX-Evil: 8".into(), content: b"hi".to_vec(), cid: None },
+                Attachment { filename: "p.png".into(), content_type: "image/png".into(), content: vec![1], cid: Some("c@x.test>\r\nX-Evil: 9".into()) },
+            ],
+            html: Some("<p>Hi</p>".into()),
+            date_ms: 1_765_000_000_000,
+            ..Default::default()
+        };
+        let raw = String::from_utf8(build(&m)).unwrap();
+        let evil: Vec<&str> = raw.split(['\r', '\n']).filter(|l| l.trim_start().starts_with("X-Evil")).collect();
+        assert!(evil.is_empty(), "{evil:?}\n{raw}");
+        // and every line break in it is a CRLF
+        assert!(!raw.replace("\r\n", "").contains(['\r', '\n']), "{raw}");
+
+        let receipt = String::from_utf8(build_mdn(&Mdn {
+            from_name: "Anna\rX-Evil: 1",
+            from_email: "anna@x.test\nX-Evil: 2",
+            to: "bo@x.test\r\nX-Evil: 3",
+            subject: "Hi\rX-Evil: 4",
+            original_message_id: Some("<a@x.test\rX-Evil: 5>"),
+            original_date_ms: 0,
+            date_ms: 0,
+        }))
+        .unwrap();
+        let evil: Vec<&str> = receipt.split(['\r', '\n']).filter(|l| l.trim_start().starts_with("X-Evil")).collect();
+        assert!(evil.is_empty(), "{evil:?}\n{receipt}");
+    }
+
+    #[test]
+    fn a_draft_with_a_broken_reply_id_opens_without_it() {
+        let raw = b"From: a@x.test\r\nIn-Reply-To: <a@x.test\rX-Evil: 1>\r\nReferences: <ok@x.test> <b c@x.test>\r\nSubject: s\r\n\r\nhi\r\n";
+        let f = draft_fields(raw);
+        assert_eq!(f.in_reply_to, None);
+        assert_eq!(f.references, vec!["<ok@x.test>".to_string()]);
+    }
+
     #[test]
     fn pictures_and_signatures() {
         let png = STANDARD.encode([137u8, 80, 78, 71]);
@@ -618,7 +726,7 @@ pub fn draft_fields(raw: &[u8]) -> DraftFields {
     let line = |k: &str| lines.iter().find(|(key, _)| key == k).map(|(_, l)| l.as_str());
     let ids = |k: &str| -> Vec<String> {
         let v = line(k).map(|l| l.split_once(':').map(|(_, v)| v).unwrap_or(l)).unwrap_or("");
-        v.split('<').skip(1).filter_map(|p| p.split_once('>')).map(|(id, _)| format!("<{}>", id.trim())).collect()
+        v.split('<').skip(1).filter_map(|p| p.split_once('>')).filter_map(|(id, _)| msg_id(id)).collect()
     };
     DraftFields {
         from: list(m.from()).first().map(|r| r.address.to_lowercase()).unwrap_or_default(),

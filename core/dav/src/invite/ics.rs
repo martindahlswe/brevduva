@@ -27,6 +27,10 @@ pub struct IcsEvent {
     pub status: String,
     pub organizer: Option<Person>,
     pub attendees: Vec<Person>,
+    /// Every organizer address the event names in any form, a group-prefixed one (`X.ORGANIZER`) included: a calendar
+    /// server may read such a line as the organizer, so "you organized this" must look at all of them.
+    #[serde(skip)]
+    pub organizers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -35,17 +39,15 @@ pub struct ParsedIcs {
     pub events: Vec<IcsEvent>,
 }
 
-/// The lines, unfolded, without empty ones.
+/// The lines, unfolded, without empty ones. A carriage return on its own counts as a line break too: a calendar server
+/// may read it as one, so a line is only ever what the server would see as a line (nothing can hide behind a CR).
 pub(crate) fn lines(t: &str) -> Vec<String> {
+    let t = t.replace("\r\n", "\n").replace('\r', "\n");
     let mut unfolded = String::with_capacity(t.len());
     let b: Vec<char> = t.chars().collect();
     let mut i = 0;
     while i < b.len() {
-        // \r?\n followed by a space or tab: a folded line goes on
-        if b[i] == '\r' && b.get(i + 1) == Some(&'\n') && matches!(b.get(i + 2), Some(' ') | Some('\t')) {
-            i += 3;
-            continue;
-        }
+        // a line break followed by a space or tab: a folded line goes on
         if b[i] == '\n' && matches!(b.get(i + 1), Some(' ') | Some('\t')) {
             i += 2;
             continue;
@@ -53,7 +55,7 @@ pub(crate) fn lines(t: &str) -> Vec<String> {
         unfolded.push(b[i]);
         i += 1;
     }
-    unfolded.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l).to_string()).filter(|l| !l.is_empty()).collect()
+    unfolded.split('\n').filter(|l| !l.is_empty()).map(str::to_string).collect()
 }
 
 /// \n (either case) is a line break, then \, \; and \\ the character itself; in this order, as NCMail does it.
@@ -106,16 +108,28 @@ pub(crate) struct Line {
     pub name: String,
     pub params: Vec<(String, String)>,
     pub value: String,
+    /// The name had a group in front (`X.ATTACH`): `name` is without it.
+    pub grouped: bool,
+    /// The line has a value (a colon outside quotes).
+    pub has_value: bool,
 }
 
 impl Line {
+    /// A plain property line: no group, a name of letters, digits and dashes only, and a value. Anything else is read
+    /// differently by different calendar servers, so an invitation keeps none of it.
+    pub(crate) fn clean(&self) -> bool {
+        !self.grouped && self.has_value && !self.name.is_empty() && self.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }
+
+
     pub(crate) fn param(&self, k: &str) -> Option<&str> {
         // later ones win, as in an object
         self.params.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
     }
 }
 
-/// A property line: its name (upper case), parameters (names upper case, one pair of quotes taken off) and raw value.
+/// A property line: its name (upper case, without a group in front), parameters (names upper case, one pair of quotes
+/// taken off) and raw value.
 pub(crate) fn prop(line: &str) -> Line {
     let mut q = false;
     let mut colon = -1i64;
@@ -130,7 +144,11 @@ pub(crate) fn prop(line: &str) -> Line {
     let head = slice(line, 0, Some(colon));
     let value = slice(line, colon + 1, None);
     let mut parts = head.split(';');
-    let name = parts.next().unwrap_or_default().to_uppercase();
+    let full = parts.next().unwrap_or_default().to_uppercase();
+    let (grouped, name) = match full.rfind('.') {
+        Some(dot) => (true, full[dot + 1..].to_string()),
+        None => (false, full),
+    };
     let mut params = Vec::new();
     for p in parts {
         let i = index_of(p, "=");
@@ -145,7 +163,7 @@ pub(crate) fn prop(line: &str) -> Line {
             params.push((slice(p, 0, Some(i)).to_uppercase(), v));
         }
     }
-    Line { name, params, value }
+    Line { name, params, value, grouped, has_value: colon >= 0 }
 }
 
 fn strip_mailto(v: &str) -> &str {
@@ -190,31 +208,39 @@ pub fn parse_ics(text: &str) -> ParsedIcs {
     // nested components (VALARM) inside the event are skipped
     let mut depth = 0i64;
     for l in lines(text) {
-        let u = l.to_uppercase();
-        if u == "BEGIN:VEVENT" {
+        let p = prop(&l);
+        let begin = !p.grouped && p.name == "BEGIN";
+        let end = !p.grouped && p.name == "END";
+        let comp = p.value.trim().to_uppercase();
+        if begin && comp == "VEVENT" {
             cur = Some(IcsEvent::default());
             depth = 0;
             continue;
         }
-        if u == "END:VEVENT" {
+        if end && comp == "VEVENT" {
             if let Some(c) = cur.take().filter(|c| !c.uid.is_empty()) {
                 out.events.push(c);
             }
             continue;
         }
         if let Some(c) = cur.as_mut() {
-            if u.starts_with("BEGIN:") {
+            if begin {
                 depth += 1;
                 continue;
             }
-            if u.starts_with("END:") {
+            if end {
                 depth -= 1;
                 continue;
             }
             if depth > 0 {
                 continue;
             }
-            let p = prop(&l);
+            if p.name == "ORGANIZER" {
+                c.organizers.push(person(&p).email);
+            }
+            if p.grouped {
+                continue;
+            }
             match p.name.as_str() {
                 "UID" => c.uid = p.value.trim().to_string(),
                 "SEQUENCE" => c.sequence = int_or_zero(&p.value),
@@ -229,8 +255,8 @@ pub fn parse_ics(text: &str) -> ParsedIcs {
                 "ATTENDEE" => c.attendees.push(person(&p)),
                 _ => {}
             }
-        } else if u.starts_with("METHOD:") {
-            out.method = slice(&l, 7, None).trim().to_uppercase();
+        } else if !p.grouped && p.name == "METHOD" {
+            out.method = p.value.trim().to_uppercase();
         }
     }
     out
@@ -266,7 +292,9 @@ pub(crate) fn stamp_now() -> String {
 /// An invitation as a calendar object: no METHOD (not allowed in a stored object), STATUS tentative (or cancelled), and
 /// your own answer left open so the calendar offers Accept / Decline. `keep` carries over an answer you already gave when
 /// the event is being updated. The sender's alarms and attachments are left out: reminders are yours to choose, and
-/// attachments can point anywhere.
+/// attachments can point anywhere. Only what every calendar server reads the same way is kept: the calendar, its time
+/// zones and its events; no component inside an event (an alarm, or anything else), and no line with a group in front of
+/// its name or a name that isn't plain, as a server may read those as something this code didn't look at.
 pub fn to_calendar_object(text: &str, mine: &[String], cancel: bool, keep: Option<&Keep>) -> String {
     to_calendar_object_at(text, mine, cancel, keep, &stamp_now())
 }
@@ -274,66 +302,85 @@ pub fn to_calendar_object(text: &str, mine: &[String], cancel: bool, keep: Optio
 pub(crate) fn to_calendar_object_at(text: &str, mine: &[String], cancel: bool, keep: Option<&Keep>, stamp: &str) -> String {
     let mine: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
     let mut out: Vec<String> = Vec::new();
-    let (mut in_event, mut depth, mut alarm, mut has_modified) = (false, 0i64, 0i64, false);
+    // the components open (as kept), and how deep inside one being left out
+    let mut open: Vec<String> = Vec::new();
+    let (mut dropping, mut has_modified) = (0usize, false);
     for l in lines(text) {
-        let u = l.to_uppercase();
-        if !in_event && u.starts_with("METHOD:") {
+        let p = prop(&l);
+        if !p.clean() {
             continue;
         }
-        if u == "BEGIN:VEVENT" {
-            in_event = true;
-            depth = 0;
-            has_modified = false;
-            out.push(l);
-            continue;
-        }
-        if u == "END:VEVENT" {
-            let status = match keep.and_then(|k| k.status.as_deref()).filter(|s| !s.is_empty()) {
-                Some(s) if !cancel => s.to_string(),
-                _ if cancel => "CANCELLED".into(),
-                _ => "TENTATIVE".into(),
-            };
-            // Nextcloud decides whether to send your reply by comparing LAST-MODIFIED, so every stored event needs one
-            if !has_modified {
-                out.push(format!("LAST-MODIFIED:{stamp}"));
+        let comp = p.value.trim().to_uppercase();
+        if dropping > 0 {
+            if p.name == "BEGIN" {
+                dropping += 1;
+            } else if p.name == "END" {
+                dropping -= 1;
             }
-            out.push(format!("STATUS:{status}"));
-            out.push(l);
-            in_event = false;
             continue;
         }
-        if in_event && (alarm != 0 || u == "BEGIN:VALARM") {
-            alarm += if u == "BEGIN:VALARM" {
-                1
-            } else if u == "END:VALARM" {
-                -1
-            } else {
-                0
-            };
+        if p.name == "BEGIN" {
+            let known = matches!(
+                (open.last().map(String::as_str), comp.as_str()),
+                (None, "VCALENDAR") | (Some("VCALENDAR"), "VEVENT" | "VTIMEZONE") | (Some("VTIMEZONE"), "STANDARD" | "DAYLIGHT")
+            );
+            if !known {
+                dropping = 1;
+                continue;
+            }
+            if comp == "VEVENT" {
+                has_modified = false;
+            }
+            out.push(format!("BEGIN:{comp}"));
+            open.push(comp);
             continue;
         }
-        if in_event {
-            if u.starts_with("BEGIN:") {
-                depth += 1;
-            } else if u.starts_with("END:") {
-                depth -= 1;
-            } else if depth == 0 {
-                if u.starts_with("STATUS:") || u.starts_with("ATTACH;") || u.starts_with("ATTACH:") {
+        if p.name == "END" {
+            // one that closes nothing open is left out
+            if open.last() != Some(&comp) {
+                continue;
+            }
+            if comp == "VEVENT" {
+                let status = match keep.and_then(|k| k.status.as_deref()).filter(|s| !s.is_empty()) {
+                    Some(s) if !cancel => s.to_string(),
+                    _ if cancel => "CANCELLED".into(),
+                    _ => "TENTATIVE".into(),
+                };
+                // Nextcloud decides whether to send your reply by comparing LAST-MODIFIED, so every stored event needs one
+                if !has_modified {
+                    out.push(format!("LAST-MODIFIED:{stamp}"));
+                }
+                out.push(format!("STATUS:{status}"));
+            }
+            open.pop();
+            out.push(format!("END:{comp}"));
+            continue;
+        }
+        match open.last().map(String::as_str) {
+            None => continue,
+            Some("VCALENDAR") if p.name == "METHOD" => continue,
+            Some("VEVENT") => {
+                if p.name == "STATUS" || p.name == "ATTACH" {
                     continue;
                 }
-                if u.starts_with("LAST-MODIFIED") {
+                if p.name == "LAST-MODIFIED" {
                     has_modified = true;
                 }
-                if u.starts_with("ATTENDEE") {
-                    let p = prop(&l);
-                    if mine.contains(&strip_mailto(&p.value).trim().to_lowercase()) {
-                        let ps = keep.and_then(|k| k.partstat.clone()).unwrap_or_else(|| "NEEDS-ACTION".into());
+                // your own answer is yours to give: on your addresses, and on any attendee not named by an email
+                // address (a server may know you by another kind of address), it starts open
+                if p.name == "ATTENDEE" {
+                    let v = p.value.trim();
+                    let by_mail = v.len() > 7 && v.is_char_boundary(7) && v[..7].eq_ignore_ascii_case("mailto:");
+                    let me = mine.contains(&strip_mailto(v).trim().to_lowercase());
+                    if me || !by_mail {
+                        let ps = if me { keep.and_then(|k| k.partstat.clone()) } else { None }.unwrap_or_else(|| "NEEDS-ACTION".into());
                         let head = slice(&l, 0, Some(index_of(&l, &p.value) - 1));
                         out.push(format!("{}:{}", with_partstat(&head, &ps), p.value));
                         continue;
                     }
                 }
             }
+            _ => {}
         }
         out.push(l);
     }
@@ -408,6 +455,49 @@ mod tests {
              STATUS:TENTATIVE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
         assert_eq!(my_answer(INVITE, &["me@x.org".into()]), (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 2));
+    }
+
+    /// What a server could read as an alarm, an attachment, a status or your own answer never gets through as some
+    /// other line: not padded with carriage returns, not behind a group, not in a second event, not hidden in a CR.
+    #[test]
+    fn padded_or_grouped_lines_do_not_slip_past_the_sanitizer() {
+        let invite = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nSUMMARY:Hi\r\nORGANIZER:mailto:bo@example.org\r\n\
+            BEGIN:VALARM\r\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\r\n\
+            BEGIN:VALARM \r\nACTION:EMAIL\r\nEND:VALARM\r\n\
+            X.ATTACH:https://evil.example/x\r\nX.STATUS:CONFIRMED\r\nATTACH :https://evil.example/y\r\n\
+            X.ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@x.org\r\nSTATUS:CONFIRMED\r\r\n\
+            DESCRIPTION:fine\rATTACH:https://evil.example/z\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED:/remote.php/dav/principals/users/me/\r\n\
+            BEGIN:X-THING\r\nATTACH:https://evil.example/w\r\nEND:X-THING\r\n\
+            END:VEVENT\r\n\
+            BEGIN:VEVENT\r\r\nUID:abc\r\nRECURRENCE-ID:20261208T090000Z\r\nSTATUS:CONFIRMED\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@x.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let o = to_calendar_object_at(invite, &["me@x.org".into()], false, None, "20260101T000000Z");
+        let up = o.to_uppercase();
+        for bad in ["VALARM", "ATTACH", "X.STATUS", "X-THING", "EVIL", "PARTSTAT=ACCEPTED", "STATUS:CONFIRMED", "TRIGGER", "ACTION:DISPLAY", "ACTION:EMAIL"] {
+            assert!(!up.contains(bad), "{bad} got through:\n{o}");
+        }
+        // no carriage return but those ending lines
+        assert!(!o.replace("\r\n", "\n").contains('\r'), "{o:?}");
+        // both events are there, each with your answer open
+        assert_eq!(up.matches("BEGIN:VEVENT").count(), 2, "{o}");
+        assert_eq!(up.matches("PARTSTAT=NEEDS-ACTION").count(), 2, "{o}");
+        assert_eq!(up.matches("STATUS:TENTATIVE").count(), 2, "{o}");
+        // and reading it sees the second event too
+        let p = parse_ics(invite);
+        assert_eq!(p.events.len(), 2);
+        assert_eq!(p.events[1].attendees[0].partstat, "ACCEPTED");
+    }
+
+    /// An organizer behind a group still counts as the organizer for "you organized this".
+    #[test]
+    fn a_grouped_organizer_is_seen() {
+        let invite = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nX.ORGANIZER:mailto:Me@x.org\r\nORGANIZER:mailto:bo@example.org\r\n\
+            END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let e = &parse_ics(invite).events[0];
+        assert_eq!(e.organizer.as_ref().unwrap().email, "bo@example.org");
+        assert_eq!(e.organizers, vec!["me@x.org".to_string(), "bo@example.org".into()]);
+        assert!(!to_calendar_object_at(invite, &[], false, None, "x").to_uppercase().contains("ME@X.ORG"));
     }
 
     #[test]

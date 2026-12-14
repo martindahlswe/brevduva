@@ -18,7 +18,10 @@ import { NcFilePicker, PickTime } from "./modals.tsx";
 import { Menu } from "./ui.tsx";
 import { FOLLOW_UP_LABELS, followUpDue, type FollowUpChoice } from "./followUps.ts";
 import { getPref } from "./prefs.ts";
+import type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
+
+export type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { fmtTime } from "./format.ts";
 import { N_, serverText, t, useLang } from "./i18n.ts";
 import { FloatWindow, useNarrow } from "./FloatWindow.tsx";
@@ -26,36 +29,6 @@ import { openWindow } from "./popout.ts";
 import { signaturePlain } from "./htmlSignature.ts";
 import { findPlainSignature, hasFormatting, htmlToPlainText, plainToHtml, replacePlainSignature, writtenPlain } from "./plainText.ts";
 
-export interface ComposeInit {
-  accountId?: string; identityId?: string; to?: string; cc?: string; bcc?: string; subject?: string; body?: string;
-  /** A line about who it is addressed to, shown while writing ("2 members have no email address and were left out"). */
-  note?: string;
-  /** Initial rich-text body (takes precedence over `body`). */
-  html?: string;
-  /** Written as plain text (the text is `body`): carried over from another composer. When not given: a reopened draft
-   * without an HTML part is plain text, a reply follows the original's format (if so set), anything else the setting. */
-  plain?: boolean;
-  /** The message replied to has no HTML part (replies.ts). */
-  originalPlain?: boolean;
-  inReplyTo?: string; references?: string[]; attachments?: UploadedFile[];
-  /** UID of an existing draft in the Drafts folder being edited. */
-  draftUid?: number;
-  /** Start with signing / encryption switched on (for example when replying to an encrypted message). */
-  security?: SecurityChoice;
-  /** Files in the user's Nextcloud to attach right away ("Send by mail" in Files). */
-  ncFiles?: string[];
-  /** Ask for a read receipt (when not given: the setting under Settings > Writing). */
-  readReceipt?: boolean;
-  /** Remind me if no reply (followUps.ts): when, counted from sending. */
-  followUp?: FollowUpChoice;
-  /** The body already ends with the sender's signature (carried over from another composer): none is added. */
-  signatureIn?: boolean;
-  /** Text written already, above the signature and the quote (a reply typed into a notification that could not be sent). */
-  lead?: string;
-  /** Carried over from the composer in the app to a window of its own (popout.ts): whether the saved draft is one the
-   * person chose to keep (else closing with "Discard" deletes it, as before), and whether closing should ask. */
-  carried?: { kept: boolean; edited: boolean };
-}
 export interface Template { id: string; name: string; subject: string; html: string }
 /** The body without the signature block, so a template does not carry one sender's signature to another. */
 const withoutSignature = (html: string) => {
@@ -69,7 +42,6 @@ const writtenText = (html: string) => {
   d.querySelectorAll("[data-signature], blockquote").forEach((n) => n.remove());
   return (d.body.textContent ?? "").split("---------- Forwarded message ----------")[0]!.split(t("---------- Forwarded message ----------"))[0]!;
 };
-export interface SecurityChoice { sign: boolean; encrypt: boolean; protocol: "pgp" | "smime" }
 const PNAME = { pgp: "PGP", smime: "S/MIME" } as const;
 export interface SentInfo { outboxId?: string; delay: number; scheduledFor?: string; snapshot: ComposeInit }
 

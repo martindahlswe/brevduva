@@ -7,6 +7,7 @@ import { clearPersisted } from "./cache.ts";
 import { AccountForm } from "./AccountForm.tsx";
 import { IdentityEditor } from "./IdentityEditor.tsx";
 import { IndexSettings } from "./IndexSettings.tsx";
+import { AuthservSettings } from "./AuthservSettings.tsx";
 import { SecuritySettings } from "./SecuritySettings.tsx";
 import { NextcloudSettings } from "./NextcloudSettings.tsx";
 import { DavSettings } from "./DavSettings.tsx";
@@ -470,6 +471,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
       <div className="stack">
         <AccountForm key={`d-${account.id}`} mode="details" account={account} onDone={() => onChanged()} />
         <AccountForm key={`s-${account.id}`} mode="servers" account={account} onDone={() => onChanged()} />
+        <AuthservSettings key={`a-${account.id}`} account={account} />
         <RemoveAccount account={account} onRemoved={onRemoved} />
       </div>
     ) : tab.id === "senders" ? <IdentityEditor key={account.id} account={account} onChanged={onChanged} />

@@ -602,7 +602,7 @@ impl Core {
         let c = self.dav_creds(&cal.account).await?;
         let queued = self.write_object(&cal.id, &c, &url, Some(&data), true, "").await?;
         let mut out = json!({ "id": event_id(&cal.id, &cal.url, &url, ""), "queued": queued });
-        self.tell_people(&cal, None, Some(&data), queued, &mut out).await;
+        self.tell_people(&cal, None, Some(&data), queued, f.attendees.as_deref(), &mut out).await;
         Ok(out)
     }
 
@@ -673,7 +673,7 @@ impl Core {
                 let split = events::split(&t.data, &t.rid, &uid).map_err(ical_refused)?;
                 if let Some(before) = split.before {
                     let after = events::update_by(&split.after, &t.rid, "series", &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
-                    return self.split_series(&t, &before, &uid, &after).await;
+                    return self.split_series(&t, &before, &uid, &after, f.attendees.as_deref()).await;
                 }
             }
             // its first occurrence (or one not of a series): what follows is all of it
@@ -682,14 +682,14 @@ impl Core {
         let data = events::update_by(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         let mut out = json!({ "ok": true, "queued": queued });
-        self.tell_people(&t.cal, Some(&t.data), Some(&data), queued, &mut out).await;
+        self.tell_people(&t.cal, Some(&t.data), Some(&data), queued, f.attendees.as_deref(), &mut out).await;
         Ok(out)
     }
 
     /// "This and following events" changed: the new series is saved first (so nothing is lost if the server then
     /// refuses the old one's end), then the old series ends before it. The people invited are sent the shortened series
     /// and the new one.
-    async fn split_series(&self, t: &Target, before: &str, uid: &str, after: &str) -> Result<Value, Error> {
+    async fn split_series(&self, t: &Target, before: &str, uid: &str, after: &str, chosen: Option<&[Person]>) -> Result<Value, Error> {
         let url = object_url(&t.cal, uid)?;
         let q_new = self.write_object(&t.cal.id, &t.creds, &url, Some(after), true, "").await?;
         let q_old = match self.write_object(&t.cal.id, &t.creds, &t.url, Some(before), false, &t.etag).await {
@@ -701,9 +701,16 @@ impl Core {
             }
         };
         let mut out = json!({ "ok": true, "queued": q_new || q_old, "id": event_id(&t.cal.id, &t.cal.url, &url, "") });
-        self.tell_people(&t.cal, Some(&t.data), Some(before), q_old, &mut out).await;
+        self.tell_people(&t.cal, Some(&t.data), Some(before), q_old, None, &mut out).await;
+        // the new series' people were invited from here as far as the old one's were; of those named in this change,
+        // only the ones the old series didn't have are new
+        let old = events::uid_of(&t.data).unwrap_or_default();
+        let kept = self.invited_here(&t.cal.id, &old).await.unwrap_or_default();
+        let _ = self.set_invited_here(&t.cal.id, uid, kept).await;
+        let (_, had) = events::people(&t.data).unwrap_or_default();
+        let new: Option<Vec<Person>> = chosen.map(|c| c.iter().filter(|p| !had.iter().any(|h| h.email.eq_ignore_ascii_case(&p.email))).cloned().collect());
         let mut more = json!({});
-        self.tell_people(&t.cal, None, Some(after), q_new, &mut more).await;
+        self.tell_people(&t.cal, None, Some(after), q_new, new.as_deref(), &mut more).await;
         if let (Value::Object(o), Value::Object(m)) = (&mut out, more) {
             for (k, v) in m {
                 o.entry(k).or_insert(v);
@@ -745,7 +752,7 @@ impl Core {
         };
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, data.as_deref(), false, &t.etag).await?;
         let mut out = json!({ "ok": true });
-        self.tell_people(&t.cal, Some(&t.data), data.as_deref(), queued, &mut out).await;
+        self.tell_people(&t.cal, Some(&t.data), data.as_deref(), queued, None, &mut out).await;
         Ok(out)
     }
 
@@ -753,17 +760,41 @@ impl Core {
 
     /// What the calendar's server does about invitations: asked (OPTIONS) once in a while per connected server.
     async fn scheduling_of(&self, cal: &Col) -> Result<client::Scheduling, Error> {
-        let key = cal.account.id.clone();
-        if let Some((at, s)) = self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(&key)
+        let c = self.dav_creds(&cal.account).await?;
+        let home = if cal.account.calendar_home.is_empty() { cal.url.clone() } else { cal.account.calendar_home.clone() };
+        self.scheduling_at(&cal.account.id, &c, &home).await.map_err(dav_refused)
+    }
+
+    /// What a server does about invitations, asked at `home` and kept for a while under `key` (a connection's id).
+    pub(crate) async fn scheduling_at(&self, key: &str, c: &Creds, home: &str) -> Result<client::Scheduling, DavError> {
+        if let Some((at, s)) = self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(key)
             && at.elapsed() < SCHEDULING_FOR
         {
             return Ok(s.clone());
         }
-        let c = self.dav_creds(&cal.account).await?;
-        let home = if cal.account.calendar_home.is_empty() { cal.url.clone() } else { cal.account.calendar_home.clone() };
-        let s = within_wait(client::scheduling(&c, &home)).await.map_err(dav_refused)?;
-        self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).insert(key, (Instant::now(), s.clone()));
+        let s = within_wait(client::scheduling(c, home)).await?;
+        self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).insert(key.to_string(), (Instant::now(), s.clone()));
         Ok(s)
+    }
+
+    /// The people you invited to an event (by its UID) from this app: the only ones it mails about the event.
+    async fn invited_here(&self, cal_id: &str, uid: &str) -> Result<Vec<String>, Error> {
+        let (c, u) = (cal_id.to_string(), uid.to_string());
+        self.read(move |db| db.prepare("select email from invited_here where collection_id = ?1 and uid = ?2")?.query_map(params![c, u], |r| r.get(0))?.collect()).await
+    }
+
+    /// Writes down who has been invited to an event from here (none: the event is forgotten).
+    async fn set_invited_here(&self, cal_id: &str, uid: &str, emails: Vec<String>) -> Result<(), Error> {
+        let (c, u) = (cal_id.to_string(), uid.to_string());
+        self.read(move |db| {
+            db.execute("delete from invited_here where collection_id = ?1 and uid = ?2", params![c, u])?;
+            for e in emails.iter().take(MAX_ATTENDEES) {
+                db.execute("insert into invited_here (collection_id, uid, email) values (?1, ?2, ?3) on conflict do nothing", params![c, u, e.to_lowercase()])?;
+            }
+            Ok::<_, store::rusqlite::Error>(())
+        })
+        .await?;
+        Ok(())
     }
 
     /// Your addresses (lower case) for events in this calendar: your sender addresses, your Nextcloud address, the
@@ -818,14 +849,24 @@ impl Core {
     /// change or the cancellation here (RFC 6047 iMIP), from your mail account with the organizer's address. What was
     /// done goes into `out` ("invitations": "server" or "mail", or "invitationError"); the change itself stands.
     /// `queued`: the server couldn't be reached and the change waits to be sent (see [`telling`]).
-    async fn tell_people(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool, out: &mut Value) {
-        let r = self.tell_people_now(cal, before, after, queued).await;
+    ///
+    /// Mail goes only to people invited from this app on this device: `chosen`, the people named in this change (of
+    /// those, the ones the event didn't have before), and those written down when they were ([`Core::invited_here`]).
+    /// Anyone else on the event was put there by someone else (a shared calendar, another app, a file), and the
+    /// organizer it names proves nothing, as whoever wrote the event chose it: mail from your account to people you
+    /// never invited would be theirs, not yours. They are left out, and `out` says so.
+    async fn tell_people(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool, chosen: Option<&[Person]>, out: &mut Value) {
+        let r = self.tell_people_now(cal, before, after, queued, chosen).await;
         if let Value::Object(o) = out {
             match r {
-                Ok(Some(how)) => {
-                    o.insert("invitations".into(), json!(how));
+                Ok((how, left_out)) => {
+                    if let Some(how) = how {
+                        o.insert("invitations".into(), json!(how));
+                    }
+                    if left_out {
+                        o.insert("invitationError".into(), json!(LEFT_OUT));
+                    }
                 }
-                Ok(None) => {}
                 Err(e) => {
                     crate::note!("invitations not sent: {e}");
                     o.insert("invitationError".into(), json!(format!("The people invited were not emailed: {e}")));
@@ -834,17 +875,32 @@ impl Core {
         }
     }
 
-    async fn tell_people_now(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool) -> Result<Option<&'static str>, String> {
+    /// What was done ("server", "mail" or nothing), and whether someone on the event was left out (see [`Core::tell_people`]).
+    async fn tell_people_now(&self, cal: &Col, before: Option<&str>, after: Option<&str>, queued: bool, chosen: Option<&[Person]>) -> Result<(Option<&'static str>, bool), String> {
         let read = |d: Option<&str>| d.map(events::people).transpose().map(Option::unwrap_or_default).map_err(|e| e.message);
-        let ((org_b, was), (org_a, now)) = (read(before)?, read(after)?);
+        let ((org_b, mut was), (org_a, mut now)) = (read(before)?, read(after)?);
+        // the guest list comes from the calendar object, which others can write: an address that isn't one (a line
+        // break in it would add a header line to the mail) is nobody to mail
+        was.retain(|p| email_ok(&p.email));
+        now.retain(|p| email_ok(&p.email));
+        let uid = after.or(before).and_then(|d| events::uid_of(d).ok()).unwrap_or_default();
         if was.is_empty() && now.is_empty() {
-            return Ok(None);
+            if after.is_none() {
+                let _ = self.set_invited_here(&cal.id, &uid, Vec::new()).await;
+            }
+            return Ok((None, false));
         }
         let org = if org_a.is_empty() { org_b } else { org_a };
         let mine = self.mine_for(cal).await.map_err(|e| e.to_string())?;
         if !mine.contains(&org.to_lowercase()) {
-            return Ok(None); // someone else's event: telling people is up to them
+            return Ok((None, false)); // someone else's event: telling people is up to them
         }
+        let has = |list: &[Person], p: &Person| list.iter().any(|x| x.email.eq_ignore_ascii_case(&p.email));
+        // who was invited from here: as written down, and whom this change adds
+        let mut allowed = self.invited_here(&cal.id, &uid).await.map_err(|e| e.to_string())?;
+        allowed.extend(chosen.unwrap_or_default().iter().filter(|p| !has(&was, p)).map(|p| p.email.to_lowercase()));
+        let still: Vec<String> = allowed.iter().filter(|e| now.iter().any(|p| p.email.eq_ignore_ascii_case(e))).cloned().collect();
+        self.set_invited_here(&cal.id, &uid, if after.is_some() { still } else { Vec::new() }).await.map_err(|e| e.to_string())?;
         let s = if queued {
             // offline: what the server said last
             self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(&cal.account.id).map(|(_, s)| s.clone())
@@ -853,9 +909,14 @@ impl Core {
         };
         let how = telling(s.as_ref(), &org, queued);
         if how == Telling::Server {
-            return Ok(Some("server"));
+            return Ok((Some("server"), false));
         }
-        let has = |list: &[Person], p: &Person| list.iter().any(|x| x.email.eq_ignore_ascii_case(&p.email));
+        let mut left_out = false;
+        let mut mailable = |to: Vec<String>| {
+            let (to, out) = mailable(to, &allowed);
+            left_out |= out > 0;
+            to
+        };
         let removed: Vec<String> = was.iter().filter(|p| !has(&now, p)).map(|p| p.email.clone()).collect();
         let mut mails: Vec<(&str, String, Vec<String>)> = Vec::new();
         match (before, after) {
@@ -864,21 +925,27 @@ impl Core {
                     Some(b) => events::invitation_text(b).ok() != events::invitation_text(a).ok(),
                     None => true,
                 };
-                let to: Vec<String> = now.iter().filter(|p| changed || !has(&was, p)).map(|p| p.email.clone()).collect();
+                let to = mailable(now.iter().filter(|p| changed || !has(&was, p)).map(|p| p.email.clone()).collect());
                 if !to.is_empty() {
                     mails.push(("REQUEST", events::request(a).map_err(|e| e.message)?, to));
                 }
+                let removed = mailable(removed);
                 if !removed.is_empty()
                     && let Some(b) = before
                 {
                     mails.push(("CANCEL", events::cancel(b, Some(&removed)).map_err(|e| e.message)?, removed));
                 }
             }
-            (Some(b), None) => mails.push(("CANCEL", events::cancel(b, None).map_err(|e| e.message)?, was.iter().map(|p| p.email.clone()).collect())),
+            (Some(b), None) => {
+                let to = mailable(was.iter().map(|p| p.email.clone()).collect());
+                if !to.is_empty() {
+                    mails.push(("CANCEL", events::cancel(b, Some(&to)).map_err(|e| e.message)?, to));
+                }
+            }
             (None, None) => {}
         }
         if mails.is_empty() {
-            return Ok(None);
+            return Ok((None, left_out));
         }
         if how == Telling::Offline {
             return Err(OFFLINE_INVITES.into());
@@ -892,7 +959,7 @@ impl Core {
             let p = crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new(), message_id: String::new() };
             self.deliver(&account, &p, async || Ok(())).await.map_err(|e| e.to_string())?;
         }
-        Ok(Some("mail"))
+        Ok((Some("mail"), left_out))
     }
 
     // ---- free and busy ----
@@ -1073,7 +1140,9 @@ impl Core {
     }
 
     /// `POST /api/calendar/import` { calendarId, ics }: the events of an .ics file into a calendar; one it already has
-    /// (the same UID) is replaced by the file's. Nobody invited is emailed: the events are copied, not sent.
+    /// (the same UID) is replaced by the file's. Nobody invited is emailed: the events are copied, not sent, and without
+    /// their organizer and the people they invite ([`events::import_objects`]), so a server that sends invitations itself
+    /// has nobody to send them to.
     pub async fn import_events(&self, input: Value) -> Result<Value, Error> {
         let mut i = In::new(&input);
         let cal_id = i.string("calendarId");
@@ -1227,6 +1296,22 @@ const NO_SENDER: &str = "Add a mail account first: invitations are sent from you
 const OFFLINE_INVITES: &str = "the calendar server could not be reached (offline). The change is saved here and goes to the server later; tell \
     them yourself, or change the event again once you are online.";
 
+const LEFT_OUT: &str = "Some people on this event were not emailed, as they were not invited from Brevduva on this device.";
+
+/// Of `to`, the people mail may go to: invited from here (`allowed`, lower case), with an address mail can go to, each
+/// once, at most [`MAX_ATTENDEES`]. And how many were left out.
+fn mailable(to: Vec<String>, allowed: &[String]) -> (Vec<String>, usize) {
+    let n = to.len();
+    let mut out: Vec<String> = Vec::new();
+    for e in to {
+        if out.len() < MAX_ATTENDEES && email_ok(&e) && allowed.contains(&e.to_lowercase()) && !out.iter().any(|x| x.eq_ignore_ascii_case(&e)) {
+            out.push(e);
+        }
+    }
+    let left = n - out.len();
+    (out, left)
+}
+
 /// How the people invited hear of a change.
 #[derive(Debug, PartialEq)]
 enum Telling {
@@ -1252,7 +1337,7 @@ fn telling(s: Option<&client::Scheduling>, org: &str, queued: bool) -> Telling {
 /// An invitation, change or cancellation as an email (RFC 6047): a few plain words, and the iCalendar part calendar
 /// apps act on (text/calendar with its METHOD).
 fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics: &str) -> Vec<u8> {
-    use crate::mail::compose::{encode_header_text, new_message_id};
+    use crate::mail::compose::{encode_header_text, new_message_id, one_line};
     let root = crate::dav::ical::parse(ics).ok();
     let ev = root.as_ref().and_then(|r| r.subs("vevent").next());
     let field = |k: &str| ev.map(|e| e.text(k)).unwrap_or_default();
@@ -1284,7 +1369,9 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let mut rnd = [0u8; 12];
     let _ = getrandom::fill(&mut rnd);
     let boundary = format!("--_brevduva_itip_{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    let name = from_name.trim().replace(['"', '\\', '\r', '\n'], "");
+    let name = one_line(from_name).trim().replace(['"', '\\'], "");
+    let from_email = one_line(from_email);
+    let from_email = from_email.trim();
     let from = match name.as_str() {
         "" => from_email.to_string(),
         n if n.is_ascii() => format!("\"{n}\" <{from_email}>"),
@@ -1294,8 +1381,8 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let ics = ics.replace("\r\n", "\n").replace('\n', "\r\n");
     let head = [
         format!("From: {from}"),
-        format!("To: {}", to.join(",\r\n ")),
-        format!("Subject: {}", encode_header_text(&subject.replace(['\r', '\n'], " "))),
+        format!("To: {}", to.iter().map(|t| one_line(t)).collect::<Vec<_>>().join(",\r\n ")),
+        format!("Subject: {}", encode_header_text(&one_line(&subject))),
         format!("Message-ID: {}", new_message_id(from_email)),
         format!("Date: {}", date.format("%a, %d %b %Y %H:%M:%S +0000")),
         "MIME-Version: 1.0".into(),
@@ -1392,6 +1479,74 @@ mod tests {
         assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Åsa Ek"));
         let cancel = String::from_utf8(itip_mail("", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
         assert!(cancel.contains("Subject: Cancelled: Planning") && cancel.contains("method=CANCEL"));
+    }
+
+    #[test]
+    fn a_line_break_in_a_name_or_guest_address_adds_no_header_line_to_an_invitation() {
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Plan\\nX-Evil: 1\r\nDTSTART:20260319T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        let raw = String::from_utf8(itip_mail("Åsa\rX-Evil: 2", "asa@example.org\nX-Evil: 3", &["ann@example.org\r\nX-Evil: 4".into()], "REQUEST", ics)).unwrap();
+        let head = raw.split("\r\n\r\n").next().unwrap();
+        assert!(!head.split(['\r', '\n']).any(|l| l.trim_start().starts_with("X-Evil")), "{head}");
+        let raw = String::from_utf8(itip_mail("Ann \"A\"\r\nX-Evil: 5", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
+        let head = raw.split("\r\n\r\n").next().unwrap();
+        assert!(!head.split(['\r', '\n']).any(|l| l.trim_start().starts_with("X-Evil")), "{head}");
+        // a guest whose address isn't one is nobody to mail
+        assert!(!email_ok("ann@example.org\rX-Evil: 6") && email_ok("ann@example.org"));
+    }
+
+    #[test]
+    fn only_people_invited_from_here_with_good_addresses_are_mailed() {
+        let allowed = vec!["bo@example.org".to_string(), "ek@example.org".into()];
+        let (to, left) = mailable(vec!["Bo@Example.org".into(), "stranger@example.org".into(), "bo@example.org".into(), "ek@example".into()], &allowed);
+        assert_eq!((to, left), (vec!["Bo@Example.org".to_string()], 3));
+        // at most as many as one event may invite
+        let many: Vec<String> = (0..MAX_ATTENDEES + 5).map(|n| format!("p{n}@example.org")).collect();
+        let (to, left) = mailable(many.clone(), &many);
+        assert_eq!((to.len(), left), (MAX_ATTENDEES, 5));
+    }
+
+    /// An event someone else wrote into your calendar, naming you as organizer and strangers as attendees: deleting or
+    /// changing it mails none of them. People you invited here are still told.
+    #[tokio::test]
+    async fn deleting_an_event_someone_else_wrote_mails_nobody() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (acc, cal) = (store::new_id(), store::new_id());
+        let (a, c) = (acc.clone(), cal.clone());
+        core.read(move |db| {
+            db.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values ('m', 'M', 'me@x.org', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0);
+                 insert into identities (id, account_id, name, email, is_default, created_at) values ('i', 'm', 'Me', 'me@x.org', 1, 0);",
+            )?;
+            db.execute("insert into dav_accounts (id, name, base_url, created_at) values (?1, 'Test', 'http://127.0.0.1:9/', 0)", [&a])?;
+            db.execute("insert into dav_collections (id, dav_account_id, kind, url, name) values (?1, ?2, 'calendar', 'http://127.0.0.1:9/cal/', 'Cal')", params![c, a])
+        })
+        .await
+        .unwrap();
+        let col = core.collection(&cal, Some("calendar")).await.unwrap();
+        let ev = |uid: &str, people: &[&str]| {
+            let att: String = people.iter().map(|p| format!("ATTENDEE;RSVP=TRUE:mailto:{p}\r\n")).collect();
+            format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTART:20261201T100000Z\r\nSUMMARY:Hi\r\nORGANIZER:mailto:me@x.org\r\n{att}END:VEVENT\r\nEND:VCALENDAR\r\n")
+        };
+        // offline (queued, nothing known of the server): mail that would go is refused as waiting, so an Err here means
+        // someone would have been mailed
+        let planted = ev("planted", &["a@victims.example", "b@victims.example"]);
+        assert_eq!(core.tell_people_now(&col, Some(&planted), None, true, None).await, Ok((None, true)));
+        let fixed = planted.replace("SUMMARY:Hi", "SUMMARY:Fixed");
+        assert_eq!(core.tell_people_now(&col, Some(&planted), Some(&fixed), true, None).await, Ok((None, true)));
+
+        // one you made here, inviting Bo: Bo is told of it, and of its cancellation
+        let bo = Person { email: "bo@example.org".into(), name: String::new() };
+        let mine = ev("mine", &["bo@example.org"]);
+        assert!(core.tell_people_now(&col, None, Some(&mine), true, Some(std::slice::from_ref(&bo))).await.is_err());
+        assert_eq!(core.invited_here(&cal, "mine").await.unwrap(), vec!["bo@example.org".to_string()]);
+        // someone adds a stranger to it: Bo hears of the change, the stranger doesn't
+        let more = ev("mine", &["bo@example.org", "c@victims.example"]).replace("SUMMARY:Hi", "SUMMARY:Moved");
+        assert!(core.tell_people_now(&col, Some(&mine), Some(&more), true, None).await.is_err());
+        assert_eq!(core.invited_here(&cal, "mine").await.unwrap(), vec!["bo@example.org".to_string()]);
+        assert!(core.tell_people_now(&col, Some(&more), None, true, None).await.is_err());
+        assert!(core.invited_here(&cal, "mine").await.unwrap().is_empty());
     }
 
     #[tokio::test]

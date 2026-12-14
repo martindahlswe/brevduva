@@ -34,27 +34,68 @@ fn service(data: &Path) -> String {
     format!("{} Data Key", data.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Brevduva".into()))
 }
 
+/// Where a key can be kept: the system's keychain ([`System`]), or a test's stand-in, so no test ever reaches the
+/// real one.
+pub trait Backend {
+    /// Whether this run uses it at all.
+    fn used(&self) -> bool;
+    fn get(&self, service: &str, account: &str) -> Option<String>;
+    fn set(&self, service: &str, account: &str, key: &str) -> Result<(), String>;
+}
+
+/// The system's keychain (or credential store, or Secret Service).
+pub struct System;
+
+impl Backend for System {
+    fn used(&self) -> bool {
+        enabled()
+    }
+    fn get(&self, service: &str, account: &str) -> Option<String> {
+        sys::get(service, account)
+    }
+    fn set(&self, service: &str, account: &str, key: &str) -> Result<(), String> {
+        sys::set(service, account, key)
+    }
+}
+
 /// The key kept for this folder, if there is one and it matches the folder's check.
 pub fn get(data: &Path) -> Option<String> {
-    if !enabled() {
+    get_in(&System, data)
+}
+
+pub fn get_in(store: &dyn Backend, data: &Path) -> Option<String> {
+    if !store.used() {
         return None;
     }
     let check = std::fs::read_to_string(data.join(CHECK)).ok()?;
-    let key = sys::get(&service(data), &data.to_string_lossy())?;
+    let key = store.get(&service(data), &data.to_string_lossy())?;
     (check_of(&key) == check.trim()).then_some(key)
+}
+
+/// Whether a key was ever kept in the keychain for this folder (its check is there).
+pub fn kept_before(data: &Path) -> bool {
+    data.join(CHECK).is_file()
 }
 
 /// Keeps the key for this folder. Says how it went, without the key.
 pub fn set(data: &Path, key: &str) {
-    if !enabled() {
-        return;
-    }
-    match sys::set(&service(data), &data.to_string_lossy(), key) {
-        Ok(()) => match std::fs::write(data.join(CHECK), check_of(key)) {
-            Ok(()) => eprintln!("[shell] the key is now kept in the app's own keychain entry"),
-            Err(e) => eprintln!("[shell] could not write {CHECK}: {e}"),
-        },
+    match keep(&System, data, key) {
+        Ok(()) => eprintln!("[shell] the key is now kept in the app's own keychain entry"),
         Err(e) => eprintln!("[shell] could not keep the key in the keychain ({e}): it's read from secret-key.enc again next time"),
+    }
+}
+
+/// Keeps the key for this folder and reads it back the way the next start will: Ok only when that gives the same
+/// key, so a caller may then let go of any other copy.
+pub fn keep(store: &dyn Backend, data: &Path, key: &str) -> Result<(), String> {
+    if !store.used() {
+        return Err("no keychain for this run".into());
+    }
+    store.set(&service(data), &data.to_string_lossy(), key)?;
+    std::fs::write(data.join(CHECK), check_of(key)).map_err(|e| format!("could not write {CHECK}: {e}"))?;
+    match get_in(store, data) {
+        Some(k) if k == key => Ok(()),
+        _ => Err("it was kept but could not be read back".into()),
     }
 }
 

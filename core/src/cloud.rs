@@ -21,6 +21,7 @@ use crate::nextcloud::{files, text};
 use crate::{Core, Error, Refusal, store};
 
 pub(crate) const NO_LINK: &str = "Connect your Nextcloud first under Settings > Nextcloud.";
+const OTHER_ADDRESS: &str = "That sign-in was for another Nextcloud address. Start again.";
 const CHECK_FOR: Duration = Duration::from_secs(60);
 const PENDING_FOR: Duration = Duration::from_secs(20 * 60);
 const TEAMS_FOR: Duration = Duration::from_secs(60);
@@ -44,6 +45,8 @@ struct Checked {
 }
 
 struct Pending {
+    /// The Nextcloud address it was started at: what it hands over is for that one only.
+    base: String,
     token: String,
     endpoint: String,
     at: Instant,
@@ -216,6 +219,14 @@ fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// Whether `url` is the Nextcloud at `base` or an address inside it (same scheme, host and port, and under its path):
+/// the connection's password is only ever sent there.
+pub(crate) fn under_link(url: &str, base: &str) -> bool {
+    let (Ok(u), Ok(b)) = (url::Url::parse(url), url::Url::parse(base)) else { return false };
+    let root = b.path().trim_end_matches('/');
+    u.origin() == b.origin() && (u.path() == root || u.path().starts_with(&format!("{root}/")))
+}
+
 impl Core {
     /// The saved connection, if there is one.
     pub(crate) async fn nc_link(&self) -> Result<Option<Link>, Error> {
@@ -292,7 +303,7 @@ impl Core {
         let id = store::new_id();
         let mut p = lock(&self.cloud.pending);
         p.retain(|_, v| v.at.elapsed() <= PENDING_FOR);
-        p.insert(id.clone(), Pending { token: f.token, endpoint: f.endpoint, at: Instant::now() });
+        p.insert(id.clone(), Pending { base, token: f.token, endpoint: f.endpoint, at: Instant::now() });
         Ok(json!({ "id": id, "loginUrl": f.login }))
     }
 
@@ -305,14 +316,24 @@ impl Core {
         }
         i.done()?;
         let id = id.unwrap_or_default();
-        let Some((token, endpoint)) = lock(&self.cloud.pending).get(&id).map(|p| (p.token.clone(), p.endpoint.clone())) else {
+        let Some((base, token, endpoint)) = lock(&self.cloud.pending).get(&id).map(|p| (p.base.clone(), p.token.clone(), p.endpoint.clone())) else {
             return Err(refuse(Refusal::NotFound, "That sign-in has expired. Start again."));
         };
+        // the Nextcloud address changed since: what this sign-in hands over is not for the one under Settings now
+        if self.nc_base().await? != base {
+            lock(&self.cloud.pending).remove(&id);
+            return Err(refuse(Refusal::NotFound, OTHER_ADDRESS));
+        }
         match link::poll_flow(&endpoint, &token).await.map_err(nc_refused)? {
             None => Ok(json!({ "connected": false })),
             Some((user, password)) => {
-                lock(&self.cloud.pending).remove(&id);
-                self.save_link(&user, &password).await?;
+                // gone meanwhile (disconnected, or the address changed) or kept only for its own address: the app
+                // password is taken back at the Nextcloud that gave it
+                let current = lock(&self.cloud.pending).remove(&id).is_some();
+                if !current || !self.save_link(&base, &user, &password).await? {
+                    link::revoke(&base, &user, &password).await;
+                    return Err(refuse(Refusal::NotFound, OTHER_ADDRESS));
+                }
                 Ok(json!({ "connected": true, "user": user }))
             }
         }
@@ -332,22 +353,30 @@ impl Core {
         if !link::accepts(&base, &username, &password).await.map_err(nc_refused)? {
             return Err(refuse(Refusal::BadInput, "Nextcloud did not accept that user name and password."));
         }
-        self.save_link(&username, &password).await?;
+        if !self.save_link(&base, &username, &password).await? {
+            return Err(refuse(Refusal::Conflict, OTHER_ADDRESS));
+        }
         Ok(json!({ "connected": true, "user": username }))
     }
 
-    /// Keeps the connection, then connects its calendars and contacts (in the background: that never fails the save).
-    async fn save_link(&self, username: &str, password: &str) -> Result<(), Error> {
-        let base = self.nc_base().await?;
-        let (u, enc) = (username.to_string(), self.secrets.seal(password)?);
-        self.read(move |c| {
-            c.execute(
-                "insert into nextcloud_link (id, base_url, username, password_enc) values (1, ?1, ?2, ?3)
-                 on conflict (id) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc",
-                params![base, u, enc],
-            )
-        })
-        .await?;
+    /// Keeps the connection made at `base`, then connects its calendars and contacts (in the background: that never
+    /// fails the save). Only while `base` is still the Nextcloud address under Settings (checked as it is written, so a
+    /// change of address at the same moment can't pair it with another Nextcloud); false when it no longer is.
+    async fn save_link(&self, base: &str, username: &str, password: &str) -> Result<bool, Error> {
+        let (b, u, enc) = (base.to_string(), username.to_string(), self.secrets.seal(password)?);
+        let saved = self
+            .read(move |c| {
+                c.execute(
+                    "insert into nextcloud_link (id, base_url, username, password_enc)
+                     select 1, ?1, ?2, ?3 where (select rtrim(value, '/') from settings where key = ?4) = ?1
+                     on conflict (id) do update set base_url = excluded.base_url, username = excluded.username, password_enc = excluded.password_enc",
+                    params![b, u, enc, crate::settings::NEXTCLOUD_URL],
+                )
+            })
+            .await?;
+        if saved == 0 {
+            return Ok(false);
+        }
         *lock(&self.cloud.checked) = None;
         let core = self.clone();
         tokio::spawn(async move {
@@ -355,7 +384,7 @@ impl Core {
                 crate::note!("connecting Nextcloud calendars and contacts failed: {e}");
             }
         });
-        Ok(())
+        Ok(true)
     }
 
     /// `DELETE /api/nextcloud`, and when the Nextcloud address changes or is forgotten: forget the connection and the
@@ -363,9 +392,15 @@ impl Core {
     pub async fn nextcloud_disconnect(&self) -> Result<(), Error> {
         let l = self.nc_link().await.ok().flatten();
         *lock(&self.cloud.checked) = None;
+        // a sign-in still waiting for approval would hand over a connection that was just forgotten
+        lock(&self.cloud.pending).clear();
         self.read(|c| {
             c.execute("delete from nextcloud_link", [])?;
-            c.execute("delete from dav_accounts where use_nextcloud = 1", [])
+            c.execute("delete from dav_accounts where use_nextcloud = 1", [])?;
+            // an invitation calendar reached through the connection was on this Nextcloud: back to the default calendar,
+            // or, where adding invitations was switched off, to none (so it stays off)
+            c.execute("delete from calendar_links where use_connection = 1 and auto_import = 1", [])?;
+            c.execute("update calendar_links set calendar_href = '', calendar_name = '' where use_connection = 1", [])
         })
         .await?;
         if let Some(l) = l {
@@ -379,6 +414,17 @@ impl Core {
     /// account's id.
     pub(crate) async fn connect_nextcloud_dav(&self) -> Result<Option<String>, Error> {
         let Some(l) = self.nc_link().await? else { return Ok(None) };
+        // one left from a Nextcloud connected before is of no use (it is never given this connection's password)
+        let stale: Vec<String> = self
+            .read(|c| c.prepare("select id, base_url from dav_accounts where use_nextcloud = 1")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>())
+            .await?
+            .into_iter()
+            .filter(|(_, url)| !under_link(url, &l.base))
+            .map(|(id, _)| id)
+            .collect();
+        for id in stale {
+            self.read(move |c| c.execute("delete from dav_accounts where id = ?1 and use_nextcloud = 1", [id])).await?;
+        }
         let there: bool = self.read(|c| c.query_row("select exists (select 1 from dav_accounts where use_nextcloud = 1)", [], |r| r.get(0))).await?;
         if there {
             return Ok(None);
@@ -396,24 +442,30 @@ impl Core {
             calendar_home: found.calendar_home,
             addressbook_home: found.addressbook_home,
         };
-        let (a2, now) = (a.clone(), store::now_ms());
+        let (a2, now, lb) = (a.clone(), store::now_ms(), l.base.clone());
+        // only while the connection it was found with is still the saved one: the discovery can take a while, and the
+        // Nextcloud may have been disconnected or changed meanwhile
         let made = self
             .read(move |c| {
                 c.execute(
                     "insert into dav_accounts (id, name, base_url, username, password_enc, use_nextcloud, calendar_home, addressbook_home, created_at)
                      select ?1, ?2, ?3, ?4, null, 1, ?5, ?6, ?7
-                     where not exists (select 1 from dav_accounts where use_nextcloud = 1) and (select count(*) from dav_accounts) < ?8",
-                    params![a2.id, a2.name, a2.base_url, a2.username, a2.calendar_home, a2.addressbook_home, now, MAX_ACCOUNTS],
+                     where not exists (select 1 from dav_accounts where use_nextcloud = 1) and (select count(*) from dav_accounts) < ?8
+                       and exists (select 1 from nextcloud_link where base_url = ?9 and username = ?4)",
+                    params![a2.id, a2.name, a2.base_url, a2.username, a2.calendar_home, a2.addressbook_home, now, MAX_ACCOUNTS, lb],
                 )
             })
             .await?;
         if made == 0 {
             return Ok(None);
         }
-        if let Err(e) = self.store_collections(&a, &c).await {
+        let stored = self.store_collections(&a, &c).await;
+        let still = self.nc_link().await?.is_some_and(|n| n.base == l.base && n.username == l.username);
+        if stored.is_err() || !still {
             let id = a.id.clone();
             self.read(move |c| c.execute("delete from dav_accounts where id = ?1", [id])).await?;
-            return Err(e);
+            stored?;
+            return Ok(None);
         }
         if let Err(e) = self.sync_contacts(&a, false).await {
             crate::note!("copying contacts failed: {e}");
@@ -691,10 +743,14 @@ impl Core {
         Ok((text, link))
     }
 
+    /// The note of a task or event made from a message. The sender's name and the subject are the sender's words: a
+    /// control character in them (a line break from an encoded word) is a blank here, so each stays on its own line.
     fn describe(m: &crate::reading::Msg, link: &str, note: &str) -> String {
-        let from = if m.from_name.is_empty() { m.from_addr.clone() } else { format!("{} <{}>", m.from_name, m.from_addr) };
+        let one_line = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
+        let (name, addr, subject) = (one_line(&m.from_name), one_line(&m.from_addr), one_line(&m.subject));
+        let from = if name.is_empty() { addr } else { format!("{name} <{addr}>") };
         let date = chrono::DateTime::from_timestamp_millis(m.date).unwrap_or_default().format("%a, %d %b %Y %H:%M:%S GMT");
-        let subject = if m.subject.is_empty() { "(no subject)" } else { &m.subject };
+        let subject = if subject.is_empty() { "(no subject)" } else { &subject };
         [note.trim().to_string(), format!("From: {from}"), format!("Date: {date}"), format!("Subject: {subject}"), format!("Open in Mail: {link}")]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -1034,6 +1090,159 @@ fn url_in(i: &mut In, k: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Nextcloud's DAV service that names one principal and empty homes, waiting `delay` before its first answer.
+    async fn slow_nextcloud(delay: Duration) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut first = true;
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let wait = std::mem::take(&mut first).then_some(delay);
+                tokio::spawn(async move {
+                    let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
+                    let head_end = loop {
+                        let n = tcp.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break i + 4;
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                    let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        let n = tcp.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    if let Some(d) = wait {
+                        tokio::time::sleep(d).await;
+                    }
+                    let asked = String::from_utf8_lossy(&buf[head_end..]).into_owned();
+                    let ok = |props: &str| format!(r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/remote.php/dav/</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#);
+                    let body = if asked.contains("current-user-principal") {
+                        ok("<d:current-user-principal><d:href>/remote.php/dav/principals/users/me/</d:href></d:current-user-principal>")
+                    } else if asked.contains("calendar-home-set") {
+                        ok("<c:calendar-home-set><d:href>/remote.php/dav/calendars/me/</d:href></c:calendar-home-set><card:addressbook-home-set><d:href>/remote.php/dav/addressbooks/users/me/</d:href></card:addressbook-home-set>")
+                    } else {
+                        r#"<d:multistatus xmlns:d="DAV:"></d:multistatus>"#.to_string()
+                    };
+                    let status = if head.starts_with("propfind ") { "207 Multi-Status" } else { "200 OK" };
+                    let answer = format!("HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = tcp.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn linked(core: &Core, base: &str) {
+        core.set_setting(crate::settings::NEXTCLOUD_URL, Some(base)).await.unwrap();
+        let (b, enc) = (base.to_string(), core.secrets.seal("app-pw").unwrap());
+        core.read(move |c| c.execute("insert into nextcloud_link (id, base_url, username, password_enc) values (1, ?1, 'me', ?2)", params![b, enc])).await.unwrap();
+    }
+
+    async fn nextcloud_accounts(core: &Core) -> Vec<String> {
+        core.read(|c| c.prepare("select base_url from dav_accounts where use_nextcloud = 1")?.query_map([], |r| r.get(0))?.collect()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn calendars_still_being_connected_when_nextcloud_is_disconnected_are_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", slow_nextcloud(Duration::from_millis(500)).await);
+        linked(&core, &base).await;
+        let c = core.clone();
+        let connecting = tokio::spawn(async move { c.connect_nextcloud_dav().await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        core.nextcloud_disconnect().await.unwrap();
+        assert!(connecting.await.unwrap().unwrap().is_none());
+        assert!(nextcloud_accounts(&core).await.is_empty());
+        // connected and left alone, it is kept
+        linked(&core, &base).await;
+        assert!(core.connect_nextcloud_dav().await.unwrap().is_some());
+        assert_eq!(nextcloud_accounts(&core).await, [format!("{base}/remote.php/dav/")]);
+    }
+
+    #[tokio::test]
+    async fn the_nextcloud_password_goes_only_to_an_account_on_that_nextcloud() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        linked(&core, "https://cloud.example.invalid/nc").await;
+        let at = |base_url: &str| DavAccount {
+            id: store::new_id(),
+            name: "Nextcloud".into(),
+            base_url: base_url.into(),
+            username: "me".into(),
+            password_enc: None,
+            use_nextcloud: true,
+            calendar_home: String::new(),
+            addressbook_home: String::new(),
+        };
+        assert_eq!(core.dav_creds(&at("https://cloud.example.invalid/nc/remote.php/dav/")).await.unwrap().password, "app-pw");
+        assert_eq!(core.dav_creds(&at("https://cloud.example.invalid/nc")).await.unwrap().password, "app-pw");
+        for other in ["https://old.example.invalid/nc/remote.php/dav/", "http://cloud.example.invalid/nc/remote.php/dav/", "https://cloud.example.invalid:8443/nc/remote.php/dav/", "https://cloud.example.invalid/ncx/remote.php/dav/", "https://cloud.example.invalid/remote.php/dav/"] {
+            assert!(matches!(core.dav_creds(&at(other)).await, Err(Error::Refused(Refusal::BadInput, _))), "{other}");
+        }
+        // one left from another Nextcloud is dropped when this one's calendars are connected
+        core.read(|c| c.execute("insert into dav_accounts (id, name, base_url, use_nextcloud, created_at) values ('old', 'N', 'https://old.example.invalid/remote.php/dav/', 1, 0)", [])).await.unwrap();
+        let _ = core.connect_nextcloud_dav().await;
+        assert!(!nextcloud_accounts(&core).await.iter().any(|u| u.contains("old.example.invalid")));
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_hands_over_its_app_password_only_for_the_address_it_was_started_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.set_setting(crate::settings::NEXTCLOUD_URL, Some("https://a.example.com")).await.unwrap();
+        let pending = |base: &str| Pending { base: base.into(), token: "t".into(), endpoint: "http://127.0.0.1:9/poll".into(), at: Instant::now() };
+        lock(&core.cloud.pending).insert("one".into(), pending("https://a.example.com"));
+        core.set_setting(crate::settings::NEXTCLOUD_URL, Some("https://b.example.com")).await.unwrap();
+        let e = core.nextcloud_poll(json!({ "id": "one" })).await.unwrap_err();
+        assert!(matches!(&e, Error::Refused(Refusal::NotFound, m) if m == OTHER_ADDRESS), "{e:?}");
+        assert!(lock(&core.cloud.pending).is_empty());
+        // kept only while the address it was made at is the one under Settings
+        assert!(!core.save_link("https://a.example.com", "me", "app-pw").await.unwrap());
+        assert!(core.nc_link().await.unwrap().is_none());
+        // disconnecting (or a new address) forgets the sign-ins still waiting
+        lock(&core.cloud.pending).insert("two".into(), pending("https://b.example.com"));
+        core.nextcloud_disconnect().await.unwrap();
+        assert!(lock(&core.cloud.pending).is_empty());
+    }
+
+    #[test]
+    fn a_line_break_in_a_subject_stays_on_its_line_in_a_task() {
+        let m = crate::reading::Msg {
+            id: 1,
+            folder_id: 1,
+            uid: 1,
+            mirror_uid: 1,
+            subject: "Hi\rATTENDEE:mailto:x@y.z\nBEGIN:VALARM".into(),
+            from_name: "Bo\r\nORGANIZER:mailto:me@x.org".into(),
+            from_addr: "bo@example.org".into(),
+            date: 0,
+            flags: Vec::new(),
+            has_attachments: false,
+            size: 0,
+            message_id: None,
+            to: Value::Null,
+            cc: Value::Null,
+            account_id: "a".into(),
+            folder_path: "INBOX".into(),
+            folder_special: None,
+            folder_uidvalidity: None,
+        };
+        let d = Core::describe(&m, "https://x.test/m/1", "");
+        assert_eq!(d.lines().count(), 4, "{d:?}");
+        assert!(!d.contains('\r'));
+        assert!(d.lines().all(|l| ["From: ", "Date: ", "Subject: ", "Open in Mail: "].iter().any(|p| l.starts_with(p))), "{d:?}");
+    }
 
     #[test]
     fn names_sort_naturally() {

@@ -142,6 +142,8 @@ impl ManageSieve {
             Ok(Err(e)) => return Err(err(format!("Could not reach the Sieve server on {}:{} ({})", c.host, c.port, code_of(&e)))),
             Ok(Ok(t)) => t,
         };
+        // without encryption the password only goes to this computer or the local network: the address connected to
+        let plain_ok = c.security != Security::None || tcp.peer_addr().is_ok_and(|a| brevduva_mail::password_may_go_plain(a.ip()));
         let secure = |e: brevduva_mail::imap::ImapError| err(format!("Could not secure the connection ({e})"));
         let mut m = match c.security {
             Security::Tls => ManageSieve { io: Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?)), buf: Vec::new(), closed: None, extensions: Vec::new() },
@@ -161,6 +163,9 @@ impl ManageSieve {
             if let Some(x) = extensions_of(&hello.lines) {
                 m.extensions = x;
             }
+        }
+        if !plain_ok {
+            return Err(SieveError { status: 400, message: brevduva_mail::plain_password_refused("filter (Sieve) server", &c.host) });
         }
         let token = base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", c.username, c.password));
         let r = m.cmd(&format!("AUTHENTICATE \"PLAIN\" \"{token}\""), true).await?;

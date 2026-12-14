@@ -1,6 +1,6 @@
 [package]
 name = "brevduva"
-version = "1.2.6"
+version = "1.2.7"
 description = "Mail, calendar and contacts for Nextcloud"
 authors = ["Martin Dahl"]
 license = "Apache-2.0"

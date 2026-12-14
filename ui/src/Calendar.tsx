@@ -8,6 +8,7 @@ import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, useDialog, useToast, isTyping, type MenuItem } from "./ui.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
+import { mayManageConversation } from "./talkLink.ts";
 import { meetingIn, notesWithout, openMeeting, placeWithout, type OnlineMeeting } from "./meetingLink.ts";
 import { useNc } from "./nc.ts";
 import { FloatWindow, inFloat } from "./FloatWindow.tsx";
@@ -199,10 +200,11 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   };
   const remove = async (e: CalEvent) => {
     // its Talk meeting, when you may delete that: the same question as "Remove meeting…" in the editor, asked before anything
-    // goes (not for one occurrence of a series still using it)
+    // goes (not for one occurrence of a series still using it). Only a conversation made for an event is offered: the
+    // event's text can link to any conversation, and whoever wrote the text may not be the one who may delete it.
     const meeting = e.myStatus == null ? talkLinkIn(nc.baseUrl, e.location, e.description) : null;
     const token = meeting && talkToken(meeting);
-    const room = token ? api<{ canDelete: boolean }>(`/nextcloud/talk/meeting/${token}`).catch(() => null) : Promise.resolve(null);
+    const room = token ? api<MeetingInfo>(`/nextcloud/talk/meeting/${token}`).catch(() => null) : Promise.resolve(null);
     let scope: Scope = "series";
     if (e.recurring) {
       const c = await dialog.choose<Scope>({ title: t("Delete “{title}”?", { title: e.title }), message: t("It repeats."), choices: [{ value: "occurrence", label: t("Only this one") },
@@ -211,8 +213,9 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       scope = c;
     }
     let dropRoom = false;
-    if (token && scope === "series" && (await room)?.canDelete) {
-      const c = await askConversation(e.title, true);
+    const talk = token && scope === "series" ? await room : null;
+    if (talk && mayManageConversation(talk, "delete")) {
+      const c = await askConversation(e.title, true, talk.name);
       if (!c) return;
       dropRoom = c === "delete";
     } else if (!e.recurring && !(await dialog.confirm({ title: t("Delete “{title}”?", { title: e.title }), message: t("It is deleted from the calendar on the server, for every app that shows it."), confirmLabel: t("Delete"), danger: true }))) return;
@@ -876,12 +879,15 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   const loadingInfo = !!meeting && !!ig?.talk && info === undefined;
   const [plan, setPlan] = useState<MeetingOpts | null>(null); // a new meeting, made on Save
   const [edit, setEdit] = useState<MeetingOpts | null>(null); // changes to the meeting there is, when you moderate it
-  useEffect(() => { setEdit(info?.canModerate ? { public: info.public, password: undefined, lobby: info.lobby } : null); }, [info]);
+  // a conversation made for an event is changed or deleted with it; one the text merely links to (any conversation, written
+  // there by whoever wrote the event) is left as it is in Talk
+  const ours = !!info?.eventRoom;
+  useEffect(() => { setEdit(info && mayManageConversation(info, "moderate") ? { public: info.public, password: undefined, lobby: info.lobby } : null); }, [info]);
   const [dropRoom, setDropRoom] = useState<string | null>(null); // a conversation to delete once the event is saved without it
   const addTalk = () => setPlan({ public: true, password: topts?.forcePasswords ? newPassword() : null, lobby: false });
   const removeTalk = async () => {
-    if (info?.canDelete) {
-      const c = await askConversation(d.title.trim() || event?.title || t("New event"), false);
+    if (info && mayManageConversation(info, "delete")) {
+      const c = await askConversation(d.title.trim() || event?.title || t("New event"), false, info.name);
       if (!c) return;
       setDropRoom(c === "delete" ? info.token : null);
     }
@@ -1010,8 +1016,8 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
             {meeting ? (
               <MeetingCard url={meeting}>
                 <button type="button" className="btn sm" onClick={() => { copy(meeting, t("the link")); }}><Icon name="copy" size={14} /> {t("Copy link")}</button>
-                {info && !info.canModerate && <button type="button" className="btn sm" onClick={() => openTalk(meeting, toast, d.title)}><Icon name="video" size={14} /> {t("Join meeting")}</button>}
-                {mine && <button type="button" className="btn sm danger" disabled={loadingInfo} onClick={removeTalk}>{info?.canDelete ? t("Remove meeting…") : t("Remove meeting")}</button>}
+                {info && (!info.canModerate || !ours) && <button type="button" className="btn sm" onClick={() => openTalk(meeting, toast, d.title)}><Icon name="video" size={14} /> {t("Join meeting")}</button>}
+                {mine && <button type="button" className="btn sm danger" disabled={loadingInfo} onClick={removeTalk}>{mayManageConversation(info, "delete") ? t("Remove meeting…") : t("Remove meeting")}</button>}
               </MeetingCard>
             ) : plan && (
               <MeetingCard url={null}><button type="button" className="btn sm danger" onClick={() => setPlan(null)}>{t("Remove meeting")}</button></MeetingCard>
@@ -1023,6 +1029,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
             )}
           </div>
           {meeting && info && !info.canModerate && <span className="hint cal-talk-note">{t("Managed in Talk: who can join, the password and the lobby are set there by its moderators.")}</span>}
+          {meeting && info && info.canModerate && !ours && <span className="hint cal-talk-note">{t("“{conversation}” was not made for this event, so it is not changed or deleted from here. Manage it in Talk.", { conversation: info.name })}</span>}
           {loadingInfo && <MeetingOptionsLoading />}
           {meeting && edit && info && <MeetingOptions value={edit} onChange={setEdit} options={topts} lobbyAt={lobbyAt} exists hasPassword={info.hasPassword} knownPassword={knownPassword} />}
           {!meeting && plan && <MeetingOptions value={plan} onChange={setPlan} options={topts} lobbyAt={lobbyAt} />}

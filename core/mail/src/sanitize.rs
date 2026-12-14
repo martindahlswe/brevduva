@@ -11,8 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever what `sanitize` returns changes: a cached copy from an older version is cleaned again. 2: a message's
-/// own simple CSS rules are honoured (crate::inline_styles), as Brevduva 0.12.4 does.
-pub const VERSION: u32 = 2;
+/// own simple CSS rules are honoured (crate::inline_styles), as Brevduva 0.12.4 does. 3: pictures only from http://,
+/// https:// or data: (a relative one, kept before, would be fetched from this app).
+pub const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -159,8 +160,10 @@ fn remote_src(src: &str) -> bool {
     !t.is_empty() && !t.to_ascii_lowercase().starts_with("data:")
 }
 
+/// Whether `v` starts with one of `schemes`, after only what a browser itself takes off the front (spaces and control
+/// characters): with any other white space first, a browser reads it as a relative address.
 fn has_scheme(v: &str, schemes: &[&str]) -> bool {
-    let l = v.trim_start().to_ascii_lowercase();
+    let l = v.trim_start_matches(|c: char| c <= ' ').to_ascii_lowercase();
     schemes.iter().any(|s| l.starts_with(s))
 }
 
@@ -191,11 +194,10 @@ pub fn sanitize(html: &str, allow_remote: bool) -> SafeHtml {
                 // links only with an explicit scheme: a relative or protocol-relative one would point into this app or at a
                 // host the link check can't see
                 ("a", "href") => has_scheme(value, &["http:", "https:", "mailto:", "tel:"]).then_some(Cow::Borrowed(value)),
+                // pictures only from the web or in the mail itself: a relative one ("/api/...", "api/...", even "http:/api")
+                // would be fetched from this app, with its sign-in; the app's own pictures are data: URLs by now
                 ("img", "src") => {
-                    if value.trim_start().starts_with("//") {
-                        return None;
-                    }
-                    if !has_scheme(value, &["http:", "https:", "data:"]) && value.contains(':') && !value.trim_start().starts_with('/') {
+                    if !has_scheme(value, &["http://", "https://", "data:"]) {
                         return None;
                     }
                     if remote_src(value) {
@@ -235,5 +237,26 @@ mod tests {
         assert!(local.has_remote_images);
         assert!(!sanitize(r#"<p style="background:url(data:image/png;base64,AA==)">x</p>"#, true).has_remote_images);
         assert!(sanitize(r#"<p style="background:url('https://t.test/x')">x</p>"#, true).has_remote_images);
+    }
+
+    #[test]
+    fn only_web_and_data_pictures_are_kept() {
+        for (src, kept) in [
+            ("https://e.test/p.png", true),
+            ("  http://e.test/p.png", true),
+            ("data:image/png;base64,AA==", true),
+            ("/api/x?y=1", false),
+            ("api/x", false),
+            ("./x.png", false),
+            ("//e.test/p.png", false),
+            ("http:/api/x", false),
+            ("https:api/x", false),
+            ("\u{3000}https://e.test/p.png", false),
+            ("cid:a@b", false),
+            ("javascript:x", false),
+        ] {
+            let html = sanitize(&format!(r#"<img src="{src}" alt="a">"#), true).html;
+            assert_eq!(html.contains("src="), kept, "{src:?}: {html}");
+        }
     }
 }

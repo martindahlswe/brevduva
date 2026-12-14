@@ -636,17 +636,16 @@ fn open_link(app: &AppHandle, link: &str) -> bool {
         navigate(app, mailto(&u));
     } else if u.scheme() == "brevduva" {
         // a Windows notification (notify.rs): brevduva:message/<id> is a click on it, brevduva:<button>/<id> one of its
-        // buttons; anything else just shows the window
-        match u.path().split_once('/') {
-            Some(("message", id)) => notify::clicked(app, &percent_decode(id)),
-            Some((action @ ("archive" | "read" | "snooze"), id)) => {
-                notify::acted(app, &percent_decode(id), action);
+        // buttons; a background button only with the proof the app put in its own toast (notify::asked), and anything
+        // else just shows the window
+        match notify::asked(notify::link_key(), u.path(), u.query()) {
+            notify::Asked::Click(id) => notify::clicked(app, &id),
+            notify::Asked::Background(action, id) => {
+                notify::acted(app, &id, action);
                 return false;
             }
-            Some((action @ ("reply" | "join"), id)) => notify::acted(app, &percent_decode(id), action),
-            // a toast's Send this run no longer holds (after a restart): what was typed is lost, the composer opens
-            Some(("send", id)) => notify::acted(app, &percent_decode(id), "reply"),
-            _ => show(app),
+            notify::Asked::Open(action, id) => notify::acted(app, &id, action),
+            notify::Asked::Show => show(app),
         }
     }
     true
@@ -1705,6 +1704,7 @@ fn main() {
             build_window(app.handle())?;
             menu_roles(app.handle());
             accent::watch(app.handle());
+            notify::keep_links_in(&data_dir(app.handle()));
             notify::setup(app.handle());
             spotlight::setup(app.handle());
             // started for a mailto: link (Windows, Linux; macOS sends it as an Opened event)

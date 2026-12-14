@@ -4,13 +4,18 @@ use crate::Server;
 
 /// A scripted server: answers each command with the recorded lines, `{tag}` standing for the command's tag.
 pub(crate) async fn scripted(script: Vec<(&'static str, Vec<&'static str>)>) -> u16 {
+    scripted_from("* OK [CAPABILITY IMAP4rev1] ready", script).await
+}
+
+/// [`scripted`], with this greeting. Ends the connection after the script, so a command it didn't expect fails.
+pub(crate) async fn scripted_from(greeting: &'static str, script: Vec<(&'static str, Vec<&'static str>)>) -> u16 {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut io = BufReader::new(tcp);
-        io.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+        io.get_mut().write_all(format!("{greeting}\r\n").as_bytes()).await.unwrap();
         let mut tag = String::new();
         for (expect, answer) in script {
             let mut line = String::new();

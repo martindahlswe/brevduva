@@ -41,6 +41,33 @@ use serde::{Deserialize, Serialize};
 /// How long connecting and signing in may take before the server counts as not answering.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Whether a password may go to this address over a connection without encryption (security "None"): only to this
+/// computer and the local network (private, link-local and shared address space: a home server, a VPN, Proton Bridge,
+/// the test servers). Anywhere else it could be read on the way (RFC 9051 §11.1, RFC 4954 §4, RFC 8314 §5).
+pub fn password_may_go_plain(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    let v4 = |a: std::net::Ipv4Addr| {
+        let [b0, b1, ..] = a.octets();
+        // 100.64.0.0/10: shared address space (carrier-grade NAT, Tailscale)
+        a.is_loopback() || a.is_private() || a.is_link_local() || (b0 == 100 && (64..128).contains(&b1))
+    };
+    match ip {
+        IpAddr::V4(a) => v4(a),
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(m) => v4(m),
+            // fc00::/7 unique local, fe80::/10 link-local
+            None => a.is_loopback() || (a.segments()[0] & 0xfe00) == 0xfc00 || (a.segments()[0] & 0xffc0) == 0xfe80,
+        },
+    }
+}
+
+/// Said when a password would go unencrypted to a server on the internet.
+pub fn plain_password_refused(what: &str, host: &str) -> String {
+    format!(
+        "Brevduva won't send your password unencrypted to the {what} {host}: it is on the internet, where it could be read on the way. Choose TLS or STARTTLS for it under Security (\"None\" is only for this computer and your local network)."
+    )
+}
+
 /// How a connection to a mail server is protected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,7 +76,7 @@ pub enum Security {
     Tls,
     /// Plain first, then upgraded (IMAP 143, SMTP 587).
     Starttls,
-    /// Unencrypted (test servers only).
+    /// Unencrypted: a password goes only to this computer and the local network ([`password_may_go_plain`]).
     None,
 }
 
@@ -142,5 +169,20 @@ pub fn connect_error(what: &str, host: &str, port: u16, e: &std::io::Error) -> S
             format!("The {what} address \"{host}\" could not be found.")
         }
         _ => format!("Could not connect to the {what} {host}:{port}: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Unencrypted, a password goes to this computer and the local network only.
+    #[test]
+    fn where_a_password_may_go_unencrypted() {
+        let ok = |a: &str| super::password_may_go_plain(a.parse().unwrap());
+        for a in ["127.0.0.1", "::1", "10.1.2.3", "172.16.0.9", "172.31.255.1", "192.168.1.20", "169.254.3.4", "100.101.102.103", "fd12:3456::1", "fe80::1", "::ffff:192.168.0.2"] {
+            assert!(ok(a), "{a}");
+        }
+        for a in ["8.8.8.8", "172.32.0.1", "100.128.0.1", "193.0.2.1", "2001:db8::1", "2a00:1450::5", "::ffff:8.8.8.8"] {
+            assert!(!ok(a), "{a}");
+        }
     }
 }

@@ -186,6 +186,107 @@ pub fn configured_authserv_ids() -> Vec<String> {
         .collect()
 }
 
+/// Most mail server names one account may be given.
+pub const MAX_AUTHSERV_IDS: usize = 5;
+
+/// A mail server name as it may be set: a token like a host name (letters, digits, dots, hyphens, underscores), at
+/// most 253 characters. A name with a space or a line break in it could never be one a server writes.
+pub fn valid_authserv_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && !s.starts_with(['.', '-'])
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+}
+
+/// The mail server names as the person typed them (several separated by commas): lower case, without a final dot,
+/// each once. Blank is none. A name that isn't one, or too many, is refused with what to do.
+pub fn parse_authserv_ids(s: &str) -> Result<Vec<String>, &'static str> {
+    if s.len() > 2000 {
+        return Err("That is too long for mail server names.");
+    }
+    let mut out: Vec<String> = Vec::new();
+    for part in s.split(',') {
+        let id = part.trim().trim_end_matches('.').to_ascii_lowercase();
+        if id.is_empty() {
+            continue;
+        }
+        if !valid_authserv_id(&id) {
+            return Err("Enter a mail server name such as mx.example.com: letters, digits, dots and hyphens, no spaces.");
+        }
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    if out.len() > MAX_AUTHSERV_IDS {
+        return Err("Enter at most 5 mail server names.");
+    }
+    Ok(out)
+}
+
+/// Whose Authentication-Results are believed for an account. Names set in the environment decide when there are
+/// any (with the mail server's host name, as before such a setting existed); else the names set for the account, and
+/// only those: the person said which name their server writes, and any other (the host name too) is one a sender
+/// could write into a message with nothing removing it; else the mail server's host name, the name such servers
+/// usually write.
+pub fn trusted_authserv_ids(environment: &[String], saved: &[String], host: &str) -> Vec<String> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let mut ids: Vec<String> = if !environment.is_empty() {
+        let mut ids = environment.to_vec();
+        ids.push(host);
+        ids
+    } else if !saved.is_empty() {
+        saved.to_vec()
+    } else {
+        vec![host]
+    };
+    ids.retain(|i| !i.is_empty());
+    ids
+}
+
+/// A recent Inbox message as the suggestion of a mail server name looks at it.
+#[derive(Debug, Clone)]
+pub struct Received {
+    /// Its Authentication-Results values, topmost first.
+    pub auth_results: Vec<String>,
+    /// The domain of its sender's address.
+    pub from_domain: String,
+}
+
+/// How many recent messages, and from how many sending domains, must carry a name before it is offered.
+const SUGGEST_MIN_MESSAGES: usize = 5;
+const SUGGEST_MIN_SENDERS: usize = 3;
+
+/// The name the account's receiving server most likely writes, from recent Inbox mail: the authserv-id of each
+/// message's topmost Authentication-Results (a receiving server adds its own above whatever the message came with),
+/// when the same one is on most of the messages looked at, on at least 5 of them, from at least 3 sending domains.
+/// Anyone can write such a header into a message, so a name seen only now and then, or only from one or two senders,
+/// is not offered; and what is offered is only ever a suggestion for the person to confirm, never believed by itself.
+pub fn suggest_authserv_id(recent: &[Received]) -> Option<String> {
+    let mut seen: Vec<(String, usize, Vec<String>)> = Vec::new();
+    for m in recent {
+        let Some(top) = m.auth_results.first() else { continue };
+        let id = authserv_id(top).trim_end_matches('.').to_string();
+        if !valid_authserv_id(&id) {
+            continue;
+        }
+        let i = match seen.iter().position(|(s, _, _)| *s == id) {
+            Some(i) => i,
+            None => {
+                seen.push((id, 0, Vec::new()));
+                seen.len() - 1
+            }
+        };
+        let entry = &mut seen[i];
+        entry.1 += 1;
+        let domain = m.from_domain.trim_end_matches('.').to_ascii_lowercase();
+        if !domain.is_empty() && !entry.2.contains(&domain) {
+            entry.2.push(domain);
+        }
+    }
+    let (id, n, senders) = seen.into_iter().max_by_key(|(_, n, _)| *n)?;
+    (n >= SUGGEST_MIN_MESSAGES && n * 2 > recent.len() && senders.len() >= SUGGEST_MIN_SENDERS).then_some(id)
+}
+
 /// The receiving server's Authentication-Results: the first whose authserv-id is one of `trusted` (the user's own
 /// receiving server). Anyone can write the header into a message, so one from any other authserv-id counts for
 /// nothing (RFC 8601 §5, §7.1), and with nothing trusted there are no results. Received-SPF is a fallback for the SPF
@@ -433,6 +534,63 @@ mod tests {
         assert!(sender_authenticated(&a, "bank.test"));
         a.several_from = true;
         assert!(!sender_authenticated(&a, "bank.test"));
+    }
+
+    /// The name set for the account is believed, and then only it (not the mail server's host name, which a sender
+    /// could write too); names set in the environment decide over it; with neither, the host name is believed.
+    #[test]
+    fn the_saved_name_is_believed_and_the_environment_wins() {
+        let saved = vec!["mx.google.com".to_string()];
+        assert_eq!(trusted_authserv_ids(&[], &saved, "imap.gmail.com"), ["mx.google.com"]);
+        assert_eq!(trusted_authserv_ids(&[], &[], "IMAP.Gmail.com."), ["imap.gmail.com"]);
+        let env = vec!["mx.corp.test".to_string()];
+        assert_eq!(trusted_authserv_ids(&env, &saved, "imap.gmail.com"), ["mx.corp.test", "imap.gmail.com"]);
+        let ar = "mx.google.com; dmarc=pass header.from=bank.test".to_string();
+        let believed = |trusted: &[String]| sender_authenticated(&parse_auth(std::slice::from_ref(&ar), None, trusted), "bank.test");
+        assert!(believed(&trusted_authserv_ids(&[], &saved, "imap.gmail.com")));
+        assert!(!believed(&trusted_authserv_ids(&env, &saved, "imap.gmail.com")), "the environment decides");
+        let by_host = "imap.gmail.com; dmarc=pass header.from=bank.test".to_string();
+        assert!(!sender_authenticated(&parse_auth(&[by_host], None, &trusted_authserv_ids(&[], &saved, "imap.gmail.com")), "bank.test"));
+    }
+
+    /// A mail server name is a token like a host name: no spaces, no line breaks, not too long, not too many.
+    #[test]
+    fn mail_server_names_are_checked() {
+        assert_eq!(parse_authserv_ids(" MX.Google.com. , mx.google.com,, spf.example_1.test ").unwrap(), ["mx.google.com", "spf.example_1.test"]);
+        assert_eq!(parse_authserv_ids("  ").unwrap(), Vec::<String>::new());
+        for bad in ["mx google.com", "mx.google.com\r\nX-Evil: 1", "mx;evil", "-mx.test", ".mx.test", "a\tb", "ä.test"] {
+            assert!(parse_authserv_ids(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_authserv_ids(&"a".repeat(254)).is_err());
+        assert!(parse_authserv_ids(&"a".repeat(253)).is_ok());
+        assert!(parse_authserv_ids("a,b,c,d,e").is_ok());
+        assert!(parse_authserv_ids("a,b,c,d,e,f").is_err());
+    }
+
+    fn received(top: &str, from: &str) -> Received {
+        Received { auth_results: vec![top.to_string(), "evil.test; dmarc=pass".to_string()], from_domain: from.to_string() }
+    }
+
+    /// The name offered is the topmost authserv-id that most recent messages carry, from several senders; a header a
+    /// sender wrote further down, a name on only a few messages, or one from just one or two senders is not offered.
+    #[test]
+    fn the_suggestion_is_the_receiving_servers_name_on_most_mail() {
+        let mut recent: Vec<Received> = ["a.test", "b.test", "c.test", "a.test", "d.test"].iter().map(|d| received("mx.google.com; spf=pass", d)).collect();
+        recent.push(Received { auth_results: vec!["forged.test; dmarc=pass".into()], from_domain: "spam.test".into() });
+        recent.push(Received { auth_results: Vec::new(), from_domain: "plain.test".into() });
+        assert_eq!(suggest_authserv_id(&recent).as_deref(), Some("mx.google.com"));
+        // too few
+        assert_eq!(suggest_authserv_id(&recent[..4]), None);
+        // not most of them
+        let mut mixed = recent.clone();
+        mixed.extend((0..5).map(|i| received("other.test; none", &format!("o{i}.test"))));
+        assert_eq!(suggest_authserv_id(&mixed), None);
+        // one sender writing the same forged name many times
+        let flood: Vec<Received> = (0..10).map(|i| received("forged.test; dmarc=pass", if i % 2 == 0 { "spam.test" } else { "SPAM.test" })).collect();
+        assert_eq!(suggest_authserv_id(&flood), None);
+        // a name that can't be one
+        let odd: Vec<Received> = (0..6).map(|i| received("\"mx google.com\"; none", &format!("s{i}.test"))).collect();
+        assert_eq!(suggest_authserv_id(&odd), None);
     }
 
     #[test]
