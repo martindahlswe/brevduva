@@ -1,8 +1,13 @@
 // The update notice shown inside the window (drawn by src/noticeview.ts, from the preload script): which one to show for
 // the updater's state, and the few lines of release notes shown after an update. Nothing here uses Electron, so it can be
-// tested on its own (test/notice.test.ts); src/main.ts wires it to the updater and the window.
+// tested on its own (test/notice.test.ts).
 import { REPO, isNewer, type Release } from "./update.ts";
-import type { UpdateState } from "./updater.ts";
+/** The updater's state (what the Electron app's updater reported). */
+export type UpdateState =
+  | { kind: "idle" }
+  | { kind: "busy"; what: string }
+  | { kind: "available"; version: string; release: Release }    // cannot install itself: the user downloads it
+  | { kind: "ready"; version: string; file: string };           // downloaded and checked: installed when the app quits
 
 /** What the window shows. Links are opened by the main process from its own copy (see main.ts), never from the page. */
 export type Notice =
