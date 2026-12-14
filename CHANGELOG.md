@@ -10,9 +10,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Fixed
 
-- **Moving a data folder from an older 0.x.** The first start of 1.x stopped with "relation … does not exist" when the
-  folder came from a 0.x version that never made one of the tables the move reads (for example `invite_queue`). A table
-  the old database doesn't have now simply has nothing to copy, and the move goes on. Nothing in the old folder changes.
+- **Moving a data folder from an older 0.x.** The first start of 1.x stopped with "relation … does not exist" (or a
+  missing column) when the folder came from a 0.x older than its last version: the move read tables and columns that
+  version never made, such as `invite_queue`. The move now reads the old database as the last 0.x would see it: in a
+  transaction that is rolled back, the old database gets that version's tables and columns, so whatever it lacks reads as
+  empty. Nothing is written to the old folder. Tested on a database with NCMail 0.6.0's tables.
 
 ## [1.2.8] - 2026-12-14
 
