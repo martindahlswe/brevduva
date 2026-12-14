@@ -265,12 +265,40 @@ fn sql_value(v: &Value, blob: bool) -> Result<Sql, String> {
     })
 }
 
+/// NCMail 0.11.3's tables and columns, without indexes: see the file's own header.
+const LAYOUT_0_11_3: &str = include_str!("ncmail-0.11.3-schema.sql");
+
+/// Starts a transaction that gives the old database 0.11.3's tables and columns, for reading; the caller rolls it back.
+/// False (and no transaction) when that fails: the move then reads the database as it is, a missing table as empty.
+fn layout_of_0_11_3(conn: &mut Conn, report: &mut Report) -> bool {
+    if let Err(e) = conn.query("begin read write") {
+        report.notes.push(format!("read as it is, without 0.11.3's tables: {e}"));
+        return false;
+    }
+    match conn.query(LAYOUT_0_11_3) {
+        Ok(_) => true,
+        Err(e) => {
+            let _ = conn.query("rollback");
+            report.notes.push(format!("read as it is, without 0.11.3's tables: {e}"));
+            false
+        }
+    }
+}
+
+/// PostgreSQL's "undefined_table" (42P01): the query names a table this database never had.
+fn no_table(e: &PgError) -> bool {
+    matches!(e, PgError::Server(m) if m.ends_with("(42P01)"))
+}
+
 /// Reads the user's data from the old database into a new store in `into` (a folder; the store is made there).
 pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Report, MoveError> {
     let store = Store::open(into)?;
     let mut report = Report::default();
     // read everything first: the old database is only read, and the new store is written in one go
     let mut read: Vec<(&Copy, Vec<serde_json::Map<String, Value>>)> = Vec::new();
+    // an older 0.x has fewer tables and columns than the ones read here: within a transaction that's rolled back, the old
+    // database gets 0.11.3's (ncmail-0.11.3-schema.sql), so what it lacks reads as empty and nothing is written to it
+    let upgraded = layout_of_0_11_3(conn, &mut report);
     let copies = copies();
     for c in &copies {
         progress(&format!("reading {}", c.table));
@@ -279,7 +307,16 @@ pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Rep
             read.push((c, Vec::new()));
             continue;
         }
-        let rows = conn.query(&format!("select row_to_json(t)::text from ({}) t", c.sql))?;
+        // a table an older 0.x never made (or a table this one reads joins) holds nothing to copy: an empty copy, not a
+        // failed move
+        let rows = match conn.query(&format!("select row_to_json(t)::text from ({}) t", c.sql)) {
+            Err(e) if no_table(&e) => {
+                report.notes.push(format!("nothing to copy for {}: the old database has no such table ({e})", c.table));
+                read.push((c, Vec::new()));
+                continue;
+            }
+            r => r?,
+        };
         let mut objs = Vec::with_capacity(rows.len());
         for r in rows {
             let text = r.into_iter().next().flatten().unwrap_or_default();
@@ -296,10 +333,18 @@ pub fn copy(conn: &mut Conn, into: &Path, progress: &dyn Fn(&str)) -> Result<Rep
         ("server presets (Nextcloud only)", "select count(*) from mail_server_config", "the desktop app has none"),
         ("accounts of other users", "select count(*) from accounts where owner <> ''", "a desktop data folder has only its own user"),
     ] {
-        let n: i64 = conn.query(sql)?.first().and_then(|r| r.first().cloned().flatten()).and_then(|v| v.parse().ok()).unwrap_or(0);
+        // only counted for the report: a table an older 0.x never made has nothing in it
+        let rows = match conn.query(sql) {
+            Err(e) if no_table(&e) => continue,
+            r => r?,
+        };
+        let n: i64 = rows.first().and_then(|r| r.first().cloned().flatten()).and_then(|v| v.parse().ok()).unwrap_or(0);
         if n > 0 {
             report.notes.push(format!("not copied: {n} {what} ({why})"));
         }
+    }
+    if upgraded {
+        conn.query("rollback")?;
     }
     progress("writing the new storage");
     store.with(|db| -> Result<(), MoveError> {
@@ -631,5 +676,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.path().join(OLD).join("PG_VERSION")).unwrap(), "17\n");
         assert!(!d.path().join(FILE).exists() && !d.path().join(WORK).exists() && !d.path().join(KEPT).exists());
         assert_eq!(state(d.path()), State::Move, "tried again at the next start");
+    }
+}
+
+#[cfg(test)]
+mod no_table_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_table_is_recognised_and_other_errors_are_not() {
+        assert!(no_table(&PgError::Server("relation \"invite_queue\" does not exist (42P01)".into())));
+        assert!(!no_table(&PgError::Server("column \"x\" does not exist (42703)".into())));
+        assert!(!no_table(&PgError::Protocol("(42P01)".into())));
+    }
+
+    /// A database from an older 0.x (NCMail 0.6.0's tables: no invite_queue, no calendar_links.collection_id, and so on)
+    /// with one account in it, on a real server: `BREVDUVA_PG_OLD=127.0.0.1:15998 cargo test -p brevduva-migrate --
+    /// --ignored` (user ncmail, no password, database ncmail). The account comes over, and the old database is left as
+    /// it was.
+    #[test]
+    #[ignore]
+    fn a_database_from_an_older_0x_moves_and_stays_as_it_was() {
+        let Ok(at) = std::env::var("BREVDUVA_PG_OLD") else { return };
+        let (host, port) = at.rsplit_once(':').unwrap();
+        let t = pg::Target::Tcp { host: host.into(), port: port.parse().unwrap() };
+        let mut conn = Conn::connect(&t, "ncmail", None, "ncmail").unwrap();
+        let into = std::env::temp_dir().join(format!("brevduva-old0x-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&into);
+        std::fs::create_dir_all(&into).unwrap();
+        let report = copy(&mut conn, &into, &|_| {}).unwrap();
+        assert_eq!(report.rows("accounts"), 1, "{report:?}");
+        assert!(report.notes.iter().all(|n| !n.contains("without 0.11.3")), "{report:?}");
+        let gone = conn.query("select to_regclass('invite_queue') is null").unwrap();
+        assert_eq!(gone, vec![vec![Some("t".into())]], "nothing written to the old database");
+        conn.close();
+        let _ = std::fs::remove_dir_all(&into);
     }
 }
