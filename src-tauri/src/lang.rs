@@ -204,6 +204,7 @@ fn sv(en: &str) -> Option<&'static str> {
         "Choose it in your system's default apps settings instead." => "Välj den i systemets inställningar för standardappar i stället.",
         "Brevduva is already open (its database in {0} is running). Quit the other Brevduva, then open this one again." => "Brevduva är redan öppen (dess databas i {0} körs). Avsluta den andra Brevduva och öppna sedan den här igen.",
         "Brevduva could not start: {0}" => "Brevduva kunde inte starta: {0}",
+        "The key to your stored passwords is kept in this computer's keychain, and it can't be read right now. Unlock the keychain (on Linux, the keyring), then open Brevduva again. A data folder copied from another computer can't be opened without that computer's keychain." => "Nyckeln till dina sparade lösenord finns i den här datorns nyckelring och kan inte läsas just nu. Lås upp nyckelringen och öppna sedan Brevduva igen. En datamapp som har kopierats från en annan dator kan inte öppnas utan den datorns nyckelring.",
         "Moving your settings to the new storage…" => "Flyttar dina inställningar till den nya lagringen…",
         "Your settings could not be moved to the new storage, and nothing was changed: {0}" => "Dina inställningar kunde inte flyttas till den nya lagringen, och inget ändrades: {0}",
         "Download" => "Hämtning",
