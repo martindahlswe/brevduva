@@ -26,7 +26,8 @@ look() { # <package> < its file list
 # 3.2, without lastpipe) and its counts stay
 shopt -s nullglob
 for app in "$bundle"/macos/*.app; do look "$app" < <(cd "$app" && find .); done
-for deb in "$bundle"/deb/*.deb; do look "$deb" < <(dpkg-deb -c "$deb" | grep -o '\./.*'); done
+# the data archive's own names (Tauri's .deb has usr/..., not ./usr/...), not dpkg-deb -c's ls-style columns
+for deb in "$bundle"/deb/*.deb; do look "$deb" < <(dpkg-deb --fsys-tarfile "$deb" | tar -tf -); done
 for rpm in "$bundle"/rpm/*.rpm; do look "$rpm" < <(rpm -qlp "$rpm" 2>/dev/null); done
 for image in "$bundle"/appimage/*.AppImage; do
   abs=$(cd "$(dirname "$image")" && pwd)/$(basename "$image")
