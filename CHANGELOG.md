@@ -6,17 +6,90 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Mail server name (Settings > account).** Each account can now be given the name its own mail server writes when it
+  checks a sender (SPF, DKIM, DMARC). Only results under that name are believed. With Gmail and other providers whose
+  checking server has another name than the incoming mail server, this brings back verified senders, pictures that load
+  by themselves for them, invitation updates and one-click unsubscribe. When it is empty, Brevduva may suggest the name
+  most of your recent Inbox mail was checked under; it is used only once you confirm it. The BREVDUVA_AUTHSERV_ID
+  environment variable still decides over the setting when it is set.
+
 ### Security
 
-- **Passwords over unencrypted connections.** With security "None", the mail password (IMAP, SMTP and filters) is
-  now sent only to this computer or the local network, checked against the address actually connected to. A server on
-  the internet is refused with a plain explanation, so the password can't be read on the way. A mail server that says
-  it takes no password without encryption (LOGINDISABLED) is no longer sent one.
+- **Passwords go only where they were saved for.**
+  - With security "None", the mail password (IMAP, SMTP and filters) is now sent only to this computer or the local
+    network, checked against the address actually connected to. A mail server that says it takes no password without
+    encryption (LOGINDISABLED) is no longer sent one.
+  - Adding an account: servers that a domain's settings file or Thunderbird's list offer without encryption are no
+    longer suggested. Servers found without encryption, or named in DNS records that point outside your domain, are
+    shown for you to check, with a warning, instead of being filled in quietly.
+  - Filters: with "my mail login", the mail password goes only to the account's current mail server, never to one saved
+    before the account moved.
+  - Nextcloud: the sign-in stops if a Nextcloud reached over https answers with plain http sign-in addresses. A sign-in
+    still waiting when you change the address or disconnect is dropped, and its app password is taken back. The
+    connection's password goes only to that Nextcloud: not to calendars still being connected when you disconnect, not
+    to a calendar account left from another Nextcloud, and not to an invitation calendar on another server.
+  - Calendar and contacts servers: a server that redirects to another address or port no longer receives your password
+    there; you are asked to enter that address instead.
+- **Calendar invitations.**
+  - Importing an .ics file never makes your calendar server send invitations: the organizer and the people the file
+    invites are left out, so the events are only your own copies.
+  - Brevduva mails invitations, changes and cancellations only to people you invited from Brevduva on this device (at
+    most as many as one event may have, each with a valid address). If someone else wrote people into an event (a shared
+    calendar, another app, a file), deleting or fixing it no longer mails them from your account, and you are told some
+    people weren't emailed.
+  - Invitations added to your calendar can no longer bring in the sender's alarms, attachments or status, or an answer
+    in your name, through unusual line endings or property names. An invitation that names you as its organizer, under
+    any of your addresses (also those your calendar server knows you by), is not added by itself, and your own answer
+    always starts open.
+  - One message adds at most three invitations by itself; use Add to calendar for more. Turning off adding invitations
+    by themselves now stays off when the calendar's connection is removed or Nextcloud is connected again.
+  - Answering an invitation from a message no longer changes an event that has another organizer, or one the message
+    isn't proven to come from.
+  - Deleting or editing an event offers to delete or change its Talk conversation only when Talk made it for an event,
+    and names the conversation.
+- **Your files on this computer.**
+  - On Linux and macOS the data folder is now open only to you, and the database and its working files are readable only
+    by you. An existing install is tightened the next time Brevduva starts.
+  - The key to your stored passwords: on a new install it is kept in the computer's keychain (Keychain on a Mac,
+    Credential Manager on Windows, the keyring on Linux) instead of a file in the data folder, and a key kept in such a
+    file is moved there. The file is removed only after the keychain gave the key back. A copy of the data folder alone,
+    such as a backup, no longer unlocks your stored passwords. Where there is no keyring the file stays, as before. If
+    the keychain can't be read when Brevduva starts, it says so and stops, instead of starting with a new key.
+  - Attachments waiting to be sent are kept in a folder of your own, used only if it really is yours and closed to
+    others; the hourly clean-up never removes anything from a folder that isn't. The one-time move from 0.12 and the
+    reading of what the page remembered under Electron use new folders only you can open.
+- **brevduva: links.** Archive, Mark as read and Snooze from a notification work only from notifications Brevduva itself
+  showed. A brevduva: link from a web page or another program just opens the message.
+- **Line breaks.** A line break hidden in a received message's ID, a name, an address or a file name can no longer add a
+  line to the headers of mail you send (replies, drafts, read receipts, invitations, key publishing requests); a reply
+  to a message with a broken ID goes without it. Nor can one add lines to a task made from a message, or to the contact
+  you keep when merging duplicates. On Linux, a subject in a notification is shown as plain text.
+- **Who counts as known.** A card in an address book someone else owns (shared with you, or the server's list of
+  everyone), or a starred or answered message in a folder someone shares with you, no longer makes its sender known to
+  the Screener. A contact group member is no longer replaced by a card with the same ID in a shared book; if it can't be
+  told which card is meant, the member shows as missing. Follow-up reminders bring back only your own sent message.
+- **Mail and the window.**
+  - Pictures in mail are shown only from web addresses or from the message itself; one with a relative address, which
+    would have been fetched from the app itself, is dropped.
+  - Forwarding or replying: a block in the original can no longer pass for your own HTML signature, which loaded its
+    pictures even when you had blocked them for that sender.
+  - Writing to a contact or group: a comma, semicolon or angle bracket in a contact's name or address can no longer add a
+    recipient; an address that isn't one is left out.
+  - Dragging onto a folder moves only mail you dragged in Brevduva; a drag from a web page or another app does nothing.
+- **Limits.**
+  - A signed or encrypted mail with a very long boundary no longer keeps the reader busy.
+  - An event with hundreds of reminders no longer floods your notifications: at most 10 are read per event and 20 shown
+    one by one per check; the rest come in one notice.
+  - Indexing message text downloads large messages a few at a time (about 25 MB at once).
+  - Crafted meeting text in an invitation or event can no longer freeze the calendar.
+  - Preparing a new mail in the background now does all its heavy work off the threads the rest of the app runs on.
 
 ### Fixed
 
-- **What the mail server supports.** The app asks the server again what it supports after signing in, so a server
-  that lists fewer features before sign-in no longer leaves moving, quick resync and the rest unused.
+- **What the mail server supports.** The app asks the server again what it supports after signing in, so a server that
+  lists fewer features before sign-in no longer leaves moving, quick resync and the rest unused.
 
 ## [1.2.6] - 2026-12-14
 
