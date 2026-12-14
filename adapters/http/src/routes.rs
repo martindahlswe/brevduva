@@ -318,6 +318,15 @@ pub(crate) async fn set_authserv(State(app): Shared, Path(id): Path<String>, Bod
     answer(app.core.set_authserv(&id, input).await)
 }
 
+/// Whether the window should say that the data key stays in a file (once), and that it has.
+pub(crate) async fn data_key_notice(State(app): Shared) -> Response {
+    answer(app.core.data_key_notice().await)
+}
+
+pub(crate) async fn data_key_notice_seen(State(app): Shared) -> Response {
+    answer(app.core.data_key_notice_seen().await)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct InFolder {

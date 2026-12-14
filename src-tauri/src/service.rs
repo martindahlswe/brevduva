@@ -55,16 +55,22 @@ fn splash(app: &AppHandle, text: &str) {
 /// file stay, as before. A move never risks the key: the plain file goes only once the keychain gave the same key back
 /// the way the next start will read it, and anything else leaves the file as it was.
 ///
-/// Once a key is in the keychain the folder has no other copy, so a start that can't read it (a locked keychain or
-/// keyring, a folder copied from another computer) stops with a plain explanation instead of making a new key, which
-/// would make everything sealed with the old one unreadable for good. A folder with nothing sealed in it yet (no
+/// When the keychain can't be used or the move fails at any step, the app goes on with the key in the file, as before,
+/// says so once in the window (the second value is true then: [`brevduva_core::Core::set_data_key_in_file`]), and tries
+/// the move again at the next start. It never stops for that.
+///
+/// It stops only when there is no file and the keychain has the key (it was kept there before) but can't give it back
+/// (a locked keychain or keyring, a folder copied from another computer): a new key would make everything sealed with
+/// the old one unreadable for good, so it explains what to do instead. A folder with nothing sealed in it yet (no
 /// database) just gets a new key.
-fn data_key(data: &Path) -> Result<[u8; 32], String> {
+fn data_key(data: &Path) -> Result<([u8; 32], bool), String> {
     data_key_in(&keystore::System, data)
 }
 
-fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<[u8; 32], String> {
+fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<([u8; 32], bool), String> {
     let plain = data.join("secret-key");
+    // the key stays in the plain file although this run uses a keychain: said once in the window
+    let mut in_file = false;
     let (text, how) = match keystore::get_in(store, data) {
         Some(k) => {
             // a plain copy of the same key, left by an earlier start that could not remove it
@@ -80,7 +86,10 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<[u8; 32], S
                     Ok(()) => log("moved the data key from the plain secret-key file into the app's own keychain entry"),
                     Err(e) => log(&format!("the data key is in the app's own keychain entry, but secret-key could not be removed: {e}")),
                 },
-                Err(e) => log(&format!("the data key stays in secret-key, as it could not be kept in the keychain: {e}")),
+                Err(e) => {
+                    log(&format!("warning: the data key stays in the plain secret-key file, as it could not be kept in the keychain ({e}); it is tried again at the next start"));
+                    in_file = store.used();
+                }
             }
             (text, "secret-key")
         }
@@ -96,7 +105,7 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<[u8; 32], S
             (key, "secret-key.enc")
         }
         None if store.used() && keystore::kept_before(data) && (data.join(brevduva_core::store::FILE).exists() || data.join("postgres").exists()) => {
-            return Err(crate::lang::tr("The key to your stored passwords is kept in this computer's keychain, and it can't be read right now. Unlock the keychain (on Linux, the keyring), then open Brevduva again. A data folder copied from another computer can't be opened without that computer's keychain.").to_string());
+            return Err(crate::lang::tr(KEY_UNREADABLE).to_string());
         }
         None => {
             let mut k = [0u8; 32];
@@ -106,7 +115,8 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<[u8; 32], S
             match keystore::keep(store, data, &text) {
                 Ok(()) => (text, "a new key, kept in the app's own keychain entry"),
                 Err(e) => {
-                    log(&format!("the new data key goes in a plain secret-key file, as it could not be kept in the keychain: {e}"));
+                    log(&format!("warning: the new data key goes in a plain secret-key file, as it could not be kept in the keychain ({e}); it is tried again at the next start"));
+                    in_file = store.used();
                     let mut o = std::fs::OpenOptions::new();
                     o.write(true).create_new(true);
                     #[cfg(unix)]
@@ -126,8 +136,12 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<[u8; 32], S
         .decode(text.trim())
         .ok()
         .and_then(|k| <[u8; 32]>::try_from(k).ok())
+        .map(|k| (k, in_file))
         .ok_or_else(|| format!("the key in {} is not one Brevduva made", data.display()))
 }
+
+/// Said when the start stops: the keychain has the key and can't give it back, and there is no key file.
+const KEY_UNREADABLE: &str = "The key to your stored passwords is kept in this computer's keychain, and it can't be read right now. Unlock the keychain (on Linux, start the keyring or secret service), then open Brevduva again. If you kept a copy of this data folder's key file (secret-key), you can put it back in the folder instead. A data folder copied from another computer can't be opened without that computer's keychain or its key file.";
 
 /// The PostgreSQL programs (only for moving 0.12's data) and the web build: the app's resources, or the repository's
 /// (BREVDUVA_PG_BIN and BREVDUVA_WEB say where else).
@@ -155,7 +169,7 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
         return Err(format!("{} is missing: build the page first (pnpm --dir ui build)", web.join("index.html").display()));
     }
     let d = data.clone();
-    let key = tauri::async_runtime::spawn_blocking(move || data_key(&d)).await.map_err(|e| e.to_string())??;
+    let (key, key_in_file) = tauri::async_runtime::spawn_blocking(move || data_key(&d)).await.map_err(|e| e.to_string())??;
 
     // 0.12's database, kept by the move for going back, removed once it's 90 days old
     match brevduva_migrate::remove_kept(&data, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)) {
@@ -203,6 +217,10 @@ pub async fn start(app: &AppHandle) -> Result<String, String> {
     });
 
     let core = brevduva_core::Core::open(&data, key).await.map_err(|e| format!("could not open the mail storage: {e}"))?;
+    // the window says once that the key stays in a file (and forgets it once the key is in the keychain)
+    if let Err(e) = core.set_data_key_in_file(key_in_file).await {
+        log(&format!("could not note where the data key is: {e}"));
+    }
     // the checks' big mailbox (core/src/seed.rs), in bench builds only
     #[cfg(feature = "bench")]
     if let Some(n) = std::env::var("BREVDUVA_BENCH_SEED").ok().and_then(|v| v.parse::<u32>().ok()) {
@@ -385,6 +403,8 @@ mod tests {
         none: bool,
         /// Takes the key but gives nothing back (locked, or another computer's).
         locked: std::cell::Cell<bool>,
+        /// Gives back something other than what it was given.
+        wrong: bool,
     }
 
     impl keystore::Backend for Keychain {
@@ -395,7 +415,8 @@ mod tests {
             if self.locked.get() {
                 return None;
             }
-            self.entries.borrow().get(&format!("{service}|{account}")).cloned()
+            let got = self.entries.borrow().get(&format!("{service}|{account}")).cloned();
+            if self.wrong { got.map(|k| format!("{k}x")) } else { got }
         }
         fn set(&self, service: &str, account: &str, key: &str) -> Result<(), String> {
             if self.none {
@@ -415,20 +436,23 @@ mod tests {
     #[test]
     fn a_new_folders_key_is_kept_in_the_keychain_not_beside_the_data() {
         let (d, chain) = (folder("new"), Keychain::default());
-        let key = data_key_in(&chain, &d).unwrap();
+        let (key, said) = data_key_in(&chain, &d).unwrap();
+        assert!(!said, "nothing to say: the key is in the keychain");
         assert!(!d.join("secret-key").exists(), "no plain copy in the folder");
         assert_eq!(chain.entries.borrow().len(), 1);
-        assert_eq!(data_key_in(&chain, &d).unwrap(), key, "the next start reads the same key");
+        assert_eq!(data_key_in(&chain, &d).unwrap().0, key, "the next start reads the same key");
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// First start without a keychain that works: the new key goes in the file, as before, and the window says so.
     #[test]
-    fn without_a_keychain_a_new_key_goes_in_the_plain_file_as_before() {
+    fn without_a_keychain_a_new_key_goes_in_the_plain_file_and_it_is_said() {
         let d = folder("nokeyring");
         let chain = Keychain { none: true, ..Default::default() };
-        let key = data_key_in(&chain, &d).unwrap();
+        let (key, said) = data_key_in(&chain, &d).unwrap();
         assert!(d.join("secret-key").is_file());
-        assert_eq!(data_key_in(&chain, &d).unwrap(), key);
+        assert!(said, "the window says the key is in a file");
+        assert_eq!(data_key_in(&chain, &d).unwrap(), (key, true));
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -437,25 +461,46 @@ mod tests {
         let (d, chain) = (folder("move"), Keychain::default());
         let text = STANDARD.encode([9u8; 32]);
         std::fs::write(d.join("secret-key"), format!("{text}\n")).unwrap();
-        assert_eq!(data_key_in(&chain, &d).unwrap(), [9u8; 32]);
+        assert_eq!(data_key_in(&chain, &d).unwrap().0, [9u8; 32]);
         assert!(!d.join("secret-key").exists(), "the plain file goes once the keychain has the key");
         assert_eq!(chain.entries.borrow().values().next().map(String::as_str), Some(text.as_str()));
-        assert_eq!(data_key_in(&chain, &d).unwrap(), [9u8; 32]);
+        assert_eq!(data_key_in(&chain, &d).unwrap().0, [9u8; 32]);
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// A keychain that can't be used or read (no secret service, locked, access denied after an update), with the key
+    /// still in its file: the app starts with the file as before, says so, and tries the move again next time.
     #[test]
-    fn a_move_the_keychain_cant_give_back_keeps_the_plain_file() {
-        let (d, chain) = (folder("readback"), Keychain::default());
-        chain.locked.set(true);
+    fn a_keychain_that_cant_be_used_keeps_the_file_and_starts() {
+        let d = folder("unusable");
         std::fs::write(d.join("secret-key"), STANDARD.encode([5u8; 32])).unwrap();
-        assert_eq!(data_key_in(&chain, &d).unwrap(), [5u8; 32]);
-        assert!(d.join("secret-key").is_file(), "kept, as the keychain gave nothing back");
-        assert_eq!(data_key_in(&chain, &d).unwrap(), [5u8; 32]);
-
-        // without a keyring at all, the same
         let chain = Keychain { none: true, ..Default::default() };
-        assert_eq!(data_key_in(&chain, &d).unwrap(), [5u8; 32]);
+        assert_eq!(data_key_in(&chain, &d).unwrap(), ([5u8; 32], true));
+        assert!(d.join("secret-key").is_file());
+        // locked: it may take the key but gives nothing back
+        let chain = Keychain::default();
+        chain.locked.set(true);
+        assert_eq!(data_key_in(&chain, &d).unwrap(), ([5u8; 32], true));
+        assert!(d.join("secret-key").is_file(), "kept, as the keychain gave nothing back");
+        // the next start, with the keychain working again: moved, and nothing more to say
+        chain.locked.set(false);
+        assert_eq!(data_key_in(&chain, &d).unwrap(), ([5u8; 32], false));
+        assert!(!d.join("secret-key").exists());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// The move failing at any step (the keychain refuses to keep it, or gives back another key) never removes the file.
+    #[test]
+    fn a_move_that_fails_at_any_step_keeps_the_file() {
+        let d = folder("readback");
+        std::fs::write(d.join("secret-key"), STANDARD.encode([6u8; 32])).unwrap();
+        let chain = Keychain { wrong: true, ..Default::default() };
+        assert_eq!(data_key_in(&chain, &d).unwrap(), ([6u8; 32], true));
+        assert!(d.join("secret-key").is_file(), "kept, as the key given back was not the same");
+        assert_eq!(data_key_in(&chain, &d).unwrap(), ([6u8; 32], true), "and tried again, still from the file");
+        assert!(d.join("secret-key").is_file());
+        let chain = Keychain { none: true, ..Default::default() };
+        assert_eq!(data_key_in(&chain, &d).unwrap(), ([6u8; 32], true));
         assert!(d.join("secret-key").is_file());
         let _ = std::fs::remove_dir_all(d);
     }
@@ -463,13 +508,14 @@ mod tests {
     #[test]
     fn a_kept_key_that_cant_be_read_is_never_replaced_with_a_new_one() {
         let (d, chain) = (folder("locked"), Keychain::default());
-        let key = data_key_in(&chain, &d).unwrap();
+        let key = data_key_in(&chain, &d).unwrap().0;
         std::fs::write(d.join(brevduva_core::store::FILE), b"").unwrap();
         chain.locked.set(true);
-        assert!(data_key_in(&chain, &d).is_err(), "a new key would make what is sealed unreadable");
+        let e = data_key_in(&chain, &d).expect_err("a new key would make what is sealed unreadable");
+        assert!(e.contains("secret-key") && e.contains("Unlock the keychain"), "{e}");
         assert!(!d.join("secret-key").exists());
         chain.locked.set(false);
-        assert_eq!(data_key_in(&chain, &d).unwrap(), key, "once unlocked, the same key");
+        assert_eq!(data_key_in(&chain, &d).unwrap().0, key, "once unlocked, the same key");
 
         // a folder with nothing sealed in it yet may start anew
         std::fs::remove_file(d.join(brevduva_core::store::FILE)).unwrap();

@@ -55,8 +55,10 @@ All notable changes to Brevduva are documented here. The format follows
   - The key to your stored passwords: on a new install it is kept in the computer's keychain (Keychain on a Mac,
     Credential Manager on Windows, the keyring on Linux) instead of a file in the data folder, and a key kept in such a
     file is moved there. The file is removed only after the keychain gave the key back. A copy of the data folder alone,
-    such as a backup, no longer unlocks your stored passwords. Where there is no keyring the file stays, as before. If
-    the keychain can't be read when Brevduva starts, it says so and stops, instead of starting with a new key.
+    such as a backup, no longer unlocks your stored passwords. When the keychain can't be used (no keyring, locked,
+    access refused) or the move fails, Brevduva goes on with the file as before, says so once, and tries again at the
+    next start. It stops, with an explanation of what to do, only when the key is in the keychain, can't be read from
+    it, and there is no key file: starting with a new key would make what is stored unreadable.
   - Attachments waiting to be sent are kept in a folder of your own, used only if it really is yours and closed to
     others; the hourly clean-up never removes anything from a folder that isn't. The one-time move from 0.12 and the
     reading of what the page remembered under Electron use new folders only you can open.
