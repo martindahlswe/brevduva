@@ -6,6 +6,50 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Revoked OpenPGP keys.** When you import a key its owner has revoked, the copy you keep is now marked as revoked:
+  it is no longer used to encrypt or sign, the key list says "revoked", and an older copy without the revocation
+  doesn't undo it. A revocation that comes with mail (in an Autocrypt header) or from the owner's mail provider
+  (WKD) does the same. Signatures made with a revoked key or subkey no longer show as valid.
+- **OpenPGP subkeys.** A signature by a subkey now counts only when the owner's key bound that subkey for signing and
+  the subkey confirmed it. A subkey added to a copy of someone's key, or meant only for encryption, no longer makes
+  a signature look like theirs.
+- **S/MIME certificate chains.** Outside a Mac, a certificate chain now holds for email only when every authority on
+  it allows the signer's address and name (name constraints), is meant for email, and has no critical part the app
+  doesn't understand. On a Mac, macOS judges the chain, as before.
+- **Revoked and distrusted S/MIME certificates.** The app asks no one over the network whether a certificate was
+  revoked, but it now uses what the computer already knows: on a Mac, what macOS knows about revoked certificates;
+  on Windows, the "Untrusted Certificates" stores; on Linux, certificates the shared NSS database marks as
+  distrusted. Such a certificate never shows as valid, even if it is in your contacts.
+- **Certificates kept on the computer.** A certificate that is merely kept on the computer (mail programs keep every
+  one they see) no longer counts as trusted for its addresses. On Windows only "Trusted People" counts, and on Linux
+  only certificates the NSS database trusts for email. On a Mac, macOS decides, including what you set in Keychain
+  Access ("Always Trust", "Never Trust").
+- **Sender checks (SPF, DKIM, DMARC).** The results are now believed only from your own mail server: the
+  Authentication-Results header whose server name is your account's mail server (or one set in
+  BREVDUVA_AUTHSERV_ID). A sender can write that header into a message too, so one from any other name counts for
+  nothing. This decides whether pictures load for known senders, whether an invitation can update your calendar,
+  and whether one-click unsubscribe is offered. The header is also read more strictly. Nothing written in its
+  comments or quoted text counts. A DMARC pass counts only for the sender's own domain. A message that names several
+  senders never counts as checked. The result is worked out again each time a message is opened, so a change of
+  server applies to mail read before.
+
+### Changed
+
+- **OpenPGP v6 and GnuPG.** Mail encrypted to a v6 key (RFC 9580) can now be decrypted, and so can mail from GnuPG
+  2.3 and later that uses its own encryption mode (OCB). New-style encryption (SEIPDv2) is used only when every
+  recipient supports it, so GnuPG users can still read what you send them.
+- **S/MIME.** The signature's digest label (micalg) now names the digest really used (SHA-384 or SHA-512 for the
+  larger EC keys). Decryption skips recipient entries it can't read instead of failing. On a Mac, whether a signer's
+  certificate is trusted for email is decided by macOS, with its email roots and yours in Keychain Access.
+
+### Fixed
+
+- **Linux start menu.** Brevduva now appears under Internet and Office (Network, Email) instead of "Lost & Found" in
+  KDE Plasma and other menus. The menu entry describes it as "Mail, calendar and contacts for Nextcloud", and its
+  icons come in the standard sizes (32, 128, 256 and 512 pixels).
+
 ## [1.2.5] - 2026-12-13
 
 ### Fixed
