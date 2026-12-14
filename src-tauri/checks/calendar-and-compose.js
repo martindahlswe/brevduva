@@ -1,6 +1,6 @@
 // The calendar and the composer under load (docs/webview-spike.md), run inside the page in both shells, as
 // heavy-screens.js is: node checks/bench-heavy.mjs <dir> [runs] calendar-and-compose.js
-// Needs a data folder from legacy/seed.mjs (303 events this week, 2,703 over three months).
+// Needs a seeded data folder (until 1.3 from legacy/seed.mjs; BREVDUVA_BENCH_SEED seeds the Inbox, not the events) (303 events this week, 2,703 over three months).
 //
 //  1. Calendar: the week view from the click on Calendar until its events are drawn, then scrolling its hours; the
 //     month view and the day view from the click on their buttons

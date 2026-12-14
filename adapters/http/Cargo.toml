@@ -15,7 +15,6 @@ bench = ["brevduva-core/bench"]
 
 [dependencies]
 brevduva-core = { workspace = true }
-brevduva-migrate = { workspace = true }
 axum = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }

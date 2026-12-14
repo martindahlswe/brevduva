@@ -11,18 +11,14 @@ rust-version = "1.80"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-# the mail service (phase 2 step 12): the core, its routes on loopback, and moving 0.12's data over
+# the mail service (phase 2 step 12): the core and its routes in the app
 brevduva-core = { workspace = true }
 brevduva-http = { workspace = true }
 brevduva-tauri-adapter = { workspace = true }
-brevduva-migrate = { workspace = true }
 tauri = { version = "2", features = ["macos-private-api", "devtools", "tray-icon", "image-png", "webview-data-url"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
-axum = "0.8"
-reqwest = { version = "0.13", default-features = false, features = ["stream"] }
-futures-util = "0.3"
 rand = "0.9"
 base64 = "0.22"
 rusqlite = { workspace = true }
@@ -31,12 +27,21 @@ open = "5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rfd = "0.18"
 rusty-leveldb = "4.0.2"
+# reading the data key Electron kept with safeStorage (safestorage.rs): the versions core/secure uses
+aes = { workspace = true }
+cbc = { workspace = true }
+aes-gcm = { workspace = true }
+sha1 = { workspace = true }
+pbkdf2 = { workspace = true }
 tauri-plugin-single-instance = "2"
 # rustls with ring, as the rest of the app (main.rs sets ring as the provider), so no OpenSSL to link to on Linux
 tauri-plugin-updater = { version = "2.12.0", default-features = false, features = ["rustls-tls", "system-proxy", "zip"] }
 rustls = { workspace = true }
 # the system-wide New Message shortcut (quick.rs); 2.3, the last before the plugin needs Rust 1.90
 tauri-plugin-global-shortcut = "2.3"
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # the app's own keychain entry for the data key (keystore.rs)

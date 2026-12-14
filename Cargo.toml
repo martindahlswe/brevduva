@@ -14,7 +14,6 @@ members = [
   "core/llm",
   "adapters/http",
   "adapters/tauri",
-  "migrate",
 ]
 default-members = ["src-tauri"]
 
@@ -35,7 +34,6 @@ brevduva-sieve = { path = "core/sieve" }
 brevduva-nextcloud = { path = "core/nextcloud" }
 brevduva-llm = { path = "core/llm" }
 brevduva-core = { path = "core" }
-brevduva-migrate = { path = "migrate" }
 brevduva-http = { path = "adapters/http" }
 brevduva-tauri-adapter = { path = "adapters/tauri" }
 

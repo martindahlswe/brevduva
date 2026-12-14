@@ -1,15 +1,12 @@
-//! The mail service inside the app (phase 2 step 12): the Rust core, in place of 0.12's launcher (legacy/backend.mjs,
-//! which started PostgreSQL and NCMail's service with Node). There is no port: the window's page is on the app's own
-//! scheme, whose requests the Tauri adapter answers in-process (adapters/tauri), its live updates come over a channel
-//! (the `events` command), and the tray and the notifications ask the same routes in-process.
+//! The mail service inside the app (phase 2 step 12): the Rust core, in place of 0.12's launcher (which started
+//! PostgreSQL and NCMail's service with Node). There is no port: the window's page is on the app's own scheme, whose
+//! requests the Tauri adapter answers in-process (adapters/tauri), its live updates come over a channel (the `events`
+//! command), and the tray and the notifications ask the same routes in-process.
 //!
-//! On the first start after 0.12 the data folder still has `postgres/`: its data is moved into SQLite first
-//! (brevduva-migrate), with the progress in the window, and then the core opens. The launcher's other jobs come along:
-//! the data key (the app's keychain entry, else 0.12's plain file, else Electron's safeStorage, else a new one), people's
-//! certificates from this computer's certificate store (certstore.rs, now, every ten minutes and when the window comes
-//! to the front), and the web build, served by the same routes.
-//!
-//! `BREVDUVA_BACKEND=node` still starts the old launcher, to compare with.
+//! A data folder from 0.x that no 1.x moved yet never gets here: main.rs shows oldfolder.rs's screen instead. The
+//! launcher's other jobs come along: the data key (the app's keychain entry, else 0.12's plain file, else Electron's
+//! safeStorage, else a new one), people's certificates from this computer's certificate store (certstore.rs, now, every
+//! ten minutes and when the window comes to the front), and the web build, served by the same routes.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,19 +27,6 @@ pub struct Running {
 /// The core's routes, once it runs.
 pub fn adapter(app: &AppHandle) -> Option<Adapter> {
     app.state::<Shared>().core.lock().unwrap().as_ref().map(|r| r.adapter.clone())
-}
-
-/// Whether this start uses the Rust core (the default) or 0.12's launcher.
-pub fn rust() -> bool {
-    std::env::var("BREVDUVA_BACKEND").map(|b| b != "node").unwrap_or(true)
-}
-
-/// A line in the window while it starts (the splash's text).
-fn splash(app: &AppHandle, text: &str) {
-    if let Some(w) = app.get_webview_window(MAIN) {
-        let t = serde_json::to_string(text).unwrap_or_default();
-        let _ = w.eval(format!("(document.getElementById('t') || {{}}).textContent = {t}"));
-    }
 }
 
 /// The key that encrypts stored passwords: the app's own keychain entry (kept since 0.12), else the plain file 0.12
@@ -96,7 +80,7 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<([u8; 32], 
         None if data.join("secret-key.enc").is_file() => {
             // Electron's safeStorage (0.11 and before; and on Linux without a keyring the app's own entry can't be kept,
             // so it's read from there each time): read, then kept in the app's own entry where there is one, as 0.12 did
-            let (key, how) = brevduva_migrate::safestorage::read_data_key(data).map_err(|e| format!("could not read the data key Electron kept: {e}"))?;
+            let (key, how) = crate::safestorage::read_data_key(data).map_err(|e| format!("could not read the data key Electron kept: {e}"))?;
             log(&format!("read the key with {how}"));
             match keystore::keep(store, data, &key) {
                 Ok(()) => log("the key is now kept in the app's own keychain entry"),
@@ -143,64 +127,36 @@ fn data_key_in(store: &dyn keystore::Backend, data: &Path) -> Result<([u8; 32], 
 /// Said when the start stops: the keychain has the key and can't give it back, and there is no key file.
 const KEY_UNREADABLE: &str = "The key to your stored passwords is kept in this computer's keychain, and it can't be read right now. Unlock the keychain (on Linux, start the keyring or secret service), then open Brevduva again. If you kept a copy of this data folder's key file (secret-key), you can put it back in the folder instead. A data folder copied from another computer can't be opened without that computer's keychain or its key file.";
 
-/// The PostgreSQL programs (only for moving 0.12's data) and the web build: the app's resources, or the repository's
-/// (BREVDUVA_PG_BIN and BREVDUVA_WEB say where else).
-fn parts(app: &AppHandle) -> (PathBuf, PathBuf) {
+/// The web build: the app's resources, or the repository's (BREVDUVA_WEB says where else).
+fn web_build(app: &AppHandle) -> PathBuf {
     match bundled(app) {
-        Some(res) => (res.join("postgres").join("bin"), res.join("web")),
-        None => {
-            let root = repo_root();
-            let pg = std::env::var_os("BREVDUVA_PG_BIN").map(PathBuf::from).unwrap_or_else(|| root.join("resources").join("postgres").join("bin"));
-            (pg, std::env::var_os("BREVDUVA_WEB").map(PathBuf::from).unwrap_or_else(|| root.join("ui").join("dist")))
-        }
+        Some(res) => res.join("web"),
+        None => std::env::var_os("BREVDUVA_WEB").map(PathBuf::from).unwrap_or_else(|| repo_root().join("ui").join("dist")),
     }
 }
 
-/// Moves 0.12's data over if it's there and opens the core. Returns the page's origin (the app's own scheme).
+/// Opens the core. Returns the page's origin (the app's own scheme).
 pub async fn start(app: &AppHandle) -> Result<String, String> {
     let data = data_dir(app);
     log(&format!("data folder: {}", data.display()));
-    #[cfg(unix)]
-    if crate::folder_in_use(&data).is_some() {
-        return Err(crate::lang::trf("Brevduva is already open (its database in {0} is running). Quit the other Brevduva, then open this one again.", &[&data.display().to_string()]));
-    }
-    let (pg_bin, web) = parts(app);
+    let web = web_build(app);
     if !web.join("index.html").is_file() {
         return Err(format!("{} is missing: build the page first (pnpm --dir ui build)", web.join("index.html").display()));
     }
     let d = data.clone();
     let (key, key_in_file) = tauri::async_runtime::spawn_blocking(move || data_key(&d)).await.map_err(|e| e.to_string())??;
 
-    // 0.12's database, kept by the move for going back, removed once it's 90 days old
-    match brevduva_migrate::remove_kept(&data, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)) {
+    // a move 1.x finished but stopped before renaming postgres/: renamed now, as 1.x would have (oldfolder.rs)
+    if crate::oldfolder::look(&data) == crate::oldfolder::Folder::Moved {
+        match crate::oldfolder::finish_move(&data) {
+            Ok(()) => log("renamed postgres/ to postgres-before-1.0/: its data was moved over before"),
+            Err(e) => log(&format!("could not rename postgres/, whose data was moved over before: {e}")),
+        }
+    }
+    // 0.x's database, kept by 1.x's move for going back, removed once it's 90 days old (leftovers.rs)
+    match crate::leftovers::remove_kept_database(&data, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)) {
         Ok(gone) => gone.iter().for_each(|p| log(&format!("removed the old database kept since the move: {}", p.display()))),
         Err(e) => log(&format!("could not remove the old database kept since the move: {e}")),
-    }
-    // 0.12's data, moved over once (in the window: "Moving your settings to the new storage…")
-    if brevduva_migrate::state(&data) != brevduva_migrate::State::Nothing {
-        let (d, a) = (data.clone(), app.clone());
-        let moved = tauri::async_runtime::spawn_blocking(move || {
-            brevduva_migrate::run(&d, &pg_bin, &|step| {
-                log(&format!("moving data: {step}"));
-                splash(&a, crate::lang::tr("Moving your settings to the new storage…"));
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| {
-            log(&format!("moving the data over failed: {e}"));
-            crate::lang::trf("Your settings could not be moved to the new storage, and nothing was changed: {0}", &[&e.to_string()])
-        })?;
-        if let Some(r) = moved {
-            let rows: Vec<String> = r.copied.iter().filter(|(_, n)| *n > 0).map(|(t, n)| format!("{t} {n}")).collect();
-            log(&format!("moved the data over: {}", rows.join(", ")));
-            for n in &r.notes {
-                log(n);
-            }
-        } else if brevduva_migrate::state(&data) == brevduva_migrate::State::Both {
-            log("postgres/ is there beside storage that didn't come from it: both left as they are");
-        }
-        splash(app, "");
     }
 
     // what goes wrong in the background, in the logs folder as under 0.12

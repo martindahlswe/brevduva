@@ -88,8 +88,8 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 static LAUNCH: LazyLock<i64> = LazyLock::new(|| chrono::Utc::now().timestamp_millis());
 
 /// Asks the service what to announce and withdraws what has been read; called with each reading of the unread count.
-pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::tray::Service) {
-    let got = service.json(client, true, "/api/desktop/notifications").await;
+pub async fn check(app: &AppHandle, service: &crate::tray::Service) {
+    let got = service.json(true, "/api/desktop/notifications").await;
     let Some(n) = got else { return };
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let fresh: Vec<&Value> = n["new"].as_array().map(|a| a.iter().filter(|m| m["id"].is_string()).collect()).unwrap_or_default();
@@ -125,13 +125,13 @@ pub async fn check(app: &AppHandle, client: &reqwest::Client, service: &crate::t
 }
 
 /// Event reminders: asks the service at the turn of each minute (a little after, so an alarm at 12:50:00 is due).
-pub async fn remind(app: AppHandle, client: reqwest::Client) {
+pub async fn remind(app: AppHandle) {
     loop {
         let now = chrono::Utc::now().timestamp_millis();
         let wait = 60_000 - now.rem_euclid(60_000) + 300;
         tokio::time::sleep(Duration::from_millis(wait as u64)).await;
         let Some(service) = crate::tray::service(&app) else { continue };
-        let Some(r) = service.json(&client, true, "/api/desktop/reminders").await else { continue };
+        let Some(r) = service.json(true, "/api/desktop/reminders").await else { continue };
         let due = r["due"].as_array().cloned().unwrap_or_default();
         let missed = r["missed"].as_array().cloned().unwrap_or_default();
         if !due.is_empty() || !missed.is_empty() {
@@ -366,7 +366,7 @@ pub(crate) fn replied(app: &AppHandle, id: &str, text: &str) {
 async fn send(app: &AppHandle, path: &str, body: Value) -> Option<Value> {
     for _ in 0..120 {
         if let Some(service) = crate::tray::service(app) {
-            return service.post(&reqwest::Client::new(), path, &body).await;
+            return service.post(path, &body).await;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

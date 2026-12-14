@@ -1,6 +1,6 @@
 //! A big mailbox for the checks, without a mail server (bench builds only: the `bench` feature): the first account's
 //! Inbox filled the way a sync fills it (`store_rows`, so threads and contacts too), and a heavy HTML newsletter at the
-//! top whose body is cached, so the reader opens it offline. The same mailbox as 0.12's `legacy/seed.mjs`: names,
+//! top whose body is cached, so the reader opens it offline. The same mailbox as 0.12's `legacy/seed.mjs` (gone in 1.3): names,
 //! subjects and dates vary over three years; 4% unread, 3% starred, 10% with attachments. For checks/heavy-screens.js
 //! (BREVDUVA_BENCH_SEED in the shell) and the 500,000-header speed check.
 

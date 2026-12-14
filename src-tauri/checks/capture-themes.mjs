@@ -1,5 +1,5 @@
 // Pictures of every theme in both shells, side by side (docs/webview-spike.md). From src-tauri/:
-//   node checks/capture-themes.mjs <dir> [script]   (needs <dir>/seeded from legacy/seed.mjs, and the bench build)
+//   node checks/capture-themes.mjs <dir> [script]   (needs <dir>/seeded, a seeded data folder, and the bench build: BREVDUVA_BENCH_SEED)
 // The script is themes.js (every theme) by default, or views.js (every view and Settings page).
 // Runs checks/themes.js in each shell; each time the script says "capture <theme>" the page is photographed by its own
 // engine, needing no screen-recording permission: the Tauri spike with WebKit's snapshot (spike_snapshot), Electron
