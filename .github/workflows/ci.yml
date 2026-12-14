@@ -31,7 +31,8 @@ jobs:
     # A pull request that changes only documentation (docs/, any .md file, CHANGELOG.md included) or nix/source.json
     # can't change what the packages, the app or the data move do: those jobs are skipped for it (a skipped job counts
     # as passed). The Nix job runs only when the Nix files or this workflow change: it builds the released package
-    # that nix/source.json names, not this checkout. Pushes to main run everything.
+    # that nix/source.json names, not this checkout. A push to main is judged the same way, by the commit it adds
+    # (squash merges: one commit each), so merging a Nix or docs change doesn't wait for a Mac.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -39,15 +40,18 @@ jobs:
       nix: ${{ steps.diff.outputs.nix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
-          # the pull request's merge commit and its first parent, main as it is now
+          # a pull request: its merge commit and its first parent, main as it is now; a push to main: the new commit
+          # and the one before it
           fetch-depth: 2
       - id: diff
         name: The files changed
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+          # a push of more than one commit (main only takes squash merges, so not expected): check everything
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$(git rev-parse HEAD^1 2>/dev/null)" != "$BEFORE" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"; echo "nix=true" >> "$GITHUB_OUTPUT"; exit 0
           fi
           files="$(git diff --name-only HEAD^1 HEAD)"

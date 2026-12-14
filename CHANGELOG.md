@@ -26,6 +26,15 @@ All notable changes to Brevduva are documented here. The format follows
 - The Electron app's leftovers (`src/`, its build and packaging) and the `BREVDUVA_BACKEND=node` comparison mode.
 - The `ncmail/` submodule. The comparison tests hold the Rust service to the answers NCMail 0.11.3 gave, recorded once
   and kept in the repository, and the throwaway test servers live in `testing/` (`pnpm test:up`).
+## [1.2.9] - 2026-12-14
+
+### Fixed
+
+- **Moving a data folder from an older 0.x.** The first start of 1.x stopped with "relation … does not exist" (or a
+  missing column) when the folder came from a 0.x older than its last version: the move read tables and columns that
+  version never made, such as `invite_queue`. The move now reads the old database as the last 0.x would see it: in a
+  transaction that is rolled back, the old database gets that version's tables and columns, so whatever it lacks reads as
+  empty. Nothing is written to the old folder. Tested on a database with NCMail 0.6.0's tables.
 
 ## [1.2.8] - 2026-12-14
 
@@ -795,6 +804,7 @@ The first release as Brevduva, a project of its own.
 
 [Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.0...HEAD
 [1.3.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.0
+[1.2.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9
 [1.2.8]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.8
 [1.2.7]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.7
 [1.2.6]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.6
