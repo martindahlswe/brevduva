@@ -138,6 +138,8 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm build
+      - name: The built service names itself Brevduva
+        run: pnpm test:built
       - name: The packages (unsigned, with the checks' hooks of the bench feature, so the start check uses this build)
         shell: bash
         env:
