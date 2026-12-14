@@ -6,6 +6,8 @@
 pub mod autocrypt;
 pub mod der;
 pub mod keys;
+#[cfg(target_os = "macos")]
+pub mod mactrust;
 pub mod mime;
 pub mod pgp;
 pub mod smime;

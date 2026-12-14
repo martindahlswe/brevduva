@@ -137,9 +137,10 @@ impl Core {
                     })
                 } else {
                     let sig = smime::smime_sign(&bytes, &own).map_err(failed)?;
+                    let micalg = smime::smime_micalg(&own).map_err(failed)?;
                     mime::assemble_signed(&outer, &entity, SignedPart {
                         protocol: "application/pkcs7-signature",
-                        micalg: "sha-256",
+                        micalg,
                         sig_type: "application/pkcs7-signature",
                         sig_name: "smime.p7s",
                         signature: &sig,

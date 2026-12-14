@@ -407,6 +407,24 @@ impl Core {
         Ok(out)
     }
 
+    /// The authserv-ids of the account's own receiving server, whose Authentication-Results are believed: the ones
+    /// set in the environment, and the account's mail server's host name (the name such servers usually write).
+    pub(crate) async fn trusted_authserv_ids(&self, account_id: &str) -> Result<Vec<String>, Error> {
+        let a = account_id.to_string();
+        let host: Option<String> = self.read(move |c| c.query_row("select imap_host from accounts where id = ?1", [a], |r| r.get(0)).optional()).await?;
+        let mut ids = auth::configured_authserv_ids();
+        ids.extend(host.map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()));
+        Ok(ids)
+    }
+
+    /// What the account's receiving server said about the sender, worked out from the headers each time it's asked.
+    pub(crate) async fn auth_of(&self, account_id: &str, h: &body::BodyHeaders) -> Result<AuthResult, Error> {
+        let trusted = self.trusted_authserv_ids(account_id).await?;
+        let mut a = auth::parse_auth(&h.auth_results, h.received_spf.as_deref(), &trusted);
+        a.several_from = h.from_count > 1;
+        Ok(a)
+    }
+
     async fn own_addresses(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let a = account_id.to_string();
         self.read(move |c| c.prepare("select lower(email) from identities where account_id = ?1")?.query_map([a], |r| r.get(0))?.collect()).await
@@ -454,7 +472,7 @@ impl Core {
             self.safe_html_of(&m, &mut b).await?
         };
         let h = &b.body.headers;
-        let auth: &AuthResult = &h.auth;
+        let auth: &AuthResult = &self.auth_of(&m.account_id, h).await?;
         let from_domain = domain_of(&m.from_addr);
         let failed = auth::auth_warnings(auth, &from_domain);
         let mut warnings = failed.clone();
@@ -746,7 +764,8 @@ impl Core {
         let m = self.load_message(id).await?;
         let (b, _) = self.body_of(&m).await?;
         let h = &b.body.headers;
-        let offer = listunsub::offer(h.unsubscribe.as_ref(), &h.auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr)
+        let auth = self.auth_of(&m.account_id, h).await?;
+        let offer = listunsub::offer(h.unsubscribe.as_ref(), &auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr)
             .ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
         match offer.method {
             "one-click" => {
@@ -959,6 +978,34 @@ fn cut_utf16(s: &str, units: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The receiving server believed is the account's own mail server (by its host name, as such servers write their
+    /// authserv-id): its result counts, a sender-written one doesn't, and the verdict is worked out at reading time.
+    #[tokio::test]
+    async fn the_accounts_server_is_believed() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let server = |h: &str| crate::accounts::ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
+        let a = core
+            .add_account(crate::accounts::AccountInput {
+                name: "Work".into(),
+                sender_name: None,
+                email: "me@example.com".into(),
+                imap: server("Mail.Example.com"),
+                smtp: server("smtp.example.com"),
+                sync_months: None,
+            })
+            .await
+            .unwrap();
+        let raw = |ar: &str| format!("Authentication-Results: {ar}\r\nFrom: a@bank.test\r\nSubject: hi\r\n\r\nhello\r\n").into_bytes();
+        let verdict = async |ar: &str| {
+            let h = body::parse(&raw(ar)).headers;
+            auth::sender_authenticated(&core.auth_of(&a.id, &h).await.unwrap(), "bank.test")
+        };
+        assert!(verdict("mail.example.com; dmarc=pass header.from=bank.test").await);
+        assert!(!verdict("evil.test; dmarc=pass header.from=bank.test").await);
+        assert!(!verdict("mx.example.com; dmarc=pass header.from=bank.test").await, "only the server's own name");
+    }
 
     #[test]
     fn small_rules() {

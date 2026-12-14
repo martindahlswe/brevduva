@@ -168,6 +168,12 @@ export const EXACT: Record<string, string> = {
     "Signaturen bär på ett eget innehåll, så den intygar inte den del den skickades med.",
   "The signature is correct and the certificate is in your contacts.": "Signaturen är korrekt och certifikatet finns bland dina kontakter.",
   "The signature is correct, but the key had expired.": "Signaturen är korrekt, men nyckeln hade gått ut.",
+  "The signature is correct, but its owner has revoked the key, so it no longer vouches for anything.": "Signaturen är korrekt, men ägaren har återkallat nyckeln, så den intygar inte längre något.",
+  "The signature cannot be trusted: the signing key is not part of the sender's key.": "Signaturen går inte att lita på: nyckeln som gjorde den hör inte till avsändarens nyckel.",
+  "The signature cannot be trusted: the key that made it is not meant for signing.": "Signaturen går inte att lita på: nyckeln som gjorde den är inte avsedd för att signera.",
+  // ---- signing in without encryption (core/mail imap.rs, acl.rs)
+  "The mail server doesn't accept a password on an unencrypted connection. Choose TLS or STARTTLS for it under Security.":
+    "E-postservern tar inte emot lösenord över en okrypterad anslutning. Välj TLS eller STARTTLS för den under Säkerhet.",
   "The signature is correct, but the message has no sender address to tie it to.": "Signaturen är korrekt, men meddelandet har ingen avsändaradress att knyta den till.",
   "The signature is correct, but the certificate contains no email address, so it cannot be tied to the sender.": "Signaturen är korrekt, men certifikatet innehåller ingen e-postadress, så den kan inte knytas till avsändaren.",
   "The signature is correct, but the certificate is not meant for signing email.": "Signaturen är korrekt, men certifikatet är inte avsett för att signera e-post.",
@@ -401,6 +407,16 @@ export const PATTERNS: [RegExp, string][] = [
   // ---- connecting (core/mail lib.rs connect_error, imap.rs, smtp.rs)
   ...perServer("The {S} (\\S+) refused the connection on port (\\d+)\\. Check the port\\.", "{S} $1 vägrade anslutningen på port $2. Kontrollera porten."),
   ...perServer("The {S} (\\S+) did not answer in time\\.", "{S} $1 svarade inte i tid."),
+  // a password over no encryption, to a server on the internet (core/mail lib.rs plain_password_refused)
+  ...[...SERVERS, ["filter (Sieve) server", "filterservern (Sieve)", "Filterservern (Sieve)"] as [string, string, string]].map(([e, s]): [RegExp, string] => [
+    new RegExp(`^Brevduva won't send your password unencrypted to the ${esc(e)} (\\S+): it is on the internet, where it could be read on the way\\. Choose TLS or STARTTLS for it under Security \\("None" is only for this computer and your local network\\)\\.$`),
+    `Brevduva skickar inte ditt lösenord okrypterat till ${s} $1: den finns på internet, där det kan läsas på vägen. Välj TLS eller STARTTLS för den under Säkerhet ("Ingen" är bara för den här datorn och ditt lokala nätverk).`,
+  ]),
+  // ---- a folder renumbered on the server (core/mail mailbox.rs check_uids)
+  [/^The folder "(.+)" was renumbered on the mail server \(its UIDVALIDITY changed\), so the messages Brevduva knows there may now be others\. Nothing was changed\. The folder is being brought up to date; try again in a moment\.$/,
+    'Mappen "$1" har numrerats om på e-postservern (dess UIDVALIDITY ändrades), så meddelandena Brevduva känner till där kan nu vara andra. Inget ändrades. Mappen uppdateras; försök igen om en stund.'],
+  // ---- keys (core/src/keys.rs import)
+  [/^Your copy of the key for (.+) is now marked as revoked and will not be used\.$/, "Din kopia av nyckeln för $1 är nu markerad som återkallad och används inte."],
   ...perServer("The {S} address \"(.+)\" could not be found\\.", "Adressen till {s} \"$1\" kunde inte hittas."),
   ...perServer("Could not connect to the {S} (\\S+): (.+)", "Kunde inte ansluta till {s} $1: $2"),
   ...perServer("A secure connection to the {S} (\\S+) could not be made \\((.+)\\)\\. Check the security setting and the port\\.", "En säker anslutning till {s} $1 kunde inte upprättas ($2). Kontrollera säkerhetsinställningen och porten."),
@@ -479,6 +495,7 @@ export const PATTERNS: [RegExp, string][] = [
   [/^You know someone called (.+) at (.+), but this message comes from a different address \((.+)\)\.$/, "Du känner någon som heter $1 på $2, men det här meddelandet kommer från en annan adress ($3)."],
   [/^The signature is correct\. The certificate was issued by (.+)\.$/, "Signaturen är korrekt. Certifikatet utfärdades av $1."],
   [/^The signature is correct and the certificate is the one (.+) holds for (.+)\.$/, "Signaturen är korrekt och certifikatet är det som $1 har för $2."],
+  [/^The signature is correct, but (.+) marks the certificate as not to be trusted \(it may have been revoked\)\.$/, "Signaturen är korrekt, men $1 markerar certifikatet som att det inte ska litas på (det kan ha återkallats)."],
   [/^The signature is correct, but the certificate belongs to (.+), not the sender \((.+)\)\.$/, "Signaturen är korrekt, men certifikatet tillhör $1, inte avsändaren ($2)."],
   [/^The signature is correct, but the key belongs to (.+), not the sender \((.+)\)\.$/, "Signaturen är korrekt, men nyckeln tillhör $1, inte avsändaren ($2)."],
   [/^The signature is correct, but it was made with a key that came with a message, not the key you have for (.+)\.$/, "Signaturen är korrekt, men den gjordes med en nyckel som kom med ett meddelande, inte den nyckel du har för $1."],

@@ -51,6 +51,8 @@ pub struct ParsedKey {
 #[derive(Debug, Clone, Default)]
 pub struct ParseResult {
     pub keys: Vec<ParsedKey>,
+    /// Keys their owner revoked: not to be added, but they mark a copy already kept as revoked.
+    pub revoked: Vec<ParsedKey>,
     pub errors: Vec<String>,
     pub needs_password: bool,
 }

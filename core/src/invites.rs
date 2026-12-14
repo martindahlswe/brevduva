@@ -239,8 +239,8 @@ fn uid_in_answer(body: &str, answered_from: &str, calendar: &str, uid: &str) -> 
 }
 
 /// The invitations in a message's source (iCalendar, vCalendar 1.0 or Outlook's winmail.dat), each as iCalendar, with
-/// who sent it and whether the receiving server proved that.
-fn read_message(raw: &[u8]) -> (Vec<String>, String, bool) {
+/// who sent it and whether the receiving server (one of the `trusted` authserv-ids) proved that.
+fn read_message(raw: &[u8], trusted: &[String]) -> (Vec<String>, String, bool) {
     let parsed = mail_parser::MessageParser::default().parse(raw);
     let list = |a: Option<mail_parser::AddressList<'_>>| -> Vec<Addr> {
         a.map(|l| l.mailboxes().filter_map(|m| m.address().filter(|e| !e.is_empty()).map(|e| Addr { email: e.to_string(), name: m.name().unwrap_or_default().to_string() })).collect())
@@ -251,7 +251,9 @@ fn read_message(raw: &[u8]) -> (Vec<String>, String, bool) {
         None => MailPeople { from: None, to: Vec::new(), cc: Vec::new() },
     };
     let sender = people.from.as_ref().map(|a| a.email.clone()).unwrap_or_default();
-    let auth = crate::mail::body::parse(raw).headers.auth;
+    let h = crate::mail::body::parse(raw).headers;
+    let mut auth = crate::mail::auth::parse_auth(&h.auth_results, h.received_spf.as_deref(), trusted);
+    auth.several_from = h.from_count > 1;
     let domain = sender.split('@').nth(1).unwrap_or_default().to_string();
     let verified = crate::mail::auth::sender_authenticated(&auth, &domain);
     let mut out = Vec::new();
@@ -543,7 +545,8 @@ impl Core {
 
     async fn import_message(&self, link: &Link, raw: &[u8], message_id: Option<i64>, force: bool) -> Result<Vec<ImportResult>, Error> {
         let mine = self.my_emails(&link.account_id).await?;
-        let (parts, sender, verified) = read_message(raw);
+        let trusted = self.trusted_authserv_ids(&link.account_id).await?;
+        let (parts, sender, verified) = read_message(raw, &trusted);
         let mut out = Vec::new();
         for t in parts {
             out.push(self.import_ics(link, &t, &mine, message_id, force, &sender, verified).await?);
@@ -1045,7 +1048,7 @@ impl Core {
     async fn invite_of(&self, id: &str) -> Result<(crate::reading::Msg, Vec<u8>, Vec<String>), Error> {
         let m = self.load_message(id).await?;
         let raw = self.fetch_raw(&m).await?;
-        let (parts, _, _) = read_message(&raw);
+        let (parts, _, _) = read_message(&raw, &[]);
         Ok((m, raw, parts))
     }
 
@@ -1138,7 +1141,7 @@ impl Core {
         let m = self.load_message(id).await?;
         let link = self.get_link(&m.account_id).await?.ok_or_else(|| refuse(Refusal::BadInput, NO_CALENDAR))?;
         let raw = self.fetch_raw(&m).await?;
-        let (parts, _, _) = read_message(&raw);
+        let (parts, _, _) = read_message(&raw, &[]);
         let parsed = parts.iter().map(|p| ics::parse_ics(p)).find(|p| !p.events.is_empty()).ok_or_else(|| refuse(Refusal::BadInput, "This message has no invitation to answer."))?;
         let e = &parsed.events[0];
         if parsed.method == "CANCEL" || e.status == "CANCELLED" {

@@ -127,6 +127,31 @@ fn revoked(k: &SignedPublicKey) -> bool {
     k.details.revocation_signatures.iter().any(|s| s.verify_key(&k.primary_key).is_ok())
 }
 
+/// A revocation that leaves a signature made at `at` standing: a "soft" one (the key was superseded or retired) made
+/// after it. Any other (compromised, or no reason given) voids every signature (RFC 9580 §5.2.3.31).
+fn spares(rev: &Signature, at: i64) -> bool {
+    use pgp::packet::RevocationCode;
+    matches!(rev.revocation_reason_code(), Some(RevocationCode::KeySuperseded | RevocationCode::KeyRetired)) && rev.created().map(secs).is_some_and(|r| r > at)
+}
+
+/// The key, or the subkey that signed, was revoked by its owner in a way that voids a signature made at `at`.
+fn revoked_for(k: &SignedPublicKey, sub: Option<&pgp::composed::SignedPublicSubKey>, at: i64) -> bool {
+    let primary = k.details.revocation_signatures.iter().any(|s| s.verify_key(&k.primary_key).is_ok() && !spares(s, at));
+    let subkey = sub.is_some_and(|sub| {
+        sub.signatures.iter().any(|s| {
+            s.typ() == Some(SignatureType::SubkeyRevocation) && s.verify_subkey_binding(&k.primary_key, &sub.key).is_ok() && !spares(s, at)
+        })
+    });
+    primary || subkey
+}
+
+/// Said of a signature by a revoked key, in place of the reason.
+const REVOKED: &str = "revoked";
+/// Said of a signature by a subkey the key never bound (or bound without its own consent).
+const UNBOUND: &str = "the signing key is not part of the sender's key";
+/// Said of a signature by a (sub)key that is not meant to sign.
+const NOT_FOR_SIGNING: &str = "the key that made it is not meant for signing";
+
 /// The primary key is valid at `at` (seconds): self-certified, not revoked, not expired, not made later.
 fn primary_valid(k: &SignedPublicKey, at: i64) -> bool {
     primary_self_sig(k).is_some() && !revoked(k) && expires(k).is_none_or(|e| e > at) && secs(k.primary_key.created_at()) <= at
@@ -348,12 +373,13 @@ pub fn parse_pgp(data: &[u8], passphrase: Option<&str>) -> ParseResult {
                 }
             }
         }
-        if revoked(&public) {
+        // a revoked key is kept aside: it can't be added, but it marks a copy you have as revoked (RFC 9580 §5.2.1)
+        let is_revoked = revoked(&public);
+        if is_revoked {
             r.errors.push(format!("The key for {who} has been revoked"));
-            continue;
         }
-        let can_encrypt = encryption_key(&public, now).is_ok();
-        let can_sign = if private_data.is_some() { signing_key(&public, now).is_ok() } else { true };
+        let can_encrypt = !is_revoked && encryption_key(&public, now).is_ok();
+        let can_sign = !is_revoked && if private_data.is_some() { signing_key(&public, now).is_ok() } else { true };
         let public_data = match armor_public(&public) {
             Ok(a) => a,
             Err(e) => {
@@ -361,7 +387,8 @@ pub fn parse_pgp(data: &[u8], passphrase: Option<&str>) -> ParseResult {
                 continue;
             }
         };
-        r.keys.push(ParsedKey {
+        let into = if is_revoked { &mut r.revoked } else { &mut r.keys };
+        into.push(ParsedKey {
             kind: Protocol::Pgp,
             has_private: private_data.is_some(),
             emails: emails_of(&ids),
@@ -374,7 +401,11 @@ pub fn parse_pgp(data: &[u8], passphrase: Option<&str>) -> ParseResult {
             can_encrypt,
             public_data,
             private_data,
-            info: serde_json::json!({ "algorithm": u8::from(public.primary_key.algorithm()).to_string(), "userIds": ids }),
+            info: if is_revoked {
+                serde_json::json!({ "algorithm": u8::from(public.primary_key.algorithm()).to_string(), "userIds": ids, "revoked": true })
+            } else {
+                serde_json::json!({ "algorithm": u8::from(public.primary_key.algorithm()).to_string(), "userIds": ids })
+            },
         });
     }
     r
@@ -412,8 +443,10 @@ pub fn pgp_encrypt(data: &[u8], recipients: &[StoredKey]) -> Result<String, Stri
     let now = now_secs();
     let keys: Vec<SignedPublicKey> = recipients.iter().map(|r| read_public(&r.public_data).ok_or("a recipient's key cannot be read")).collect::<Result<_, _>>()?;
     let mut rng = rand::thread_rng();
-    let v6 = keys.iter().any(|k| k.primary_key.version() == KeyVersion::V6);
-    if v6 {
+    // SEIPDv2 only when every recipient reads it (RFC 9580 §5.13.2, §5.2.3.32): a v6 key always does, a v4 key when
+    // its Features say so. GnuPG doesn't, so one such recipient means SEIPDv1, which v6 keys take too.
+    let v2 = keys.iter().all(|k| k.primary_key.version() == KeyVersion::V6 || primary_self_sig(k).and_then(|s| s.features()).is_some_and(|f| f.seipd_v2()));
+    if v2 {
         let mut b = MessageBuilder::from_bytes("", data.to_vec()).seipd_v2(&mut rng, SymmetricKeyAlgorithm::AES256, pgp::crypto::aead::AeadAlgorithm::Ocb, pgp::crypto::aead::ChunkSize::default());
         for k in &keys {
             match encryption_key(k, now).map_err(|_| "a recipient's key cannot encrypt".to_string())? {
@@ -471,10 +504,35 @@ fn check_with(sig: &Signature, k: &SignedPublicKey, key_id: &str, verify: impl F
         None => verify(Vk::Primary(&k.primary_key)),
     };
     r.map_err(|_| (DIGEST.to_string(), false))?;
+    if revoked_for(k, sub, at) {
+        return Err((REVOKED.into(), true));
+    }
     // valid at the time it was made: the primary key, and the subkey that signed
     let expired = expires(k).is_some_and(|e| e <= at) || sub.is_some_and(|s| subkey_binding(k, s, at).is_none() && subkey_binding(k, s, secs(s.key.created_at())).is_some());
     if expired {
         return Err(("Primary key is expired".into(), true));
+    }
+    match sub {
+        // a subkey speaks for the key only when the key bound it, for signing, and it agreed to that with a
+        // signature of its own (the back-signature, RFC 9580 §5.2.1, §10.1.5): anyone can attach a subkey to a copy
+        Some(s) => {
+            let Some(b) = subkey_binding(k, s, at) else { return Err((UNBOUND.into(), false)) };
+            if !flags_allow(Some(b), false) {
+                return Err((NOT_FOR_SIGNING.into(), false));
+            }
+            let back = b.embedded_signature().is_some_and(|e| e.typ() == Some(SignatureType::KeyBinding) && e.verify_primary_key_binding(&s.key, &k.primary_key).is_ok());
+            if !back {
+                return Err((UNBOUND.into(), false));
+            }
+        }
+        None => {
+            if primary_self_sig(k).is_none() || secs(k.primary_key.created_at()) > at {
+                return Err((UNBOUND.into(), false));
+            }
+            if !flags_allow(primary_self_sig(k), false) {
+                return Err((NOT_FOR_SIGNING.into(), false));
+            }
+        }
     }
     Ok(())
 }
@@ -499,8 +557,12 @@ fn judge(sig: Option<&Signature>, checked: Option<Result<(), (String, bool)>>, k
                 format!("Signed with a key you do not have ({}), so it cannot be checked. Import the sender's public key to check it.", key_id.to_uppercase()),
             );
         };
-        let mut i = if expired {
+        let mut i = if expired && e == REVOKED {
+            SignatureInfo::new(Protocol::Pgp, SignatureStatus::Expired, "The signature is correct, but its owner has revoked the key, so it no longer vouches for anything.")
+        } else if expired {
             SignatureInfo::new(Protocol::Pgp, SignatureStatus::Expired, "The signature is correct, but the key had expired.")
+        } else if e == UNBOUND || e == NOT_FOR_SIGNING {
+            SignatureInfo::new(Protocol::Pgp, SignatureStatus::Invalid, format!("The signature cannot be trusted: {e}."))
         } else {
             SignatureInfo::new(Protocol::Pgp, SignatureStatus::Invalid, format!("The signature does not match the message ({e}). It may have been altered."))
         };
@@ -581,25 +643,27 @@ fn decrypt_limited(armored: &str, mine: &[StoredKey], known: &[StoredKey], from:
         Ok((m, _)) => m,
         Err(e) => return fail(EncryptionStatus::Failed, format!("The encrypted part is damaged ({})", armor_error(armored, e))),
     };
-    let ids: Vec<String> = match &msg {
-        Message::Encrypted { esk, .. } => esk
-            .iter()
-            .filter_map(|e| match e {
-                pgp::composed::Esk::PublicKeyEncryptedSessionKey(p) => p.id().ok().map(|i| hex(i.as_ref())),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let candidates: Vec<&StoredKey> = mine.iter().filter(|k| k.has_private && k.private_data.is_some() && k.key_ids.iter().any(|id| ids.contains(id))).collect();
-    if candidates.is_empty() {
+    // every private key is offered: rPGP matches them to the recipients itself, by key ID (v3), by fingerprint (v6,
+    // RFC 9580 §5.1.2), or any for a hidden recipient (§5.1.1)
+    let secrets: Vec<SignedSecretKey> = mine.iter().filter(|k| k.has_private && k.private_data.is_some()).filter_map(|k| read_private(k).ok()).collect();
+    if secrets.is_empty() {
         return fail(EncryptionStatus::NoKey, "This message is encrypted for a key you do not have.".into());
     }
-    let secrets: Vec<SignedSecretKey> = candidates.iter().filter_map(|k| read_private(k).ok()).collect();
     let empty = Password::empty();
+    // GnuPG 2.3+ encrypts with its own OCB packet (type 20) to keys that ask for it; the malleable SED of old stays out
+    let ring = pgp::composed::TheRing {
+        secret_keys: secrets.iter().collect(),
+        key_passwords: secrets.iter().map(|_| &empty).collect(),
+        decrypt_options: pgp::composed::DecryptionOptions::new().enable_gnupg_aead(),
+        ..Default::default()
+    };
+    let opened = match msg.decrypt_the_ring(ring, true) {
+        Ok((m, _)) => m,
+        Err(pgp::errors::Error::MissingKey) => return fail(EncryptionStatus::NoKey, "This message is encrypted for a key you do not have.".into()),
+        Err(e) => return fail(EncryptionStatus::Failed, format!("Could not be decrypted ({})", err_text(e))),
+    };
     let r = (|| -> Result<(Vec<u8>, Option<SignatureInfo>), String> {
-        let m = msg.decrypt_with_keys(secrets.iter().map(|_| &empty).collect(), secrets.iter().collect()).map_err(err_text)?;
-        let (m, data) = unpack(m, max_bytes)?;
+        let (m, data) = unpack(opened, max_bytes)?;
         let mut signature = None;
         if let Message::Signed { reader, .. } = &m
             && reader.num_signatures() > 0
@@ -722,11 +786,19 @@ pub fn autocrypt_keydata(public_armored: &str, addr: &str) -> Result<Vec<u8>, St
 /// `addr`: what a Web Key Directory (named) or an Autocrypt header (the header says whose it is) gives. Only `addr` is
 /// kept as its address.
 pub fn public_key_for(data: &[u8], addr: &str, named: bool) -> Option<ParsedKey> {
+    found_keys(data, addr, named).0
+}
+
+/// `public_key_for`, and the keys in `data` their owners revoked. A revocation is signed by the key itself, so it
+/// counts wherever it came from: it marks a copy kept here as revoked (RFC 9580 §5.2.1).
+pub fn found_keys(data: &[u8], addr: &str, named: bool) -> (Option<ParsedKey>, Vec<ParsedKey>) {
     let addr = addr.trim().to_lowercase();
     let r = parse_pgp(data, None);
-    let mut k = r.keys.into_iter().find(|k| !k.has_private && k.can_encrypt && (!named || k.emails.contains(&addr)))?;
-    k.emails = vec![addr];
-    Some(k)
+    let k = r.keys.into_iter().find(|k| !k.has_private && k.can_encrypt && (!named || k.emails.contains(&addr))).map(|mut k| {
+        k.emails = vec![addr];
+        k
+    });
+    (k, r.revoked.into_iter().filter(|k| !k.has_private).collect())
 }
 
 #[cfg(test)]
@@ -735,6 +807,144 @@ mod tests {
 
     fn stored(k: &ParsedKey) -> StoredKey {
         k.stored("x")
+    }
+
+    /// A v6 key (RFC 9580: Ed25519, with an X25519 subkey), unprotected.
+    fn v6_key(email: &str) -> StoredKey {
+        use pgp::composed::{EncryptionCaps, KeyType, SecretKeyParamsBuilder, SubkeyParamsBuilder};
+        let sub = SubkeyParamsBuilder::default().version(KeyVersion::V6).key_type(KeyType::X25519).can_encrypt(EncryptionCaps::All).build().unwrap();
+        let p = SecretKeyParamsBuilder::default()
+            .version(KeyVersion::V6)
+            .key_type(KeyType::Ed25519)
+            .can_certify(true)
+            .can_sign(true)
+            .primary_user_id(format!("<{email}>"))
+            .subkey(sub)
+            .build()
+            .unwrap();
+        let k = p.generate(rand::thread_rng()).unwrap();
+        stored(&parse_pgp(k.to_armored_string(Default::default()).unwrap().as_bytes(), None).keys.remove(0))
+    }
+
+    /// Whether a message's session key went in v6 PKESKs (and so SEIPDv2, RFC 9580 §5.13.2).
+    fn uses_v2(armored: &str) -> bool {
+        let (m, _) = Message::from_string(armored).unwrap();
+        let Message::Encrypted { esk, .. } = &m else { panic!("not encrypted") };
+        esk.iter().all(|e| matches!(e, pgp::composed::Esk::PublicKeyEncryptedSessionKey(p) if p.version() == pgp::types::PkeskVersion::V6))
+    }
+
+    /// v6 keys open what is sent to them (by fingerprint, RFC 9580 §5.1.2); with a v4 key that doesn't take SEIPDv2
+    /// (GnuPG's, or one made here) among the recipients, the message is SEIPDv1 and both can read it.
+    #[test]
+    fn v6_keys_and_mixed_recipients() {
+        let nova = v6_key("nova@example.org");
+        let old = stored(&pgp_generate("Old", &["old@example.org".into()], "a long passphrase").unwrap().key);
+        let sealed = pgp_encrypt(b"to nova", std::slice::from_ref(&nova)).unwrap();
+        assert!(uses_v2(&sealed));
+        assert_eq!(pgp_decrypt(&sealed, std::slice::from_ref(&nova), &[], "").data.as_deref(), Some(&b"to nova"[..]));
+        let sealed = pgp_encrypt(b"to both", &[nova.clone(), old.clone()]).unwrap();
+        assert!(!uses_v2(&sealed));
+        for k in [&nova, &old] {
+            assert_eq!(pgp_decrypt(&sealed, std::slice::from_ref(k), &[], "").data.as_deref(), Some(&b"to both"[..]));
+        }
+        // with several keys of your own, the right one is found; with none of them it says so
+        assert_eq!(pgp_decrypt(&sealed, &[v6_key("x@example.org"), old.clone()], &[], "").data.as_deref(), Some(&b"to both"[..]));
+        assert_eq!(pgp_decrypt(&sealed, &[v6_key("x@example.org")], &[], "").info.status, EncryptionStatus::NoKey);
+    }
+
+    /// The key with a revocation signature by its owner, made at `at`, armored (public).
+    fn revoked_copy(k: &StoredKey, code: pgp::packet::RevocationCode, at: i64) -> String {
+        use pgp::packet::{SignatureConfig, Subpacket, SubpacketData};
+        let sk = read_private(k).unwrap();
+        let mut public = sk.to_public_key();
+        let mut cfg = SignatureConfig::v4(SignatureType::KeyRevocation, sk.primary_key.algorithm(), HashAlgorithm::Sha256);
+        cfg.hashed_subpackets = vec![
+            Subpacket::regular(SubpacketData::SignatureCreationTime(pgp::types::Timestamp::from_secs(at as u32))).unwrap(),
+            Subpacket::regular(SubpacketData::IssuerFingerprint(sk.primary_key.fingerprint())).unwrap(),
+            Subpacket::regular(SubpacketData::RevocationReason(code, "test".into())).unwrap(),
+        ];
+        let sig = cfg.sign_key(&sk.primary_key, &Password::empty(), &public.primary_key).unwrap();
+        public.details.revocation_signatures.push(sig);
+        public.to_armored_string(Default::default()).unwrap()
+    }
+
+    /// A revoked key is kept aside, can't sign or encrypt, and its signatures no longer count, except, for a key
+    /// superseded or retired, those made before (RFC 9580 §5.2.3.31).
+    #[test]
+    fn revoked_keys_no_longer_vouch() {
+        use pgp::packet::RevocationCode;
+        let me = stored(&pgp_generate("Rev", &["rev@example.org".into()], "a long passphrase").unwrap().key);
+        let sig = pgp_sign(b"signed", &me).unwrap();
+        assert_eq!(pgp_verify(b"signed", &sig, std::slice::from_ref(&me), "rev@example.org").status, SignatureStatus::Valid);
+        let later = now_secs() + 60;
+        let r = parse_pgp(revoked_copy(&me, RevocationCode::KeyCompromised, later).as_bytes(), None);
+        assert!(r.keys.is_empty() && r.errors.iter().any(|e| e.contains("revoked")));
+        let k = &r.revoked[0];
+        assert!(!k.can_sign && !k.can_encrypt && k.info["revoked"] == true && k.fingerprint == me.fingerprint);
+        let copy = |armored: String| StoredKey { public_data: armored, ..me.clone() };
+        let v = pgp_verify(b"signed", &sig, &[copy(k.public_data.clone())], "rev@example.org");
+        assert_eq!(v.status, SignatureStatus::Expired);
+        assert!(v.message.contains("revoked"), "{}", v.message);
+        // superseded after the signature was made: it still stands; before it: not
+        let v = pgp_verify(b"signed", &sig, &[copy(revoked_copy(&me, RevocationCode::KeySuperseded, later))], "rev@example.org");
+        assert_eq!(v.status, SignatureStatus::Valid);
+        let v = pgp_verify(b"signed", &sig, &[copy(revoked_copy(&me, RevocationCode::KeySuperseded, now_secs() - 3600))], "rev@example.org");
+        assert_eq!(v.status, SignatureStatus::Expired);
+    }
+
+    /// A key whose primary key only certifies, with a subkey that signs (bound, with its back-signature).
+    fn subkey_signer(email: &str) -> StoredKey {
+        use pgp::composed::{KeyType, SecretKeyParamsBuilder, SubkeyParamsBuilder};
+        let sub = SubkeyParamsBuilder::default().key_type(KeyType::Ed25519Legacy).can_sign(true).build().unwrap();
+        let p = SecretKeyParamsBuilder::default()
+            .key_type(KeyType::Ed25519Legacy)
+            .can_certify(true)
+            .can_sign(false)
+            .primary_user_id(format!("<{email}>"))
+            .subkey(sub)
+            .build()
+            .unwrap();
+        let k = p.generate(rand::thread_rng()).unwrap();
+        stored(&parse_pgp(k.to_armored_string(Default::default()).unwrap().as_bytes(), None).keys.remove(0))
+    }
+
+    /// A signature by a subkey counts only when the key bound that subkey, for signing, and the subkey signed back:
+    /// a subkey attached to a copy of someone's key, or bound only to encrypt, doesn't speak for its owner.
+    #[test]
+    fn only_bound_signing_subkeys_vouch() {
+        use pgp::packet::KeyFlags;
+        let me = subkey_signer("sub@example.org");
+        let sig = pgp_sign(b"signed", &me).unwrap();
+        let sk = read_private(&me).unwrap();
+        let public = sk.to_public_key();
+        let copy = |p: &SignedPublicKey| StoredKey { public_data: p.to_armored_string(Default::default()).unwrap(), ..me.clone() };
+        let check = |p: &SignedPublicKey| pgp_verify(b"signed", &sig, &[copy(p)], "sub@example.org");
+        assert_eq!(check(&public).status, SignatureStatus::Valid, "{}", check(&public).message);
+        let back = public.public_subkeys[0].signatures[0].embedded_signature().cloned().expect("a back-signature");
+        let rebind = |flags: KeyFlags, embedded: Option<Signature>| {
+            let mut p = public.clone();
+            let b = p.public_subkeys[0].key.sign(rand::thread_rng(), &sk.primary_key, &p.primary_key, &Password::empty(), flags, embedded).unwrap();
+            p.public_subkeys[0].signatures = vec![b];
+            p
+        };
+        let mut sign = KeyFlags::default();
+        sign.set_sign(true);
+        let mut encrypt = KeyFlags::default();
+        encrypt.set_encrypt_comms(true);
+        // the same binding made again is fine
+        assert_eq!(check(&rebind(sign.clone(), Some(back.clone()))).status, SignatureStatus::Valid);
+        // no binding at all (rPGP leaves such a subkey out when it reads the key)
+        let mut unbound = public.clone();
+        unbound.public_subkeys[0].signatures.clear();
+        assert_eq!(check(&unbound).status, SignatureStatus::Invalid);
+        // bound, but without the subkey's own back-signature
+        let v = check(&rebind(sign, None));
+        assert_eq!(v.status, SignatureStatus::Invalid);
+        assert!(v.message.contains("not part of"), "{}", v.message);
+        // bound only to encrypt
+        let v = check(&rebind(encrypt, Some(back)));
+        assert_eq!(v.status, SignatureStatus::Invalid);
+        assert!(v.message.contains("not meant for signing"), "{}", v.message);
     }
 
     #[test]
