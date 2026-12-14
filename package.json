@@ -19,16 +19,11 @@
   "engines": {
     "node": ">=22"
   },
-  "main": "dist/main.cjs",
   "scripts": {
-    "build": "pnpm --filter @brevduva/ui build && node scripts/build.mjs",
-    "start": "pnpm build && electron .",
-    "dev": "node scripts/build.mjs && electron .",
-    "dist": "pnpm build && node scripts/build.mjs --stage && electron-builder --projectDir stage --config ../electron-builder.config.cjs --publish never",
+    "build": "pnpm --filter @brevduva/ui build",
     "typecheck": "tsc -p . && pnpm --filter @ncmail/api --filter @brevduva/ui --filter @brevduva/shared typecheck",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:ncmail": "pnpm --dir ncmail test:up && pnpm --filter @ncmail/api test",
-    "test:built": "node --experimental-strip-types --test test/identity.built.ts",
     "version:check": "node scripts/version.mjs --check"
   },
   "devDependencies": {

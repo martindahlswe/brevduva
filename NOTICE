@@ -19,10 +19,6 @@ The app includes, among others:
 - Tauri (https://tauri.app), React, TipTap and ProseMirror, under the MIT License (Tauri also under Apache 2.0).
 - Icons from Feather (https://feathericons.com, MIT) and Lucide (https://lucide.dev, ISC).
 - Folder names from imapflow 2.12.2 (https://github.com/postalsys/imapflow), Copyright Postal Systems OÜ, MIT License.
-- Brevduva 1.x packages also carry PostgreSQL (https://www.postgresql.org, PostgreSQL License), only to move data from
-  Brevduva 0.12, with its libraries: OpenSSL (Apache 2.0), ICU (Unicode License), MIT Kerberos, libxml2 (MIT), zlib,
-  lz4 and zstd (BSD), libedit and libuuid (BSD), and on macOS GNU libiconv (GNU LGPL 2.1 or later,
-  https://www.gnu.org/software/libiconv/).
 
 The full list of the third-party code in each package, with every license text, is THIRD-PARTY-NOTICES.txt, which is
 generated when the app is built (scripts/notices.mjs) and shipped with it. In the app: Help > Open-source licences.
