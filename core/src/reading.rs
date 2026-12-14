@@ -286,15 +286,23 @@ impl Core {
         }
     }
 
-    pub(crate) async fn store_body(&self, id: i64, mut body: Cached) -> Result<Cached, Error> {
-        if let Some(html) = body.body.html.clone()
-            && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION)
-        {
-            // cleaning a big HTML body is slow CPU work: it runs on a blocking thread, as in safe_html_of, so a heavy
-            // mail (prefetched with no one opening it) never holds up one of the few async threads the core runs on
-            body.safe = Some(blocking(move || sanitize::sanitize(&html, true)).await?);
-        }
-        let sealed = self.secrets.seal_bound(&serde_json::to_string(&body).expect("a body serialises"), &bound(id))?;
+    pub(crate) async fn store_body(&self, id: i64, body: Cached) -> Result<Cached, Error> {
+        // cleaning a big HTML body, writing it out and sealing it are slow CPU work: they run on a blocking thread, as in
+        // safe_html_of, so a heavy mail (prefetched with no one opening it) never holds up one of the few async threads
+        // the core runs on
+        let secrets = self.secrets.clone();
+        let (body, sealed) = blocking(move || {
+            let mut body = body;
+            if let Some(html) = body.body.html.as_deref()
+                && body.safe.as_ref().is_none_or(|s| s.v != sanitize::VERSION)
+            {
+                body.safe = Some(sanitize::sanitize(html, true));
+            }
+            let sealed = secrets.seal_bound(&serde_json::to_string(&body).expect("a body serialises"), &bound(id));
+            (body, sealed)
+        })
+        .await?;
+        let sealed = sealed?;
         // the message may be gone meanwhile (moved, deleted): then there's nothing to keep
         self.read(move |c| {
             c.execute(
@@ -1013,6 +1021,47 @@ mod tests {
         assert_eq!(unfold_headers("A: 1\r\n  2\r\nB: 3"), "A: 1 2\r\nB: 3");
         assert_eq!(cut_utf16("a😀b", 2), "a");
         assert_eq!(cut_utf16("a😀b", 3), "a😀");
+    }
+
+    /// Writing out and sealing a big body that is already clean (a long plain-text mail, or one cleaned before) is CPU
+    /// work too: a ticker task on the same (single-threaded) runtime must keep ticking while it is stored, and the body
+    /// comes back and is kept as it was.
+    #[tokio::test]
+    async fn sealing_a_big_clean_body_does_not_hold_up_the_async_thread() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let text = "a line of plain text, \"quoted\" and with a tab\there\n".repeat(400_000);
+        let html = "<p>x</p>".repeat(400_000);
+        let safe = SafeHtml { v: sanitize::VERSION, html: html.clone(), has_remote_images: false };
+        let body = Body { html: Some(html), text, attachments: vec![], headers: Default::default() };
+        let cached = Cached { body, safe: Some(safe) };
+        let alone = Instant::now();
+        core.secrets.seal_bound(&serde_json::to_string(&cached).unwrap(), &bound(1)).unwrap();
+        let alone = alone.elapsed();
+
+        let ticks = Arc::new(Mutex::new(Vec::<Instant>::new()));
+        let ticker = tokio::spawn({
+            let ticks = ticks.clone();
+            async move {
+                loop {
+                    ticks.lock().unwrap().push(Instant::now());
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        });
+        tokio::task::yield_now().await;
+        let start = Instant::now();
+        let stored = core.store_body(1, cached.clone()).await.unwrap();
+        let took = start.elapsed();
+        ticker.abort();
+        assert_eq!(serde_json::to_string(&stored).unwrap(), serde_json::to_string(&cached).unwrap(), "stored as it came");
+        let ticks = ticks.lock().unwrap();
+        let during = ticks.iter().filter(|t| **t >= start).count() as u32;
+        let expected = (alone.as_millis() / 5) as u32;
+        assert!(expected >= 8, "the body is too small to tell: writing and sealing it alone takes {alone:?}");
+        assert!(during > expected / 4, "the ticker ticked {during} times while storing took {took:?}; sealing alone takes {alone:?}");
     }
 
     /// `store_body` (reached by prefetch, with no one opening the mail) cleaned the HTML

@@ -63,6 +63,11 @@ fn skipped(url: &str, why: &str) {
     }
 }
 const SNOOZES: &str = "reminder_snoozes";
+/// The alarms read of one event: calendar apps offer a handful, and anyone who can write to a shown calendar could
+/// otherwise add thousands to one event, a notification each.
+const MAX_ALARMS_PER_EVENT: usize = 10;
+/// The reminders shown one by one in one check (every minute); the rest come together in one notice, as missed ones do.
+const MAX_DUE: usize = 20;
 
 /// One alarm of one occurrence.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +101,9 @@ type Triggers = Vec<(Trigger, Option<i64>)>;
 fn triggers(c: &Comp, z: &Zones) -> Triggers {
     let mut out = Vec::new();
     for a in c.subs("valarm") {
+        if out.len() >= MAX_ALARMS_PER_EVENT {
+            break;
+        }
         let action = a.text("action").to_uppercase();
         if !(action.is_empty() || action == "DISPLAY" || action == "AUDIO") {
             continue;
@@ -222,8 +230,9 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashS
     Ok(out)
 }
 
-/// Which alarms to show: ones not shown before, due now (`due`) or later than [`LATE`] (`missed`; only for events
-/// not over yet). Every one is remembered as shown, and ones long past are forgotten.
+/// Which alarms to show: ones not shown before, due now (`due`, at most [`MAX_DUE`], the earliest) or later than
+/// [`LATE`] (`missed`; only for events not over yet). Due ones past the limit go with the missed ones, which the app
+/// shows as one notice. Every one is remembered as shown, and ones long past are forgotten.
 pub fn sort_out(fired: &mut HashMap<String, i64>, alarms: Vec<Alarm>, now: i64) -> (Vec<Alarm>, Vec<Alarm>) {
     let (mut due, mut missed) = (Vec::new(), Vec::new());
     for a in alarms {
@@ -236,6 +245,10 @@ pub fn sort_out(fired: &mut HashMap<String, i64>, alarms: Vec<Alarm>, now: i64) 
         } else if a.end > now {
             missed.push(a);
         }
+    }
+    if due.len() > MAX_DUE {
+        due.sort_by_key(|a| a.trigger);
+        missed.extend(due.split_off(MAX_DUE));
     }
     fired.retain(|_, t| *t > now - KEEP_FIRED);
     (due, missed)
@@ -687,6 +700,42 @@ mod tests {
         assert_eq!(sort_out(&mut fired, list.clone(), now), (vec![], vec![]));
         let (due, _) = sort_out(&mut fired, list, now + MINUTE);
         assert_eq!(due.iter().map(|a| a.key.as_str()).collect::<Vec<_>>(), vec!["later"]);
+    }
+
+    #[test]
+    fn an_event_with_hundreds_of_alarms_gives_only_the_first_few() {
+        let many: String = (1..=500).map(|i| alarm(&format!("TRIGGER:-PT{i}S"))).collect();
+        let d = ics(&event("a", "DTSTART:20261214T120000Z\r\nDTEND:20261214T130000Z\r\n", &many));
+        let got = all(&d, "2026-12-14T00:00:00Z", "2026-12-15T00:00:00Z");
+        assert_eq!(got.len(), MAX_ALARMS_PER_EVENT);
+        // the first ones written: 1 to 10 seconds before the start
+        assert_eq!(got.last().map(|a| a.trigger), Some(utc("2026-12-14T11:59:59Z")));
+    }
+
+    #[test]
+    fn many_reminders_due_at_once_are_shown_one_by_one_only_up_to_a_limit() {
+        let now = utc("2026-12-14T12:00:00Z");
+        let list: Vec<Alarm> = (0..50)
+            .map(|i| Alarm {
+                key: format!("k{i}"),
+                uid: format!("u{i}"),
+                recurrence_id: String::new(),
+                trigger: now - 50_000 + i * 1000,
+                start: now + H,
+                end: now + 2 * H,
+                all_day: false,
+                title: format!("t{i}"),
+                location: String::new(),
+                description: String::new(),
+            })
+            .collect();
+        let mut fired = HashMap::new();
+        let (due, missed) = sort_out(&mut fired, list, now);
+        assert_eq!(due.len(), MAX_DUE);
+        assert_eq!(due[0].key, "k0", "the earliest are shown on their own");
+        // the rest come as the one notice the app makes of the missed ones, and none of them comes again
+        assert_eq!(missed.len(), 50 - MAX_DUE);
+        assert_eq!(fired.len(), 50);
     }
 
     #[test]
