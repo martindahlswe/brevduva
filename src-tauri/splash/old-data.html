@@ -3,7 +3,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Brevduva</title>
 <!--
-  A data folder from Brevduva 0.x that no 1.x moved yet (src-tauri/src/oldfolder.rs): open 1.2.8 once to move the
+  A data folder from Brevduva 0.x that no 1.x moved yet (src-tauri/src/oldfolder.rs): open 1.2.9 once to move the
   accounts, or start fresh. The app gives the links, the file and the language (the old_folder command); the download
   links are ordinary links, which the app opens in the browser (main.rs allow_navigation). Opened outside the app it
   shows itself with ?kind=mac|windows|linux|nix|other&lang=en|sv, for looking at it.
@@ -143,12 +143,12 @@
   /** Outside the app (looking at the page): the same files the app gives, picked by ?kind and ?lang. */
   function preview(fallback) {
     const q = new URLSearchParams(location.search);
-    const base = "https://github.com/martindahlswe/brevduva/releases/download/v1.2.8/";
-    const page = "https://github.com/martindahlswe/brevduva/releases/tag/v1.2.8";
+    const base = "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/";
+    const page = "https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9";
     const kind = fallback || q.get("kind") || "mac";
-    const files = { mac: ["Brevduva-1.2.8-arm64-mac.dmg", "76 MB"], windows: ["Brevduva-1.2.8-x64-setup.exe", "37 MB"], linux: ["Brevduva-1.2.8-x86_64.AppImage", "112 MB"], nix: ["Brevduva-1.2.8-x86_64.AppImage", "112 MB"] };
+    const files = { mac: ["Brevduva-1.2.9-arm64-mac.dmg", "75 MB"], windows: ["Brevduva-1.2.9-x64-setup.exe", "37 MB"], linux: ["Brevduva-1.2.9-x86_64.AppImage", "112 MB"], nix: ["Brevduva-1.2.9-x86_64.AppImage", "112 MB"] };
     const f = files[kind];
-    return { lang: q.get("lang"), kind, download: f ? base + f[0] : page, file: f ? f[0] : null, size: f ? f[1] : null, page, version: "1.2.8" };
+    return { lang: q.get("lang"), kind, download: f ? base + f[0] : page, file: f ? f[0] : null, size: f ? f[1] : null, page, version: "1.2.9" };
   }
 
   function draw(info) {
