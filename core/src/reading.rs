@@ -1059,8 +1059,10 @@ mod tests {
         assert_eq!(serde_json::to_string(&stored).unwrap(), serde_json::to_string(&cached).unwrap(), "stored as it came");
         let ticks = ticks.lock().unwrap();
         let during = ticks.iter().filter(|t| **t >= start).count() as u32;
-        let expected = (alone.as_millis() / 5) as u32;
-        assert!(expected >= 8, "the body is too small to tell: writing and sealing it alone takes {alone:?}");
+        assert!(alone.as_millis() >= 40, "the body is too small to tell: writing and sealing it alone takes {alone:?}");
+        // judged against how long storing took this time, not against the separate measurement above: on a busy
+        // machine one of the two can be several times slower than the other
+        let expected = (took.as_millis() / 5) as u32;
         assert!(during > expected / 4, "the ticker ticked {during} times while storing took {took:?}; sealing alone takes {alone:?}");
     }
 

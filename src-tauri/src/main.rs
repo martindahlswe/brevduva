@@ -3,7 +3,7 @@
 //! What it does, in the order src/main.ts did it under Electron:
 //!  1. opens the window on a splash page, with the page's header as the title bar on a Mac (inset traffic lights, vibrancy);
 //!  2. opens the mail service in the app: the Rust core (service.rs); a data folder from 0.x that no 1.x moved yet gets a
-//!     screen instead, pointing to Brevduva 1.2.8 (oldfolder.rs);
+//!     screen instead, pointing to Brevduva 1.2.9 (oldfolder.rs);
 //!  3. loads the page from the app's own scheme, whose requests the core's routes answer in-process (adapters/tauri):
 //!     no port and no token (the first time, what the page remembered on the loopback origin comes along: pagemove.rs);
 //!  4. gives the page window.brevduvaDesktop (bridge.js) and the menus that drive it (View > Mail, Calendar, Contacts…);
@@ -446,7 +446,7 @@ fn utc_now() -> String {
 
 
 async fn start(app: AppHandle) {
-    // a data folder from 0.x that no 1.x moved yet: the screen pointing to 1.2.8, and nothing in the folder touched
+    // a data folder from 0.x that no 1.x moved yet: the screen pointing to 1.2.9, and nothing in the folder touched
     // (oldfolder.rs); "Start fresh instead" comes back here
     if oldfolder::look(&data_dir(&app)) == oldfolder::Folder::Old {
         oldfolder::show(&app);

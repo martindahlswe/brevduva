@@ -1,7 +1,7 @@
 //! A data folder from Brevduva 0.x (the Electron app 0.11, or 0.12) that no 1.x opened yet: its accounts are still in
 //! 0.x's PostgreSQL database (`postgres/`). 1.0 to 1.2 moved that into SQLite on their first start; 1.3 has no
-//! PostgreSQL to read it with, so such a folder gets a screen instead (splash/old-data.html): open Brevduva 1.2.8 once,
-//! which moves the accounts, then come back to this version. A button downloads 1.2.8 for this system.
+//! PostgreSQL to read it with, so such a folder gets a screen instead (splash/old-data.html): open Brevduva 1.2.9 once,
+//! which moves the accounts, then come back to this version. A button downloads 1.2.9 for this system.
 //!
 //! "Start fresh instead" makes an empty store beside the old database and starts as a new folder. The old database is
 //! never deleted or changed, here or anywhere in 1.3: it stays in the folder as it was.
@@ -24,7 +24,7 @@ const PG_VERSION: &str = "PG_VERSION";
 /// The setting 1.x's move wrote into the new store when it was done.
 const MOVED: &str = "moved_from_postgres";
 
-/// Brevduva 1.2.8 on GitHub: the release that still moves a 0.x folder, and its files for each system.
+/// Brevduva 1.2.9 on GitHub: the release that still moves a 0.x folder, and its files for each system.
 pub struct Release {
     pub version: &'static str,
     /// The release's page, with every file (the .deb and .rpm too).
@@ -53,11 +53,11 @@ impl File {
 }
 
 pub const RELEASE: Release = Release {
-    version: "1.2.8",
-    page: "https://github.com/martindahlswe/brevduva/releases/tag/v1.2.8",
-    mac_arm64: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.8/Brevduva-1.2.8-arm64-mac.dmg", bytes: 80_140_370 },
-    windows_x64: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.8/Brevduva-1.2.8-x64-setup.exe", bytes: 39_445_241 },
-    linux_appimage: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.8/Brevduva-1.2.8-x86_64.AppImage", bytes: 118_249_976 },
+    version: "1.2.9",
+    page: "https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9",
+    mac_arm64: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-arm64-mac.dmg", bytes: 79_539_703 },
+    windows_x64: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-x64-setup.exe", bytes: 39_451_827 },
+    linux_appimage: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-x86_64.AppImage", bytes: 118_278_648 },
 };
 
 /// What the data folder is, as far as 0.x's database goes.
@@ -289,13 +289,13 @@ mod tests {
             let o = offer(os, arch, nix);
             (o.kind, o.download(), o.file.map(|f| (f.name(), f.size())))
         };
-        assert_eq!(pick("macos", "aarch64", false), ("mac", RELEASE.mac_arm64.url, Some(("Brevduva-1.2.8-arm64-mac.dmg", "76 MB".to_string()))));
-        assert_eq!(pick("windows", "x86_64", false), ("windows", RELEASE.windows_x64.url, Some(("Brevduva-1.2.8-x64-setup.exe", "37 MB".to_string()))));
+        assert_eq!(pick("macos", "aarch64", false), ("mac", RELEASE.mac_arm64.url, Some(("Brevduva-1.2.9-arm64-mac.dmg", "75 MB".to_string()))));
+        assert_eq!(pick("windows", "x86_64", false), ("windows", RELEASE.windows_x64.url, Some(("Brevduva-1.2.9-x64-setup.exe", "37 MB".to_string()))));
         assert_eq!(pick("windows", "aarch64", false).1, RELEASE.windows_x64.url);
-        let appimage = Some(("Brevduva-1.2.8-x86_64.AppImage", "112 MB".to_string()));
+        let appimage = Some(("Brevduva-1.2.9-x86_64.AppImage", "112 MB".to_string()));
         assert_eq!(pick("linux", "x86_64", false), ("linux", RELEASE.linux_appimage.url, appimage.clone()));
         assert_eq!(pick("linux", "x86_64", true), ("nix", RELEASE.linux_appimage.url, appimage));
-        // no 1.2.8 built for these: the release page, with every file
+        // no 1.2.9 built for these: the release page, with every file
         assert_eq!(pick("macos", "x86_64", false), ("other", RELEASE.page, None));
         assert_eq!(pick("linux", "aarch64", false).1, RELEASE.page);
     }
@@ -318,6 +318,6 @@ mod tests {
         let page = tauri::Url::parse(RELEASE.page).unwrap();
         assert_eq!(page.scheme(), "https");
         assert_eq!(RELEASE.page, format!("https://github.com/martindahlswe/brevduva/releases/tag/v{}", RELEASE.version));
-        assert_eq!(RELEASE.version, "1.2.8");
+        assert_eq!(RELEASE.version, "1.2.9");
     }
 }
