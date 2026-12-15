@@ -164,6 +164,10 @@ pub struct SecurityInfo {
     pub signature: Option<SignatureInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption: Option<EncryptionInfo>,
+    /// The signed or encrypted part carried its own header fields (Subject and others, so that they are protected
+    /// too): the opened message shows those instead of the outer ones.
+    #[serde(skip)]
+    pub protected_headers: bool,
 }
 
 /// The address in "Name <a@b>", or the text itself, trimmed and lower case.
