@@ -6,7 +6,7 @@ import { openTalk, talkLinkIn } from "./talk.ts";
 import { meetingIn, openMeeting, placeWithout } from "./meetingLink.ts";
 import { useNc } from "./nc.ts";
 import { fmtFullDate, fmtWith } from "./format.ts";
-import { N_, t, tn } from "./i18n.ts";
+import { N_, serverText, t, tn } from "./i18n.ts";
 
 interface Invite {
   method: string; summary: string; start: string; end: string; allDay: boolean; location: string; status: string;
@@ -49,10 +49,16 @@ export function InviteBanner({ messageId }: { messageId: string }) {
     catch (e: any) { toast({ kind: "error", message: e.message }); }
     setBusy(false);
   };
-  // answering also adds it to the calendar first when it is not there; the calendar server sends the reply to the organizer
+  // answering also adds it to the calendar first when it is not there; the organizer gets the answer from the calendar
+  // server when it sends them itself, else by mail from here
   const answer = async (a: Answer) => {
     setBusy(true);
-    try { await api(`/messages/${messageId}/invite/answer`, { method: "POST", body: JSON.stringify({ answer: a }) }); toast({ kind: "success", message: t("Answered: {answer}.", { answer: t(ANSWERS.find((x) => x.value === a)!.label) }) }); await load(); }
+    try {
+      const r = await api<{ invitationError?: string } | undefined>(`/messages/${messageId}/invite/answer`, { method: "POST", body: JSON.stringify({ answer: a }) });
+      toast({ kind: "success", message: t("Answered: {answer}.", { answer: t(ANSWERS.find((x) => x.value === a)!.label) }) });
+      if (r?.invitationError) toast({ kind: "error", ttl: 15000, message: serverText(r.invitationError) });
+      await load();
+    }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
     setBusy(false);
   };

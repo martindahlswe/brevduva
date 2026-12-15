@@ -143,7 +143,8 @@ pub(crate) fn prop(line: &str) -> Line {
     }
     let head = slice(line, 0, Some(colon));
     let value = slice(line, colon + 1, None);
-    let mut parts = head.split(';');
+    // parameters end at a semicolon outside quotes: CN="Ek; Ann" is one
+    let mut parts = split_unquoted(&head, ';').into_iter();
     let full = parts.next().unwrap_or_default().to_uppercase();
     let (grouped, name) = match full.rfind('.') {
         Some(dot) => (true, full[dot + 1..].to_string()),
@@ -151,19 +152,35 @@ pub(crate) fn prop(line: &str) -> Line {
     };
     let mut params = Vec::new();
     for p in parts {
-        let i = index_of(p, "=");
+        let i = index_of(&p, "=");
         if i > 0 {
-            let mut v = slice(p, i + 1, None);
+            let mut v = slice(&p, i + 1, None);
             if v.starts_with('"') {
                 v.remove(0);
             }
             if v.ends_with('"') {
                 v.pop();
             }
-            params.push((slice(p, 0, Some(i)).to_uppercase(), v));
+            params.push((slice(&p, 0, Some(i)).to_uppercase(), v));
         }
     }
     Line { name, params, value, grouped, has_value: colon >= 0 }
+}
+
+fn split_unquoted(s: &str, sep: char) -> Vec<String> {
+    let (mut out, mut cur, mut q) = (Vec::new(), String::new(), false);
+    for c in s.chars() {
+        if c == '"' {
+            q = !q;
+        }
+        if c == sep && !q {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
 }
 
 fn strip_mailto(v: &str) -> &str {
@@ -262,19 +279,9 @@ pub fn parse_ics(text: &str) -> ParsedIcs {
     out
 }
 
-/// Lines longer than 74 characters folded (74, then 73 after the space).
+/// Lines longer than 75 octets folded (RFC 5545 §3.1), never inside a character: as the calendar engine writes them.
 pub(crate) fn fold(l: &str) -> String {
-    let c: Vec<char> = l.chars().collect();
-    if c.len() <= 74 {
-        return l.to_string();
-    }
-    let mut parts = vec![c[..74].iter().collect::<String>()];
-    let mut i = 74;
-    while i < c.len() {
-        parts.push(format!(" {}", c[i..(i + 73).min(c.len())].iter().collect::<String>()));
-        i += 73;
-    }
-    parts.join("\r\n")
+    crate::ical::fold(l)
 }
 
 /// Your answer to keep when an invitation updates an event already in the calendar.
@@ -438,6 +445,17 @@ mod tests {
     const INVITE: &str = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nSEQUENCE:2\r\nSUMMARY:M\u{f6}te\\, viktigt\r\nDTSTART;TZID=Europe/Stockholm:20261201T100000\r\n\
         DTEND:20261201T110000Z\r\nSTATUS:CONFIRMED\r\nORGANIZER;CN=Bo:mailto:Bo@Example.org\r\nATTENDEE;CN=\"Me, Myself\";PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:me@x.org\r\n\
         ATTACH:https://x\r\nBEGIN:VALARM\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    #[test]
+    fn quoted_parameters_and_folding_by_octets() {
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:q\r\nDTSTART:20261201T100000Z\r\n\
+            ATTENDEE;CN=\"Ek; Ann\";PARTSTAT=ACCEPTED:mailto:ann@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let a = &parse_ics(ics).events[0].attendees[0];
+        assert_eq!((a.name.as_str(), a.partstat.as_str(), a.email.as_str()), ("Ek; Ann", "ACCEPTED", "ann@example.org"));
+        let long = format!("SUMMARY:{}", "å".repeat(100));
+        assert!(fold(&long).split("\r\n").all(|l| l.len() <= 75), "{}", fold(&long));
+        assert_eq!(fold(&long).replace("\r\n ", ""), long);
+    }
 
     #[test]
     fn reading_and_storing() {

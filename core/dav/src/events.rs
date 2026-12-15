@@ -1520,6 +1520,105 @@ pub fn cancel(data: &str, to: Option<&[String]>) -> R<String> {
     Ok(out.to_ics())
 }
 
+/// Your answer to an invitation as the organizer is sent it (METHOD:REPLY).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    /// The organizer's address.
+    pub organizer: String,
+    /// The address you were invited at.
+    pub attendee: String,
+    /// Your answer (PARTSTAT): ACCEPTED, TENTATIVE or DECLINED.
+    pub answer: String,
+    pub ics: String,
+}
+
+/// Your answer to an invitation in `data` (as answered: [`set_answer`]) for its organizer, RFC 5546 §3.2.3: for the
+/// series and each changed occurrence you're on, your own attendee line only, with UID, ORGANIZER, the organizer's
+/// SEQUENCE, RECURRENCE-ID and DTSTAMP, and its times and title for the organizer's mail app to show. None when the
+/// event has no organizer, you organize it, or you're not on it.
+pub fn reply(data: &str, mine: &[String]) -> R<Option<Reply>> {
+    let root = ical::parse(data)?;
+    let me: Vec<String> = mine.iter().map(|e| e.to_lowercase()).collect();
+    let mut out = itip_root(&root, "REPLY");
+    let (mut organizer, mut attendee, mut answer) = (String::new(), String::new(), String::new());
+    let now = Time::now_utc();
+    for i in vevents(&root) {
+        let c = &root.comps[i];
+        let Some(org) = c.first("organizer").map(|o| strip_mailto(&o.value)) else { continue };
+        if me.contains(&org.to_lowercase()) {
+            return Ok(None);
+        }
+        let Some(line) = c.all("attendee").find(|p| me.contains(&strip_mailto(&p.value).to_lowercase())) else { continue };
+        let mut x = Comp::new("vevent");
+        for name in ["uid", "recurrence-id", "dtstart", "dtend", "duration", "summary", "organizer", "sequence"] {
+            x.props.extend(c.all(name).cloned());
+        }
+        let mut line = line.clone();
+        line.remove_param("rsvp");
+        if organizer.is_empty() {
+            (organizer, attendee) = (org, strip_mailto(&line.value));
+            answer = line.param("partstat").unwrap_or_default().to_uppercase();
+        }
+        x.props.push(line);
+        x.update_time("dtstamp", &now);
+        out.comps.push(x);
+    }
+    if organizer.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Reply { organizer, attendee, answer, ics: out.to_ics() }))
+}
+
+/// An answer from someone you invited (a METHOD:REPLY) put on your event: their attendee line in the series, or in the
+/// changed occurrence the reply names, takes their PARTSTAT. Only someone already invited, and only from a reply no
+/// older than the event (its SEQUENCE). None when there is nothing to change; Err when it isn't your event to change.
+pub fn apply_reply(data: &str, reply_ics: &str, mine: &[String], from: &str) -> R<Option<String>> {
+    let mut root = ical::parse(data)?;
+    let answer = ical::parse(reply_ics)?;
+    let me: Vec<String> = mine.iter().map(|e| e.to_lowercase()).collect();
+    let z = Zones::of(&root);
+    let za = Zones::of(&answer);
+    let mut changed = false;
+    for a in answer.subs("vevent") {
+        let Some(line) = a.all("attendee").find(|p| strip_mailto(&p.value).eq_ignore_ascii_case(from)) else { continue };
+        let Some(partstat) = line.param("partstat").map(|p| p.to_uppercase()).filter(|p| ["ACCEPTED", "TENTATIVE", "DECLINED", "DELEGATED", "NEEDS-ACTION"].contains(&p.as_str())) else { continue };
+        let rid = match a.first("recurrence-id") {
+            Some(p) => Some(p.time(&za, "vevent")?),
+            None => None,
+        };
+        // the series, or the changed occurrence the answer is for (one not changed yet: the series' line stands for it)
+        let target = vevents(&root).into_iter().find(|&i| {
+            let c = &root.comps[i];
+            match &rid {
+                None => is_master(c),
+                Some(t) => rid_of(c, &z).ok().flatten().is_some_and(|r| same_slot(Some(r), t)),
+            }
+        });
+        let Some(i) = target.or_else(|| rid.as_ref().and_then(|_| master_of(&root))) else { continue };
+        let c = &mut root.comps[i];
+        let org = c.first("organizer").map(|o| strip_mailto(&o.value).to_lowercase()).unwrap_or_default();
+        if org.is_empty() || !me.contains(&org) {
+            return refuse(400, "That event is not yours: only its organizer takes answers to it.");
+        }
+        if sequence(a) < sequence(c) {
+            continue; // an answer to an older version of the event
+        }
+        let mut here = false;
+        for p in c.props.iter_mut().filter(|p| p.name == "attendee" && strip_mailto(&p.value).eq_ignore_ascii_case(from)) {
+            if p.param("partstat").map(|x| x.to_uppercase()) != Some(partstat.clone()) {
+                p.set_param("partstat", &partstat);
+                p.remove_param("rsvp");
+                here = true;
+            }
+        }
+        if here {
+            stamp(c, false);
+            changed = true;
+        }
+    }
+    Ok(changed.then(|| root.to_ics()))
+}
+
 /// What the people invited are sent of an event, without what changes with every save (stamps, the sequence) and the
 /// answers: the same for two versions when a change doesn't need sending again (only a reminder, say).
 pub fn invitation_text(data: &str) -> R<String> {
@@ -1645,6 +1744,10 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
         if uid.is_empty() {
             uid = new_uid();
             ev.update_text("uid", &uid);
+        }
+        // DTSTAMP is required (RFC 5545 §3.6.1), and servers that check (Nextcloud) refuse an event without it
+        if !ev.has("dtstamp") {
+            ev.update_time("dtstamp", &Time::now_utc());
         }
         match place.get(&uid) {
             Some(&i) => groups[i].1.push(ev),
@@ -1915,6 +2018,63 @@ mod tests {
 
     fn person(email: &str, name: &str) -> Person {
         Person { email: email.into(), name: name.into() }
+    }
+
+    const INVITED: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:m1\r\nSEQUENCE:3\r\nDTSTAMP:20260101T000000Z\r\n\
+        DTSTART:20260310T090000Z\r\nDTEND:20260310T100000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Möte\r\nORGANIZER;CN=Org:mailto:org@x.test\r\n\
+        ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@y.test\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:other@z.test\r\nDESCRIPTION:private notes\r\n\
+        BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT5M\r\nDESCRIPTION:x\r\nEND:VALARM\r\nEND:VEVENT\r\n\
+        BEGIN:VEVENT\r\nUID:m1\r\nSEQUENCE:3\r\nRECURRENCE-ID:20260317T090000Z\r\nDTSTART:20260317T110000Z\r\nDTEND:20260317T120000Z\r\n\
+        SUMMARY:Möte\r\nORGANIZER:mailto:org@x.test\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:me@y.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    /// The REPLY carries only your own line with your answer, per occurrence, and the organizer's SEQUENCE.
+    #[test]
+    fn your_answer_for_the_organizer() {
+        let mine = vec!["Me@y.test".to_string()];
+        let answered = set_answer(INVITED, &mine, "ACCEPTED").unwrap();
+        let r = reply(&answered, &mine).unwrap().unwrap();
+        assert_eq!((r.organizer.as_str(), r.attendee.as_str(), r.answer.as_str()), ("org@x.test", "me@y.test", "ACCEPTED"));
+        let root = ical::parse(&r.ics).unwrap();
+        assert_eq!(root.first("method").unwrap().value, "REPLY");
+        let evs: Vec<&Comp> = root.subs("vevent").collect();
+        assert_eq!(evs.len(), 2);
+        for e in &evs {
+            let lines: Vec<&Prop> = e.all("attendee").collect();
+            assert_eq!(lines.len(), 1, "{}", r.ics);
+            assert_eq!(lines[0].param("partstat").as_deref(), Some("ACCEPTED"));
+            assert!(lines[0].param("rsvp").is_none());
+            assert_eq!(e.first("sequence").unwrap().value, "3");
+            assert!(e.first("dtstamp").is_some() && e.first("description").is_none() && e.first("rrule").is_none() && e.comps.is_empty());
+        }
+        assert_eq!(evs[1].first("recurrence-id").unwrap().value, "20260317T090000Z");
+        // nothing to send: your own event, or one you're not on
+        assert!(reply(&answered, &["org@x.test".into()]).unwrap().is_none());
+        assert!(reply(&answered, &["nobody@y.test".into()]).unwrap().is_none());
+    }
+
+    /// An answer from someone you invited goes on their line: the series' or the occurrence's, only from a reply that
+    /// isn't older than the event, and never on someone else's event.
+    #[test]
+    fn answers_from_the_people_invited() {
+        let org = vec!["org@x.test".to_string()];
+        let answer = |rid: &str, seq: i64, who: &str, partstat: &str| {
+            format!("BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:m1\r\nSEQUENCE:{seq}\r\n{rid}ORGANIZER:mailto:org@x.test\r\nATTENDEE;PARTSTAT={partstat}:mailto:{who}\r\nDTSTAMP:20260102T000000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        };
+        let partstats = |data: &str| -> Vec<String> {
+            let root = ical::parse(data).unwrap();
+            root.subs("vevent").map(|e| e.all("attendee").find(|p| p.value.contains("me@")).unwrap().param("partstat").unwrap_or_default()).collect()
+        };
+        let out = apply_reply(INVITED, &answer("", 3, "me@y.test", "DECLINED"), &org, "me@y.test").unwrap().unwrap();
+        assert_eq!(partstats(&out), ["DECLINED", "NEEDS-ACTION"]);
+        let out = apply_reply(INVITED, &answer("RECURRENCE-ID:20260317T090000Z\r\n", 3, "me@y.test", "ACCEPTED"), &org, "me@y.test").unwrap().unwrap();
+        assert_eq!(partstats(&out), ["NEEDS-ACTION", "ACCEPTED"]);
+        assert!(!out.contains("SEQUENCE:4"), "an answer doesn't change the event's version");
+        // an older version's answer, an answer from someone else than its sender, someone not invited: nothing
+        assert!(apply_reply(INVITED, &answer("", 2, "me@y.test", "DECLINED"), &org, "me@y.test").unwrap().is_none());
+        assert!(apply_reply(INVITED, &answer("", 3, "me@y.test", "DECLINED"), &org, "other@z.test").unwrap().is_none());
+        assert!(apply_reply(INVITED, &answer("", 3, "new@z.test", "ACCEPTED"), &org, "new@z.test").unwrap().is_none());
+        // not your event
+        assert!(apply_reply(INVITED, &answer("", 3, "me@y.test", "DECLINED"), &["me@y.test".into()], "me@y.test").is_err());
     }
 
     #[test]
@@ -2317,6 +2477,8 @@ mod series {
         let o = objs[0].1.to_lowercase();
         assert!(!o.contains("organizer") && !o.contains("attendee") && !o.contains("victims"), "{o}");
         assert!(o.contains("summary:hi") && o.contains("begin:valarm"), "{o}");
+        // the file had no DTSTAMP: one is added, as servers that check require it
+        assert!(o.contains("\r\ndtstamp:"), "{o}");
         let (org, people) = people(&objs[0].1).unwrap();
         assert!(org.is_empty() && people.is_empty());
     }

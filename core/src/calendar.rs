@@ -733,7 +733,87 @@ impl Core {
         let mine = self.my_addresses(vec![t.cal.account.username.clone()]).await?;
         let data = events::set_answer(&t.data, &mine, &answer.unwrap_or_default()).map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
-        Ok(json!({ "ok": true, "queued": queued }))
+        let mut out = json!({ "ok": true, "queued": queued });
+        // offline: what the server said last
+        let sched = if queued { Ok(self.known_scheduling(&t.cal.account.id)) } else { self.scheduling_of(&t.cal).await.map(Some) };
+        let r = match sched {
+            Ok(s) => {
+                let mine = self.mine_for(&t.cal).await?;
+                self.send_reply(&data, &mine, s.as_ref(), queued, Some(&t.cal.id), None).await
+            }
+            Err(e) => Err(format!("the calendar server could not be asked whether it sends it itself ({e}).")),
+        };
+        reply_outcome(r, &mut out);
+        Ok(out)
+    }
+
+    /// An answer mailed to you to an invitation you sent (METHOD:REPLY, RFC 6047), from `sender`: put on the event with
+    /// this UID in your calendars, on the sender's own attendee line (see [`events::apply_reply`]). Ok(Err(why)) when
+    /// nothing was changed.
+    pub(crate) async fn apply_mailed_reply(&self, reply_ics: &str, uid: &str, sender: &str) -> Result<Result<(), String>, Error> {
+        for cal in self.all_calendars().await? {
+            if cal.read_only {
+                continue;
+            }
+            let Some((url, _, _)) = self.all_objects(&cal.id).await?.into_iter().find(|(_, _, d)| events::uid_of(d).is_ok_and(|u| u == uid)) else { continue };
+            let creds = self.dav_creds(&cal.account).await?;
+            // the server's copy, as answers come in one after another
+            let Some(o) = within_wait(client::get_object(&creds, &url)).await.map_err(dav_refused)? else { return Ok(Err("the event was deleted".into())) };
+            let mine = self.mine_for(&cal).await?;
+            return Ok(match events::apply_reply(&o.data, reply_ics, &mine, sender) {
+                Err(e) => Err(e.message),
+                Ok(None) => Err("nothing to change (not someone invited, or an answer to an older version)".into()),
+                Ok(Some(data)) => {
+                    self.write_object(&cal.id, &creds, &url, Some(&data), false, &o.etag).await?;
+                    Ok(())
+                }
+            });
+        }
+        Ok(Err("no event of yours has it".into()))
+    }
+
+    /// What a calendar server said last about invitations (None: not asked yet).
+    fn known_scheduling(&self, key: &str) -> Option<client::Scheduling> {
+        self.cal_syncs.scheduling.lock().unwrap_or_else(|p| p.into_inner()).get(key).map(|(_, s)| s.clone())
+    }
+
+    /// After you answered an invitation (`answered`: the event as answered): its organizer is told. A server that
+    /// schedules for the address you were invited at sends the answer itself (RFC 6638); otherwise (Radicale, Baïkal,
+    /// DAViCal) it is mailed to the organizer from here (RFC 6047 iMIP, METHOD:REPLY), from your sender address that
+    /// was invited (else the mail account the calendar belongs to, `cal_id` or `account_id`). "server", "mail", or
+    /// None when there's no one to tell (your own event, or you're not on it).
+    pub(crate) async fn send_reply(&self, answered: &str, mine: &[String], sched: Option<&client::Scheduling>, queued: bool, cal_id: Option<&str>, account_id: Option<&str>) -> Result<Option<&'static str>, String> {
+        let Some(r) = events::reply(answered, mine).map_err(|e| e.message)? else { return Ok(None) };
+        match telling(sched, &r.attendee, queued) {
+            Telling::Server => return Ok(Some("server")),
+            Telling::Offline => return Err(OFFLINE_REPLY.into()),
+            Telling::Mail => {}
+        }
+        // the organizer's address comes from the invitation: one with a line break in it would add a header line
+        if !email_ok(&r.organizer) {
+            return Err(format!("the organizer's address ({}) can't be mailed.", r.organizer.chars().filter(|c| !c.is_control()).collect::<String>()));
+        }
+        let (c, a) = (cal_id.unwrap_or_default().to_string(), account_id.unwrap_or_default().to_string());
+        let ids: Vec<(String, String, String)> = self
+            .read(move |db| {
+                db.prepare(
+                    "select i.account_id, i.name, i.email from identities i join accounts a on a.id = i.account_id where i.email <> ''
+                     order by i.account_id = ?2 desc, exists (select 1 from calendar_links l where l.account_id = i.account_id and l.collection_id = ?1) desc,
+                       i.is_default desc, a.created_at, a.rowid",
+                )?
+                .query_map(params![c, a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let Some((account, name, email)) = ids.iter().find(|i| i.2.eq_ignore_ascii_case(&r.attendee)).or(ids.first()).cloned() else {
+            return Err("no mail account here can send it.".into());
+        };
+        let to = vec![r.organizer.clone()];
+        let raw = itip_mail(&name, &email, &to, "REPLY", &r.ics);
+        let p = crate::compose::Prepared { raw, from: email.clone(), to, copies: Vec::new(), message_id: String::new() };
+        self.deliver(&account, &p, async || Ok(())).await.map_err(|e| e.to_string())?;
+        Ok(Some("mail"))
     }
 
     /// `DELETE /api/calendar/event?id&scope`: one occurrence of a series, or (an object with only occurrences, someone
@@ -1296,6 +1376,24 @@ const NO_SENDER: &str = "Add a mail account first: invitations are sent from you
 const OFFLINE_INVITES: &str = "the calendar server could not be reached (offline). The change is saved here and goes to the server later; tell \
     them yourself, or change the event again once you are online.";
 
+const OFFLINE_REPLY: &str = "the calendar server could not be reached (offline). Your answer is saved here and goes to the server later; \
+    tell the organizer yourself, or answer again once you are online.";
+
+/// How the organizer heard of your answer, into a response: "reply" ("server" or "mail"), or "invitationError".
+pub(crate) fn reply_outcome(r: Result<Option<&'static str>, String>, out: &mut Value) {
+    let Value::Object(o) = out else { return };
+    match r {
+        Ok(Some(how)) => {
+            o.insert("reply".into(), json!(how));
+        }
+        Ok(None) => {}
+        Err(e) => {
+            crate::note!("answer not sent to the organizer: {e}");
+            o.insert("invitationError".into(), json!(format!("The organizer was not emailed your answer: {e}")));
+        }
+    }
+}
+
 const LEFT_OUT: &str = "Some people on this event were not emailed, as they were not invited from Brevduva on this device.";
 
 /// Of `to`, the people mail may go to: invited from here (`allowed`, lower case), with an address mail can go to, each
@@ -1345,8 +1443,14 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let when = ev.and_then(|e| e.first("dtstart")).map(when_text).unwrap_or_default();
     let who = if from_name.trim().is_empty() { from_email.to_string() } else { from_name.trim().to_string() };
     let updated = ev.and_then(|e| e.first("sequence")).and_then(|p| p.value.trim().parse::<i64>().ok()).unwrap_or(0) > 0;
+    let answer = ev.and_then(|e| e.first("attendee")).and_then(|a| a.param("partstat")).unwrap_or_default().to_uppercase();
     let (subject, lead) = match method {
         "CANCEL" => (format!("Cancelled: {title}"), format!("{who} has cancelled this event.")),
+        "REPLY" => match answer.as_str() {
+            "ACCEPTED" => (format!("Accepted: {title}"), format!("{who} has accepted this invitation.")),
+            "DECLINED" => (format!("Declined: {title}"), format!("{who} has declined this invitation.")),
+            _ => (format!("Tentative: {title}"), format!("{who} has tentatively accepted this invitation.")),
+        },
         _ if updated => (format!("Updated invitation: {title}"), format!("{who} has changed this event.")),
         _ => (format!("Invitation: {title}"), format!("{who} invites you to this event.")),
     };
@@ -1356,10 +1460,10 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
         text.push_str(&format!("Where: {place}\n"));
     }
     let notes = field("description");
-    if !notes.trim().is_empty() && method != "CANCEL" {
+    if !notes.trim().is_empty() && method == "REQUEST" {
         text.push_str(&format!("\n{notes}\n"));
     }
-    if method != "CANCEL" {
+    if method == "REQUEST" {
         text.push_str("\nAnswer in your calendar app: it reads the invitation in this message.\n");
     }
     let b64 = |s: &str| {
@@ -1479,6 +1583,14 @@ mod tests {
         assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Åsa Ek"));
         let cancel = String::from_utf8(itip_mail("", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
         assert!(cancel.contains("Subject: Cancelled: Planning") && cancel.contains("method=CANCEL"));
+        // your answer, to the organizer
+        let answered = "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:Planning\r\nDTSTART:20260319T080000Z\r\n\
+            ATTENDEE;PARTSTAT=DECLINED:mailto:ann@example.org\r\nDESCRIPTION:secret\r\nEND:VEVENT\r\nEND:VCALENDAR";
+        let raw = String::from_utf8(itip_mail("Ann", "ann@example.org", &["asa@example.org".into()], "REPLY", answered)).unwrap();
+        assert!(raw.contains("Subject: Declined: Planning\r\n") && raw.contains("method=REPLY\r\n"), "{raw}");
+        let p = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+        let text = p.body_text(0).unwrap();
+        assert!(text.contains("Ann has declined this invitation.") && !text.contains("secret") && !text.contains("Answer in your calendar app"), "{text}");
     }
 
     #[test]
