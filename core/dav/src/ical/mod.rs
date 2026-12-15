@@ -487,7 +487,7 @@ fn from_ical_date_time(v: &str) -> String {
 }
 
 /// Lines longer than 75 bytes go on in lines starting with a space (never inside a character).
-fn fold(line: &str) -> String {
+pub(crate) fn fold(line: &str) -> String {
     if line.len() <= 75 {
         return line.to_string();
     }
@@ -563,10 +563,11 @@ impl Comp {
         self.comps.iter().filter(move |c| c.name == name)
     }
 
-    /// The object as text (as ical.js writes it: CRLF line ends, none after the last line).
+    /// The object as text: every line ends in CRLF, the last one too (RFC 5545 §3.1; ical.js leaves the last one off).
     pub fn to_ics(&self) -> String {
         let mut out = String::new();
         self.write(&mut out);
+        out.push_str("\r\n");
         out
     }
 

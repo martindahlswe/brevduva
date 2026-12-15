@@ -1745,6 +1745,10 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
             uid = new_uid();
             ev.update_text("uid", &uid);
         }
+        // DTSTAMP is required (RFC 5545 §3.6.1), and servers that check (Nextcloud) refuse an event without it
+        if !ev.has("dtstamp") {
+            ev.update_time("dtstamp", &Time::now_utc());
+        }
         match place.get(&uid) {
             Some(&i) => groups[i].1.push(ev),
             None => {
@@ -2473,6 +2477,8 @@ mod series {
         let o = objs[0].1.to_lowercase();
         assert!(!o.contains("organizer") && !o.contains("attendee") && !o.contains("victims"), "{o}");
         assert!(o.contains("summary:hi") && o.contains("begin:valarm"), "{o}");
+        // the file had no DTSTAMP: one is added, as servers that check require it
+        assert!(o.contains("\r\ndtstamp:"), "{o}");
         let (org, people) = people(&objs[0].1).unwrap();
         assert!(org.is_empty() && people.is_empty());
     }
