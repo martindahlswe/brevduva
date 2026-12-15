@@ -11,7 +11,7 @@ import { Icon } from "./icons.tsx";
 import { IconButton, useDialog, useToast } from "./ui.tsx";
 import { settingsPath } from "./wording.ts";
 import { hintFor } from "./commands.ts";
-import { withHint } from "./shortcuts.ts";
+import { isMac, withHint } from "./shortcuts.ts";
 import { useNc } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
@@ -490,13 +490,15 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     return () => { window.removeEventListener("pagehide", save); window.removeEventListener("beforeunload", ask); };
   }, [solo]);
 
-  // Ctrl/⌘+Enter sends, Ctrl/⌘+S saves the draft, Esc closes (asking about the draft when something changed).
+  // Ctrl/⌘+Enter (and ⇧⌘D on a Mac) sends, Ctrl/⌘+S saves the draft, Esc closes (asking about the draft when something changed).
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e) => {
     // the rest of the app stays usable while composing: its keys are its own, unless another dialog has them
     const target = e.target as Element | null;
     if (target && target !== document.body && !target.closest?.(".compose-win")) return;
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); send(); }
+    // ⇧⌘D sends too on a Mac, as in Apple Mail
+    else if (isMac && e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === "d") { e.preventDefault(); send(); }
     // ⌘S / Ctrl+S saves the draft (instead of the browser saving the page)
     else if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") { e.preventDefault(); saveNow(); }
     // in Safari the editor marks every Esc as handled, though it does nothing with it

@@ -29,6 +29,7 @@
     "allow-talk-apps",
     "allow-set-talk-app",
     "allow-set-language",
+    "allow-set-view",
     "allow-set-native-look",
     "allow-set-menubar",
     "allow-spike-log",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHints } from "./commands.ts";
-import { withHint } from "./shortcuts.ts";
+import { isMac, withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api, parseRecipients } from "./api.ts";
 import { RecipientInput } from "./RecipientInput.tsx";
@@ -342,17 +342,31 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   }, [events, nc.baseUrl, lang]);
   const refresh = () => { loadCalendars(); loadEvents(true); };
 
-  // keys: t today, j/k and arrows to move, d/w/m/a for the view, c for a new event, / to search, e to edit and # or Delete for the open event
+  /** g: a day to go to, asked for. */
+  const goToDate = async () => {
+    const day = await dialog.prompt({ title: t("Go to a date"), label: t("Date"), type: "date", initial: ymd(anchor), confirmLabel: t("Go") });
+    if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) setAnchor(parseDay(day));
+  };
+  // keys: t or ⌘T today, g to a date, j/k and arrows to move, d/w/m/a for the view, c for a new event, / or ⌘F to search,
+  // Enter or e to open or edit and # or Delete for the open event
   const keyLive = useRef<(e: KeyboardEvent) => void>(() => {});
   keyLive.current = (e) => {
     const el = e.target as HTMLElement | null;
-    // ⌘R / Ctrl+R refreshes (as in Apple's Calendar; main.tsx keeps the web view from reloading)
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r") { if (!editor) refresh(); return; }
-    if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
+    // (⌘ on a Mac, where Ctrl keys are the text fields' own: Ctrl F moves on a character)
+    const mod = (isMac ? e.metaKey && !e.ctrlKey : e.metaKey || e.ctrlKey) && !e.altKey, k = e.key.toLowerCase();
+    // ⌘R / Ctrl+R, F5 and ⇧⌘N (a Mac) refresh (as in Apple's Calendar; main.tsx keeps the web view from reloading)
+    if ((mod && !e.shiftKey && k === "r") || (e.key === "F5" && !mod) || (isMac && e.metaKey && e.shiftKey && !e.altKey && !e.ctrlKey && k === "n")) { e.preventDefault(); if (!editor) refresh(); return; }
+    if (e.defaultPrevented || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+    // ⌘T / Ctrl+T today, ⌘F / Ctrl+F search (as in Apple's Calendar; also while typing in a field)
+    if (mod && !e.shiftKey && (k === "t" || k === "f") && !editor) { e.preventDefault(); if (k === "t") setAnchor(sod(new Date())); else searchRef.current?.focus(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTyping(el)) return;
-    if (editor || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+    if (editor) return;
     const views: Record<string, View> = { d: "day", w: "week", m: "month", y: "year", a: "agenda" };
-    if (e.key === "t") setAnchor(sod(new Date()));
+    // Enter on a button (an event, the panel's buttons) is that button's own
+    if (e.key === "Enter") { if (!selected || el?.closest("button, a, [role=button]")) return; if (!selected.readOnly) setEditor({ event: selected }); }
+    else if (e.key === "t") setAnchor(sod(new Date()));
+    else if (e.key === "g") goToDate();
     else if (e.key === "j" || e.key === "ArrowRight") step(1);
     else if (e.key === "k" || e.key === "ArrowLeft") step(-1);
     else if (views[e.key]) setView(views[e.key]!);
