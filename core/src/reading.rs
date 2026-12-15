@@ -791,9 +791,11 @@ impl Core {
                 Ok(Unsubscribed { done: true, method: offer.method, target: offer.target })
             }
             "mail" => {
-                // one address, and our own fixed words: the header's subject, body and other recipients aren't used
-                let to = h.unsubscribe.as_ref().and_then(|u| listunsub::mailto_address(u.mailto.as_deref())).ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
-                self.unsubscribe_by_mail(&m, &to).await?;
+                // one address, and the subject the list asks for (some lists need it to know who leaves); the link's
+                // body and other recipients aren't used
+                let mailto = h.unsubscribe.as_ref().and_then(|u| u.mailto.as_deref());
+                let to = listunsub::mailto_address(mailto).ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
+                self.unsubscribe_by_mail(&m, &to, listunsub::mailto_subject(mailto)).await?;
                 Ok(Unsubscribed { done: true, method: offer.method, target: to })
             }
             _ => Ok(Unsubscribed { done: false, method: offer.method, target: offer.target }),

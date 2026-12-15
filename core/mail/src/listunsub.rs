@@ -118,6 +118,16 @@ pub fn mailto_address(mailto: Option<&str>) -> Option<String> {
     (!local.is_empty() && !local.contains(bad) && !host.is_empty() && !host.contains(bad) && !tld.is_empty() && !tld.contains(bad)).then_some(to)
 }
 
+/// The subject a mailto: link asks for (`?subject=`), when it is one short line of text; None otherwise. Some lists
+/// put a token in it to know who unsubscribes.
+pub fn mailto_subject(mailto: Option<&str>) -> Option<String> {
+    let query = mailto?.split_once('?')?.1;
+    let value = query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("subject")).map(|(_, v)| v))?;
+    let s = percent_decode(value)?;
+    let s = s.trim();
+    (!s.is_empty() && s.chars().count() <= 200 && !s.chars().any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')).then(|| s.to_string())
+}
+
 fn percent_decode(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -237,6 +247,20 @@ mod tests {
         assert_eq!(mailto_address(Some("mailto:u@shop.test%0D%0ABcc:%20x@y.test")), None);
         assert_eq!(mailto_address(Some("mailto:u%0D@shop.test")), None);
         assert_eq!(parse_list_post(&lines(&[("list-post", "List-Post: <mailto:list@x.test>")])), Some("list@x.test".into()));
+    }
+
+    #[test]
+    fn a_mailto_subject_is_used_when_it_is_one_short_line() {
+        assert_eq!(mailto_subject(Some("mailto:u@shop.test?subject=bye")), Some("bye".into()));
+        assert_eq!(mailto_subject(Some("mailto:u@shop.test?body=x&Subject=unsubscribe%3A%20ab12")), Some("unsubscribe: ab12".into()));
+        assert_eq!(mailto_subject(Some("mailto:u@shop.test?subject=R%C3%A4kna%20bort")), Some("Räkna bort".into()));
+        assert_eq!(mailto_subject(Some("mailto:u@shop.test")), None);
+        assert_eq!(mailto_subject(Some("mailto:u@shop.test?body=unsubscribe")), None);
+        assert_eq!(mailto_subject(Some("mailto:u@shop.test?subject=")), None);
+        // a line break or other control character, or a very long one: not used
+        assert_eq!(mailto_subject(Some("mailto:u@shop.test?subject=a%0D%0ABcc:%20x@y.test")), None);
+        assert_eq!(mailto_subject(Some(&format!("mailto:u@shop.test?subject={}", "a".repeat(201)))), None);
+        assert_eq!(mailto_subject(None), None);
         assert_eq!(parse_list_post(&lines(&[("list-post", "List-Post: NO")])), None);
     }
 }

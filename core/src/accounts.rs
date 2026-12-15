@@ -177,6 +177,8 @@ fn same_server(a: &ServerInput, b: &Server) -> bool {
 fn check_identity(b: &IdentityInput, partial: bool, issues: &mut Vec<Issue>) {
     match &b.name {
         Some(n) if n.is_empty() => issues.push(issue(&["name"], "String must contain at least 1 character(s)")),
+        // the name goes into the From line of every message: one line of text
+        Some(n) if n.chars().any(|c| c.is_control()) => issues.push(issue(&["name"], "Invalid input")),
         None if !partial => issues.push(issue(&["name"], "Required")),
         _ => {}
     }
@@ -691,6 +693,21 @@ mod tests {
         core.remove_account(&a.id).await.unwrap();
         assert!(core.accounts().await.unwrap().is_empty());
         assert!(core.identities(&a.id).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_identity_name_is_one_line() {
+        let with = |n: &str| {
+            let b = IdentityInput { name: Some(n.into()), email: Some("a@b.co".into()), signature_html: None, signature_text: None, signature_is_html: None, reply_to: None, is_default: None };
+            let mut issues = Vec::new();
+            check_identity(&b, false, &mut issues);
+            issues.len()
+        };
+        assert_eq!(with("Anna \"AJ\" Berg"), 0);
+        assert_eq!(with("Åsa Ek"), 0);
+        for bad in ["Anna\r\nBcc: x@y.z", "Anna\nBerg", "Anna\tBerg", "A\u{0}"] {
+            assert_eq!(with(bad), 1, "{bad:?}");
+        }
     }
 
     #[test]

@@ -6,6 +6,27 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Send later dates the message when it goes.** A message sent later (or retried after a failure) now carries the
+  date and time it actually went, so it no longer shows up days back in the recipient's inbox.
+- **Long file names with letters outside English** (Swedish, Japanese…) are written so every mail server and app reads
+  them: split over several short lines, with a second copy of the name for older Outlook versions. Very long names are
+  shortened to 255 characters, keeping the extension.
+- **Forwarding a message as an attachment keeps it exactly as it was**, also when it is in an older character set:
+  letters are no longer replaced by � marks, and its signature stays valid.
+- **Tidier message headers:** long subjects are wrapped onto several lines as mail standards ask, names with letters
+  outside English never make an over-long line, pictures in the text are labelled the standard way, and very long
+  threads keep only the first and latest message references.
+- **Quotes in your name are kept in invitations** you send (a name like Anna "AJ" Berg was sent as Anna AJ Berg).
+- **Unsubscribing by mail uses the subject the list asks for**, so lists that need it now act on it.
+- **Stricter checks on what goes into a message's headers:** an attachment's type must be a real file type, an
+  identity's name must be one line, and a subject can be at most 998 characters.
+- **A server's odd answer after a message is no longer taken as "sent":** you're told it may have been delivered.
+- **Sending works on iPhone and iPad with TLS and STARTTLS.** The outgoing server's certificate is now checked the same
+  way as the incoming server's, by the system itself. On the Mac, Windows and Linux the system's certificates are
+  trusted as before.
+
 ## [1.3.2] - 2026-12-15
 
 ### Added

@@ -750,8 +750,8 @@ mod tests {
     }
 }
 
-/// Signing in over TLS against a real server: run by core/mail/tests/tls/run.sh, which starts a Dovecot with TLS on
-/// and passes its throwaway authority in BREVDUVA_TLS_TEST_CA.
+/// Signing in over TLS against a real server (IMAP, and SMTP to its mail submission): run by core/mail/tests/tls/run.sh,
+/// which starts a Dovecot with TLS on and passes its throwaway authority in BREVDUVA_TLS_TEST_CA.
 #[cfg(test)]
 mod tls_tests {
     use super::*;
@@ -774,6 +774,12 @@ mod tls_tests {
         let untrusted = Session::open(&server(12993, Security::Tls, "localhost")).await.err().expect("refused");
         println!("unknown authority: {untrusted}");
         assert!(untrusted.to_string().contains("isn't trusted"), "{untrusted}");
+        // the outgoing server is judged the same way, over TLS and after STARTTLS
+        for (port, security) in [(12465, Security::Tls), (12587, Security::Starttls)] {
+            let e = crate::smtp::check(&server(port, security, "localhost")).await.expect_err("refused");
+            println!("SMTP {security:?}, unknown authority: {}", e.0);
+            assert!(e.0.contains("isn't trusted") && e.1 == crate::smtp::Failure::Permanent, "{security:?}: {}", e.0);
+        }
 
         let ca = std::env::var("BREVDUVA_TLS_TEST_CA").expect("BREVDUVA_TLS_TEST_CA");
         let roots: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&ca).expect("the CA file").map(|c| c.expect("a certificate")).collect();
@@ -793,6 +799,12 @@ mod tls_tests {
             a.logout().await;
             println!("{security:?} to {host}:{port}: the ACL client signed in too");
         }
+        for (port, security, host) in [(12465, Security::Tls, "localhost"), (12587, Security::Starttls, "localhost"), (12465, Security::Tls, "127.0.0.1")] {
+            crate::smtp::check(&server(port, security, host)).await.unwrap_or_else(|e| panic!("SMTP {security:?} {host}: {}", e.0));
+            println!("SMTP {security:?} to {host}:{port}: signed in");
+        }
+        let bad = crate::smtp::check(&Server { password: "wrong".into(), ..server(12587, Security::Starttls, "localhost") }).await.expect_err("refused");
+        assert!(bad.0.contains("did not accept the sign-in"), "{}", bad.0);
         // without TLS the server won't take the password
         // Dovecot says LOGINDISABLED without TLS: the password is never sent (RFC 9051 §6.2.3)
         let plain = Session::open(&server(12143, Security::None, "localhost")).await.err().expect("refused");
