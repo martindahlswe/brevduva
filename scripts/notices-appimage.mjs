@@ -8,7 +8,7 @@
 // (and their source packages'), for the written offer of their source: the release attaches it.
 //   node scripts/notices-appimage.mjs <file.AppImage> [--packages <out.txt>]
 import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ if (!image || !existsSync(image)) throw new Error("usage: node scripts/notices-a
 const listOut = arg("--packages");
 const handKept = JSON.parse(readFileSync(join(root, "scripts", "notices", "appimage.json"), "utf8")).withoutCopyright.map((p) => p.package);
 // the texts in /usr/share/common-licenses the notices carry (scripts/notices.mjs); GPL and LGPL are links to the 3s
-const carried = new Set(["GPL-2", "GPL-3", "LGPL-2", "LGPL-2.1", "LGPL-3", "Apache-2.0", "MPL-2.0", "GPL", "LGPL"]);
+const carried = new Set(["GPL-2", "GPL-3", "LGPL-2", "LGPL-2.1", "LGPL-3", "Apache-2.0", "MPL-2.0", "GPL", "LGPL", "GPL-2.0", "GPL-3.0"]);
 
 // unpacked (runners have no FUSE, and this needs none)
 const work = mkdtempSync(join(tmpdir(), "appimage-"));
@@ -42,8 +42,9 @@ const elf = (p) => { const b = Buffer.alloc(4); const fd = openSync(p, "r"); try
 const files = all.filter(elf);
 
 // file name -> the packages that install a file of that name under /lib or /usr/lib, and where (linuxdeploy puts most
-// libraries straight in usr/lib, so the name is what is left to go by)
+// libraries straight in usr/lib, so the name is what is left to go by); and path -> package
 const owners = new Map();
+const byPath = new Map();
 const info = "/var/lib/dpkg/info";
 for (const f of readdirSync(info).filter((f) => f.endsWith(".list"))) {
   const pkg = f.slice(0, -".list".length).replace(/:.*$/, "");
@@ -51,6 +52,7 @@ for (const f of readdirSync(info).filter((f) => f.endsWith(".list"))) {
     if (!/^\/(usr\/)?lib(32|64|x32)?\//.test(line)) continue;
     const name = basename(line);
     (owners.get(name) ?? owners.set(name, []).get(name)).push({ pkg, path: line });
+    byPath.set(line, pkg);
   }
 }
 
@@ -64,7 +66,13 @@ for (const f of files) {
   const parts = rel.split("/").reverse();
   const score = (path) => { const q = path.split("/").reverse(); let i = 0; while (i < parts.length && parts[i] === q[i]) i++; return i; };
   const best = Math.max(...candidates.map((c) => score(c.path)));
-  for (const p of new Set(candidates.filter((c) => score(c.path) === best).map((c) => c.pkg))) (packages.get(p) ?? packages.set(p, []).get(p)).push(rel);
+  // linuxdeploy copies what a name points to: libfoo.so (a -dev package's link) is the runtime package's libfoo.so.1.2
+  const real = (c) => {
+    let r;
+    try { r = realpathSync(c.path); } catch { return c.pkg; }
+    return byPath.get(r) ?? byPath.get(r.replace(/^\/usr\//, "/")) ?? byPath.get(`/usr${r}`) ?? c.pkg;
+  };
+  for (const p of new Set(candidates.filter((c) => score(c.path) === best).map(real))) (packages.get(p) ?? packages.set(p, []).get(p)).push(rel);
 }
 if (!packages.size) { console.error(`::error::no file in ${basename(image)} comes from an Ubuntu package: is this the system it was built on?`); process.exit(1); }
 
