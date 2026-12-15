@@ -151,6 +151,8 @@
       quickCompose: (pause) => invoke("quick_compose", { pause: !!pause }),
       // the page's language (Settings → Language): the app's menus, tray and notifications follow it (lang.rs)
       setLanguage: (lang) => { invoke("set_language", { lang: String(lang) }); },
+      // the view the window shows (Mail, Calendar, Contacts, Tasks): File → New follows it (New Message, New Event…)
+      setView: (view) => { invoke("set_view", { view: String(view) }); },
     }),
   });
 })();

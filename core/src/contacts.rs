@@ -1188,7 +1188,15 @@ impl Core {
         let b = self.book(&book_id, true).await?;
         let url = inside(&b.url, &name, "That contact was not found.")?;
         let c = self.dav_creds(&b.account).await?;
-        client::delete_object(&c, &url, None).await.map_err(dav_refused)?;
+        // only the version known here goes (If-Match): a card changed in another app meanwhile is not deleted unseen. A
+        // copy without its ETag asks the server for it first.
+        let (bid, u) = (b.id.clone(), url.clone());
+        let known: Option<String> = self.read(move |c| c.query_row("select etag from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| r.get(0)).optional()).await?;
+        let etag = match known.filter(|e| !e.is_empty()) {
+            Some(e) => Some(e),
+            None => client::get_object(&c, &url).await.map_err(dav_refused)?.map(|o| o.etag).filter(|e| !e.is_empty()),
+        };
+        client::delete_object(&c, &url, etag.as_deref()).await.map_err(dav_refused)?;
         self.read(move |c| c.execute("delete from dav_contacts where collection_id = ?1 and href = ?2", params![b.id, url])).await?;
         Ok(())
     }

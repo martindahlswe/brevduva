@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  COMMANDS, CUSTOMIZABLE, allConflicts, comboFromEvent, combosFromEvent, lookupEvent, conflictsOf, effectiveMap, formatShortcut, hintOf, lookup, normalizeCombo, parseCustom, parseShortcut, withHint, worksInFields,
+  COMMAND, COMMANDS, CUSTOMIZABLE, RESERVED, allConflicts, defaultKeys, comboFromEvent, combosFromEvent, lookupEvent, conflictsOf, effectiveMap, formatShortcut, hintOf, lookup, normalizeCombo, parseCustom, parseShortcut, withHint, worksInFields,
 } from "../ui/src/shortcuts.ts";
 
 test("keys are written one way: modifiers in order, letters lower case, Shift only where it says something", () => {
@@ -46,7 +46,7 @@ test("a key press reads as the same key it is written as", () => {
   assert.equal(comboFromEvent({ key: "Shift", shiftKey: true }), null);
   assert.equal(comboFromEvent({ key: "Dead" }), null);
   // every default is something a key press can give
-  for (const d of COMMANDS) for (const k of [...d.keys, ...(d.native ?? [])]) assert.equal(parseShortcut(k), k, `${d.id}: ${k}`);
+  for (const d of COMMANDS) for (const k of [...d.keys, ...(d.mac ?? []), ...(d.native ?? [])]) assert.equal(parseShortcut(k), k, `${d.id}: ${k}`);
 });
 
 test("shortcuts are shown as the keyboard help writes them", () => {
@@ -67,8 +67,11 @@ test("only Mod or Alt keys (and function keys) work while typing in a field", ()
   assert.ok(!worksInFields("Escape"));
 });
 
-test("the defaults do not clash", () => {
-  assert.deepEqual(allConflicts(effectiveMap()), []);
+test("the defaults do not clash, on a Mac or elsewhere", () => {
+  assert.deepEqual(allConflicts(effectiveMap({}, true)), []);
+  assert.deepEqual(allConflicts(effectiveMap({}, false)), []);
+  // nor do the views' own keys (Calendar's, Contacts', Tasks', the composer's) with anything where they work
+  for (const mac of [true, false]) for (const d of COMMANDS) assert.deepEqual(conflictsOf(d.id, effectiveMap({}, mac)), [], `${d.id} (mac: ${mac})`);
   // and every command has a distinct id
   assert.equal(new Set(COMMANDS.map((d) => d.id)).size, COMMANDS.length);
 });
@@ -82,7 +85,13 @@ test("what Settings keeps is read safely: unknown commands, fixed ones and keys 
   assert.deepEqual(map.archive, ["y"]);
   assert.deepEqual(map.delete, []);
   assert.deepEqual(map.reply, ["r", "Mod+r"]);
-  assert.deepEqual(map.send, ["Mod+Enter"]); // the composer's keys stay
+  // a Mac's own keys are defaults there, and only there
+  assert.deepEqual(effectiveMap({}, true).archive, ["e", "Mod+Ctrl+a"]);
+  assert.deepEqual(effectiveMap({}, false).archive, ["e"]);
+  assert.deepEqual(defaultKeys(COMMAND.get("refresh")!, true), ["F5", "Mod+Shift+n"]);
+  assert.deepEqual(defaultKeys(COMMAND.get("refresh")!, false), ["F5"]);
+  assert.deepEqual(effectiveMap({ send: ["Mod+j"] }, false).send, ["Mod+Enter"]); // the composer's keys stay
+  assert.deepEqual(effectiveMap({ send: ["Mod+j"] }, true).send, ["Mod+Enter", "Mod+Shift+d"]); // with Apple Mail's ⇧⌘D on a Mac
 });
 
 test("clashes: the same keys where both work, one sequence starting another, and keys the system takes", () => {
@@ -104,6 +113,10 @@ test("clashes: the same keys where both work, one sequence starting another, and
   assert.deepEqual(conflictsOf("reply", effectiveMap()), []);
   assert.deepEqual(lookup(effectiveMap(), CUSTOMIZABLE.map((d) => d.id), ["Mod+r"]), { exact: ["reply"], prefix: false });
   assert.deepEqual(lookup(effectiveMap(), CUSTOMIZABLE.map((d) => d.id), ["Mod+Shift+r"]), { exact: ["replyAll"], prefix: false });
+  // Calendar's g (a date) and the "g i" sequences are never pressed in the same place: those are not in Calendar
+  assert.deepEqual(conflictsOf("goInbox", effectiveMap()), []);
+  assert.deepEqual(conflictsOf("goInbox", effectiveMap({ goInbox: ["t"] })), []); // (t is Calendar's Today)
+  assert.deepEqual(conflictsOf("undo", effectiveMap({ undo: ["g"] })).map((c) => c.other).filter((o) => o === "calGoTo"), ["calGoTo"]);
   // a pair is reported once
   assert.equal(allConflicts(effectiveMap({ archive: ["r"] })).length, 1);
 });
@@ -160,4 +173,60 @@ test("hints show the keys as they are now: a changed shortcut, a removed one, th
   assert.equal(hintOf("nope", changed, true), "");
   assert.equal(withHint("Archive", hintOf("archive", changed, false)), "Archive (Ctrl Shift A)");
   assert.equal(withHint("Reply", hintOf("reply", changed, false)), "Reply");
+});
+
+test("the keys of Apple Mail and Outlook beside Gmail's: what each means, here and on a Mac", () => {
+  const ids = CUSTOMIZABLE.map((d) => d.id);
+  for (const mac of [true, false]) {
+    const map = effectiveMap({}, mac);
+    const is = (keys: string, id: string) => assert.deepEqual(lookup(map, ids, keys.split(" ")), { exact: [id], prefix: false }, `${keys} (mac: ${mac})`);
+    is("Mod+Shift+f", "forward");
+    is("Mod+Backspace", "delete");
+    is("Mod+Shift+u", "toggleRead");
+    is("Mod+Shift+l", "star");
+    is("Mod+Shift+j", "spam");
+    is("Mod+o", "openWindow");
+    is("Mod+f", "search");
+    is("Mod+z", "undo");
+    is("F5", "refresh");
+    // the single keys: l labels, Shift L replies to the list, u and Shift U mark unread
+    is("l", "label");
+    is("Shift+l", "replyList");
+    is("u", "unread");
+    is("Shift+u", "unread");
+    is("[", "prevTab");
+    is("]", "nextTab");
+    // Calendar's, Contacts' and Tasks' own
+    const views = COMMANDS.filter((d) => d.fixed).map((d) => d.id);
+    const own = (keys: string, id: string) => assert.ok(lookup(map, views, [keys]).exact.includes(id), `${keys} → ${id}`);
+    own("Mod+t", "calToday"); own("g", "calGoTo"); own("Enter", "calOpen"); own("Mod+f", "calSearch"); own("F5", "calRefresh");
+    own("j", "conNext"); own("k", "conNext"); own("#", "conDelete"); own("Delete", "conDelete"); own("Mod+f", "conSearch");
+    own("j", "taskNext"); own("ArrowUp", "taskNext"); own("Enter", "taskOpen"); own("e", "taskOpen"); own("Space", "taskDone"); own("x", "taskDone"); own("#", "taskDelete"); own("Delete", "taskDelete");
+  }
+  // only a Mac's: ⌃⌘A archives, ⇧⌘N gets new mail, ⇧⌘D sends
+  const mac = effectiveMap({}, true), other = effectiveMap({}, false);
+  assert.deepEqual(lookup(mac, ids, ["Mod+Ctrl+a"]).exact, ["archive"]);
+  assert.deepEqual(lookup(mac, ids, ["Mod+Shift+n"]).exact, ["refresh"]);
+  assert.deepEqual(lookup(other, ids, ["Mod+Shift+n"]).exact, []);
+  assert.deepEqual(lookup(mac, ["send"], ["Mod+Shift+d"]).exact, ["send"]);
+  assert.deepEqual(lookup(other, ["send"], ["Mod+Shift+d"]).exact, []);
+  // the menu's: ⌘N is new (a message, an event…), ⌘/ the list of shortcuts; ⌘Z and ⌘F are the app's, no longer the page's
+  assert.deepEqual(COMMAND.get("help")!.native, ["Mod+/"]);
+  for (const id of ["compose", "calNew", "conNew", "taskNew"]) assert.deepEqual(COMMAND.get(id)!.native, ["Mod+n"], id);
+  assert.equal(RESERVED["Mod+n"], "Write a new message");
+  assert.equal(RESERVED["Mod+z"], undefined);
+  assert.equal(RESERVED["Mod+f"], undefined);
+});
+
+test("⌃ beside ⌘ on a Mac: written, read from a key press and shown", () => {
+  assert.equal(normalizeCombo("Ctrl+Cmd+a"), "Mod+Ctrl+a");
+  assert.equal(normalizeCombo("⌃+⌘+a"), "Mod+Ctrl+a");
+  assert.equal(normalizeCombo("Ctrl+Alt+a"), "Mod+Alt+a"); // no ⌘: Ctrl is Mod
+  assert.equal(normalizeCombo("Ctrl+a"), "Mod+a"); // Ctrl alone is Mod (Ctrl elsewhere, ⌘ on a Mac)
+  assert.equal(comboFromEvent({ key: "a", metaKey: true, ctrlKey: true }, true), "Mod+Ctrl+a");
+  assert.equal(comboFromEvent({ key: "a", ctrlKey: true }, true), null); // a text field's own
+  assert.equal(comboFromEvent({ key: "a", ctrlKey: true }, false), "Mod+a");
+  assert.equal(formatShortcut("Mod+Ctrl+a", true), "⌃ ⌘ A");
+  assert.equal(formatShortcut("Mod+Shift+Backspace", true), "⌘ Shift Backspace");
+  assert.ok(worksInFields("Mod+Ctrl+a"));
 });

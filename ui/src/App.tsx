@@ -204,6 +204,9 @@ function MailApp() {
     const off = onDesktop("brevduva:navigate", async ({ open }) => {
       // "" is a new message to no one yet (the menu's New Message), an address one from a mailto: link
       if (typeof open?.compose === "string") setCompose({ to: String(open.compose), subject: open.subject ?? "", body: open.body ?? "" });
+      // the menu's File → New (⌘N / Ctrl+N): a new one of what the window shows; the menu's Keyboard Shortcuts (⌘/)
+      if (open?.new === true) newItem.current();
+      if (open?.help === true) setHelp(true);
       // the desktop app's menu: Settings (Cmd+, / Ctrl+,) and Mail, Calendar, Contacts
       if (open?.view === "mail" || open?.view === "calendar" || open?.view === "contacts" || open?.view === "tasks") setMode(open.view);
       if (open?.settings) setView("settings");
@@ -424,6 +427,16 @@ function MailApp() {
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [view, closeSettings]);
+  // File → New in the desktop app's menu says what ⌘N makes here (New Message, New Event…)
+  useEffect(() => { desktop?.setView?.(shown); }, [shown]);
+  const newItem = useRef(() => {});
+  newItem.current = () => {
+    const now = shownRef.current;
+    if (now === "calendar") setCalendarAsk({ n: Date.now(), create: true });
+    else if (now === "contacts" || now === "tasks") window.dispatchEvent(new CustomEvent("brevduva:new", { detail: now }));
+    else if (accountsRef.current.length) { setView("mail"); setCompose({ accountId: live.current.accountId ?? undefined }); }
+    else toast({ kind: "error", message: t("Add a mail account first.") });
+  };
   // the one key handler (commands.ts), and what can be asked for anywhere: by a key or in the command palette
   useEffect(() => installKeys(), []);
   const [palette, setPalette] = useState(false);
@@ -436,7 +449,10 @@ function MailApp() {
     // (not without a mail account: "New message" is disabled then too)
     compose: { ok: shownRef.current === "mail" && accountsRef.current.length > 0, run: () => setCompose({ accountId: live.current.accountId ?? undefined }) },
     search: { ok: shownRef.current === "mail" && accountsRef.current.length > 0, run: () => { setView("mail"); document.querySelector<HTMLInputElement>(".header .search input")?.focus(); } },
-    goInbox: goSpecial("\\Inbox"), goSent: goSpecial("\\Sent"), goDrafts: goSpecial("\\Drafts"), goArchive: goSpecial("\\Archive"), goTrash: goSpecial("\\Trash"), goJunk: goSpecial("\\Junk"),
+    // (not in Calendar, where g goes to a date: shortcuts.ts notIn)
+    ...(shownRef.current === "calendar" ? {} : {
+      goInbox: goSpecial("\\Inbox"), goSent: goSpecial("\\Sent"), goDrafts: goSpecial("\\Drafts"), goArchive: goSpecial("\\Archive"), goTrash: goSpecial("\\Trash"), goJunk: goSpecial("\\Junk"),
+    }),
     goMail: { ok: shownRef.current !== "mail", run: () => { setMode("mail"); setView("mail"); } },
     goCalendar: { ok: views && shownRef.current !== "calendar", run: () => { setMode("calendar"); setView("mail"); } },
     goContacts: { ok: views && shownRef.current !== "contacts", run: () => { setMode("contacts"); setView("mail"); } },

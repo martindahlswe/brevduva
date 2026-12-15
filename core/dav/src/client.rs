@@ -583,7 +583,7 @@ fn objects(r: &Response, data_prop: &str) -> Vec<DavObject> {
 
 /// Every contact card in an address book.
 pub async fn addressbook_query(c: &Creds, book: &str) -> Result<Vec<DavObject>, DavError> {
-    let body = r#"<?xml version="1.0" encoding="utf-8"?><card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop></card:addressbook-query>"#;
+    let body = r#"<?xml version="1.0" encoding="utf-8"?><card:addressbook-query xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:prop><d:getetag/><card:address-data/></d:prop><card:filter/></card:addressbook-query>"#;
     let mut req = Request::xml("REPORT", "1", body.into());
     req.max_bytes = MAX_DATA;
     req.timeout = DATA_TIMEOUT;

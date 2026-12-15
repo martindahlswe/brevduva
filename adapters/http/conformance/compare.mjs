@@ -85,7 +85,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * What may differ: each service's own version, its ids (numbered by first appearance, per service), times, and the
  * wording of zod's issues (the page shows only `error`).
  */
-const NEW_KEYS = new Set(["revocationUnchecked", "unverified"]);
+const NEW_KEYS = new Set(["revocationUnchecked", "unverified", "invited", "startAt", "endAt", "newer"]);
 function strip(a, ids) {
   // a message (it has a uid, or is a page's `next`) or a folder: each has numbers of its own
   let kind = "f";
@@ -134,7 +134,8 @@ function strip(a, ids) {
       kind = "uid" in v || "v" in v || ("date" in v && "id" in v) ? "m" : key === undefined || "path" in v ? "f" : kind;
       // in the order of the keys, so ids are numbered the same whatever order each service writes its keys in
       // what Brevduva says that NCMail's answers never did: whether a valid S/MIME signature's certificate was checked for
-      // revocation, and whether a message's sender was confirmed (both 1.3.1)
+      // revocation, and whether a message's sender was confirmed (both 1.3.1); an invitation's people, moments and
+      // whether it is a newer version not applied (1.3.2)
       const keys = Object.entries(v).filter(([k]) => !NEW_KEYS.has(k));
       const out = Object.fromEntries(keys.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, walk(x, k)]));
       kind = outer;
@@ -1012,7 +1013,7 @@ const checks = [
   { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}" } },
   { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}", name: "Ny Person", emails: [{ type: "work", value: "ny@example.test" }],
     phones: [{ type: "Stugan", value: "070-222" }], birthday: "--05-06", categories: ["Vänner"] }, save: (b) => ({ c_ny: b.id }) },
-  { path: "/api/addressbook/card?id={c_ny}" },
+  { path: "/api/addressbook/card?id={c_ny}", known: "a name given in one field gets a real N (family and given name) in Brevduva; NCMail wrote an empty one" },
   { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { etag: "\"old\"", name: "Åsa B" } },
   { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "" } },
   { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "Åsa Berg-Ek", given: "Åsa", family: "Berg-Ek", org: "Acme, Sälj", emails: [{ type: "work", value: "asa@example.test" }] } },
@@ -1067,7 +1068,7 @@ const checks = [
   { method: "PATCH", path: "/api/calendar/event", body: { title: "x" } },
   { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "MAYBE" } },
   { method: "POST", path: "/api/calendar/event/answer?id={e_lunch_0110}", body: { answer: "ACCEPTED" } },
-  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "TENTATIVE" } },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "TENTATIVE" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
   { path: "/api/calendar/events?from=2030-01-01&to=2030-02-06",
     save: (b) => Object.fromEntries(b.events.map((e) => [`f_${e.title.split(" ")[0].toLowerCase().replace("ö", "o")}_${e.start.slice(5, 10).replace("-", "")}`, e.id])) },
   { method: "DELETE", path: "/api/calendar/event?id={f_morgonmote_0130}&scope=occurrence" },
@@ -1097,14 +1098,14 @@ const checks = [
   { path: "/api/messages/{i_inbjudan}/invite" },
   { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "maybe" } },
   { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: {} },
-  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "accepted" } },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "accepted" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
   { path: "/api/messages/{i_inbjudan}/invite" },
   { method: "POST", path: "/api/messages/{i_ndrad}/invite/add" },
   { path: "/api/messages/{i_ndrad}/invite" },
   { path: "/api/messages/{i_gammalkalender}/invite" },
-  { method: "POST", path: "/api/messages/{i_gammalkalender}/invite/answer", body: { answer: "declined" } },
+  { method: "POST", path: "/api/messages/{i_gammalkalender}/invite/answer", body: { answer: "declined" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
   { path: "/api/messages/{i_outlook}/invite" },
-  { method: "POST", path: "/api/messages/{i_outlook}/invite/answer", body: { answer: "tentative" } },
+  { method: "POST", path: "/api/messages/{i_outlook}/invite/answer", body: { answer: "tentative" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
   { path: "/api/calendar/events?from=2030-01-24&to=2030-01-28", compare: tiesByUid },
   { path: "/api/calendar/events?from=2026-07-24&to=2026-07-25" },
   { method: "POST", path: "/api/accounts/{u2}/calendar/sync" },

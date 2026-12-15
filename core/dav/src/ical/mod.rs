@@ -7,8 +7,9 @@
 //! iCalendar (RFC 5545) as NCMail reads it with ical.js 2.2.1: the parser, the values the calendar needs (texts,
 //! times, durations, repeat rules) and writing an object back. Times, time zones and repeat rules are ported from
 //! ical.js line by line, its quirks included, so a calendar shows the same events here as in NCMail.
-//!  - time zones come only from the object's own VTIMEZONEs (UTC, Z and GMT are known by name); a TZID without one is
-//!    floating time
+//!  - time zones come from the object's own VTIMEZONEs (UTC, Z and GMT are known by name). A TZID without one (which
+//!    RFC 5545 doesn't allow, but some senders and servers do) is looked up in the time zone database: an IANA name, or
+//!    a Windows one as Exchange writes it (tzdb::known_zone); only a name neither knows is floating time
 //!  - a property not changed is written back as it was read
 
 pub mod recur;
@@ -413,7 +414,10 @@ impl Prop {
                     Some(z) => Zone::Tz(z),
                     None => match id.as_str() {
                         "Z" | "UTC" | "GMT" => Zone::Utc,
-                        _ => Zone::Floating,
+                        _ => match zones.in_database(&id, s.get(0..4).and_then(|y| y.parse().ok()).unwrap_or(2026)) {
+                            Some(z) => Zone::Tz(z),
+                            None => Zone::Floating,
+                        },
                     },
                 },
             }
@@ -483,7 +487,7 @@ fn from_ical_date_time(v: &str) -> String {
 }
 
 /// Lines longer than 75 bytes go on in lines starting with a space (never inside a character).
-fn fold(line: &str) -> String {
+pub(crate) fn fold(line: &str) -> String {
     if line.len() <= 75 {
         return line.to_string();
     }
@@ -559,10 +563,11 @@ impl Comp {
         self.comps.iter().filter(move |c| c.name == name)
     }
 
-    /// The object as text (as ical.js writes it: CRLF line ends, none after the last line).
+    /// The object as text: every line ends in CRLF, the last one too (RFC 5545 §3.1; ical.js leaves the last one off).
     pub fn to_ics(&self) -> String {
         let mut out = String::new();
         self.write(&mut out);
+        out.push_str("\r\n");
         out
     }
 
@@ -614,11 +619,54 @@ impl Zones {
         self.cache.borrow_mut().insert(tzid.to_string(), found.clone());
         Ok(found)
     }
+
+    /// A TZID the object doesn't describe, from the time zone database ([`tzdb::known_zone`]), with the rules in force
+    /// around `year` (the time being read). None for a name it doesn't know.
+    pub(crate) fn in_database(&self, tzid: &str, year: i64) -> Option<Rc<Tz>> {
+        if !self.root_is_calendar {
+            return None;
+        }
+        let key = format!("\0{year}\0{tzid}");
+        if let Some(z) = self.cache.borrow().get(&key) {
+            return z.clone();
+        }
+        let found = tzdb::known_zone(tzid).and_then(|name| tzdb::vtimezone(&name, year)).map(|c| Rc::new(Tz::new(tzid, c)));
+        let mut cache = self.cache.borrow_mut();
+        // a few hundred years and names at most per object, so a file can't fill memory with them
+        if cache.len() < 1000 {
+            cache.insert(key, found.clone());
+        }
+        found
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A TZID without its VTIMEZONE: an IANA name, a Windows one (Exchange) or a prefixed one is found in the time zone
+    /// database; only an unknown name is floating time. The object's own VTIMEZONE still wins.
+    #[test]
+    fn zones_the_object_does_not_describe() {
+        let offset = |tzid: &str, value: &str, extra: &str| {
+            let text = format!("BEGIN:VCALENDAR\r\n{extra}BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=\"{tzid}\":{value}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            let root = parse(&text).unwrap();
+            let z = Zones::of(&root);
+            let mut t = root.comps.iter().find(|c| c.name == "vevent").unwrap().first("dtstart").unwrap().time(&z, "vevent").unwrap();
+            (t.utc_offset(), matches!(t.zone, Zone::Floating))
+        };
+        assert_eq!(offset("W. Europe Standard Time", "20260701T100000", ""), (7200, false));
+        assert_eq!(offset("w. europe standard time", "20260115T100000", ""), (3600, false));
+        assert_eq!(offset("Eastern Standard Time", "20260701T100000", ""), (-14400, false));
+        assert_eq!(offset("America/New_York", "20260115T100000", ""), (-18000, false));
+        assert_eq!(offset("/mozilla.org/20050126_1/Europe/Stockholm", "20260701T100000", ""), (7200, false));
+        assert_eq!(offset("India Standard Time", "20260701T100000", ""), (19800, false));
+        assert!(offset("Somewhere Else", "20260701T100000", "").1);
+        assert!(offset("Local", "20260701T100000", "").1);
+        // the object's own description of the zone is the one used
+        let own = "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0300\r\nTZOFFSETTO:+0300\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+        assert_eq!(offset("America/New_York", "20260115T100000", own), (10800, false));
+    }
 
     #[test]
     fn components_nested_too_deep_are_refused() {
@@ -655,7 +703,8 @@ mod tests {
         let z = Zones::of(&c);
         let mut t = ev.first("dtstart").unwrap().time(&z, "vevent").unwrap();
         assert_eq!(t.to_string(), "2024-01-02T10:00:00");
-        assert!(matches!(t.zone, Zone::Floating));
+        // no VTIMEZONE for it: the zone comes from the time zone database
+        assert!(matches!(t.zone, Zone::Tz(_)) && t.utc_offset() == 3600);
         let ex = ev.first("exdate").unwrap().times(&z, "vevent").unwrap();
         assert_eq!(ex.len(), 2);
         assert_eq!(ex[1].clone().to_string(), "2024-01-04T09:00:00Z");

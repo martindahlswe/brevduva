@@ -3,7 +3,7 @@ import { getPref, setPref, usePref } from "./prefs.ts";
 import { isTyping } from "./ui.tsx";
 import { inFloat } from "./FloatWindow.tsx";
 import {
-  COMMAND, combosFromEvent, effectiveMap, hintOf, lookupEvent, parseCustom, worksInFields, type CustomMap, type KeyMap,
+  COMMAND, combosFromEvent, defaultKeys, effectiveMap, hintOf, lookupEvent, parseCustom, worksInFields, type CustomMap, type KeyMap,
 } from "./shortcuts.ts";
 
 /**
@@ -57,7 +57,7 @@ export function customShortcuts(): CustomMap { return parseCustom(getPref("short
 export function setShortcuts(id: string, keys: string[] | null) {
   const c = customShortcuts();
   const d = COMMAND.get(id);
-  if (keys === null || (d && keys.join("\n") === d.keys.join("\n"))) delete c[id]; else c[id] = keys;
+  if (keys === null || (d && keys.join("\n") === defaultKeys(d).join("\n"))) delete c[id]; else c[id] = keys;
   setPref("shortcuts", Object.keys(c).length ? JSON.stringify(c) : "");
 }
 export function resetAllShortcuts() { setPref("shortcuts", ""); }
