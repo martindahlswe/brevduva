@@ -899,11 +899,22 @@ impl CmsSigned {
                 SignatureStatus::Untrusted,
                 format!("The signature is correct, but the certificate was issued by \"{issuer}\", which your system does not trust, and you have not added it to your contacts."),
             ),
-            Trust::Pinned => with(SignatureStatus::Valid, "The signature is correct and the certificate is in your contacts.".into()),
-            Trust::System => with(SignatureStatus::Valid, format!("The signature is correct and the certificate is the one {} holds for {sender}.", system_source())),
-            Trust::Trusted => with(SignatureStatus::Valid, format!("The signature is correct. The certificate was issued by {issuer}.")),
+            Trust::Pinned => unchecked(with(SignatureStatus::Valid, "The signature is correct and the certificate is in your contacts.".into())),
+            Trust::System => unchecked(with(SignatureStatus::Valid, format!("The signature is correct and the certificate is the one {} holds for {sender}.", system_source()))),
+            // on a Mac, macOS judged the chain with what it knows of revoked certificates; elsewhere nothing did
+            Trust::Trusted => {
+                let i = with(SignatureStatus::Valid, format!("The signature is correct. The certificate was issued by {issuer}."));
+                if cfg!(target_os = "macos") { i } else { unchecked(i) }
+            }
         }
     }
+}
+
+/// Marks a Valid result as not checked for revocation (see [`SignatureInfo::revocation_unchecked`]): no CRL or OCSP
+/// lookup is made, by choice, so a certificate the issuer has since revoked would still pass.
+fn unchecked(mut i: SignatureInfo) -> SignatureInfo {
+    i.revocation_unchecked = true;
+    i
 }
 
 fn hash_len(h: Hash) -> usize {
@@ -926,8 +937,12 @@ mod tests {
         let sig = smime_sign(entity, &me).unwrap();
         let v = read_signed(&sig).unwrap().verify(Some(entity), std::slice::from_ref(&me), "ec@example.org");
         assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+        // said so on the page; results that aren't Valid never say it
+        assert!(v.revocation_unchecked);
+        assert_eq!(serde_json::to_value(&v).unwrap()["revocationUnchecked"], true);
         let changed = read_signed(&sig).unwrap().verify(Some(b"Content-Type: text/plain\r\n\r\nhellO\r\n"), std::slice::from_ref(&me), "ec@example.org");
         assert_eq!(changed.status, SignatureStatus::Invalid);
+        assert!(serde_json::to_value(&changed).unwrap().get("revocationUnchecked").is_none());
         // an ECDSA certificate still can't be encrypted to
         assert!(smime_encrypt(entity, &[me]).is_err());
     }
@@ -1038,8 +1053,11 @@ mod tests {
             assert_eq!(v.status, SignatureStatus::Untrusted, "{}", v.message);
         } else {
             assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+            assert!(v.revocation_unchecked, "the computer's store says nothing of revocation");
         }
-        assert_eq!(signed.verify(None, std::slice::from_ref(&dave), "dave@example.org").status, SignatureStatus::Valid);
+        let pinned = signed.verify(None, std::slice::from_ref(&dave), "dave@example.org");
+        assert_eq!(pinned.status, SignatureStatus::Valid);
+        assert!(pinned.revocation_unchecked, "a certificate in your contacts is not checked for revocation");
         std::fs::write(&file, x509::to_pem(DISTRUSTED_LABEL, &cert.raw)).unwrap();
         let v = signed.verify(None, std::slice::from_ref(&dave), "dave@example.org");
         assert_eq!(v.status, SignatureStatus::Untrusted, "{}", v.message);

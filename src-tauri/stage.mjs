@@ -18,6 +18,8 @@
 //         and latest-<target>.json: this system's entries for the release's latest.json (scripts/latest-json.mjs)
 //       Needs the release key: its public half in src-tauri/updater.pub (or BREVDUVA_UPDATER_PUBKEY), and the private
 //       key in TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH (with TAURI_SIGNING_PRIVATE_KEY_PASSWORD).
+//   --target <rust triple>  build for that system (cross-building; default: this one, or CARGO_BUILD_TARGET): the
+//       notices list what that system's build carries, and Tauri builds into target/<triple>/release
 //   For checking: --bench builds with the checks' hooks; --config <file> adds a Tauri config of its own (an update
 //   server on http://127.0.0.1 needs dangerousInsecureTransportProtocol); --prebuilt takes resources/web as it
 //   is (built elsewhere); --bundles appimage leaves out the .deb on Linux (Tauri downloads a GStreamer plugin for it,
@@ -34,6 +36,12 @@ const os = process.platform;
 const release = process.argv.includes("--release");
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const version = arg("--version") ?? JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+// the system the build is for: cross-built (--target, or CARGO_BUILD_TARGET for cargo itself) into target/<triple>/,
+// or this one's, into target/release
+const crossTarget = arg("--target") ?? process.env.CARGO_BUILD_TARGET;
+const buildTarget = crossTarget ?? execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)[1];
+const releaseDir = join(root, "target", ...(crossTarget ? [crossTarget] : []), "release");
+const tauriConf = JSON.parse(readFileSync(join(here, "tauri.conf.json"), "utf8"));
 // the updater's key, built into the binary (updater.rs PUBKEY): without one the app updates nothing
 const pubFile = join(here, "updater.pub");
 const pubkey = process.env.BREVDUVA_UPDATER_PUBKEY || (existsSync(pubFile) ? readFileSync(pubFile, "utf8").trim() : "");
@@ -54,9 +62,14 @@ if (prebuilt) {
   rmSync(join(res, "web"), { recursive: true, force: true });
   cpSync(web, join(res, "web"), { recursive: true, filter: (p) => !p.endsWith(".map") });
 }
-// the third-party code in this system's package and the license texts it asks for,
-// beside the web app, so Help > Open-source licences can show it, and in every package
-execFileSync(process.execPath, [join(root, "scripts", "notices.mjs"), "--out", join(res, "web", "THIRD-PARTY-NOTICES.txt")], { stdio: "inherit" });
+// the third-party code in the target system's package and the license texts it asks for, beside the web app, so
+// Help > Open-source licences can show it, and in every package. Linux: the AppImage's own as well, with the Ubuntu
+// libraries only it carries; the AppImage has it in place of this one (below), the .deb and .rpm don't
+const appimageNotices = join(root, "target", "THIRD-PARTY-NOTICES-APPIMAGE.txt");
+const linux = buildTarget.includes("linux");
+if (linux) mkdirSync(dirname(appimageNotices), { recursive: true });
+execFileSync(process.execPath, [join(root, "scripts", "notices.mjs"), "--out", join(res, "web", "THIRD-PARTY-NOTICES.txt"), "--target", buildTarget,
+  ...(linux ? ["--appimage-out", appimageNotices] : [])], { stdio: "inherit" });
 console.log("staged resources/ (web, notices)");
 
 if (process.argv.includes("--bundle") || release) {
@@ -66,6 +79,10 @@ if (process.argv.includes("--bundle") || release) {
   // Linux: the desktop file says the app opens mailto: links (and passes them on, %u), so it can be chosen for them.
   // Not on Windows, where the installer would then take every mailto: link for itself (main.rs make_default instead)
   if (os === "linux") overrides.plugins = { "deep-link": { desktop: { schemes: ["mailto"] } } };
+  // Linux: the AppImage's notices go over the package one in its copy of the resources (Tauri copies the resources to
+  // usr/lib/<product name>/ first and these files after); scripts/notices-appimage.mjs checks they did
+  const productName = overrides.productName ?? tauriConf.productName;
+  if (linux) overrides.bundle = { linux: { appimage: { files: { [`/usr/lib/${productName}/web/THIRD-PARTY-NOTICES.txt`]: appimageNotices } } } };
   // Windows: the app's own brevduva: links, which a click on its notifications opens (notify.rs); the installer
   // registers them, and the uninstaller removes them
   if (os === "win32") overrides.plugins = { "deep-link": { desktop: { schemes: ["brevduva"] } } };
@@ -77,12 +94,12 @@ if (process.argv.includes("--bundle") || release) {
   const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "appimage,deb,rpm");
   // Tauri adds to what an earlier build left (the bundles' folders, such as the AppImage's AppDir, and its copy of the
   // resources next to the binary, which it packs from): each build starts from nothing
-  for (const b of [...bundles.split(","), "appimage_deb"]) rmSync(join(root, "target", "release", "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
-  for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(root, "target", "release", d), { recursive: true, force: true });
-  const more = [...(arg("--config") ? ["--config", arg("--config")] : []), ...(process.argv.includes("--bench") ? ["--features", "bench"] : [])];
+  for (const b of [...bundles.split(","), "appimage_deb"]) rmSync(join(releaseDir, "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
+  for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(releaseDir, d), { recursive: true, force: true });
+  const more = [...(arg("--config") ? ["--config", arg("--config")] : []), ...(process.argv.includes("--bench") ? ["--features", "bench"] : []),
+    ...(arg("--target") ? ["--target", arg("--target")] : [])];
   tauri(["build", "--bundles", bundles, "--config", "tauri.bundle.conf.json", "--config", extra, ...more], { env });
-  const productName = overrides.productName ?? JSON.parse(readFileSync(join(here, "tauri.conf.json"), "utf8")).productName;
-  const bundleDir = join(root, "target", "release", "bundle");
+  const bundleDir = join(releaseDir, "bundle");
   let built;
   if (os === "darwin") {
     built = join(bundleDir, "macos", `${productName}.app`);
@@ -91,7 +108,7 @@ if (process.argv.includes("--bundle") || release) {
   }
   // Tauri also copies the resources next to the release binary, which would make target/release/brevduva (the checks'
   // build) run as a bundled app on this snapshot instead of on the repository: they go
-  for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(root, "target", "release", d), { recursive: true, force: true });
+  for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(releaseDir, d), { recursive: true, force: true });
   console.log(`built ${built ?? bundleDir}`);
   if (release) releaseFiles(bundleDir, productName);
 }
@@ -101,9 +118,9 @@ function releaseFiles(bundleDir, productName) {
   const out = join(root, "release", "tauri");
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
-  // the architecture as Electron's names have it (0.11's updater looks for them), and as the updater plugin's
-  const electronArch = process.arch;
-  const arch = { x64: "x86_64", arm64: "aarch64" }[process.arch] ?? process.arch;
+  // the architecture (the target's) as the updater plugin's names have it, and as Electron's (0.11's updater looks for them)
+  const arch = buildTarget.split("-")[0];
+  const electronArch = { x86_64: "x64", aarch64: "arm64" }[arch] ?? arch;
   const entries = {};
   /** Signs a file for this version (requireSignedVersion: the app takes it only as that version) and names it in latest.json. */
   const offer = (file, ...targets) => {
