@@ -5,6 +5,7 @@ name: Release
 # From 0.12 the packages are the Tauri app's (docs/releasing-tauri.md): each system's under the names Electron
 # Brevduva 0.11's updater looks for, signed for Tauri's updater with the release key (the TAURI_SIGNING_PRIVATE_KEY and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets; its public half is src-tauri/updater.pub), and latest.json for it.
+# The jobs that sign wait in the "release" environment for the maintainer's approval (docs/releasing-tauri.md).
 
 on:
   push:
@@ -63,6 +64,9 @@ jobs:
     needs: draft
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    # the jobs given the release key wait here until the environment's required reviewer approves them (one approval
+    # for all three); without protection rules set up the environment lets them through
+    environment: release
     permissions:
       contents: write
     strategy:
@@ -113,6 +117,15 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: node src-tauri/stage.mjs --release
+      # the exact Ubuntu packages (and source packages) the AppImage's libraries come from, for the written offer of
+      # their source in its notices; and the check CI makes, that the notices cover them
+      - name: The AppImage's Ubuntu packages
+        if: runner.os == 'Linux'
+        run: |
+          shopt -s nullglob
+          images=(release/tauri/*.AppImage)
+          test ${#images[@]} -eq 1 || { echo "::error::expected one AppImage, found ${#images[@]}"; exit 1; }
+          node scripts/notices-appimage.mjs "${images[0]}" --packages "release/tauri/Brevduva-${GITHUB_REF_NAME#v}-appimage-packages.txt"
       - name: Add the packages to the draft release
         shell: bash
         env:
@@ -147,3 +160,26 @@ jobs:
           cat latest.json
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
           for f in parts/*; do gh release delete-asset "$GITHUB_REF_NAME" "$(basename "$f")" --yes --repo "$GITHUB_REPOSITORY"; done
+      - name: The release has all its files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          # docs/releasing-tauri.md lists them: 14
+          expected=(
+            "Brevduva-${v}-arm64-mac.zip" "Brevduva-${v}-arm64-mac.dmg"
+            "Brevduva-${v}-arm64-mac.app.tar.gz" "Brevduva-${v}-arm64-mac.app.tar.gz.sig"
+            "Brevduva-${v}-x64-setup.exe" "Brevduva-${v}-x64-setup.exe.sig"
+            "Brevduva-${v}-x86_64.AppImage" "Brevduva-${v}-x86_64.AppImage.sig"
+            "Brevduva-${v}-amd64.deb" "Brevduva-${v}-amd64.deb.sig"
+            "Brevduva-${v}-x86_64.rpm" "Brevduva-${v}-x86_64.rpm.sig"
+            "Brevduva-${v}-appimage-packages.txt"
+            latest.json
+          )
+          assets="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' --repo "$GITHUB_REPOSITORY")"
+          echo "$assets"
+          missing=0
+          for f in "${expected[@]}"; do grep -qxF "$f" <<< "$assets" || { echo "::error::the release has no $f"; missing=1; }; done
+          count=$(grep -c . <<< "$assets" || true)
+          test "$count" -eq ${#expected[@]} || { echo "::error::the release has $count files, not ${#expected[@]}"; missing=1; }
+          exit $missing

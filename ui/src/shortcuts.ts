@@ -61,8 +61,8 @@ export const COMMANDS: CommandDef[] = [
   c("goTasks", N_("Go to Tasks"), GO, "app", [], { native: ["Mod+4"], icon: "check", words: "todo to-do nextcloud tasks lists" }),
   c("goSettings", N_("Open Settings"), GO, "app", [], { native: ["Mod+,"], icon: "settings", words: "preferences options" }),
   c("compose", N_("Write a new message"), ACT, "mail", ["c"], { native: ["Mod+n"], icon: "compose", words: "new message compose" }),
-  c("reply", N_("Reply"), ACT, "mail", ["r"], { icon: "reply" }),
-  c("replyAll", N_("Reply all"), ACT, "mail", ["a"], { icon: "replyAll" }),
+  c("reply", N_("Reply"), ACT, "mail", ["r", "Mod+r"], { icon: "reply" }),
+  c("replyAll", N_("Reply all"), ACT, "mail", ["a", "Mod+Shift+r"], { icon: "replyAll" }),
   c("replyList", N_("Reply to the mailing list"), ACT, "mail", ["l"], { icon: "thread" }),
   c("forward", N_("Forward"), ACT, "mail", ["f"], { icon: "forward" }),
   c("archive", N_("Archive"), ACT, "mail", ["e"], { icon: "archive" }),
@@ -115,14 +115,17 @@ export const COMMANDS: CommandDef[] = [
   c("calNew", N_("New event"), N_("Calendar"), "calendar", ["c"], { fixed: true, noPalette: true }),
   c("calSearch", N_("Search events"), N_("Calendar"), "calendar", ["/"], { fixed: true, noPalette: true }),
   c("calEdit", N_("Edit the open event"), N_("Calendar"), "calendar", ["e"], { fixed: true, noPalette: true }),
+  c("calRefresh", N_("Refresh"), N_("Calendar"), "calendar", ["Mod+r"], { fixed: true, noPalette: true }),
   c("calDelete", N_("Delete the open event (asks first)"), N_("Calendar"), "calendar", ["#", "Delete", "Backspace"], { fixed: true, noPalette: true }),
   c("conNext", N_("Next / previous contact"), N_("Contacts"), "contacts", ["ArrowDown", "ArrowUp"], { fixed: true, noPalette: true }),
   c("conSearch", N_("Search contacts"), N_("Contacts"), "contacts", ["/"], { fixed: true, noPalette: true }),
   c("conNew", N_("New contact"), N_("Contacts"), "contacts", ["c"], { fixed: true, noPalette: true }),
   c("conEdit", N_("Edit the contact"), N_("Contacts"), "contacts", ["e"], { fixed: true, noPalette: true }),
+  c("conRefresh", N_("Refresh"), N_("Contacts"), "contacts", ["Mod+r"], { fixed: true, noPalette: true }),
   c("conWrite", N_("Write to them"), N_("Contacts"), "contacts", ["Enter"], { fixed: true, noPalette: true }),
   c("taskNew", N_("New task"), N_("Tasks"), "tasks", ["c"], { fixed: true, noPalette: true }),
   c("taskSearch", N_("Search tasks"), N_("Tasks"), "tasks", ["/"], { fixed: true, noPalette: true }),
+  c("taskRefresh", N_("Refresh"), N_("Tasks"), "tasks", ["Mod+r"], { fixed: true, noPalette: true }),
   c("taskClose", N_("Close the open task"), N_("Tasks"), "tasks", ["Escape"], { fixed: true, noPalette: true }),
 ];
 export const COMMAND = new Map(COMMANDS.map((d) => [d.id, d]));
@@ -132,7 +135,7 @@ export const CUSTOMIZABLE = COMMANDS.filter((d) => !d.fixed);
 /** Shortcuts the system, the browser or the desktop app's menu take: never given to a command. */
 export const RESERVED: Record<string, string> = {
   "Mod+c": N_("Copy"), "Mod+v": N_("Paste"), "Mod+x": N_("Cut"), "Mod+z": N_("Undo typing"), "Mod+q": N_("Quit"), "Mod+w": N_("Close the window"),
-  "Mod+r": N_("Reload"), "Mod+f": N_("Find on the page"), "Mod+p": N_("Print"), "Tab": N_("Move the focus"), "Shift+Tab": N_("Move the focus"),
+  "Mod+f": N_("Find on the page"), "Mod+p": N_("Print"), "Tab": N_("Move the focus"), "Shift+Tab": N_("Move the focus"),
 };
 for (const d of COMMANDS) for (const n of d.native ?? []) RESERVED[n] = d.label;
 

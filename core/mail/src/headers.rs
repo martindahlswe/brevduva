@@ -12,9 +12,25 @@ pub const MAX_MSGID_BYTES: usize = 500;
 const MAX_REFS: usize = 100;
 const MAX_SEARCH_BYTES: usize = 16_000;
 
-/// The header fields fetched for the mirror (the last four tell the kind of mail, [`crate::category::FIELDS`]).
-pub const FIELDS: &[&str] =
-    &["DATE", "SUBJECT", "FROM", "TO", "CC", "MESSAGE-ID", "IN-REPLY-TO", "REFERENCES", "LIST-ID", "LIST-UNSUBSCRIBE", "PRECEDENCE", "AUTO-SUBMITTED"];
+/// The header fields fetched for the mirror (four tell the kind of mail, [`crate::category::FIELDS`]; the receiving
+/// server's Authentication-Results tell whether the sender's domain was confirmed, for the Screener and conversations).
+pub const FIELDS: &[&str] = &[
+    "DATE",
+    "SUBJECT",
+    "FROM",
+    "TO",
+    "CC",
+    "MESSAGE-ID",
+    "IN-REPLY-TO",
+    "REFERENCES",
+    "LIST-ID",
+    "LIST-UNSUBSCRIBE",
+    "PRECEDENCE",
+    "AUTO-SUBMITTED",
+    "AUTHENTICATION-RESULTS",
+];
+/// At most this many Authentication-Results values are kept of one message (the receiving server's is the topmost).
+const MAX_AUTH_RESULTS: usize = 10;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Addr {
@@ -49,6 +65,11 @@ pub struct Row {
     pub category: Category,
     /// The body structure says the message is encrypted (set by the fetch; the headers alone don't tell).
     pub encrypted: bool,
+    /// Its Authentication-Results values, topmost first (what any server on the way wrote: only the account's own
+    /// receiving server's are believed, by its name, where the mirror stores the row).
+    pub auth_results: Vec<String>,
+    /// How many sender addresses its From headers name (more than one: the sender checks can't be about it).
+    pub from_count: usize,
 }
 
 /// Cut to at most `max` UTF-8 bytes, on a character boundary.
@@ -91,6 +112,30 @@ pub fn raw_header(block: &[u8], name: &str) -> Option<String> {
         }
     }
     value
+}
+
+/// Every value of header `name` in a header block, unfolded, in order (the topmost first).
+pub fn raw_headers(block: &[u8], name: &str) -> Vec<String> {
+    let text = String::from_utf8_lossy(block);
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.split("\r\n").flat_map(|l| l.split('\n')) {
+        if open && (line.starts_with(' ') || line.starts_with('\t')) {
+            if let Some(v) = out.last_mut() {
+                v.push(' ');
+                v.push_str(line.trim());
+            }
+            continue;
+        }
+        open = false;
+        if let Some((n, v)) = line.split_once(':')
+            && n.trim().eq_ignore_ascii_case(name)
+        {
+            out.push(v.trim().to_string());
+            open = true;
+        }
+    }
+    out
 }
 
 fn msg_id(s: Option<String>) -> Option<String> {
@@ -137,6 +182,7 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         })
         .unwrap_or_default()
     };
+    let from_count = parsed.as_ref().map_or(0, |m| m.headers().all("From").map(|h| h.value().as_address().map_or(0, |a| a.mailboxes().count())).sum());
     let (subject, from, to, cc, date) = match &parsed {
         Some(m) => (
             m.subject().unwrap_or("").to_string(),
@@ -184,12 +230,26 @@ pub fn to_row(f: Fetched<'_>) -> Row {
         search_text,
         category,
         encrypted: false,
+        auth_results: raw_headers(f.header_block, "Authentication-Results").into_iter().take(MAX_AUTH_RESULTS).map(|v| cap_bytes(&clean(&v), MAX_HEADER_BYTES * 2)).collect(),
+        from_count,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_authentication_result_is_kept_topmost_first() {
+        let block = b"From: a@bank.test\r\nAuthentication-Results: mx.example.net;\r\n dkim=pass header.d=bank.test\r\nSubject: x\r\nAuthentication-Results: other.test; dmarc=pass\r\n\r\n";
+        let r = to_row(Fetched { uid: 1, flags: vec![], size: 1, has_attachments: false, invite: false, internal_date: None, header_block: block });
+        assert_eq!(r.auth_results, vec!["mx.example.net; dkim=pass header.d=bank.test".to_string(), "other.test; dmarc=pass".to_string()]);
+        assert_eq!(r.from_count, 1);
+        let two = b"From: a@bank.test, b@else.test\r\n\r\n";
+        let r = to_row(Fetched { uid: 2, flags: vec![], size: 1, has_attachments: false, invite: false, internal_date: None, header_block: two });
+        assert!(r.auth_results.is_empty());
+        assert_eq!(r.from_count, 2);
+    }
 
     #[test]
     fn headers_decoded_ids_as_sent() {

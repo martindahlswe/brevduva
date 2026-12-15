@@ -54,6 +54,9 @@ export function SecurityBanner({ message, accountId }: { message: MessageFull; a
           <div style={{ flex: 1 }}>
             <b>{SIG[sig.status].title(sig.signer ? `${sig.signer.name || sig.signer.email} (${proto(sig.protocol)})` : proto(sig.protocol))}</b>
             <div className="hint">{serverText(sig.message)}</div>
+            {sig.status === "valid" && sig.revocationUnchecked && (
+              <div className="hint">{t("Whether the certificate has been revoked since was not checked: Brevduva does not ask its issuer, as that would tell them when you read this sender's mail.")}</div>
+            )}
             {sig.canSave && (sig.status === "untrusted") && !saved && (
               <div style={{ marginTop: 6 }}><button className="btn sm" onClick={keep}><Icon name="key" size={14} /> {t("Trust this certificate for {address}", { address: message.fromAddr })}</button></div>
             )}

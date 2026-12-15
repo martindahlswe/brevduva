@@ -13,6 +13,8 @@ const sv: Catalogue = {
   "Select message": "Markera meddelandet",
   "Has attachments": "Har bilagor",
   "Muted": "Tystad",
+  "Not verified": "Ej verifierad",
+  "Your mail server could not confirm who sent this message": "Din e-postserver kunde inte bekräfta vem som skickade meddelandet",
   "Stop getting mail from {who}": "Sluta ta emot e-post från {who}",
   "Unsubscribe": "Avsluta prenumeration",
   "Loaded {count} older messages": { one: "Hämtade {count} äldre meddelande", other: "Hämtade {count} äldre meddelanden" },

@@ -112,6 +112,8 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       const tk = e.target as HTMLElement | null;
+      // ⌘R / Ctrl+R refreshes (main.tsx keeps the web view from reloading)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r") { loadLists(); loadTasks(true); return; }
       if (e.metaKey || e.ctrlKey || e.altKey || tk?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".modal-backdrop, .ctx")) return;
       if (e.key === "c") { e.preventDefault(); addInput.current?.focus(); }
       else if (e.key === "/") { e.preventDefault(); document.querySelector<HTMLInputElement>(".view-search input")?.focus(); }
@@ -119,7 +121,7 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [openId]);
+  }, [openId, loadLists, loadTasks]);
 
   const row = (tk: Task) => {
     const due = tk.due ? dueLabel(tk.due) : null;

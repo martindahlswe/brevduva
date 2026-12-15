@@ -52,6 +52,29 @@ Then:
 
 A build without `updater.pub` runs, but updates nothing ("this build has no update key").
 
+## The approval before signing (once, by the maintainer)
+
+The Release workflow's packaging jobs, the only ones given the release key, run in a GitHub environment named
+`release`. Until it has protection rules, GitHub creates it on the first run and lets the jobs through. To make every
+release wait for your approval before anything is signed:
+
+1. On GitHub, open the repository's **Settings**, then **Environments** in the left column.
+2. Click **release** if it is listed (after the first release run), otherwise **New environment**, type `release` and
+   click **Configure environment**.
+3. Tick **Required reviewers**, type your GitHub user name in the box and pick yourself. Leave **Prevent self-review**
+   unticked: you push the tag and approve it.
+4. Under **Deployment branches and tags**, choose **Selected branches and tags**, click **Add deployment branch or tag
+   rule**, choose **Tag**, type `v*` and click **Add rule**.
+5. Click **Save protection rules**.
+
+From then on a release run stops after "Draft release" with "Waiting for review". Open the run (Actions, Release),
+click **Review deployments**, tick **release** and click **Approve and deploy**: that one approval lets the three
+systems' jobs go on. **Reject** ends the run with nothing signed; delete the draft release and the tag.
+
+Optionally, move the two secrets from the repository to the environment (on the same page, **Environment secrets**,
+**Add environment secret**, with the same names and values), then delete the repository ones under **Secrets and
+variables**, **Actions**: only an approved job can read them then.
+
 ## Building the release files
 
 On each system:
@@ -61,7 +84,8 @@ TAURI_SIGNING_PRIVATE_KEY_PATH=~/.tauri/brevduva-updates.key TAURI_SIGNING_PRIVA
 ```
 
 This writes this system's files (above) to `release/tauri/`, each signed, and `latest-<os>-<arch>.json` with this
-system's entries for `latest.json`. Join all systems' entries with `node scripts/latest-json.mjs <folder> > latest.json`
+system's entries for `latest.json`. `stage.mjs --target <triple>` builds for another system (cross-building), and
+the notices it puts in the package are that system's. Join all systems' entries with `node scripts/latest-json.mjs <folder> > latest.json`
 and attach everything to the release.
 
 - Windows needs no more than Rust, Node and Tauri's command-line tool. Where `cargo install tauri-cli` can't build (no C
@@ -69,10 +93,31 @@ and attach everything to the release.
 - Linux needs Tauri's usual packages plus `file` (the AppImage tool uses it).
 - `--prebuilt` takes the web app in `resources/web` as it is (built once, on another machine).
 
-The Release workflow (`.github/workflows/release.yml`) does all of this for a tag: each system's job runs
-`stage.mjs --release` on macOS arm64, Windows x64 and Linux x64 (Ubuntu 22.04, so the AppImage runs on systems that
-old), with the key from the secrets, and uploads the files to the draft release. A last job joins the
-`latest-*.json` into `latest.json`, checks it has all three systems, and replaces them with it.
+The Release workflow (`.github/workflows/release.yml`) does all of this for a tag: each system's job (after your
+approval, above) runs `stage.mjs --release` on macOS arm64, Windows x64 and Linux x64 (Ubuntu 22.04, so the AppImage
+runs on systems that old), with the key from the secrets, and uploads the files to the draft release. A last job joins
+the `latest-*.json` into `latest.json`, checks it has all three systems, replaces them with it, and checks that the
+release has these 14 files:
+
+- macOS: `Brevduva-<v>-arm64-mac.zip`, `-mac.dmg`, `-mac.app.tar.gz` and its `.sig` (4)
+- Windows: `Brevduva-<v>-x64-setup.exe` and its `.sig` (2)
+- Linux: `Brevduva-<v>-x86_64.AppImage`, `Brevduva-<v>-amd64.deb`, `Brevduva-<v>-x86_64.rpm`, each with its `.sig` (6),
+  and `Brevduva-<v>-appimage-packages.txt` (1)
+- `latest.json` (1)
+
+## License notices in the packages
+
+`stage.mjs` writes `THIRD-PARTY-NOTICES.txt` (`scripts/notices.mjs`) into every package, beside the web app, where
+Help > Open-source licences shows it. Each system's lists what that system's build carries. On Linux the AppImage has
+its own: the same, plus the system libraries it carries from Ubuntu 22.04 (linuxdeploy copies them in), their license
+texts and the written offer of their source. The .deb and .rpm, which use the system's libraries, don't have that part.
+
+- The Ubuntu packages whose copyright file the AppImage doesn't carry are listed by hand in
+  `scripts/notices/appimage.json` (with their license text in `scripts/notices/` where it must be passed on). CI
+  (`scripts/notices-appimage.mjs`, in the Linux package job) traces each library in the built AppImage to its Ubuntu
+  package and fails if one has neither its copyright file in the AppImage nor an entry there.
+- The release attaches `Brevduva-<v>-appimage-packages.txt`: the exact Ubuntu packages and versions the AppImage's
+  libraries come from, and their source packages. Keep it with the release: it is what the source offer refers to.
 
 ## Checking an update before a release
 

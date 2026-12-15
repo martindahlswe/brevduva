@@ -149,7 +149,8 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   const folderChip = showFolder && !(table && look.cols.includes("folder")), accountChip = (showAccount || (!table && look.show.account)) && !(table && look.cols.includes("account"));
   const accountName = m.accountName || look.account;
   const places = <>{folderChip && m.folderName && <span className="folder-chip">{m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title={t("Account")}>{accountName}</span>}</>;
-  const from = <span className="msg-from">{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span></span>;
+  const unverified = m.unverified && <span className="unverified-tag" title={t("Your mail server could not confirm who sent this message")}>{t("Not verified")}</span>;
+  const from = <span className="msg-from">{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span>{unverified}</span>;
   const subject = (many ? stripSubject(m.subject) : m.subject) || t("(no subject)");
   return (
     <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}

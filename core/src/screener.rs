@@ -14,6 +14,13 @@
 //! forgotten when its sender becomes one ([`Core::forgive_known`]). Your own mail, and replies in a conversation you took part in, are always
 //! from a person: settled when the mail is stored ([`settle`]). Mail mirrored before kinds were kept has none (it counts
 //! as from a person you know); the newest of each Inbox is fetched again bit by bit by the sync ([`backfill_batch`]).
+//!
+//! Anyone can write a known address into From. Mail whose sender the account's own server could not confirm
+//! (senders.rs) keeps its tab but loses what knowing the sender gives it: the list marks it "Not verified", the reader
+//! says the sender could not be confirmed, it is not announced as Important mail, it joins no conversations together
+//! (threads.rs), and it is never settled as from a person by its From address or the conversation it names. It is not
+//! sent to the Screener: decisions there are by address, so they can't settle a doubt about one message (Yes is already
+//! the sender's decision, and No is refused for someone you know), and it would wait there with no way out.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -118,7 +125,8 @@ pub fn tab_sql(m: &str, tab: Tab) -> String {
 
 /// Of the messages `ids` of `account`, the ones a person wrote after all, whatever their headers say: your own (in Sent
 /// or Drafts, or from one of your addresses) and replies in a conversation you took part in (one with a message in
-/// Sent). Marks them; returns how many changed.
+/// Sent). Marks them; returns how many changed. Mail whose sender could not be confirmed is only settled in Sent or
+/// Drafts: anyone can write your address into From, or name your conversation in References.
 pub(crate) fn settle(c: &rusqlite::Connection, account: &str, ids: &[i64]) -> rusqlite::Result<usize> {
     if ids.is_empty() {
         return Ok(0);
@@ -127,9 +135,9 @@ pub(crate) fn settle(c: &rusqlite::Connection, account: &str, ids: &[i64]) -> ru
         "update messages set category = 'people'
           where id in (select value from json_each(?2)) and category is not null and category <> 'people'
             and (folder_id in (select id from folders where account_id = ?1 and special_use in ('\\Sent', '\\Drafts'))
-              or lower(from_addr) in (select lower(email) from identities where account_id = ?1 union select lower(email) from accounts where id = ?1)
-              or thread_id in (select s.thread_id from messages s join folders sf on sf.id = s.folder_id
-                                where sf.account_id = ?1 and sf.special_use = '\\Sent' and s.thread_id is not null))",
+              or (not unverified and lower(from_addr) in (select lower(email) from identities where account_id = ?1 union select lower(email) from accounts where id = ?1))
+              or (not unverified and thread_id in (select s.thread_id from messages s join folders sf on sf.id = s.folder_id
+                                where sf.account_id = ?1 and sf.special_use = '\\Sent' and s.thread_id is not null)))",
         params![account, serde_json::to_string(ids).unwrap_or_default()],
     )
 }
@@ -853,6 +861,40 @@ mod tests {
         assert_eq!(settle(&c, "a", &[reply, other, mine]).unwrap(), 2);
         let kinds: Vec<String> = [reply, other, mine].iter().map(|id| c.query_row("select category from messages where id = ?1", [id], |r| r.get(0)).unwrap()).collect();
         assert_eq!(kinds, ["people", "newsletter", "people"]);
+    }
+
+    #[test]
+    fn unconfirmed_mail_is_not_settled_by_its_from_or_conversation() {
+        let c = db();
+        add(&c, 2, 1, "<me1@x.test>", "", &[], "me@x.test", 1_000);
+        let reply = add(&c, 1, 1, "<l1@list.test>", "<me1@x.test>", &[], "list@list.test", 2_000);
+        let mine = add(&c, 1, 2, "<me2@x.test>", "", &[], "me@x.test", 2_000);
+        for id in [reply, mine] {
+            kind(&c, id, "notification");
+        }
+        c.execute("update messages set unverified = 1 where id in (?1, ?2)", [reply, mine]).unwrap();
+        assert_eq!(settle(&c, "a", &[reply, mine]).unwrap(), 0);
+    }
+
+    #[test]
+    fn unconfirmed_mail_from_someone_you_know_is_marked_and_not_announced() {
+        let c = db();
+        c.execute("insert into contacts (account_id, email, to_count, from_count) values ('a', 'ann@y.test', 1, 0)", []).unwrap();
+        let ok = add(&c, 1, 1, "<a1@y.test>", "", &[], "ann@y.test", 1_000);
+        let forged = add(&c, 1, 2, "<a2@y.test>", "", &[], "ann@y.test", 1_000);
+        let list = add(&c, 1, 3, "<l1@y.test>", "", &[], "list@y.test", 1_000);
+        kind(&c, list, "newsletter");
+        for id in [ok, forged] {
+            kind(&c, id, "people");
+        }
+        c.execute("update messages set unverified = 1 where id in (?1, ?2)", [forged, list]).unwrap();
+        // it keeps its tab (the Screener decides by address, which can't settle a doubt about one message)
+        assert_eq!(ids_where(&c, &tab_sql("m", Tab::Important)), vec![ok, forged]);
+        assert!(ids_where(&c, &tab_sql("m", Tab::Screener)).is_empty());
+        // but it is marked as not verified (mail from a person only), and not announced as Important mail
+        assert_eq!(ids_where(&c, crate::messages::UNVERIFIED_SQL), vec![forged]);
+        let announced = ids_where(&c, &format!("{} and not {}", tab_sql("m", Tab::Important), crate::messages::UNVERIFIED_SQL));
+        assert_eq!(announced, vec![ok]);
     }
 
     #[test]
