@@ -69,8 +69,8 @@ function ToastItem({ x, paused, dismiss }: { x: Toast; paused: boolean; dismiss:
 
 // ------------------------------------------------------------------ dialogs
 export interface ConfirmInput { title: string; message?: React.ReactNode; confirmLabel?: string; cancelLabel?: string; danger?: boolean }
-/** `type: "password"` hides what is typed (a password asked for again, for example). */
-export interface PromptInput { title: string; label: string; initial?: string; confirmLabel?: string; message?: React.ReactNode; type?: "text" | "password" }
+/** `type: "password"` hides what is typed (a password asked for again, for example); "date" asks for a day (YYYY-MM-DD). */
+export interface PromptInput { title: string; label: string; initial?: string; confirmLabel?: string; message?: React.ReactNode; type?: "text" | "password" | "date" }
 /** More than one way to go on: the first choice is the main button (Enter, shown last); Cancel or Esc gives null. */
 export interface ChooseInput<T extends string = string> { title: string; message?: React.ReactNode; choices: { value: T; label: string; danger?: boolean }[]; cancelLabel?: string }
 interface Dialogs { confirm: (o: ConfirmInput) => Promise<boolean>; prompt: (o: PromptInput) => Promise<string | null>; choose: <T extends string>(o: ChooseInput<T>) => Promise<T | null> }

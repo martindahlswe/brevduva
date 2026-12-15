@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hintFor } from "./commands.ts";
-import { withHint } from "./shortcuts.ts";
+import { isMac, withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
@@ -108,28 +108,62 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
     try { await api(`/tasks/lists/${l.id}`, { method: "PATCH", body: JSON.stringify({ enabled: on }) }); if (on) loadTasks(); }
     catch (e: any) { toast({ kind: "error", message: e.message }); loadLists(); }
   };
-  // "c" adds a task, "/" searches (not while typing)
+  // the task the keys act on: the one j/k (or the arrows) moved to, else the open one
+  const [curId, setCurId] = useState<string | null>(null);
+  const shownRows = showDone ? [...open, ...done] : open;
+  const moveTo = (d: 1 | -1) => {
+    if (!shownRows.length) return;
+    const i = shownRows.findIndex((tk) => tk.id === (curId ?? openId));
+    const next = shownRows[i < 0 ? (d > 0 ? 0 : shownRows.length - 1) : Math.max(0, Math.min(shownRows.length - 1, i + d))]!;
+    setCurId(next.id);
+    document.querySelector<HTMLElement>(`.task-row[data-id="${CSS.escape(next.id)}"] .task-main`)?.focus();
+  };
+  // keys: c adds a task, / or ⌘F searches, j/k or the arrows move, Enter or e opens, Space or x marks done, # or Delete
+  // deletes (asking first), Esc closes; ⌘N is the app menu's New Task (brevduva:new)
+  const keyLive = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyLive.current = (e) => {
+    const tk = e.target as HTMLElement | null;
+    // (⌘ on a Mac, where Ctrl keys are the text fields' own)
+    const mod = (isMac ? e.metaKey && !e.ctrlKey : e.metaKey || e.ctrlKey) && !e.altKey, lower = e.key.toLowerCase();
+    // ⌘R / Ctrl+R, F5 and ⇧⌘N (a Mac) refresh (main.tsx keeps the web view from reloading)
+    if ((mod && !e.shiftKey && lower === "r") || (e.key === "F5" && !mod) || (isMac && mod && e.shiftKey && lower === "n")) { e.preventDefault(); loadLists(); loadTasks(true); return; }
+    if (e.defaultPrevented || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
+    // ⌘F / Ctrl+F searches, also from a field
+    if (mod && !e.shiftKey && lower === "f") { e.preventDefault(); document.querySelector<HTMLInputElement>(".view-search input")?.focus(); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey || tk?.closest("input, textarea, select, [contenteditable]")) return;
+    // on a button other than a task's own (the detail's, the lists'), Enter and Space are that button's
+    if ((e.key === "Enter" || e.key === " ") && tk?.closest("button, a") && !tk.closest(".task-main")) return;
+    const target = shownRows.find((x) => x.id === curId) ?? openTask;
+    if (e.key === "c") addInput.current?.focus();
+    else if (e.key === "/") document.querySelector<HTMLInputElement>(".view-search input")?.focus();
+    else if (e.key === "Escape" && openId) setOpenId(null);
+    else if (e.key === "j" || e.key === "ArrowDown") moveTo(1);
+    else if (e.key === "k" || e.key === "ArrowUp") moveTo(-1);
+    else if ((e.key === "Enter" || e.key === "e") && target) setOpenId(target.id);
+    else if ((e.key === " " || e.key === "x") && target) { if (!target.readOnly) change(target, { done: !target.done }); }
+    else if ((e.key === "#" || e.key === "Delete" || e.key === "Backspace") && target) { if (!target.readOnly) remove(target); }
+    else return;
+    e.preventDefault();
+  };
   useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      const tk = e.target as HTMLElement | null;
-      // ⌘R / Ctrl+R refreshes (main.tsx keeps the web view from reloading)
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r") { loadLists(); loadTasks(true); return; }
-      if (e.metaKey || e.ctrlKey || e.altKey || tk?.closest("input, textarea, select, [contenteditable]") || document.querySelector(".modal-backdrop, .ctx")) return;
-      if (e.key === "c") { e.preventDefault(); addInput.current?.focus(); }
-      else if (e.key === "/") { e.preventDefault(); document.querySelector<HTMLInputElement>(".view-search input")?.focus(); }
-      else if (e.key === "Escape" && openId) { e.preventDefault(); setOpenId(null); }
-    };
+    const h = (e: KeyboardEvent) => keyLive.current(e);
+    // Space on a task's button: the key marks it done, the button does not also open it (a button clicks on Space's keyup)
+    const up = (e: KeyboardEvent) => { if (e.key === " " && (e.target as HTMLElement | null)?.closest?.(".task-main")) e.preventDefault(); };
+    // the app menu's New Task (⌘N / Ctrl+N)
+    const add = (e: Event) => { if ((e as CustomEvent).detail === "tasks") addInput.current?.focus(); };
     window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [openId, loadLists, loadTasks]);
+    window.addEventListener("keyup", up);
+    window.addEventListener("brevduva:new", add);
+    return () => { window.removeEventListener("keydown", h); window.removeEventListener("keyup", up); window.removeEventListener("brevduva:new", add); };
+  }, []);
 
   const row = (tk: Task) => {
     const due = tk.due ? dueLabel(tk.due) : null;
     return (
-      <div key={tk.id} className={`task-row${tk.done ? " done" : ""}${openId === tk.id ? " active" : ""}`} role="listitem">
+      <div key={tk.id} data-id={tk.id} className={`task-row${tk.done ? " done" : ""}${openId === tk.id ? " active" : ""}`} role="listitem">
         <input type="checkbox" className="task-check" checked={tk.done} disabled={tk.readOnly} aria-label={tk.done ? t("Mark as not done") : t("Mark as done")}
           style={{ accentColor: tk.color || undefined }} onChange={(e) => change(tk, { done: e.target.checked })} />
-        <button className="task-main" onClick={() => setOpenId(openId === tk.id ? null : tk.id)} aria-expanded={openId === tk.id}>
+        <button className="task-main" onClick={() => { setCurId(tk.id); setOpenId(openId === tk.id ? null : tk.id); }} onFocus={() => setCurId(tk.id)} aria-expanded={openId === tk.id}>
           <span className="task-title">{tk.priority > 0 && tk.priority <= 4 && !tk.done && <span className="task-prio" title={t("High priority")}>!</span>}{tk.title || t("(untitled)")}</span>
           <span className="task-meta">
             {due && <span className={`task-due${due.late && !tk.done ? " late" : ""}`}><Icon name="clock" size={12} />{due.text}</span>}

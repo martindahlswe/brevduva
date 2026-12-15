@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useHints } from "./commands.ts";
-import { withHint } from "./shortcuts.ts";
+import { isMac, withHint } from "./shortcuts.ts";
 import { createPortal } from "react-dom";
 import { api, avatarColor, initials, recipientOf } from "./api.ts";
 import { Icon } from "./icons.tsx";
@@ -400,7 +400,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   ];
   const accounts = [...new Set((books ?? []).map((b) => b.account))];
 
-  // keyboard: up and down move through the list while it has the focus
+  // keyboard: up and down (j and k) move through the list while it has the focus
   const list = useRef<HTMLDivElement>(null);
   /** Up or down from the open contact (several chosen: that choice is let go of first, contactKeys.ts). */
   const step = (d: 1 | -1, clearChosen: boolean) => {
@@ -411,7 +411,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   };
   const keyState = () => ({ many, dupView, merging: !!mergeIds });
   const onListKey = (e: React.KeyboardEvent) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && !((e.key === "j" || e.key === "k") && !e.metaKey && !e.ctrlKey && !e.altKey)) return;
     e.preventDefault();
     const k = contactKey(e.key, keyState());
     if (k) step(k.act === "down" ? 1 : -1, k.clearChosen);
@@ -462,13 +462,18 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
       ] : []),
     ];
   };
-  // keys: / to search, c for a new contact, e to edit, Enter to write, and up/down from anywhere outside a field
+  // keys: / or ⌘F to search, c for a new contact, e to edit, Enter to write, # or Delete to delete, and j/k or up/down
+  // from anywhere outside a field; ⌘N is the app menu's New Contact (brevduva:new)
   const search = useRef<HTMLInputElement>(null);
   const keyLive = useRef<(e: KeyboardEvent) => void>(() => {});
   keyLive.current = (e) => {
     const el = e.target as HTMLElement | null;
-    // ⌘R / Ctrl+R refreshes (main.tsx keeps the web view from reloading)
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r") { if (!editor) loadCards(true); return; }
+    // (⌘ on a Mac, where Ctrl keys are the text fields' own)
+    const mod = (isMac ? e.metaKey && !e.ctrlKey : e.metaKey || e.ctrlKey) && !e.altKey, lower = e.key.toLowerCase();
+    // ⌘R / Ctrl+R, F5 and ⇧⌘N (a Mac) refresh (main.tsx keeps the web view from reloading)
+    if ((mod && !e.shiftKey && lower === "r") || (e.key === "F5" && !mod) || (isMac && mod && e.shiftKey && lower === "n")) { e.preventDefault(); if (!editor) loadCards(true); return; }
+    // ⌘F / Ctrl+F searches, also from a field
+    if (mod && !e.shiftKey && lower === "f" && !e.defaultPrevented && !editor && !inFloat(e.target) && !document.querySelector(".modal-backdrop, .ctx, .menu-pop")) { e.preventDefault(); search.current?.focus(); return; }
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     if (isTyping(el)) return;
     if (editor || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;
@@ -482,11 +487,15 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     else if (k.act === "new") newContact();
     else if (k.act === "edit" && row && !readOnly(row)) edit(row.id);
     else if (k.act === "write" && onRow && row?.emails[0]) writeTo(row.name, row.emails[0]);
+    else if (k.act === "delete" && row && !readOnly(row)) remove(row);
     else if ((k.act === "down" || k.act === "up") && (!el || el === document.body)) step(k.act === "down" ? 1 : -1, k.clearChosen);
     else return;
     e.preventDefault();
   };
   useEffect(() => { const h = (e: KeyboardEvent) => keyLive.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
+  // the app menu's New Contact (⌘N / Ctrl+N)
+  const newLive = useRef(newContact); newLive.current = newContact;
+  useEffect(() => { const h = (e: Event) => { if ((e as CustomEvent).detail === "contacts") newLive.current(); }; window.addEventListener("brevduva:new", h); return () => window.removeEventListener("brevduva:new", h); }, []);
 
   return (
     <>

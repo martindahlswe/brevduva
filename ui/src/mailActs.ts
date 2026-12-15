@@ -20,6 +20,8 @@ export interface MailState {
   may: { remove: boolean; flag: boolean; seen: boolean; mute: boolean; junk: boolean; archive: boolean; fileAway: boolean };
   inJunk: boolean; inTrash: boolean; threadPref: boolean;
   scroller: HTMLElement | null;
+  /** Opens a message in a window of its own (the desktop app); none where it cannot. */
+  openWindow?: (id: string) => void;
   /** With the split inbox's tabs showing: moves `step` tabs on (-1 back). */
   tabs?: (step: number) => void;
   do: {
@@ -57,10 +59,12 @@ export function mailActs(s: MailState): Acts {
   const cmd = (name: string) => window.dispatchEvent(new CustomEvent("brevduva:cmd", { detail: name }));
   const starred = any && sel.every((r) => r.flagged);
   const muted = any && sel.every((r) => r.muted);
+  const allRead = any && sel.every((r) => r.seen);
   return {
     next: { ok: items.length > 0, run: () => d.open(Math.min(items.length - 1, curIndex + 1)), keyOk: notArrowInReader },
     prev: { ok: items.length > 0, run: () => d.open(Math.max(0, curIndex - 1)), keyOk: notArrowInReader },
     open: { ok: !selection && items.length > 0, run: () => d.open(0), keyOk: (e) => !onControl(e) },
+    openWindow: { ok: !!one && !!s.openWindow, run: () => one && s.openWindow?.(one.id) },
     close: { ok: anyChecked || !!selection || !!s.search, run: () => { if (anyChecked) d.clear(); else if (selection) d.close(); else s.search?.onClear(); } },
     select: { ok: !!row, run: () => d.toggle(curIndex) },
     extendDown: { ok: items.length > 0, run: () => d.extend(1), keyOk: (e) => !inReader(e) },
@@ -82,6 +86,8 @@ export function mailActs(s: MailState): Acts {
     star: { ok: any && may.flag, label: starred ? t("Remove star") : t("Star"), run: () => { if (byReader) cmd("star"); else d.bulk(starred ? "unstar" : "star", sel); } },
     unread: { ok: any && may.seen, run: () => { if (byReader) cmd("unread"); else d.bulk("unread", sel); } },
     read: { ok: any && may.seen, run: () => { if (byReader) cmd("read"); else d.bulk("read", sel); } },
+    // ⇧⌘U, as Apple Mail's: unread when all of them are read, otherwise read
+    toggleRead: { ok: any && may.seen, run: () => { const to = allRead ? "unread" : "read"; if (byReader) cmd(to); else d.bulk(to, sel); } },
     move: { ok: any && may.remove && may.fileAway, run: () => d.menu(d.moveTargets((f) => d.move(f, sel)), true) },
     copy: { ok: any && may.fileAway, run: () => d.menu(d.folders((f) => d.copy(f, sel)), true) },
     label: { ok: any && may.flag && may.fileAway, run: () => d.menu(d.labels(sel)) },

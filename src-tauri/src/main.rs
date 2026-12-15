@@ -29,7 +29,13 @@ mod spotlight;
 mod tray;
 mod updater;
 
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Mutex,
+    },
+};
 
 use base64::Engine;
 use serde_json::{json, Value};
@@ -1270,8 +1276,9 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     // the standard items: the system's names in English, the app's own in Swedish (lang.rs)
     let sys = lang::system;
     let settings = item("settings", if mac { "Settings…" } else { "Settings" }, Some("CmdOrCtrl+,"))?;
-    let new_message = item("new-message", "New Message", Some("CmdOrCtrl+N"))?;
-    let file = Submenu::with_items(app, lang::tr("File"), true, &[&new_message, &PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::close_window(app, sys("Close Window"))?])?;
+    // ⌘N / Ctrl+N makes a new one of what the window shows (set_view)
+    let new_message = item(NEW_ITEM, new_label(), Some("CmdOrCtrl+N"))?;
+    let file = Submenu::with_id_and_items(app, FILE_MENU, lang::tr("File"), true, &[&new_message, &PredefinedMenuItem::separator(app)?, &PredefinedMenuItem::close_window(app, sys("Close Window"))?])?;
     let edit = Submenu::with_items(
         app,
         lang::tr("Edit"),
@@ -1321,6 +1328,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         lang::tr("Help"),
         true,
         &[
+            &item("shortcuts", "Keyboard Shortcuts", Some("CmdOrCtrl+/"))?,
+            &PredefinedMenuItem::separator(app)?,
             &item("open-logs", "Open Logs Folder", None)?,
             &item("show-data", "Show Data Folder", None)?,
             // no shortcut: ⌘R / Ctrl+R is Reply in Mail and Refresh elsewhere; this is for when a window has gone wrong
@@ -1422,6 +1431,42 @@ fn set_language(app: AppHandle, lang: String) {
     });
 }
 
+const FILE_MENU: &str = "file-menu";
+const NEW_ITEM: &str = "new-message";
+/// The view the main window shows: 0 Mail, 1 Calendar, 2 Contacts, 3 Tasks (set_view).
+static VIEW: AtomicU8 = AtomicU8::new(0);
+
+/// File → New as the view is: New Message, New Event, New Contact, New Task.
+fn new_label() -> &'static str {
+    match VIEW.load(Ordering::Relaxed) {
+        1 => "New Event",
+        2 => "New Contact",
+        3 => "New Task",
+        _ => "New Message",
+    }
+}
+
+/// The page shows another view (ui/src/App.tsx): File → New says what ⌘N / Ctrl+N makes there.
+#[tauri::command]
+fn set_view(app: AppHandle, view: String) {
+    let n = match view.as_str() {
+        "calendar" => 1,
+        "contacts" => 2,
+        "tasks" => 3,
+        _ => 0,
+    };
+    if VIEW.swap(n, Ordering::Relaxed) == n {
+        return;
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let item = handle.menu().and_then(|m| m.get(FILE_MENU)).and_then(|f| f.as_submenu().and_then(|s| s.get(NEW_ITEM))).and_then(|i| i.as_menuitem().cloned());
+        if let Some(item) = item {
+            let _ = item.set_text(lang::tr(new_label()));
+        }
+    });
+}
+
 fn on_menu(app: &AppHandle, id: &str) {
     if tray::picked(app, id) {
         return;
@@ -1432,7 +1477,9 @@ fn on_menu(app: &AppHandle, id: &str) {
         tray::TOGGLE => tray::toggle(app),
         updater::ACTION | updater::AUTO => updater::menu(app, id),
         "settings" => navigate(app, json!({ "settings": true })),
-        "new-message" => navigate(app, json!({ "compose": "" })),
+        // a new one of what the window shows (the page knows which: New Message, New Event…)
+        NEW_ITEM => navigate(app, json!({ "new": true })),
+        "shortcuts" => navigate(app, json!({ "help": true })),
         "view-mail" => navigate(app, json!({ "view": "mail" })),
         "view-calendar" => navigate(app, json!({ "view": "calendar" })),
         "view-contacts" => navigate(app, json!({ "view": "contacts" })),
@@ -1498,7 +1545,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBKEY.unwrap_or_default()).build())
         // the system-wide New Message shortcut (quick.rs), registered once the service is up
         .plugin(quick::plugin())
-        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_language, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, oldfolder::old_folder, oldfolder::old_folder_start_fresh, quick::quick_compose, smart::pick_model_file])
+        .invoke_handler(tauri::generate_handler![bridge_ready, focus_window, open_app_window, close_app_window, close_window, print_document, updater::update_notice, updater::update_notice_action, open_talk, talk_apps, set_talk_app, set_language, set_view, set_native_look, set_menubar, toggle_menu, spike_log, spike_menu, spike_notify, spike_delivered, spike_snapshot, spike_buttons, spike_theme, service::events, pagemove::page_memory, oldfolder::old_folder, oldfolder::old_folder_start_fresh, quick::quick_compose, smart::pick_model_file])
         // the core's routes, for the page on the app's own scheme (adapters/tauri)
         .register_asynchronous_uri_scheme_protocol(brevduva_tauri_adapter::SCHEME, |ctx, req, responder| service::answer(ctx.app_handle(), req, responder))
         .menu(|app| {

@@ -946,6 +946,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     items: noList ? [] : items, curIndex: noList ? -1 : curIndex, selection: selection && { threadId: selection.threadId, messageId: selection.messageId }, anyChecked, selectedItems, search,
     may: { remove: mayRemove, flag: mayFlag, seen: maySeen, mute: mayMute, junk: hasJunk, archive: mayRemove && (isUnified || (!!archive && folder.id !== archive.id)), fileAway: !isUnified },
     inJunk, inTrash, threadPref, scroller: scroller.current,
+    openWindow: ownWindows ? (id) => { if (!openMessageWindow(id)) toast({ kind: "error", message: t("A new window could not be opened.") }); } : undefined,
     do: {
       open: openRowByKey, toggle: (i) => toggleRow(i, false), extend: extendSelection, selectAll: selectAllLoaded, clear: clearSel, close: () => setSelection(null),
       bulk: (action, rows, extra) => runBulk(action, undefined, rows, extra), askDelete, confirmDelete, mute: muteToggle,
