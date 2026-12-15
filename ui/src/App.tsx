@@ -261,8 +261,8 @@ function MailApp() {
     setAllFolders((prev) => { const next = lists.flat(); return sameFolders(prev, next) ? prev : next; });
   }, [accounts]);
   useEffect(() => { loadAll(); }, [loadAll]);
-  const live = useRef({ accountId, folderId, loadFolders, checkOutbox, loadAll });
-  live.current = { accountId, folderId, loadFolders, checkOutbox, loadAll };
+  const live = useRef({ accountId, folderId, loadFolders, checkOutbox, loadAll, accounts, toast });
+  live.current = { accountId, folderId, loadFolders, checkOutbox, loadAll, accounts, toast };
   const reconnectEvents = useRef(() => {});
   useEffect(() => {
     let es: EventSource, retry: ReturnType<typeof setTimeout> | undefined, wasDown = false;
@@ -271,8 +271,14 @@ function MailApp() {
     const connect = () => {
       es = new EventSource("/api/events");
       es.onmessage = (m) => {
-        const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string };
+        const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string; text?: string };
         const cur = live.current;
+        // words the mail server wants you to read (an outage, a full mailbox, a password about to expire): its own words
+        if (e.type === "alert") {
+          const account = cur.accounts.find((a) => a.id === e.accountId);
+          cur.toast({ kind: "info", ttl: 60000, message: t("The mail server of {account} says: {text}", { account: account?.name || account?.email || "", text: e.text ?? "" }) });
+          return;
+        }
         window.dispatchEvent(new CustomEvent("brevduva:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("brevduva:search-done", { detail: e })); return; } // the open results may grow

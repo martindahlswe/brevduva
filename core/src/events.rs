@@ -22,6 +22,8 @@ pub enum Event {
         folder_id: Option<String>,
         text: bool,
     },
+    /// The account's mail server asked for these words to be shown to the user (an IMAP [ALERT]): each once.
+    Alert { account_id: String, text: String },
 }
 
 #[cfg(test)]
@@ -41,6 +43,10 @@ mod tests {
         assert_eq!(
             j(Event::Search { account_id: "3".into(), q: "from:ann".into(), folder_id: None, text: true }),
             json!({ "type": "search", "accountId": "3", "q": "from:ann", "text": true })
+        );
+        assert_eq!(
+            j(Event::Alert { account_id: "4".into(), text: "Maintenance tonight".into() }),
+            json!({ "type": "alert", "accountId": "4", "text": "Maintenance tonight" })
         );
     }
 }

@@ -140,6 +140,9 @@ pub struct Session {
     pub(crate) flag_updates: Vec<(u32, Vec<String>)>,
     /// The UIDVALIDITY of the folder the last copy or move went to, from its COPYUID (UIDPLUS).
     pub(crate) copied_into: Option<u32>,
+    /// What the server asked to be shown to the user ([ALERT], RFC 9051 §7.1), until taken
+    /// ([`Session::take_alerts`]).
+    alerts: Vec<String>,
     /// [`MAX_UNTAGGED`]; lower in tests.
     max_untagged: usize,
     /// [`MAX_COMMAND_BYTES`]; lower in tests.
@@ -229,7 +232,17 @@ impl Session {
                 ImapError::Refused("The user name or password has characters the mail server can't be sent.".into())
             })?;
             // what a server supports may change on signing in (RFC 9051 §7.1.2): learnt anew, from its OK or by asking
-            let (_, ok) = s.run(login).await.map_err(signing_in)?;
+            let ok = match s.run_status(login).await? {
+                Ok((_, ok)) => ok,
+                Err(no) => {
+                    let code = no.code.as_ref().map(code_name).unwrap_or_default();
+                    // an alert sent just before the refusal is the reason when the refusal itself gives none
+                    return Err(match s.alerts.pop() {
+                        Some(alert) if code != "ALERT" && plain(&code).is_none() => login_refused("ALERT", &alert),
+                        _ => login_refused(&code, no.text.inner()),
+                    });
+                }
+            };
             s.capabilities.clear();
             s.take_capabilities_from(ok.code.as_ref());
         }
@@ -265,8 +278,21 @@ impl Session {
             qresync_on: false,
             flag_updates: Vec::new(),
             copied_into: None,
+            alerts: Vec::new(),
             max_untagged: MAX_UNTAGGED,
             max_command_bytes: MAX_COMMAND_BYTES,
+        }
+    }
+
+    /// What the server asked to be shown to the user since last asked: its [ALERT]s, in plain text.
+    pub fn take_alerts(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.alerts)
+    }
+
+    fn note_alert(&mut self, code: Option<&Code<'_>>, text: &str) {
+        let text = clean(text);
+        if matches!(code, Some(Code::Alert)) && !text.is_empty() && !self.alerts.contains(&text) && self.alerts.len() < 10 {
+            self.alerts.push(text);
         }
     }
 
@@ -301,7 +327,10 @@ impl Session {
                         greeting.text.inner()
                     )));
                 }
-                Event::GreetingReceived { greeting } => return Ok(greeting),
+                Event::GreetingReceived { greeting } => {
+                    self.note_alert(greeting.code.as_ref(), greeting.text.inner());
+                    return Ok(greeting);
+                }
                 _ => {}
             }
         }
@@ -356,8 +385,14 @@ impl Session {
                     data.clear();
                     self.untagged_codes.truncate(codes_from);
                 }
-                Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(c), .. }) } => self.untagged_codes.push(c),
+                Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(c), text, .. }) } => {
+                    self.note_alert(Some(&c), text.inner());
+                    self.untagged_codes.push(c);
+                }
                 Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => {
+                    if t.body.kind == StatusKind::Ok {
+                        self.note_alert(t.body.code.as_ref(), t.body.text.inner());
+                    }
                     return Ok(match t.body.kind {
                         StatusKind::Ok => Ok((data, t.body)),
                         _ => Err(t.body),
@@ -552,11 +587,18 @@ fn lost(e: imap_next::stream::Error<imap_next::client::Error>) -> ImapError {
     }
 }
 
-/// The sign-in was refused: whatever the reason given, the login didn't work (as imapflow's `authenticationFailed`).
-fn signing_in(e: ImapError) -> ImapError {
-    match e {
-        ImapError::Refused(_) => ImapError::Refused(plain("AUTHENTICATIONFAILED").unwrap_or_default().into()),
-        e => e,
+/// A refused sign-in in plain words, from the refusal's response code ("" for none) and the server's words. Without
+/// a reason it says to check the password. A reason the server gave (RFC 5530: the mailbox is unavailable, the
+/// password expired...) is said instead, and an [ALERT]'s words are shown as they are (RFC 9051 §7.1: they are meant
+/// for the user, as a provider's "app password required").
+pub(crate) fn login_refused(code: &str, text: &str) -> ImapError {
+    let failed = || ImapError::Refused(plain("AUTHENTICATIONFAILED").unwrap_or_default().into());
+    let words = clean(text);
+    match code {
+        "ALERT" if !words.is_empty() => ImapError::Refused(format!("The mail server did not accept the sign-in. It said: {words}")),
+        "" | "ALERT" | "AUTHENTICATIONFAILED" => failed(),
+        c if plain(c).is_some() => describe(c, text, "sign in"),
+        _ => failed(),
     }
 }
 
@@ -586,6 +628,7 @@ fn plain(code: &str) -> Option<&'static str> {
 
 fn code_name(code: &Code<'_>) -> String {
     match code {
+        Code::Alert => "ALERT".into(),
         Code::OverQuota => "OVERQUOTA".into(),
         Code::TryCreate => "TRYCREATE".into(),
         Code::Other(o) => String::from_utf8_lossy(o.inner()).split_whitespace().next().unwrap_or("").to_ascii_uppercase(),
@@ -747,6 +790,56 @@ mod tests {
         // the OK's own list counts, without asking
         let port = scripted_from("* OK [CAPABILITY IMAP4rev1] ready", vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"])]).await;
         assert!(Session::open(&server(port)).await.unwrap().capabilities().idle);
+    }
+
+    async fn refusal(answer: Vec<&'static str>) -> String {
+        let port = crate::scripted::scripted(vec![("LOGIN", answer)]).await;
+        Session::open(&crate::scripted::server(port)).await.err().expect("refused").to_string()
+    }
+
+    /// The server's reason for refusing a sign-in reaches the user: its alert as it was written, or the plain words
+    /// for its response code. Only a refusal without a reason says to check the password.
+    #[tokio::test]
+    async fn a_refused_sign_in_says_why() {
+        let check = plain("AUTHENTICATIONFAILED").unwrap();
+        assert_eq!(refusal(vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."]).await, check);
+        assert_eq!(refusal(vec!["{tag} NO Login failed"]).await, check);
+        assert_eq!(
+            refusal(vec!["{tag} NO [ALERT] Application-specific password required: https://example.test/apppasswords"]).await,
+            "The mail server did not accept the sign-in. It said: Application-specific password required: https://example.test/apppasswords"
+        );
+        // an alert just before a refusal that gives no reason of its own
+        assert_eq!(
+            refusal(vec!["* NO [ALERT] Please sign in with your web browser first", "{tag} NO Login failed"]).await,
+            "The mail server did not accept the sign-in. It said: Please sign in with your web browser first"
+        );
+        assert_eq!(refusal(vec!["{tag} NO [UNAVAILABLE] Temporary authentication failure."]).await, format!("{} (The mail server said: Temporary authentication failure.)", plain("UNAVAILABLE").unwrap()));
+        assert_eq!(refusal(vec!["{tag} NO [EXPIRED] Password expired"]).await, format!("{} (The mail server said: Password expired)", plain("EXPIRED").unwrap()));
+        assert!(refusal(vec!["{tag} NO [CONTACTADMIN] Account locked"]).await.starts_with(plain("CONTACTADMIN").unwrap()));
+        // a code the client doesn't know is no reason
+        assert_eq!(refusal(vec!["{tag} NO [XSOMETHING] nope"]).await, check);
+    }
+
+    /// Alerts on a connection that works are kept for the user: from the greeting, the sign-in and later answers,
+    /// each once.
+    #[tokio::test]
+    async fn alerts_are_kept_for_the_user() {
+        use crate::scripted::{scripted_from, server};
+        let port = scripted_from(
+            "* OK [ALERT] Maintenance tonight at 22:00",
+            vec![
+                ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1", "{tag} OK done"]),
+                ("LOGIN", vec!["{tag} OK [ALERT] Your password expires in 3 days"]),
+                ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1", "{tag} OK done"]),
+                ("NOOP", vec!["* OK [ALERT] Your mailbox is almost full", "* OK [ALERT] Your mailbox is almost full", "* OK still here", "{tag} OK done"]),
+            ],
+        )
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        assert_eq!(s.take_alerts(), ["Maintenance tonight at 22:00", "Your password expires in 3 days"]);
+        assert!(s.take_alerts().is_empty());
+        s.run(CommandBody::Noop).await.unwrap();
+        assert_eq!(s.take_alerts(), ["Your mailbox is almost full"]);
     }
 }
 

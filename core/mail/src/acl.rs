@@ -114,10 +114,9 @@ impl AclSession {
             if !plain_ok {
                 return Err(ImapError::Refused(crate::plain_password_refused(WHAT, &server.host)));
             }
-            s.run(&["LOGIN", &server.username, &server.password]).await.map_err(|e| match e {
-                ImapError::Refused(_) => ImapError::Refused("The mail server refused the user name or password.".into()),
-                e => e,
-            })?;
+            if let Err((code, text)) = s.run_coded(&["LOGIN", &server.username, &server.password]).await? {
+                return Err(crate::imap::login_refused(&code, &text));
+            }
         }
         Ok(s)
     }
@@ -165,6 +164,11 @@ impl AclSession {
 
     /// Sends a command and collects its untagged answers until the tagged one: OK gives them, NO or BAD refuses.
     pub async fn run(&mut self, parts: &[&str]) -> Result<Vec<Line>, ImapError> {
+        self.run_coded(parts).await?.map_err(|(code, text)| crate::imap::describe(&code, &text, "do this"))
+    }
+
+    /// As [`AclSession::run`], but a refusal comes back as its response code ("" for none) and the server's words.
+    async fn run_coded(&mut self, parts: &[&str]) -> Result<Result<Vec<Line>, (String, String)>, ImapError> {
         let tag = format!("C{}", self.next_tag);
         self.next_tag += 1;
         let mut chunks: Vec<Vec<u8>> = vec![tag.clone().into_bytes()];
@@ -199,7 +203,7 @@ impl AclSession {
             if let Some(rest) = l.0.strip_prefix(&format!("{tag} ")) {
                 let up = rest.to_ascii_uppercase();
                 if up.starts_with("OK") {
-                    return Ok(data);
+                    return Ok(Ok(data));
                 }
                 // "NO [CODE ...] text" or "BAD text"
                 let words = rest.get(3..).unwrap_or("").trim_start();
@@ -207,7 +211,7 @@ impl AclSession {
                     Some((c, t)) => (c.split_whitespace().next().unwrap_or("").to_ascii_uppercase(), t.trim_start()),
                     None => (String::new(), words),
                 };
-                return Err(crate::imap::describe(&code, text, "do this"));
+                return Ok(Err((code, text.to_string())));
             }
             if l.0.starts_with('*') {
                 if l.0.to_ascii_uppercase().starts_with("* BYE") {
@@ -332,6 +336,19 @@ fn lost(e: std::io::Error) -> ImapError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// This connection says why a sign-in was refused as the main one does.
+    #[tokio::test]
+    async fn a_refused_sign_in_says_why() {
+        use crate::scripted::{scripted, server};
+        let port = scripted(vec![("LOGIN", vec!["{tag} NO [ALERT] Please sign in with your web browser first"])]).await;
+        let e = AclSession::open(&server(port)).await.err().expect("refused").to_string();
+        assert_eq!(e, "The mail server did not accept the sign-in. It said: Please sign in with your web browser first");
+        let port = scripted(vec![("LOGIN", vec!["{tag} NO [UNAVAILABLE] Try later"])]).await;
+        assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Try again later"));
+        let port = scripted(vec![("LOGIN", vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."])]).await;
+        assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password"));
+    }
 
     #[test]
     fn arguments_and_rights() {
