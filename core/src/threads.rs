@@ -3,6 +3,13 @@
 //! merged into the oldest. Keys are remembered in `thread_keys`, so a reply whose parent isn't here (yet) still ends up
 //! with it. Mail without reply headers (some lists, older clients, forwarded tickets) is matched by subject instead,
 //! carefully: see [`same_conversation`].
+//!
+//! Anyone can write any References into a message, so only a message from you, or one whose sender the account's own
+//! server confirmed (senders.rs), may join conversations that are already here together. Any other message joins at
+//! most one of them (the one it replies to, else the nearest one it names); the keys it names of the others are left
+//! where they are. A muted key that belongs to no conversation counts as one of them, so mute (remembered by keys,
+//! mute.rs) never spreads to a conversation through such a message either. A normal reply joins its conversation as
+//! before.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
@@ -92,7 +99,8 @@ fn same_conversation(a: &Meta, b: &Meta, own: &HashSet<String>) -> bool {
     a.people.iter().any(|p| !own.contains(p) && b.people.contains(p))
 }
 
-/// Which keys belong together. A mail sender picks the References headers, so the sets can be long chains of keys:
+/// Which keys belong together. Some keys are anchors (an existing conversation, a muted key), which [`UnionFind::anchored`]
+/// tells for a key's set. A mail sender picks the References headers, so the sets can be long chains of keys:
 /// find() walks up in a loop (never recursion, which a chain of tens of thousands of keys could use to overflow the
 /// stack and crash the app), and union() hangs the smaller set under the larger, so no chain grows long to begin with.
 /// Which key ends up as a set's root does not matter: roots are only used to tell the sets apart.
@@ -101,6 +109,8 @@ struct UnionFind {
     parent: HashMap<String, String>,
     /// How many keys hang under each root (only roots are kept up to date).
     size: HashMap<String, usize>,
+    /// Roots whose set holds an anchor (only roots are kept up to date).
+    anchors: HashSet<String>,
 }
 
 impl UnionFind {
@@ -136,13 +146,31 @@ impl UnionFind {
         let (small, large) = if sa < sb { (ra, rb) } else { (rb, ra) };
         self.size.remove(&small);
         self.size.insert(large.clone(), sa + sb);
+        if self.anchors.remove(&small) {
+            self.anchors.insert(large.clone());
+        }
         self.parent.insert(small, large);
+    }
+    /// Marks the set of `x` as holding an anchor.
+    fn anchor(&mut self, x: &str) {
+        let root = self.find(x);
+        self.anchors.insert(root);
+    }
+    /// Whether the set of `x` holds an anchor.
+    fn anchored(&mut self, x: &str) -> bool {
+        let root = self.find(x);
+        self.anchors.contains(&root)
     }
 }
 
 struct Msg {
     id: i64,
     keys: Vec<String>,
+    /// The keys it replies to, nearest first (In-Reply-To, then References from the last), then its own Message-ID: the
+    /// conversation it joins when it may join only one.
+    parents: Vec<String>,
+    /// From you, or its sender confirmed: it may join conversations together.
+    trusted: bool,
     meta: Meta,
 }
 
@@ -162,7 +190,7 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
     let mut msgs = Vec::new();
     {
         let mut q = c.prepare(
-            "select id, coalesce(message_id, ''), coalesce(in_reply_to, ''), refs, subject, date, from_addr, to_addrs, cc_addrs
+            "select id, coalesce(message_id, ''), coalesce(in_reply_to, ''), refs, subject, date, from_addr, to_addrs, cc_addrs, not unverified
              from messages where id = ?1",
         )?;
         for id in ids {
@@ -170,14 +198,22 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
                 let (mid, irt, refs): (String, String, String) = (r.get(1)?, r.get(2)?, r.get(3)?);
                 let refs: Vec<String> = serde_json::from_str(&refs).unwrap_or_default();
                 let mut keys = Vec::new();
-                for k in [mid, irt.clone()].iter().chain(&refs).filter_map(|k| norm(k)) {
+                for k in [mid.clone(), irt.clone()].iter().chain(&refs).filter_map(|k| norm(k)) {
                     if !keys.contains(&k) {
                         keys.push(k);
+                    }
+                }
+                let mut parents: Vec<String> = Vec::new();
+                for k in std::iter::once(&irt).chain(refs.iter().rev()).chain(std::iter::once(&mid)).filter_map(|k| norm(k)) {
+                    if !parents.contains(&k) {
+                        parents.push(k);
                     }
                 }
                 Ok(Msg {
                     id: r.get(0)?,
                     keys,
+                    parents,
+                    trusted: r.get(9)?,
                     meta: Meta {
                         subject: r.get(4)?,
                         date: r.get(5)?,
@@ -211,16 +247,32 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
         }
     }
 
-    // connect messages, keys and threads that exist into components
+    // muted keys that belong to no conversation (yet)
+    let mut muted_loose: HashSet<String> = HashSet::new();
+    {
+        let mut q = c.prepare("select 1 from muted_keys where account_id = ?1 and msgid = ?2")?;
+        for k in msgs.iter().flat_map(|m| &m.keys) {
+            if !known.contains_key(k) && !muted_loose.contains(k) && q.exists(params![account_id, k])? {
+                muted_loose.insert(k.clone());
+            }
+        }
+    }
+
+    // connect messages, keys and threads that exist into components: the threads (and muted keys of none) first, as
+    // anchors; then what trusted messages say; then the others, each joining at most one anchored set
     let mut uf = UnionFind::default();
-    for m in &msgs {
+    for (k, t) in &known {
+        uf.union(&format!("k:{k}"), &format!("t:{t}"));
+        uf.anchor(&format!("t:{t}"));
+    }
+    for k in &muted_loose {
+        uf.anchor(&format!("k:{k}"));
+    }
+    for m in msgs.iter().filter(|m| m.trusted) {
         let mk = format!("m:{}", m.id);
         uf.find(&mk);
         for k in &m.keys {
             uf.union(&mk, &format!("k:{k}"));
-            if let Some(t) = known.get(k) {
-                uf.union(&format!("k:{k}"), &format!("t:{t}"));
-            }
         }
     }
     // subject fallback within this batch: messages without reply headers that clearly belong together
@@ -240,11 +292,54 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
             by_subject.entry(b).or_default().push(m);
         }
     }
-    for a in &loose {
-        for b in by_subject.get(bases[&a.id].as_str()).into_iter().flatten() {
+    for a in loose.iter().filter(|m| m.trusted) {
+        for b in by_subject.get(bases[&a.id].as_str()).into_iter().flatten().filter(|m| m.trusted) {
             if a.id != b.id && same_conversation(&a.meta, &b.meta, &own) {
                 uf.union(&format!("m:{}", a.id), &format!("m:{}", b.id));
             }
+        }
+    }
+    let mut left_out: HashMap<i64, HashSet<String>> = HashMap::new();
+    for m in msgs.iter().filter(|m| !m.trusted) {
+        let mk = format!("m:{}", m.id);
+        uf.find(&mk);
+        // the sets its keys are in now, and which hold an anchor
+        let roots: Vec<(String, bool)> = m
+            .keys
+            .iter()
+            .map(|k| {
+                let key = format!("k:{k}");
+                (uf.find(&key), uf.anchored(&key))
+            })
+            .collect();
+        let anchored: HashSet<&String> = roots.iter().filter(|(_, a)| *a).map(|(r, _)| r).collect();
+        let chosen = if anchored.len() > 1 {
+            m.parents
+                .iter()
+                .find_map(|p| m.keys.iter().position(|k| k == p).filter(|&i| roots[i].1).map(|i| roots[i].0.clone()))
+                .or_else(|| roots.iter().find(|r| r.1).map(|r| r.0.clone()))
+        } else {
+            None
+        };
+        for (k, (root, is_anchored)) in m.keys.iter().zip(&roots) {
+            if chosen.as_ref().is_some_and(|c| *is_anchored && root != c) {
+                left_out.entry(m.id).or_default().insert(k.clone());
+            } else {
+                uf.union(&mk, &format!("k:{k}"));
+            }
+        }
+    }
+    for a in &loose {
+        for b in by_subject.get(bases[&a.id].as_str()).into_iter().flatten() {
+            if a.id == b.id || (a.trusted && b.trusted) || !same_conversation(&a.meta, &b.meta, &own) {
+                continue;
+            }
+            let (ma, mb) = (format!("m:{}", a.id), format!("m:{}", b.id));
+            // a message not trusted joins at most one anchored set, by subject too
+            if uf.find(&ma) != uf.find(&mb) && uf.anchored(&ma) && uf.anchored(&mb) {
+                continue;
+            }
+            uf.union(&ma, &mb);
         }
     }
 
@@ -257,7 +352,8 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
         }
         let comp = comps.entry(root).or_default();
         comp.ids.push(m.id);
-        comp.keys.extend(m.keys.iter().cloned());
+        let skip = left_out.get(&m.id);
+        comp.keys.extend(m.keys.iter().filter(|k| !skip.is_some_and(|s| s.contains(*k))).cloned());
     }
     for (k, t) in &known {
         let root = uf.find(&format!("k:{k}"));
@@ -268,9 +364,16 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
 
     // subject fallback against earlier mail: a conversation that would start fresh may belong to one already here
     let by_id: HashMap<i64, &Msg> = msgs.iter().map(|m| (m.id, m)).collect();
-    let looking: Vec<&Msg> = order
+    // (a set with a muted key of no conversation stays as it is: joining one by subject would mute it)
+    let mut looking_roots: Vec<&String> = Vec::new();
+    for r in &order {
+        if comps[r].threads.is_empty() && !uf.anchored(r) {
+            looking_roots.push(r);
+        }
+    }
+    let looking: Vec<&Msg> = looking_roots
         .iter()
-        .filter(|r| comps[*r].threads.is_empty())
+        .copied()
         .flat_map(|r| comps[r].ids.iter().map(|id| by_id[id]))
         .filter(|m| !m.meta.referenced && usable_subject(&bases[&m.id]))
         .collect();
@@ -310,7 +413,8 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
                 earlier.entry(base.to_string()).or_default().push(meta);
             }
         }
-        for root in &order {
+        for root in &looking_roots {
+            let root = *root;
             if !comps[root].threads.is_empty() {
                 continue;
             }
@@ -422,6 +526,111 @@ mod tests {
         assert_eq!(uf.find("k:0"), root);
         assert_eq!(uf.find("k:99999"), root);
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    }
+
+    use crate::followups::tests::{add, db};
+
+    /// Stores a message whose sender could (not) be confirmed, without threading it; returns its id.
+    fn put(c: &Connection, uid: i64, mid: &str, irt: &str, refs: &[&str], unverified: bool) -> i64 {
+        c.execute(
+            "insert into messages (folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr, to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text, unverified)
+             values (1, ?1, ?2, nullif(?3, ''), ?4, 'Re: Offert', '', 'bo@y.test', '[]', '[]', 5000, '[]', 0, 0, 1, 0, '', ?5)",
+            params![uid, mid, irt, serde_json::to_string(refs).unwrap(), unverified],
+        )
+        .unwrap();
+        c.last_insert_rowid()
+    }
+    fn thread(c: &Connection, id: i64) -> i64 {
+        c.query_row("select thread_id from messages where id = ?1", [id], |r| r.get(0)).unwrap()
+    }
+    fn key_thread(c: &Connection, key: &str) -> i64 {
+        c.query_row("select thread_id from thread_keys where account_id = 'a' and msgid = ?1", [key], |r| r.get(0)).unwrap()
+    }
+
+    /// Two conversations already here: Ann's (<a1@y.test>) and Eva's (<e1@y.test>), and their message ids.
+    fn two(c: &Connection) -> (i64, i64) {
+        (add(c, 1, 1, "<a1@y.test>", "", &[], "ann@y.test", 1_000), add(c, 1, 2, "<e1@y.test>", "", &[], "eva@y.test", 1_000))
+    }
+
+    #[test]
+    fn an_unconfirmed_message_cannot_join_two_conversations() {
+        let c = db();
+        let (ann, eva) = two(&c);
+        assert_ne!(thread(&c, ann), thread(&c, eva));
+        // it names both, replying to Eva's: it joins Eva's, and Ann's stays apart, its key where it was
+        let m = put(&c, 3, "<x1@forged.test>", "<e1@y.test>", &["<a1@y.test>", "<e1@y.test>"], true);
+        assign(&c, "a", &[m]).unwrap();
+        assert_eq!(thread(&c, m), thread(&c, eva));
+        assert_ne!(thread(&c, ann), thread(&c, eva));
+        assert_eq!(key_thread(&c, "<a1@y.test>"), thread(&c, ann));
+        // without In-Reply-To, the nearest reference decides
+        let n = put(&c, 4, "<x2@forged.test>", "", &["<e1@y.test>", "<a1@y.test>"], true);
+        assign(&c, "a", &[n]).unwrap();
+        assert_eq!(thread(&c, n), thread(&c, ann));
+        assert_ne!(thread(&c, ann), thread(&c, eva));
+    }
+
+    #[test]
+    fn a_confirmed_or_own_message_still_joins_them() {
+        let c = db();
+        let (ann, eva) = two(&c);
+        let m = put(&c, 3, "<x1@y.test>", "<e1@y.test>", &["<a1@y.test>", "<e1@y.test>"], false);
+        assign(&c, "a", &[m]).unwrap();
+        assert_eq!(thread(&c, ann), thread(&c, eva));
+        assert_eq!(thread(&c, m), thread(&c, ann));
+    }
+
+    #[test]
+    fn an_unconfirmed_reply_threads_as_before() {
+        let c = db();
+        let (ann, _) = two(&c);
+        let m = put(&c, 3, "<r1@y.test>", "<a1@y.test>", &["<a1@y.test>"], true);
+        assign(&c, "a", &[m]).unwrap();
+        assert_eq!(thread(&c, m), thread(&c, ann));
+        // and a reply to that reply, whose own parent is new to the conversation
+        let n = put(&c, 4, "<r2@y.test>", "<r1@y.test>", &["<a1@y.test>", "<r1@y.test>"], true);
+        assign(&c, "a", &[n]).unwrap();
+        assert_eq!(thread(&c, n), thread(&c, ann));
+    }
+
+    #[test]
+    fn unconfirmed_messages_together_cannot_join_two_conversations() {
+        let c = db();
+        let (ann, eva) = two(&c);
+        // each names one of them and a key they share, arriving in one batch
+        let m = put(&c, 3, "<x1@forged.test>", "<a1@y.test>", &["<a1@y.test>", "<shared@forged.test>"], true);
+        let n = put(&c, 4, "<x2@forged.test>", "<e1@y.test>", &["<shared@forged.test>", "<e1@y.test>"], true);
+        assign(&c, "a", &[m, n]).unwrap();
+        assert_ne!(thread(&c, ann), thread(&c, eva));
+        assert_eq!(thread(&c, m), thread(&c, ann));
+        assert_eq!(thread(&c, n), thread(&c, eva));
+    }
+
+    #[test]
+    fn a_mute_does_not_spread_through_an_unconfirmed_message() {
+        let c = db();
+        let (ann, eva) = two(&c);
+        // Ann's conversation is muted, and so is a key of no conversation
+        c.execute_batch(
+            "insert into muted_keys (account_id, msgid, muted_at) values ('a', '<a1@y.test>', 0), ('a', '<lone@y.test>', 0);",
+        )
+        .unwrap();
+        let muted = |c: &Connection, t: i64| !crate::mute::muted_threads(c, "a", &[t]).unwrap().is_empty();
+        assert!(muted(&c, thread(&c, ann)) && !muted(&c, thread(&c, eva)));
+        let m = put(&c, 3, "<x1@forged.test>", "<e1@y.test>", &["<a1@y.test>", "<lone@y.test>", "<e1@y.test>"], true);
+        assign(&c, "a", &[m]).unwrap();
+        assert_eq!(thread(&c, m), thread(&c, eva));
+        assert!(!muted(&c, thread(&c, eva)), "Eva's conversation was muted");
+        // replying to the muted one, it is muted itself, and Eva's is still not
+        let n = put(&c, 4, "<x2@forged.test>", "<a1@y.test>", &["<e1@y.test>", "<a1@y.test>"], true);
+        assign(&c, "a", &[n]).unwrap();
+        assert_eq!(thread(&c, n), thread(&c, ann));
+        assert!(muted(&c, thread(&c, n)) && !muted(&c, thread(&c, eva)));
+        // a key of no conversation joins one only through a message that may join them
+        let o = put(&c, 5, "<x3@forged.test>", "<lone@y.test>", &["<lone@y.test>"], true);
+        assign(&c, "a", &[o]).unwrap();
+        assert!(muted(&c, thread(&c, o)));
+        assert_ne!(thread(&c, o), thread(&c, eva));
     }
 
     #[test]
