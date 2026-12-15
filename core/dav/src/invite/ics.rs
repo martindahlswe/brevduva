@@ -143,7 +143,8 @@ pub(crate) fn prop(line: &str) -> Line {
     }
     let head = slice(line, 0, Some(colon));
     let value = slice(line, colon + 1, None);
-    let mut parts = head.split(';');
+    // parameters end at a semicolon outside quotes: CN="Ek; Ann" is one
+    let mut parts = split_unquoted(&head, ';').into_iter();
     let full = parts.next().unwrap_or_default().to_uppercase();
     let (grouped, name) = match full.rfind('.') {
         Some(dot) => (true, full[dot + 1..].to_string()),
@@ -151,19 +152,35 @@ pub(crate) fn prop(line: &str) -> Line {
     };
     let mut params = Vec::new();
     for p in parts {
-        let i = index_of(p, "=");
+        let i = index_of(&p, "=");
         if i > 0 {
-            let mut v = slice(p, i + 1, None);
+            let mut v = slice(&p, i + 1, None);
             if v.starts_with('"') {
                 v.remove(0);
             }
             if v.ends_with('"') {
                 v.pop();
             }
-            params.push((slice(p, 0, Some(i)).to_uppercase(), v));
+            params.push((slice(&p, 0, Some(i)).to_uppercase(), v));
         }
     }
     Line { name, params, value, grouped, has_value: colon >= 0 }
+}
+
+fn split_unquoted(s: &str, sep: char) -> Vec<String> {
+    let (mut out, mut cur, mut q) = (Vec::new(), String::new(), false);
+    for c in s.chars() {
+        if c == '"' {
+            q = !q;
+        }
+        if c == sep && !q {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
 }
 
 fn strip_mailto(v: &str) -> &str {
@@ -262,19 +279,9 @@ pub fn parse_ics(text: &str) -> ParsedIcs {
     out
 }
 
-/// Lines longer than 74 characters folded (74, then 73 after the space).
+/// Lines longer than 75 octets folded (RFC 5545 §3.1), never inside a character: as the calendar engine writes them.
 pub(crate) fn fold(l: &str) -> String {
-    let c: Vec<char> = l.chars().collect();
-    if c.len() <= 74 {
-        return l.to_string();
-    }
-    let mut parts = vec![c[..74].iter().collect::<String>()];
-    let mut i = 74;
-    while i < c.len() {
-        parts.push(format!(" {}", c[i..(i + 73).min(c.len())].iter().collect::<String>()));
-        i += 73;
-    }
-    parts.join("\r\n")
+    crate::ical::fold(l)
 }
 
 /// Your answer to keep when an invitation updates an event already in the calendar.
@@ -431,6 +438,26 @@ fn answer_in(e: Option<&IcsEvent>, mine: &[String]) -> (Keep, i64) {
     (Keep { partstat, status }, e.sequence)
 }
 
+/// When the first event in an invitation starts and ends, as moments (ms since 1970), with its zones read the way the
+/// calendar reads them: the invitation's own VTIMEZONEs, else the zone database (IANA and Windows names). None for an
+/// all-day event, a floating time or what can't be read, where the time as written is all there is.
+pub fn moments(text: &str) -> (Option<i64>, Option<i64>) {
+    use crate::ical::{self, Zones};
+    let Ok(root) = ical::parse(text) else { return (None, None) };
+    let zones = Zones::of(&root);
+    let Some(ev) = root.subs("vevent").next() else { return (None, None) };
+    let at = |name: &str| {
+        let mut t = ev.first(name)?.time(&zones, "vevent").ok()?;
+        if t.is_date() || t.zone.is_floating() { None } else { Some(t.to_ms()) }
+    };
+    let start = at("dtstart");
+    let end = at("dtend").or_else(|| {
+        let d = ev.first("duration")?.duration().ok()?;
+        Some(start? + d.to_seconds() * 1000)
+    });
+    (start, end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,6 +465,39 @@ mod tests {
     const INVITE: &str = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nSEQUENCE:2\r\nSUMMARY:M\u{f6}te\\, viktigt\r\nDTSTART;TZID=Europe/Stockholm:20261201T100000\r\n\
         DTEND:20261201T110000Z\r\nSTATUS:CONFIRMED\r\nORGANIZER;CN=Bo:mailto:Bo@Example.org\r\nATTENDEE;CN=\"Me, Myself\";PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:me@x.org\r\n\
         ATTACH:https://x\r\nBEGIN:VALARM\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    /// The banner shows the moment, not the wall-clock time read as if it were here: 10:00 in Stockholm in winter is
+    /// 09:00 UTC, in summer 08:00, by IANA name, by an Exchange VTIMEZONE and by a Windows name alone.
+    #[test]
+    fn moments_of_an_invitation() {
+        let ev = |props: &str| format!("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n{props}END:VCALENDAR\r\n");
+        let winter = 1_797_498_000_000;
+        let iana = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20261217T100000\r\nDTEND;TZID=Europe/Stockholm:20261217T103000\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&iana), (Some(winter), Some(winter + 1_800_000)));
+        let summer = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20260617T100000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&summer), (Some(1_781_683_200_000), Some(1_781_683_200_000 + 3_600_000)));
+        let exchange = ev("BEGIN:VTIMEZONE\r\nTZID:W. Europe Standard Time\r\nBEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+            RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+            RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=W. Europe Standard Time:20261217T100000\r\n\
+            DTEND;TZID=W. Europe Standard Time:20261217T103000\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&exchange).0, Some(winter));
+        let windows_name = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=W. Europe Standard Time:20261217T100000\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&windows_name), (Some(winter), None));
+        assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261217T090000Z\r\nEND:VEVENT\r\n")).0, Some(winter));
+        assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;VALUE=DATE:20261217\r\nEND:VEVENT\r\n")), (None, None));
+        assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261217T100000\r\nEND:VEVENT\r\n")), (None, None));
+    }
+
+    #[test]
+    fn quoted_parameters_and_folding_by_octets() {
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:q\r\nDTSTART:20261201T100000Z\r\n\
+            ATTENDEE;CN=\"Ek; Ann\";PARTSTAT=ACCEPTED:mailto:ann@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let a = &parse_ics(ics).events[0].attendees[0];
+        assert_eq!((a.name.as_str(), a.partstat.as_str(), a.email.as_str()), ("Ek; Ann", "ACCEPTED", "ann@example.org"));
+        let long = format!("SUMMARY:{}", "å".repeat(100));
+        assert!(fold(&long).split("\r\n").all(|l| l.len() <= 75), "{}", fold(&long));
+        assert_eq!(fold(&long).replace("\r\n ", ""), long);
+    }
 
     #[test]
     fn reading_and_storing() {

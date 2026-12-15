@@ -88,6 +88,8 @@ pub struct Attachment {
     pub idx: usize,
     pub filename: String,
     pub content_type: String,
+    /// The Content-Type's `method` parameter, upper case ("" without one): what an iCalendar part is for (RFC 6047 §2.4).
+    pub method: String,
     pub content: Vec<u8>,
 }
 
@@ -391,7 +393,8 @@ pub fn attachments(raw: &[u8], which: Option<usize>) -> Option<Vec<Attachment>> 
         };
         if wanted {
             let meta = &metas[idx];
-            out.push(Attachment { idx, filename: meta.filename.clone(), content_type: meta.content_type.clone(), content: content_of(&l.part) });
+            let method = l.part.content_type().and_then(|ct| ct.attribute("method")).map(|m| m.trim().to_ascii_uppercase()).unwrap_or_default();
+            out.push(Attachment { idx, filename: meta.filename.clone(), content_type: meta.content_type.clone(), method, content: content_of(&l.part) });
         }
     }
     Some(out)

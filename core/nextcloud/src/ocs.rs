@@ -125,22 +125,40 @@ pub async fn address_books(l: &Link) -> Result<Vec<String>, NcError> {
     if r.status >= 300 {
         return Err(fail(502, format!("Nextcloud answered {} for the address books", r.status)));
     }
-    let base = url::Url::parse(&l.base).map_err(|_| fail(500, "Something went wrong on the server"))?;
+    // an address book the answer places on another server is left out: the password would go along to it
     Ok(brevduva_dav::client::multistatus(&r.text())
         .into_iter()
         .filter(|x| x.prop("resourcetype").is_some_and(|p| p.children.iter().any(|c| c.name == "addressbook")))
-        .filter_map(|x| base.join(&x.href).ok().map(|u| u.to_string()))
+        .filter_map(|x| brevduva_dav::client::same_origin(&x.href, &home))
         .collect())
+}
+
+/// Where a card with this UID goes in an address book: the UID percent-encoded, so one with a slash, ? or # in it
+/// stays one name in the book.
+fn card_url(book: &str, uid: &str) -> Option<String> {
+    let dir = if book.ends_with('/') { book.to_string() } else { format!("{book}/") };
+    url::Url::parse(&dir).and_then(|u| u.join(&format!("{}.vcf", enc(uid)))).ok().map(|u| u.to_string())
 }
 
 /// Puts a new contact card into an address book; returns where it went.
 pub async fn put_card(l: &Link, book: &str, uid: &str, vcf: &str) -> Result<String, NcError> {
-    let dir = if book.ends_with('/') { book.to_string() } else { format!("{book}/") };
-    let url = url::Url::parse(&dir).and_then(|u| u.join(&format!("{uid}.vcf"))).map_err(|_| fail(500, "Something went wrong on the server"))?.to_string();
+    let url = card_url(book, uid).ok_or_else(|| fail(500, "Something went wrong on the server"))?;
     let ask = Ask::new("PUT").header("content-type", "text/vcard; charset=utf-8").header("if-none-match", "*").body(vcf.as_bytes().to_vec());
     let r = fetch(l, &url, ask).await?;
     if !r.ok() {
         return Err(fail(502, format!("Nextcloud refused the contact ({})", r.status)));
     }
     Ok(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_stays_in_its_book() {
+        let book = "https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts";
+        assert_eq!(card_url(book, "abc").as_deref(), Some("https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts/abc.vcf"));
+        assert_eq!(card_url(book, "../../x?y#z").as_deref(), Some("https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts/..%2F..%2Fx%3Fy%23z.vcf"));
+    }
 }

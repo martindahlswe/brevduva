@@ -197,6 +197,24 @@ fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace("\r\n", "\\n").replace(['\r', '\n'], "\\n")
 }
 
+/// A structured value split like [`fields_of`], each part left as written (escapes and list commas kept), to be
+/// written back as it was.
+fn raw_fields(v: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut prev = '\0';
+    for c in v.chars() {
+        if c == ';' && prev != '\\' {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+        prev = c;
+    }
+    out.push(cur);
+    out
+}
+
 /// A structured value (N, ADR, ORG) split at the semicolons that are not escaped.
 fn fields_of(v: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -329,15 +347,76 @@ fn lines(text: &str) -> Vec<Line> {
     unfold(t).split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).filter(|l| !l.trim().is_empty()).filter_map(parse_line).collect()
 }
 
-fn has_pref(l: &Line) -> bool {
-    l.param("TYPE").iter().any(|t| t.split(',').any(|x| x.eq_ignore_ascii_case("PREF"))) || l.param("PREF").iter().any(|p| p == "1")
+/// How preferred a property is: 1 (most) to 100 (RFC 6350 §5.3 PREF; TYPE=pref in 3.0 counts as 1), None when it
+/// doesn't say.
+fn pref_rank(l: &Line) -> Option<u32> {
+    let typed = l.param("TYPE").iter().any(|t| t.split(',').any(|x| x.trim().eq_ignore_ascii_case("PREF")));
+    let given = l.param("PREF").iter().filter_map(|p| p.trim().parse::<u32>().ok()).filter(|p| (1..=100).contains(p)).min();
+    if typed { Some(1) } else { given }
+}
+
+/// The value of the most preferred `prop` line (the first of the lowest PREF), "" when none says it is preferred.
+fn preferred_of(ls: &[Line], prop: &str, value: impl Fn(&Line) -> String) -> String {
+    let mut best: Option<(u32, String)> = None;
+    for l in ls.iter().filter(|l| l.name == prop) {
+        if let Some(r) = pref_rank(l)
+            && best.as_ref().is_none_or(|b| r < b.0)
+        {
+            best = Some((r, value(l)));
+        }
+    }
+    best.map(|b| b.1).unwrap_or_default()
+}
+
+fn email_value(l: &Line) -> String {
+    strip_ci(unesc(&l.value).trim(), "mailto:")
+}
+
+fn phone_value(l: &Line) -> String {
+    strip_ci(unesc(&l.value).trim(), "tel:")
+}
+
+/// An ADR line as the view shows it: the extended address (component 1) under the street, the PO box (0) not shown.
+fn address_of(l: &Line, labels: &HashMap<String, String>) -> Address {
+    let f = fields_of(&l.value);
+    let g = |i: usize| f.get(i).map(|x| x.trim().to_string()).unwrap_or_default();
+    Address {
+        kind: type_of(l, labels),
+        street: [g(2), g(1)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n"),
+        city: g(3),
+        region: g(4),
+        postcode: g(5),
+        country: g(6),
+    }
+}
+
+fn labels_of(ls: &[Line]) -> HashMap<String, String> {
+    ls.iter().filter(|l| l.name == "X-ABLABEL" && !l.group.is_empty()).map(|l| (l.group.clone(), unesc(&l.value))).collect()
+}
+
+/// N's family and given name for a card whose name was given in one field (FN): "Family, Given" as written, else the
+/// last word is the family name and the rest the given name; a single word is a given name.
+pub fn name_parts(full: &str) -> (String, String) {
+    let full = full.trim();
+    if let Some((family, given)) = full.split_once(',')
+        && !family.trim().is_empty()
+        && !given.trim().is_empty()
+    {
+        return (family.trim().to_string(), given.trim().to_string());
+    }
+    let words: Vec<&str> = full.split_whitespace().collect();
+    match words.split_last() {
+        None => (String::new(), String::new()),
+        Some((only, [])) => (String::new(), only.to_string()),
+        Some((last, rest)) => (last.to_string(), rest.join(" ")),
+    }
 }
 
 pub fn parse_card(text: &str) -> Card {
     let ls = lines(text);
-    let labels: HashMap<String, String> = ls.iter().filter(|l| l.name == "X-ABLABEL" && !l.group.is_empty()).map(|l| (l.group.clone(), unesc(&l.value))).collect();
+    let labels = labels_of(&ls);
     let mut c = Card { version: "3.0".into(), ..Card::default() };
-    let mut preferred = String::new();
+    let preferred = preferred_of(&ls, "EMAIL", email_value);
     for l in &ls {
         match l.name.as_str() {
             "UID" => c.uid = l.value.trim().to_string(),
@@ -352,18 +431,14 @@ pub fn parse_card(text: &str) -> Card {
             "ORG" => c.org = fields_of(&l.value).iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", "),
             "TITLE" => c.title = unesc(&l.value).trim().to_string(),
             "EMAIL" => {
-                let v = unesc(&l.value).trim().to_string();
-                let v = strip_ci(&v, "mailto:");
+                let v = email_value(l);
                 if v.is_empty() {
                     continue;
                 }
-                c.emails.push(Typed { kind: type_of(l, &labels), value: v.clone() });
-                if preferred.is_empty() && has_pref(l) {
-                    preferred = v;
-                }
+                c.emails.push(Typed { kind: type_of(l, &labels), value: v });
             }
             "TEL" => {
-                let v = strip_ci(unesc(&l.value).trim(), "tel:");
+                let v = phone_value(l);
                 if !v.is_empty() {
                     c.phones.push(Typed { kind: type_of(l, &labels), value: v });
                 }
@@ -375,16 +450,7 @@ pub fn parse_card(text: &str) -> Card {
                 }
             }
             "ADR" => {
-                let f = fields_of(&l.value);
-                let g = |i: usize| f.get(i).map(|x| x.trim().to_string()).unwrap_or_default();
-                let a = Address {
-                    kind: type_of(l, &labels),
-                    street: [g(2), g(1)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n"),
-                    city: g(3),
-                    region: g(4),
-                    postcode: g(5),
-                    country: g(6),
-                };
+                let a = address_of(l, &labels);
                 if !(a.street.is_empty() && a.city.is_empty() && a.region.is_empty() && a.postcode.is_empty() && a.country.is_empty()) {
                     c.addresses.push(a);
                 }
@@ -490,6 +556,8 @@ pub fn fold(line: &str) -> String {
     out.join("\r\n ")
 }
 
+/// The vCard type for a type as people (or another app) name it, any case: the RFC 2426 §3.3.1 and RFC 6350 §6.4.1
+/// names, and the words this app and Apple use for them. None: a label of the user's own.
 fn type_code(prop: &str, t: &str) -> Option<&'static str> {
     let t = t.trim().to_lowercase();
     match prop {
@@ -497,16 +565,32 @@ fn type_code(prop: &str, t: &str) -> Option<&'static str> {
             "home" => Some("HOME"),
             "work" => Some("WORK"),
             "other" => Some("OTHER"),
+            "internet" if prop == "EMAIL" => Some("INTERNET"),
+            "x400" if prop == "EMAIL" => Some("X400"),
+            "postal" if prop == "ADR" => Some("POSTAL"),
+            "parcel" if prop == "ADR" => Some("PARCEL"),
+            "dom" if prop == "ADR" => Some("DOM"),
+            "intl" if prop == "ADR" => Some("INTL"),
             _ => None,
         },
         "TEL" => match t.as_str() {
-            "mobile" | "iphone" => Some("CELL"),
+            "mobile" | "iphone" | "cell" => Some("CELL"),
             "home" => Some("HOME"),
             "work" => Some("WORK"),
             "fax" => Some("FAX"),
             "pager" => Some("PAGER"),
             "main" => Some("MAIN"),
             "other" => Some("OTHER"),
+            "voice" => Some("VOICE"),
+            "text" => Some("TEXT"),
+            "video" => Some("VIDEO"),
+            "textphone" => Some("TEXTPHONE"),
+            "car" => Some("CAR"),
+            "isdn" => Some("ISDN"),
+            "msg" => Some("MSG"),
+            "bbs" => Some("BBS"),
+            "modem" => Some("MODEM"),
+            "pcs" => Some("PCS"),
             _ => None,
         },
         _ => None,
@@ -518,16 +602,31 @@ fn is_custom(prop: &str, t: &str) -> bool {
     !t.trim().is_empty() && type_code(prop, t).is_none()
 }
 
-fn type_param(prop: &str, t: &str, v4: bool) -> String {
-    let Some(code) = type_code(prop, t) else { return String::new() };
-    let base = if prop == "EMAIL" && !v4 {
-        format!("INTERNET,{code}")
-    } else if prop == "TEL" && code != "FAX" && code != "PAGER" && !v4 {
-        format!("{code},VOICE")
-    } else {
-        code.to_string()
-    };
-    format!(";TYPE={}", if v4 { base.to_lowercase() } else { base })
+/// The type (and preference) parameters of a line: in 3.0 an address is INTERNET and a phone line for talking VOICE,
+/// as before, and the preferred one gets TYPE=PREF; 4.0 marks it with PREF=1.
+fn type_param(prop: &str, t: &str, v4: bool, pref: bool) -> String {
+    let code = type_code(prop, t);
+    if code.is_none() && !pref {
+        return String::new();
+    }
+    let mut types: Vec<&str> = Vec::new();
+    if prop == "EMAIL" && !v4 && code != Some("X400") {
+        types.push("INTERNET");
+    }
+    if let Some(c) = code.filter(|c| !types.contains(c)) {
+        types.push(c);
+    }
+    if prop == "TEL" && !v4 && code.is_some_and(|c| ["CELL", "HOME", "WORK", "MAIN", "OTHER", "CAR", "PCS"].contains(&c)) {
+        types.push("VOICE");
+    }
+    if pref && !v4 {
+        types.push("PREF");
+    }
+    let mut out = if types.is_empty() { String::new() } else { format!(";TYPE={}", if v4 { types.join(",").to_lowercase() } else { types.join(",") }) };
+    if pref && v4 {
+        out.push_str(";PREF=1");
+    }
+    out
 }
 
 /// The properties the Contacts view edits; on a change they're written anew and the rest of the card is kept.
@@ -659,7 +758,16 @@ pub fn build_card(fields: &ContactFields, existing: Option<&str>, uid: &str, now
     }
     out.extend(kept.iter().map(|l| l.raw.clone()));
     out.push(format!("FN:{}", esc(&name)));
-    out.push(format!("N:{};{};;;", esc(&f.family), esc(&f.given)));
+    // N: family and given name as edited (from the one-field name when both are empty, so apps that sort and show by N
+    // don't see "No name"), and the card's middle names, prefix and suffix kept, as written
+    let old_n = old.iter().find(|l| l.name == "N").map(|l| raw_fields(&l.value)).unwrap_or_default();
+    let (family, given) = if f.given.is_empty() && f.family.is_empty() { name_parts(&f.name) } else { (f.family.clone(), f.given.clone()) };
+    let keep = |i: usize| old_n.get(i).cloned().unwrap_or_default();
+    out.push(format!("N:{};{};{};{};{}", esc(&family), esc(&given), keep(2), keep(3), keep(4)));
+    // a company's own card (no person's name): Apple shows and sorts it by ORG
+    if existing.is_none() && family.is_empty() && given.is_empty() && !f.org.is_empty() && name == f.org {
+        out.push("X-ABShowAs:COMPANY".into());
+    }
     if !f.nickname.is_empty() {
         out.push(format!("NICKNAME:{}", esc(&f.nickname)));
     }
@@ -685,9 +793,9 @@ pub fn build_card(fields: &ContactFields, existing: Option<&str>, uid: &str, now
     }
     let used: HashSet<String> = kept.iter().map(|l| l.group.to_lowercase()).filter(|g| !g.is_empty()).collect();
     let mut g = 0;
-    let mut put = |out: &mut Vec<String>, prop: &str, t: &str, value: String| {
+    let mut put = |out: &mut Vec<String>, prop: &str, t: &str, value: String, pref: bool| {
         if !is_custom(prop, t) {
-            out.push(format!("{prop}{}:{value}", type_param(prop, t, v4)));
+            out.push(format!("{prop}{}:{value}", type_param(prop, t, v4, pref)));
             return;
         }
         loop {
@@ -696,25 +804,61 @@ pub fn build_card(fields: &ContactFields, existing: Option<&str>, uid: &str, now
                 break;
             }
         }
-        out.push(format!("item{g}.{prop}{}:{value}", if prop == "EMAIL" && !v4 { ";TYPE=INTERNET" } else { "" }));
+        let param = match (prop == "EMAIL" && !v4, pref) {
+            (true, true) => ";TYPE=INTERNET,PREF",
+            (true, false) => ";TYPE=INTERNET",
+            (false, true) if v4 => ";PREF=1",
+            (false, true) => ";TYPE=PREF",
+            (false, false) => "",
+        };
+        out.push(format!("item{g}.{prop}{param}:{value}"));
         out.push(format!("item{g}.X-ABLabel:{}", esc(t.trim())));
+    };
+    // the address and number the card prefers stay preferred, while they are on it (once each)
+    let (mut pref_email, mut pref_phone) = (preferred_of(&old, "EMAIL", email_value), preferred_of(&old, "TEL", phone_value));
+    let take = |p: &mut String, v: &str| {
+        let hit = !p.is_empty() && p.eq_ignore_ascii_case(v);
+        if hit {
+            p.clear();
+        }
+        hit
     };
     // an address has no line ends or control characters; one decoded from a card (\n) would add lines of its own
     for e in &f.emails {
-        put(&mut out, "EMAIL", &e.kind, e.value.chars().filter(|c| !c.is_control()).collect());
+        let v: String = e.value.chars().filter(|c| !c.is_control()).collect();
+        let pref = take(&mut pref_email, &v);
+        put(&mut out, "EMAIL", &e.kind, v, pref);
     }
     for p in &f.phones {
-        put(&mut out, "TEL", &p.kind, esc(&p.value));
+        let pref = take(&mut pref_phone, &p.value);
+        put(&mut out, "TEL", &p.kind, esc(&p.value), pref);
     }
-    for a in &f.addresses {
-        put(&mut out, "ADR", &a.kind, format!(";;{};{};{};{};{}", esc(&a.street), esc(&a.city), esc(&a.region), esc(&a.postcode), esc(&a.country)));
+    // an address as the card had it keeps its PO box and extended address as written; a changed one keeps the PO box
+    // of the card's address in its place, when that is of the same type (the view doesn't show it)
+    let labels = labels_of(&old);
+    let old_adr: Vec<(Address, Vec<String>)> = old.iter().filter(|l| l.name == "ADR").map(|l| (address_of(l, &labels), raw_fields(&l.value))).collect();
+    for (i, a) in f.addresses.iter().enumerate() {
+        let value = match old_adr.iter().find(|(o, _)| o == a) {
+            Some((_, raw)) => {
+                let r = |n: usize| raw.get(n).cloned().unwrap_or_default();
+                format!("{};{};{};{};{};{};{}", r(0), r(1), r(2), r(3), r(4), r(5), r(6))
+            }
+            None => {
+                let pobox = old_adr.get(i).filter(|(o, _)| o.kind.eq_ignore_ascii_case(&a.kind)).and_then(|(_, r)| r.first().cloned()).unwrap_or_default();
+                format!("{pobox};;{};{};{};{};{}", esc(&a.street), esc(&a.city), esc(&a.region), esc(&a.postcode), esc(&a.country))
+            }
+        };
+        put(&mut out, "ADR", &a.kind, value, false);
     }
     for u in &f.urls {
-        put(&mut out, "URL", &u.kind, u.value.replace(['\r', '\n'], ""));
+        put(&mut out, "URL", &u.kind, u.value.replace(['\r', '\n'], ""), false);
     }
     if !f.birthday.is_empty() {
         out.push(if let Some(md) = f.birthday.strip_prefix("--") {
             if v4 { format!("BDAY:--{}", md.replace('-', "")) } else { format!("BDAY;X-APPLE-OMIT-YEAR=1604:1604-{md}") }
+        } else if v4 {
+            // 4.0 dates are in the basic format (RFC 6350 §4.3.1)
+            format!("BDAY:{}", f.birthday.replace('-', ""))
         } else {
             format!("BDAY:{}", f.birthday)
         });
@@ -882,6 +1026,11 @@ pub fn prepare_import(card: &str, new_uid: &str) -> (String, String) {
     if !has("FN") {
         let name = if parsed.name.is_empty() { "No name".to_string() } else { parsed.name.clone() };
         extra.push(fold(&format!("FN:{}", esc(&name))));
+    }
+    // 3.0 (and older) cards must have N (RFC 2426 §3.1.2): one made from the name, unless that is the company's
+    if !has("N") && !parsed.version.starts_with('4') {
+        let (family, given) = if parsed.name == parsed.org { (String::new(), String::new()) } else { name_parts(&parsed.name) };
+        extra.push(fold(&format!("N:{};{};;;", esc(&family), esc(&given))));
     }
     for (n, l) in extra.into_iter().enumerate() {
         phys.insert(at + n, l);
@@ -1126,6 +1275,85 @@ mod tests {
         assert_eq!(fold(&"é".repeat(40)).split("\r\n").next().unwrap().len(), 74);
     }
 
+    /// A name given in one field still gets a real N, so apps that sort and show by N don't say "No name".
+    #[test]
+    fn a_one_field_name_gets_a_real_n() {
+        let n_of = |name: &str, org: &str| {
+            let out = build_card(&ContactFields { name: name.into(), org: org.into(), ..ContactFields::default() }, None, "u", 0);
+            out.split("\r\n").find(|l| l.starts_with("N:")).unwrap().to_string() + if out.contains("X-ABShowAs:COMPANY") { " company" } else { "" }
+        };
+        assert_eq!(n_of("Åsa Berg-Öst", ""), "N:Berg-Öst;Åsa;;;");
+        assert_eq!(n_of("Anna Maria Lind", ""), "N:Lind;Anna Maria;;;");
+        assert_eq!(n_of("Lind, Anna", ""), "N:Lind;Anna;;;");
+        assert_eq!(n_of("Madonna", ""), "N:;Madonna;;;");
+        assert_eq!(n_of("", "Acme AB"), "N:;;;; company");
+        // given and family as edited win over the one-field name
+        let out = build_card(&ContactFields { name: "Doc".into(), given: "Ann".into(), family: "Ek".into(), ..ContactFields::default() }, None, "u", 0);
+        assert!(out.contains("\r\nN:Ek;Ann;;;\r\n"), "{out}");
+    }
+
+    /// The vCard's own names for phone and address types are types, in any case, not labels of the user's own.
+    #[test]
+    fn imported_cards_without_n_get_one() {
+        let (out, _) = prepare_import("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Åsa Berg\r\nEND:VCARD", "u");
+        assert!(out.contains("\r\nN:Berg;Åsa;;;\r\n"), "{out}");
+        let (out, _) = prepare_import("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Åsa Berg\r\nEND:VCARD", "u");
+        assert!(!out.contains("\r\nN:"), "{out}");
+        let (out, _) = prepare_import("BEGIN:VCARD\r\nVERSION:3.0\r\nN:Ek;Ann;;;\r\nFN:Ann Ek\r\nEND:VCARD", "u");
+        assert_eq!(out.matches("\r\nN:").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn standard_type_names() {
+        let f = ContactFields {
+            name: "A".into(),
+            phones: vec![
+                Typed { kind: "cell".into(), value: "1".into() },
+                Typed { kind: "CELL".into(), value: "2".into() },
+                Typed { kind: "text".into(), value: "3".into() },
+                Typed { kind: "fax".into(), value: "4".into() },
+                Typed { kind: "Sommarstugan".into(), value: "5".into() },
+            ],
+            emails: vec![Typed { kind: "internet".into(), value: "a@x.test".into() }],
+            ..ContactFields::default()
+        };
+        let out = build_card(&f, None, "u", 0);
+        assert!(out.contains("\r\nTEL;TYPE=CELL,VOICE:1\r\nTEL;TYPE=CELL,VOICE:2\r\nTEL;TYPE=TEXT:3\r\nTEL;TYPE=FAX:4\r\nitem1.TEL:5\r\nitem1.X-ABLabel:Sommarstugan\r\n"), "{out}");
+        assert!(out.contains("\r\nEMAIL;TYPE=INTERNET:a@x.test\r\n"), "{out}");
+        assert!(!out.contains("X-ABLabel:cell"), "{out}");
+        let v4 = build_card(&f, Some("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u\r\nEND:VCARD\r\n"), "u", 0);
+        assert!(v4.contains("\r\nTEL;TYPE=cell:1\r\n") && v4.contains("\r\nTEL;TYPE=text:3\r\n"), "{v4}");
+        // read back as the view names them
+        assert_eq!(parse_card(&out).phones[0].kind, "mobile");
+    }
+
+    /// Editing a card keeps what the view doesn't show: N's middle names, prefix and suffix, an address's PO box and
+    /// extended address, and which address and number are preferred. A 4.0 birthday is written in the basic format.
+    #[test]
+    fn editing_keeps_what_the_view_does_not_show() {
+        let old = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Dr. Ann B. Ek Jr.\r\nN:Ek;Ann;B.,C.;Dr.;Jr.\r\n\
+            ADR;TYPE=HOME:Box 12;c/o Lind;Storgatan 1;Ort;;111 22;Sverige\r\nADR;TYPE=WORK:Box 99;;Kontorsv. 2;Stad;;222 33;Sverige\r\n\
+            EMAIL;TYPE=INTERNET:a@x.test\r\nEMAIL;TYPE=INTERNET,PREF:b@x.test\r\nTEL;TYPE=CELL:1\r\nTEL;PREF=1;TYPE=HOME:2\r\nEND:VCARD\r\n";
+        let mut f = {
+            let c = parse_card(old);
+            ContactFields { name: c.name, given: "Anna".into(), family: c.family, emails: c.emails, phones: c.phones, addresses: c.addresses, ..ContactFields::default() }
+        };
+        f.addresses[1].street = "Nya vägen 3".into();
+        let out = build_card(&f, Some(old), "u1", 0);
+        assert!(out.contains("\r\nN:Ek;Anna;B.,C.;Dr.;Jr.\r\n"), "{out}");
+        assert!(out.contains("\r\nADR;TYPE=HOME:Box 12;c/o Lind;Storgatan 1;Ort;;111 22;Sverige\r\n"), "{out}");
+        assert!(out.contains("\r\nADR;TYPE=WORK:Box 99;;Nya vägen 3;Stad;;222 33;Sverige\r\n"), "{out}");
+        assert!(out.contains("\r\nEMAIL:a@x.test\r\nEMAIL;TYPE=INTERNET,PREF:b@x.test\r\n"), "{out}");
+        assert!(out.contains("\r\nTEL;TYPE=HOME,VOICE,PREF:2\r\n"), "{out}");
+        assert_eq!(parse_card(&out).preferred_email, "b@x.test");
+        // the lowest PREF is the preferred one (RFC 6350 §5.3)
+        let v4 = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:u\r\nFN:A\r\nEMAIL;PREF=50:a@x.test\r\nEMAIL;PREF=2:b@x.test\r\nEND:VCARD\r\n";
+        assert_eq!(parse_card(v4).preferred_email, "b@x.test");
+        let c = parse_card(v4);
+        let out = build_card(&ContactFields { name: "A".into(), emails: c.emails, birthday: "1990-05-06".into(), ..ContactFields::default() }, Some(v4), "u", 0);
+        assert!(out.contains("\r\nEMAIL:a@x.test\r\nEMAIL;PREF=1:b@x.test\r\n") && out.contains("\r\nBDAY:19900506\r\n"), "{out}");
+    }
+
     const JPEG: &str = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/";
 
     #[test]
@@ -1173,7 +1401,7 @@ mod tests {
 
         let (one, uid) = prepare_import(&cards[0], "new-1");
         assert_eq!(uid, "new-1");
-        assert!(one.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:new-1\r\nFN:One\r\n"), "{one}");
+        assert!(one.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:new-1\r\nN:;One;;;\r\nFN:One\r\n"), "{one}");
         let (two, uid) = prepare_import(&cards[1], "new-2");
         assert_eq!((two.as_str(), uid.as_str()), (cards[1].as_str(), "two"));
         let (three, _) = prepare_import(&cards[2], "new-3");
