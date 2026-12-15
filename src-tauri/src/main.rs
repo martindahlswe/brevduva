@@ -1296,7 +1296,6 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item("view-contacts", "Contacts", Some("CmdOrCtrl+3"))?,
             &item("view-tasks", "Tasks", Some("CmdOrCtrl+4"))?,
             &PredefinedMenuItem::separator(app)?,
-            &item("reload", "Reload", Some("CmdOrCtrl+R"))?,
             &item("devtools", "Toggle Developer Tools", Some("Alt+CmdOrCtrl+I"))?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::fullscreen(app, sys("Toggle Full Screen"))?,
@@ -1324,6 +1323,8 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &item("open-logs", "Open Logs Folder", None)?,
             &item("show-data", "Show Data Folder", None)?,
+            // no shortcut: ⌘R / Ctrl+R is Reply in Mail and Refresh elsewhere; this is for when a window has gone wrong
+            &item("reload", "Reload Window", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item("github", "Brevduva on GitHub", None)?,
         ],

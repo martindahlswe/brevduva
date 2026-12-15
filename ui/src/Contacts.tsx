@@ -467,6 +467,8 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   const keyLive = useRef<(e: KeyboardEvent) => void>(() => {});
   keyLive.current = (e) => {
     const el = e.target as HTMLElement | null;
+    // ⌘R / Ctrl+R refreshes (main.tsx keeps the web view from reloading)
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "r") { if (!editor) loadCards(true); return; }
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
     if (isTyping(el)) return;
     if (editor || inFloat(e.target) || document.querySelector(".modal-backdrop, .ctx, .menu-pop")) return;

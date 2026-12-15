@@ -192,7 +192,12 @@ fn notices(c: &mut rusqlite::Connection, now: i64, clock: (u8, u16)) -> rusqlite
     let mut marks: HashMap<String, i64> = json_of(&tx, MARKS)?;
     let mut shown: Vec<String> = json_of(&tx, SHOWN)?;
     // with the split inbox, only an Inbox's Important mail is announced; a refused sender's new mail is moved to Junk, never
-    let important = if crate::screener::split_on(&tx)? { format!("and {}", crate::screener::tab_sql("m", crate::screener::Tab::Important)) } else { String::new() };
+    // (and not mail whose sender could not be confirmed: its From address is no reason to announce it, senders.rs)
+    let important = if crate::screener::split_on(&tx)? {
+        format!("and {} and not {}", crate::screener::tab_sql("m", crate::screener::Tab::Important), crate::messages::UNVERIFIED_SQL)
+    } else {
+        String::new()
+    };
     let switched_on: Vec<&String> = chosen.iter().filter(|(_, on)| **on).map(|(id, _)| id).collect();
     let folders: Vec<Watched> = tx
         .prepare(

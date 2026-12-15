@@ -575,6 +575,13 @@ const MIGRATIONS: &[&str] = &[
        account_id text primary key references accounts(id) on delete cascade
      ) strict;
      insert into invite_import_off (account_id) select account_id from calendar_links where not auto_import;",
+    // 31 (1.3.1, sender trust): the message's sender could not be confirmed (its From domain did not pass the account's
+    // own receiving server's checks, worked out when it was mirrored: core/src/senders.rs), so it never counts as from
+    // someone you know and can't join conversations together; and the accounts whose server has confirmed a sender at
+    // least once (until then nothing counts as unconfirmed: a server that writes no results is no reason to doubt
+    // anyone). Mail mirrored before counts as confirmed, as it did.
+    "alter table messages add column unverified integer not null default 0;
+     alter table accounts add column senders_checked integer not null default 0;",
 ];
 
 pub(crate) const fn latest() -> i64 {
@@ -604,7 +611,8 @@ mod tests {
     fn stopped_invitations_stay_stopped_after_the_upgrade() {
         let mut c = rusqlite::Connection::open_in_memory().unwrap();
         c.create_collation("text", crate::text_order).unwrap();
-        let before = MIGRATIONS.len() - 1;
+        // every migration before 30, which keeps the choice on its own
+        let before = 29;
         for sql in &MIGRATIONS[..before] {
             c.execute_batch(sql).unwrap();
         }

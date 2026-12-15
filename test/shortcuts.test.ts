@@ -81,7 +81,7 @@ test("what Settings keeps is read safely: unknown commands, fixed ones and keys 
   const map = effectiveMap({ archive: ["y"], delete: [] });
   assert.deepEqual(map.archive, ["y"]);
   assert.deepEqual(map.delete, []);
-  assert.deepEqual(map.reply, ["r"]);
+  assert.deepEqual(map.reply, ["r", "Mod+r"]);
   assert.deepEqual(map.send, ["Mod+Enter"]); // the composer's keys stay
 });
 
@@ -100,6 +100,10 @@ test("clashes: the same keys where both work, one sequence starting another, and
   // the system's and the menu's
   assert.deepEqual(conflictsOf("archive", effectiveMap({ archive: ["Mod+c"] })).map((c) => c.reason), ["reserved"]);
   assert.deepEqual(conflictsOf("archive", effectiveMap({ archive: ["Mod+,"] })).map((c) => c.reason), ["reserved", "same"]);
+  // ⌘R is Reply in Mail and Refresh in Calendar, Contacts and Tasks (never on screen together), not the reload it once was
+  assert.deepEqual(conflictsOf("reply", effectiveMap()), []);
+  assert.deepEqual(lookup(effectiveMap(), CUSTOMIZABLE.map((d) => d.id), ["Mod+r"]), { exact: ["reply"], prefix: false });
+  assert.deepEqual(lookup(effectiveMap(), CUSTOMIZABLE.map((d) => d.id), ["Mod+Shift+r"]), { exact: ["replyAll"], prefix: false });
   // a pair is reported once
   assert.equal(allConflicts(effectiveMap({ archive: ["r"] })).length, 1);
 });

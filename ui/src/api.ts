@@ -44,10 +44,14 @@ export interface MessageItem {
   folderId?: string; folderName?: string;
   /** Its conversation is muted: new mail in it skips the Inbox (only sent when true) */
   muted?: boolean;
+  /** Mail from a person whose sender your mail server could not confirm: anyone can write the address (only sent when true) */
+  unverified?: boolean;
 }
 export type SignatureStatus = "valid" | "untrusted" | "mismatch" | "expired" | "invalid" | "unknown-key";
 export interface SecurityInfo {
-  signature?: { protocol: "pgp" | "smime"; status: SignatureStatus; message: string; canSave?: boolean; signer?: { name: string; email: string; fingerprint: string; emails: string[] } };
+  /** revocationUnchecked: a valid S/MIME signature whose certificate was not checked for revocation (nothing is asked
+   *  over the network; only macOS knows of revoked certificates without asking). Sent only when true. */
+  signature?: { protocol: "pgp" | "smime"; status: SignatureStatus; message: string; canSave?: boolean; revocationUnchecked?: boolean; signer?: { name: string; email: string; fingerprint: string; emails: string[] } };
   /** authenticated: false when nothing proves the decrypted content is unchanged from the sender (S/MIME without their signature). */
   encryption?: { protocol: "pgp" | "smime"; status: "decrypted" | "no-key" | "failed"; message: string; authenticated?: boolean };
 }
