@@ -326,7 +326,10 @@ impl Core {
                     Some((to, self.secrets.open_for("outbox", &sealed, &r.account_id).ok()?))
                 })
                 .collect();
-            let p = Prepared { raw: r.raw.clone(), from: r.from.clone(), to: r.to.clone(), copies, message_id: String::new() };
+            // the Date says when it actually goes (send later, a try after a failure), not when it was written
+            let now = store::now_ms();
+            let copies = copies.into_iter().map(|(to, raw)| (to, crate::mail::compose::with_date(&raw, now))).collect();
+            let p = Prepared { raw: crate::mail::compose::with_date(&r.raw, now), from: r.from.clone(), to: r.to.clone(), copies, message_id: String::new() };
             let (id, account, draft) = (r.id, r.account_id.clone(), r.draft_uid);
             let flag = delivered.clone();
             // what an earlier try sent is kept, so that this one sends only the rest
@@ -516,31 +519,37 @@ mod tests {
         assert_eq!(after_failure(&crate::compose::smtp_refused(maybe)), AfterFailure::Stop);
     }
 
-    /// A test SMTP server: the recipients of each message it took, in order; a recipient in `refuse_once` is answered
-    /// 451 (busy) the first time.
-    async fn fake_smtp(refuse_once: &'static str) -> (u16, std::sync::Arc<Mutex<Vec<Vec<String>>>>) {
+    type Took = std::sync::Arc<Mutex<Vec<Vec<String>>>>;
+
+    /// A test SMTP server: the recipients of each message it took, in order, and each message's Date lines; a recipient
+    /// in `refuse_once` is answered 451 (busy) the first time.
+    async fn fake_smtp(refuse_once: &'static str) -> (u16, Took, Took) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let took = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let (t, refused) = (took.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let (took, dates) = (std::sync::Arc::new(Mutex::new(Vec::new())), std::sync::Arc::new(Mutex::new(Vec::new())));
+        let (t, d, refused) = (took.clone(), dates.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         tokio::spawn(async move {
             loop {
                 let Ok((s, _)) = listener.accept().await else { return };
-                let (t, refused) = (t.clone(), refused.clone());
+                let (t, d, refused) = (t.clone(), d.clone(), refused.clone());
                 tokio::spawn(async move {
                     let (r, mut w) = s.into_split();
                     let mut r = BufReader::new(r);
                     let _ = w.write_all(b"220 test ESMTP\r\n").await;
-                    let (mut rcpts, mut in_data, mut line) = (Vec::new(), false, String::new());
+                    let (mut rcpts, mut in_data, mut line, mut date) = (Vec::new(), false, String::new(), Vec::new());
                     while {
                         line.clear();
                         r.read_line(&mut line).await.unwrap_or(0) > 0
                     } {
                         if in_data {
+                            if line.to_ascii_lowercase().starts_with("date:") {
+                                date.push(line.trim_end().to_string());
+                            }
                             if line == ".\r\n" {
                                 in_data = false;
                                 t.lock().unwrap().push(std::mem::take(&mut rcpts));
+                                d.lock().unwrap().push(std::mem::take(&mut date));
                                 let _ = w.write_all(b"250 queued\r\n").await;
                             }
                             continue;
@@ -569,14 +578,52 @@ mod tests {
                 });
             }
         });
-        (port, took)
+        (port, took, dates)
+    }
+
+    /// A message that waited (send later) goes with the Date of when it actually went, not of when it was written; a
+    /// Bcc copy too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_that_waited_is_dated_when_it_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (port, took, dates) = fake_smtp("").await;
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', 993, 'tls', 'u', ?1, '127.0.0.1', ?2, 'none', 'u', ?1, 0)",
+                params![pw, port],
+            )
+        })
+        .await
+        .unwrap();
+        let raw = b"From: me@x.test\r\nTo: bo@x.test\r\nSubject: Hi\r\nDate: Wed, 01 Jan 2020 10:00:00\r\n +0000\r\n\r\nDate: in the text stays\r\n".to_vec();
+        let p = Prepared { raw: raw.clone(), from: "me@x.test".into(), to: vec!["bo@x.test".into()], copies: vec![("cy@x.test".into(), raw)], message_id: String::new() };
+        core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
+        core.outbox_tick().await;
+        for _ in 0..200 {
+            if took.lock().unwrap().len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let today = chrono::Utc::now().format("%d %b %Y").to_string();
+        let dates = dates.lock().unwrap().clone();
+        assert_eq!(dates.len(), 2, "{dates:?}");
+        for d in dates {
+            assert_eq!(d.len(), 2, "{d:?}");
+            assert!(d[0].starts_with("Date: ") && d[0].contains(&today) && d[0].ends_with(" +0000"), "{d:?}");
+            assert_eq!(d[1], "Date: in the text stays");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_try_after_a_failure_sends_only_what_did_not_go() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let (port, took) = fake_smtp("dy@x.test").await;
+        let (port, took, _) = fake_smtp("dy@x.test").await;
         let pw = core.secrets.seal("pw").unwrap();
         core.read(move |c| {
             c.execute(
@@ -620,7 +667,7 @@ mod tests {
     async fn a_part_that_went_unnoted_is_not_sent_again() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let (port, took) = fake_smtp("cy@x.test").await;
+        let (port, took, _) = fake_smtp("cy@x.test").await;
         let pw = core.secrets.seal("pw").unwrap();
         core.read(move |c| {
             c.execute(

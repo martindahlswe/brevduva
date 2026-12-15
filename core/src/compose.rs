@@ -274,6 +274,11 @@ fn mail_in(i: &mut In, draft: bool) -> Mail {
         }
         (to, recipients(i, "cc"), recipients(i, "bcc"))
     };
+    let subject = i.string("subject").unwrap_or_default();
+    // the longest a header line may be (RFC 5322 §2.1.1)
+    if subject.chars().count() > 998 {
+        i.issue(&["subject"], "String must contain at most 998 character(s)");
+    }
     let html = i.string("html");
     if html.as_ref().is_some_and(|h| h.len() > compose::MAX_HTML) {
         i.issue(&["html"], &format!("String must contain at most {} character(s)", compose::MAX_HTML));
@@ -282,7 +287,7 @@ fn mail_in(i: &mut In, draft: bool) -> Mail {
         to,
         cc,
         bcc,
-        subject: i.string("subject").unwrap_or_default(),
+        subject,
         text: i.string("text").unwrap_or_default(),
         html,
         // copied from the message replied to, so from its sender: an id that isn't one clean <id> (a line break in it
@@ -768,9 +773,9 @@ impl Core {
         Ok(json!({ "ok": true, "sent": send }))
     }
 
-    /// Unsubscribes by mail: one address, and our own fixed words (the header's subject, body and other recipients
-    /// aren't used), from the address the list writes to when that is one of yours.
-    pub(crate) async fn unsubscribe_by_mail(&self, m: &crate::reading::Msg, to: &str) -> Result<(), Error> {
+    /// Unsubscribes by mail: one address, the subject the list asks for (else "unsubscribe") and our own fixed words
+    /// (the link's body and other recipients aren't used), from the address the list writes to when that is one of yours.
+    pub(crate) async fn unsubscribe_by_mail(&self, m: &crate::reading::Msg, to: &str, subject: Option<String>) -> Result<(), Error> {
         let rcpts: Vec<String> = [&m.to, &m.cc]
             .iter()
             .filter_map(|v| v.as_array())
@@ -787,7 +792,7 @@ impl Core {
         let sender = Sender { name: from.name, email: from.email, ..Default::default() };
         let mail = Mail {
             to: vec![Recipient { name: String::new(), address: to.to_string() }],
-            subject: "unsubscribe".into(),
+            subject: subject.unwrap_or_else(|| "unsubscribe".into()),
             text: "unsubscribe".into(),
             ..Default::default()
         };
@@ -937,6 +942,13 @@ mod tests {
         let m = mail_in(&mut i, false);
         assert_eq!(m.to.len(), 1);
         assert_eq!(i.issues.len(), 1);
+        // a subject longer than a header line may be is refused
+        for (n, issues) in [(998, 0), (999, 1)] {
+            let v = json!({ "to": ["bo@example.test"], "subject": "ö".repeat(n) });
+            let mut i = In::new(&v);
+            mail_in(&mut i, false);
+            assert_eq!(i.issues.len(), issues, "{n}");
+        }
     }
 
     /// The ids a reply carries come from the message replied to: one with a line break or white space in it, or
