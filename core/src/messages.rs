@@ -35,6 +35,10 @@ pub struct Item {
     /// Its conversation is muted (mute.rs); left out when not, as NCMail's rows have no such field.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,
+    /// Mail from a person whose sender the account's own server could not confirm (senders.rs): the list shows it as
+    /// not verified. Left out when not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unverified: bool,
 }
 
 /// What a conversation row adds.
@@ -96,8 +100,22 @@ const SORTS: &[(&str, &str, bool, Kind)] = &[
     ("size", "m.size", true, Kind::Int),
 ];
 
+/// SQL that is true when the message `m` is mail from a person whose sender could not be confirmed (senders.rs): what
+/// is marked as not verified. (Newsletters and notifications aren't: a mailing list often breaks its senders'
+/// signatures, and their mail is never let through by who sent it.)
+macro_rules! unverified_sql {
+    () => {
+        "(m.unverified and coalesce(m.category, 'people') = 'people')"
+    };
+}
+pub(crate) const UNVERIFIED_SQL: &str = unverified_sql!();
+
 /// The columns [`item_of`] reads.
-pub(crate) const LIST_COLS: &str = "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id";
+pub(crate) const LIST_COLS: &str = concat!(
+    "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, ",
+    unverified_sql!(),
+    " as unverified"
+);
 
 /// A list row from a query that selected [`LIST_COLS`].
 pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
@@ -119,6 +137,7 @@ pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         thread: None,
         thread_id: r.get("thread_id")?,
         muted: false,
+        unverified: r.get("unverified")?,
     })
 }
 

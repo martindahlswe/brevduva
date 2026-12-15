@@ -61,6 +61,8 @@ pub(crate) struct Msg {
     pub folder_special: Option<String>,
     /// The folder's UIDVALIDITY as the mirror has it: what `uid` means something under.
     pub folder_uidvalidity: Option<i64>,
+    /// Mail from a person whose sender could not be confirmed ([`crate::messages::UNVERIFIED_SQL`]).
+    pub unverified: bool,
 }
 
 /// A parsed body as it's cached: what the parser gave, and the sanitised HTML.
@@ -194,10 +196,13 @@ impl Core {
         let Ok(id) = id.parse::<i64>() else { return Err(not_found()) };
         self.read(move |c| {
             c.query_row(
-                "select m.id, m.folder_id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size,
-                        m.message_id, m.to_addrs, m.cc_addrs, f.account_id, f.path, f.special_use, f.uidvalidity
-                 from messages m join folders f on f.id = m.folder_id
-                 where m.id = ?1 and ((f.rights is null and (f.namespace = 'personal' or f.selectable)) or instr(f.rights, 'r') > 0)",
+                &format!(
+                    "select m.id, m.folder_id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size,
+                            m.message_id, m.to_addrs, m.cc_addrs, f.account_id, f.path, f.special_use, f.uidvalidity, {}
+                     from messages m join folders f on f.id = m.folder_id
+                     where m.id = ?1 and ((f.rights is null and (f.namespace = 'personal' or f.selectable)) or instr(f.rights, 'r') > 0)",
+                    crate::messages::UNVERIFIED_SQL
+                ),
                 [id],
                 |r| {
                     Ok(Msg {
@@ -219,6 +224,7 @@ impl Core {
                         folder_path: r.get(14)?,
                         folder_special: r.get(15)?,
                         folder_uidvalidity: r.get(16)?,
+                        unverified: r.get(17)?,
                     })
                 },
             )
@@ -483,6 +489,10 @@ impl Core {
         let from_domain = domain_of(&m.from_addr);
         let failed = auth::auth_warnings(auth, &from_domain);
         let mut warnings = failed.clone();
+        // known or not, a sender that could not be confirmed is said so (a failed check already says worse)
+        if m.unverified && failed.is_empty() {
+            warnings.push(unverified_warning(&m.from_addr));
+        }
         warnings.extend(self.sender_warnings(&m.from_name, &m.from_addr).await.unwrap_or_default());
         let unsubscribe = listunsub::offer(h.unsubscribe.as_ref(), &auth.dkim_pass, m.folder_special.as_deref(), &m.from_addr);
         let own = self.own_addresses(&m.account_id).await?;
@@ -888,6 +898,17 @@ impl Core {
     }
 }
 
+/// What the reader says of mail whose sender could not be confirmed (senders.rs): anyone can write a known address.
+fn unverified_warning(from_addr: &str) -> auth::Warning {
+    auth::Warning {
+        kind: "unverified",
+        level: "warn",
+        message: format!(
+            "Your mail server could not confirm that this message comes from {from_addr}. Anyone can write a sender's address, so it may not be from who it says."
+        ),
+    }
+}
+
 /// The list row of a message (NCMail's listItem).
 fn item_of(m: &Msg) -> Item {
     Item {
@@ -907,6 +928,7 @@ fn item_of(m: &Msg) -> Item {
         thread: None,
         thread_id: None,
         muted: false,
+        unverified: m.unverified,
     }
 }
 

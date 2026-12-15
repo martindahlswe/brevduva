@@ -60,6 +60,8 @@ fn row(g: u32, count: u32, now: i64) -> Row {
         invite: false,
         encrypted: false,
         category: crate::mail::category::Category::People,
+        auth_results: Vec::new(),
+        from_count: 1,
     }
 }
 

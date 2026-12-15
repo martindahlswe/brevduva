@@ -2,7 +2,9 @@
 //! arrives in it later skips the Inbox the same way and is never announced. Also when it is addressed to you directly:
 //! simple and predictable.
 //!  - a conversation is remembered by its thread keys (threads.rs: every Message-ID, In-Reply-To and References
-//!    value), so it stays muted when it merges with another and whatever its local number
+//!    value), so it stays muted when it merges with another and whatever its local number. Only mail from you, or
+//!    whose sender was confirmed, can merge conversations (threads.rs): a forged References header can't carry a mute
+//!    onto another conversation, nor another conversation into a muted one
 //!  - only mail dated after the mute skips the Inbox, so a message you move back to the Inbox by hand (or Undo) stays
 //!  - without an Archive folder, muting only marks the conversation read; new mail in it is marked read and left
 

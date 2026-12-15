@@ -1041,11 +1041,14 @@ impl Core {
             let mut tx = c.transaction()?;
             // people you write with come from your own folders only: a shared folder's senders would stay behind after
             // the share ends
-            let (account_id, personal, in_sent): (String, bool, bool) = tx.query_row(
-                "select account_id, namespace = 'personal', coalesce(special_use, '') = '\\Sent' from folders where id = ?1",
+            let (account_id, personal, in_sent, in_drafts): (String, bool, bool, bool) = tx.query_row(
+                "select account_id, namespace = 'personal', coalesce(special_use, '') = '\\Sent', coalesce(special_use, '') = '\\Drafts'
+                   from folders where id = ?1",
                 [fid],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )?;
+            // whose sender the account's own server could not confirm (senders.rs)
+            let unverified = crate::senders::judge(&tx, &account_id, personal && (in_sent || in_drafts), &rows)?;
             let mut people: HashMap<String, (String, i64, i64, i64)> = HashMap::new();
             {
                 let mut known = tx.prepare("select 1 from messages where folder_id = ?1 and uid = ?2")?;
@@ -1077,11 +1080,11 @@ impl Core {
             {
                 let mut q = tx.prepare(
                     "insert into messages (folder_id, uid, message_id, in_reply_to, refs, subject, from_name, from_addr,
-                       to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text, category, encrypted)
-                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+                       to_addrs, cc_addrs, date, flags, seen, flagged, size, has_attachments, search_text, category, encrypted, unverified)
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
                      on conflict (folder_id, uid) do update set flags = excluded.flags, seen = excluded.seen, flagged = excluded.flagged",
                 )?;
-                for r in rows {
+                for (r, unverified) in rows.into_iter().zip(unverified) {
                     let json = |v: &dyn erased::Json| v.json();
                     q.execute(params![
                         fid,
@@ -1103,6 +1106,7 @@ impl Core {
                         r.search_text,
                         r.category.as_str(),
                         r.encrypted,
+                        unverified,
                     ])?;
                 }
             }
