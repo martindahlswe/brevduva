@@ -6,6 +6,42 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-15
+
+### Added
+
+- **Keyboard shortcuts people already know.** Apple Mail and Outlook keys work beside the single-letter ones: ⇧⌘F
+  forward, ⌘⌫ delete, ⇧⌘U read/unread, ⇧⌘L flag, ⇧⌘J junk, ⌘O open in its own window, and on the Mac ⌃⌘A archive
+  and ⇧⌘D send (Ctrl on Windows and Linux).
+- **The same keys in every view.** F5 refreshes everywhere (⇧⌘N too on the Mac), ⌘N makes a new message, event,
+  contact or task for the view you're in (the File menu says which), ⌘F searches the current view, and ⌘Z undoes the
+  last mail action that has an Undo.
+- **Calendar:** ⌘T goes to today, `g` goes to a date, Enter opens the selected event. **Contacts:** j/k move, `#` or
+  Delete deletes (after asking). **Tasks:** j/k or the arrows move, Enter or `e` opens, Space or `x` ticks it done, `#`
+  or Delete deletes (after asking).
+- **⌘/ and Help → Keyboard Shortcuts** open the shortcuts window.
+- **Your answer to an invitation reaches the organizer** on calendar servers that don't send answers themselves
+  (Radicale, Baïkal, DAViCal): it is mailed to them as a standard reply. Servers that send answers themselves (Nextcloud,
+  Fastmail) still do, so nothing is sent twice. Answers people send to invitations you mailed are put on your event.
+
+### Changed
+
+- **Mail single keys:** `l` is now Label, reply to list moved to ⇧L, and ⇧U marks unread (`u` still works).
+- In Calendar, `g` now goes to a date, so the two-key `g i`, `g s`… jumps work only in Mail, Contacts and Tasks.
+- **Only real invitations are added to the calendar by themselves.** A plain attached .ics (a ticket, a booking) waits
+  for the Add to calendar button, and a new event from a sender your mail server couldn't confirm isn't added by itself.
+
+### Fixed
+
+- **Events with a time zone name but no zone details** showed at the wrong time. The name is now looked up, including
+  Windows names written by Exchange and Outlook ("W. Europe Standard Time").
+- **Contacts saved from Brevduva** no longer show as "No name" or sort under "#" in Apple Contacts and on phones when
+  the name was typed in one field. Editing a card keeps the middle names, prefix, suffix, the address's PO box and the
+  preferred address and number; "cell" and the other standard phone types are written as types, not custom labels.
+- Long Swedish or other non-English lines in invitations are folded correctly, a quoted name with a semicolon is read
+  whole, imported events without a timestamp get one (Nextcloud refused them), and deleting a contact no longer removes
+  a version changed elsewhere meanwhile.
+
 ## [1.3.1] - 2026-12-15
 
 ### Security
@@ -838,7 +874,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.2
 [1.3.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.1
 [1.3.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.0
 [1.2.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9
