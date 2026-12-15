@@ -1237,6 +1237,7 @@ mod tests {
             folder_path: "INBOX".into(),
             folder_special: None,
             folder_uidvalidity: None,
+            unverified: false,
         };
         let d = Core::describe(&m, "https://x.test/m/1", "");
         assert_eq!(d.lines().count(), 4, "{d:?}");

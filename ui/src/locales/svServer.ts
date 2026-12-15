@@ -504,6 +504,7 @@ export const PATTERNS: [RegExp, string][] = [
   [/^The name shown \(“(.+)”\) contains an address at (.+), but the message really comes from (.+)\.$/, "Namnet som visas (”$1”) innehåller en adress på $2, men meddelandet kommer egentligen från $3."],
   [/^The sender's domain \((.+)\) uses unusual characters that can imitate a familiar name\.$/, "Avsändarens domän ($1) använder ovanliga tecken som kan efterlikna ett välkänt namn."],
   [/^The sender's domain \((.+)\) looks like (.+), but it is not the same\. This is a common way to trick people\.$/, "Avsändarens domän ($1) liknar $2, men är inte densamma. Det är ett vanligt sätt att lura folk."],
+  [/^Your mail server could not confirm that this message comes from (.+)\. Anyone can write a sender's address, so it may not be from who it says\.$/, "Din e-postserver kunde inte bekräfta att meddelandet kommer från $1. Vem som helst kan skriva en avsändaradress, så det kanske inte är från den det utger sig för att vara."],
   [/^You know someone called (.+) at (.+), but this message comes from a different address \((.+)\)\.$/, "Du känner någon som heter $1 på $2, men det här meddelandet kommer från en annan adress ($3)."],
   [/^The signature is correct\. The certificate was issued by (.+)\.$/, "Signaturen är korrekt. Certifikatet utfärdades av $1."],
   [/^The signature is correct and the certificate is the one (.+) holds for (.+)\.$/, "Signaturen är korrekt och certifikatet är det som $1 har för $2."],

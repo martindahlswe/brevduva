@@ -44,6 +44,8 @@ export interface MessageItem {
   folderId?: string; folderName?: string;
   /** Its conversation is muted: new mail in it skips the Inbox (only sent when true) */
   muted?: boolean;
+  /** Mail from a person whose sender your mail server could not confirm: anyone can write the address (only sent when true) */
+  unverified?: boolean;
 }
 export type SignatureStatus = "valid" | "untrusted" | "mismatch" | "expired" | "invalid" | "unknown-key";
 export interface SecurityInfo {
