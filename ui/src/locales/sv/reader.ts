@@ -119,6 +119,7 @@ const sv: Catalogue = {
   "Signed with a certificate that was not valid": "Signerat med ett certifikat som inte var giltigt",
   "The signature is not valid. This message may have been changed": "Signaturen är inte giltig. Meddelandet kan ha ändrats",
   "Signed, but you do not have the sender's key": "Signerat, men du har inte avsändarens nyckel",
+  "Whether the certificate has been revoked since was not checked: Brevduva does not ask its issuer, as that would tell them when you read this sender's mail.": "Om certifikatet har återkallats sedan dess kontrollerades inte: Brevduva frågar inte utfärdaren, eftersom det skulle avslöja för dem när du läser e-post från den här avsändaren.",
   "Trusted this certificate for {addresses} only. Messages from that address signed with it will show as trusted.": "Certifikatet är nu betrott enbart för {addresses}. Meddelanden från den adressen som signerats med det visas som betrodda.",
   "This message is encrypted and you cannot open it": "Meddelandet är krypterat och du kan inte öppna det",
   "This message could not be decrypted": "Meddelandet kunde inte dekrypteras",

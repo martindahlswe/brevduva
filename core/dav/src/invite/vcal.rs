@@ -47,8 +47,11 @@ fn raw_lines(text: &str) -> Vec<String> {
                 continue;
             }
             if l.starts_with([' ', '\t']) {
-                prev.push_str(&l[1..]);
-                if qp.is_none() {
+                let added = &l[1..];
+                prev.push_str(added);
+                // only the text just added can bring the first ':' (looking through the whole joined line each time
+                // was slow again for a long run of continuation lines without one)
+                if qp.is_none() && added.contains(':') {
                     *qp = head(prev);
                 }
                 continue;
@@ -620,6 +623,20 @@ mod tests {
         let lines = quickly(20, move || super::raw_lines(&text));
         assert_eq!(lines[3].len(), "DESCRIPTION;ENCODING=QUOTED-PRINTABLE:a".len() + 300_001);
         assert_eq!(lines[4].len(), "DESCRIPTION:b".len() + 300_000);
+    }
+
+    #[test]
+    fn a_long_name_split_over_many_lines_is_read_in_linear_time() {
+        // a line whose name and parameters run on over continuation lines before any ':' (looking for the ':' in the
+        // whole joined line at each continuation took minutes)
+        let mut text = String::from("BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nX-LONG\r\n");
+        for _ in 0..300_000 {
+            text.push_str(" ;y\r\n");
+        }
+        text.push_str(" :z\r\nSUMMARY:s\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+        let lines = quickly(20, move || super::raw_lines(&text));
+        assert_eq!(lines[3].len(), "X-LONG".len() + 2 * 300_000 + 2);
+        assert_eq!(lines[4], "SUMMARY:s");
     }
 
     #[test]

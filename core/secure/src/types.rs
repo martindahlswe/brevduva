@@ -127,11 +127,16 @@ pub struct SignatureInfo {
     /// The signer's certificate and chain (PEM), so it can be kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signer_data: Option<String>,
+    /// A Valid S/MIME signature whose certificate was not checked for revocation: nothing is asked over the network
+    /// (that would tell the issuer when you read this sender's mail), and only macOS knows of revoked certificates
+    /// without asking. True for a certificate you trust in your contacts, and off the Mac for every Valid one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub revocation_unchecked: bool,
 }
 
 impl SignatureInfo {
     pub fn new(protocol: Protocol, status: SignatureStatus, message: impl Into<String>) -> SignatureInfo {
-        SignatureInfo { protocol, status, message: message.into(), signer: None, signer_data: None }
+        SignatureInfo { protocol, status, message: message.into(), signer: None, signer_data: None, revocation_unchecked: false }
     }
 }
 

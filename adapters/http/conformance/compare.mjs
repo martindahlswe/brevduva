@@ -132,7 +132,10 @@ function strip(a, ids) {
       const outer = kind;
       kind = "uid" in v || "v" in v || ("date" in v && "id" in v) ? "m" : key === undefined || "path" in v ? "f" : kind;
       // in the order of the keys, so ids are numbered the same whatever order each service writes its keys in
-      const out = Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, walk(x, k)]));
+      // a valid S/MIME signature says when its certificate was not checked for revocation (Brevduva 1.3.1), which
+      // NCMail's answers never said
+      const keys = Object.entries(v).filter(([k]) => k !== "revocationUnchecked");
+      const out = Object.fromEntries(keys.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, walk(x, k)]));
       kind = outer;
       return out;
     }

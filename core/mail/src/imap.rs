@@ -2,6 +2,7 @@
 //! capabilities. Sync builds on [`Session`] in step 3.
 
 use imap_next::client::{Client, Event, Options};
+use imap_next::{Interrupt, State};
 use imap_next::imap_types::command::{Command, CommandBody};
 use imap_next::imap_types::core::Tag;
 use imap_next::imap_types::response::{Code, Data, Greeting, GreetingKind, Status, StatusBody, StatusKind};
@@ -106,6 +107,20 @@ pub enum ImapError {
 /// command fails as a lost connection (the next sync connects again); the rest of the sync goes on.
 const MAX_UNTAGGED: usize = 2_000_000;
 
+/// Most bytes one answer line from the server may take, literals included: 256 MB. The largest single answer is a
+/// whole message fetched for reading, saving or forwarding (one FETCH BODY.PEEK[] with the message as one literal).
+/// Mail providers cap a message at 25 to 150 MB (Exchange Online's highest setting is 150 MB), so this never bites a
+/// real message; without it imap-next's own default (100 MB) applied, below what some servers accept. A larger answer
+/// fails that command with [`too_large_answer`].
+const MAX_RESPONSE_BYTES: u32 = 256 * 1024 * 1024;
+
+/// Most bytes the server may send while one command (or one pipelined group) runs: 1 GB. The most a real command
+/// brings is the offline prefetch, which asks for up to 300 messages of under 3 MB each in one FETCH (about 900 MB at
+/// the very worst; real batches are a small part of that), and the search index, which keeps its batches under 25 MB.
+/// Fetching flags or headers for a folder of 500,000 messages is some tens of MB. A server that keeps sending past
+/// this (like one that never sends the final OK) fails the command as a lost connection, as [`MAX_UNTAGGED`] does.
+const MAX_COMMAND_BYTES: u64 = 1024 * 1024 * 1024;
+
 /// Said when the server advertises LOGINDISABLED: it takes no password on an unencrypted connection.
 pub(crate) const LOGIN_DISABLED: &str =
     "The mail server doesn't accept a password on an unencrypted connection. Choose TLS or STARTTLS for it under Security.";
@@ -113,7 +128,7 @@ pub(crate) const LOGIN_DISABLED: &str =
 /// A signed-in connection.
 pub struct Session {
     stream: Stream,
-    client: Client,
+    client: Counted,
     pub(crate) capabilities: Vec<String>,
     next_tag: u32,
     /// Response codes of untagged OKs (SELECT's UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ), until read.
@@ -127,6 +142,41 @@ pub struct Session {
     pub(crate) copied_into: Option<u32>,
     /// [`MAX_UNTAGGED`]; lower in tests.
     max_untagged: usize,
+    /// [`MAX_COMMAND_BYTES`]; lower in tests.
+    max_command_bytes: u64,
+}
+
+/// imap-next's client, counting the bytes the server has sent (for [`MAX_COMMAND_BYTES`]). Derefs to the client.
+struct Counted {
+    client: Client,
+    received: u64,
+}
+
+impl State for Counted {
+    type Event = Event;
+    type Error = imap_next::client::Error;
+
+    fn enqueue_input(&mut self, bytes: &[u8]) {
+        self.received = self.received.saturating_add(bytes.len() as u64);
+        self.client.enqueue_input(bytes);
+    }
+
+    fn next(&mut self) -> Result<Event, Interrupt<Self::Error>> {
+        self.client.next()
+    }
+}
+
+impl std::ops::Deref for Counted {
+    type Target = Client;
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
+impl std::ops::DerefMut for Counted {
+    fn deref_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
 }
 
 /// Signs in and says what the server supports, then signs out.
@@ -204,8 +254,20 @@ impl Session {
         let mut options = Options::default();
         options.crlf_relaxed = true;
         options.discard_greeting = discard_greeting;
-        let client = Client::new(options);
-        Session { stream, client, capabilities: Vec::new(), next_tag: 1, untagged_codes: Vec::new(), qresync_on: false, flag_updates: Vec::new(), copied_into: None, max_untagged: MAX_UNTAGGED }
+        options.max_response_size = MAX_RESPONSE_BYTES;
+        let client = Counted { client: Client::new(options), received: 0 };
+        Session {
+            stream,
+            client,
+            capabilities: Vec::new(),
+            next_tag: 1,
+            untagged_codes: Vec::new(),
+            qresync_on: false,
+            flag_updates: Vec::new(),
+            copied_into: None,
+            max_untagged: MAX_UNTAGGED,
+            max_command_bytes: MAX_COMMAND_BYTES,
+        }
     }
 
     /// What the server supports.
@@ -271,8 +333,14 @@ impl Session {
         let codes_from = self.untagged_codes.len();
         // untagged answers taken so far for this command (see MAX_UNTAGGED)
         let mut untagged = 0usize;
+        // bytes the server had sent before this command (see MAX_COMMAND_BYTES)
+        let bytes_from = self.client.received;
         loop {
             let event = self.stream.next(&mut self.client).await.map_err(lost)?;
+            if self.client.received - bytes_from > self.max_command_bytes {
+                self.untagged_codes.truncate(codes_from);
+                return Err(too_much());
+            }
             if matches!(event, Event::DataReceived { .. } | Event::StatusReceived { status: Status::Untagged(_) }) {
                 untagged += 1;
                 if untagged > self.max_untagged {
@@ -410,8 +478,14 @@ impl Session {
         let mut data: Vec<Vec<Data<'static>>> = (0..tags.len()).map(|_| Vec::new()).collect();
         // untagged answers taken so far for these commands together (see MAX_UNTAGGED)
         let mut untagged = 0usize;
+        // bytes the server had sent before these commands (see MAX_COMMAND_BYTES)
+        let bytes_from = self.client.received;
         while out.iter().any(Option::is_none) {
-            match self.stream.next(&mut self.client).await.map_err(lost)? {
+            let event = self.stream.next(&mut self.client).await.map_err(lost)?;
+            if self.client.received - bytes_from > self.max_command_bytes {
+                return Err(too_much());
+            }
+            match event {
                 Event::DataReceived { data: d } => {
                     untagged += 1;
                     if untagged > self.max_untagged {
@@ -442,6 +516,20 @@ fn too_many() -> ImapError {
     ImapError::Lost(format!("The {WHAT} sent more than {MAX_UNTAGGED} answers to one command; the connection was dropped."))
 }
 
+fn too_much() -> ImapError {
+    ImapError::Lost(format!(
+        "The {WHAT} sent more than {} MB in answer to one command; the connection was dropped.",
+        MAX_COMMAND_BYTES / (1024 * 1024)
+    ))
+}
+
+fn too_large_answer() -> ImapError {
+    ImapError::Lost(format!(
+        "The {WHAT} sent an answer larger than {} MB (a message that big can't be opened here); the connection was dropped.",
+        MAX_RESPONSE_BYTES / (1024 * 1024)
+    ))
+}
+
 pub async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStream<TcpStream>, ImapError> {
     let config = tls::config().map_err(ImapError::Connect)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
@@ -453,9 +541,10 @@ pub async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStre
     Ok(tokio_rustls::TlsStream::Client(s))
 }
 
-fn lost<E: std::fmt::Display>(e: imap_next::stream::Error<E>) -> ImapError {
+fn lost(e: imap_next::stream::Error<imap_next::client::Error>) -> ImapError {
     use imap_next::stream::Error;
     match e {
+        Error::State(imap_next::client::Error::ResponseTooLong { .. }) => too_large_answer(),
         Error::Closed => ImapError::Lost(format!("The {WHAT} closed the connection.")),
         Error::Io(e) => ImapError::Lost(format!("The connection to the {WHAT} was lost ({e}).")),
         Error::Tls(e) => ImapError::Lost(format!("The secure connection to the {WHAT} failed ({e}).")),
@@ -575,6 +664,60 @@ mod tests {
         let e = s.run(CommandBody::Noop).await.expect_err("fails");
         assert!(matches!(e, ImapError::Lost(ref m) if m.contains("answers to one command")), "{e}");
         assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+    }
+
+    /// A server that sends big answers for ever (here one FETCH with a 64 KB literal after another, never the final
+    /// OK) fails the command once it has sent more than the byte limit for one command (lowered here), well before the
+    /// count of answers would.
+    #[tokio::test]
+    async fn endless_large_answers_fail_the_command() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let start = std::time::Instant::now();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(tcp);
+            io.get_mut().write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n").await.unwrap();
+            let mut line = String::new();
+            io.read_line(&mut line).await.unwrap();
+            let body = "x".repeat(64 * 1024);
+            let answer = format!("* 1 FETCH (UID 1 BODY[] {{{}}}\r\n{body})\r\n", body.len());
+            while io.get_mut().write_all(answer.as_bytes()).await.is_ok() {}
+        });
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        s.max_command_bytes = 4 * 1024 * 1024;
+        let e = s.run(CommandBody::Noop).await.expect_err("fails");
+        assert!(matches!(e, ImapError::Lost(ref m) if m.contains("MB in answer to one command")), "{e}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+    }
+
+    /// One answer larger than the most one answer may take (lowered here) fails with a plain message, without the
+    /// app keeping it.
+    #[tokio::test]
+    async fn an_answer_over_the_size_limit_fails_plainly() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(tcp);
+            io.get_mut().write_all(b"* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n").await.unwrap();
+            let mut line = String::new();
+            io.read_line(&mut line).await.unwrap();
+            let body = "x".repeat(200 * 1024);
+            let answer = format!("* 1 FETCH (UID 1 BODY[] {{{}}}\r\n{body})\r\n", body.len());
+            let _ = io.get_mut().write_all(answer.as_bytes()).await;
+            let _ = io.read_line(&mut line).await;
+        });
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        let mut options = Options::default();
+        options.crlf_relaxed = true;
+        options.discard_greeting = true;
+        options.max_response_size = 64 * 1024;
+        s.client.client = Client::new(options);
+        let e = s.run(CommandBody::Noop).await.expect_err("fails");
+        assert!(matches!(e, ImapError::Lost(ref m) if m.contains("an answer larger than")), "{e}");
     }
 
     /// LOGINDISABLED (RFC 9051 §6.2.3): no password is sent; asked for first when the greeting doesn't list it.
