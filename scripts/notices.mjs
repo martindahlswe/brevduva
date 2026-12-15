@@ -2,8 +2,9 @@
 // passed on with it (from the license audit of 2026-12-13). Read from what is already on this computer, so nothing is installed:
 // the Rust crates from `cargo metadata` and their folders in Cargo's registry, the UI's JavaScript packages from
 // node_modules, and the hand-kept texts in scripts/notices/ for the C code and the assets.
-//   node scripts/notices.mjs --out <file> [--target <rust triple>]
-//       --target   the system the package is for (default: this one); each system's build has its own crates
+//   node scripts/notices.mjs --out <file> [--appimage-out <file>] [--target <rust triple>]
+//       --target        the system the package is for (default: this one); each system's build has its own crates
+//       --appimage-out  (Linux) also the AppImage's: the same, and the Ubuntu libraries only the AppImage carries
 //   node scripts/notices.mjs --check [--target <triple>]
 //       fails when a crate or package that ships has no license, or one not on ALLOWED (CI)
 import { execFileSync } from "node:child_process";
@@ -16,7 +17,7 @@ const texts = join(root, "scripts", "notices");
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const check = process.argv.includes("--check");
 const out = arg("--out");
-if (!check && !out) throw new Error("usage: node scripts/notices.mjs --out <file> [--target <triple>] | --check");
+if (!check && !out) throw new Error("usage: node scripts/notices.mjs --out <file> [--appimage-out <file>] [--target <triple>] | --check");
 
 /** The licenses a shipped crate or package may use, as we pick them from its license expression. New ones need a look. */
 const ALLOWED = ["MIT", "MIT-0", "Apache-2.0", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib", "0BSD", "Unicode-3.0", "MPL-2.0", "CDLA-Permissive-2.0", "Unlicense", "BSL-1.0", "CC0-1.0"];
@@ -269,23 +270,29 @@ for (const [label, list] of other) use(label, list);
 
 // Linux: the AppImage (not the .deb or .rpm, which use the system's own) also carries system libraries from the Ubuntu
 // it was built on (linuxdeploy). It copies their Debian copyright files in, but not the texts those point to in
-// /usr/share/common-licenses, nor the files of a few packages: both are here (checked on 1.2.2's AppImage)
-const linuxLines = [];
-if (target.includes("linux")) {
-  linuxLines.push(
-    "The AppImage also carries system libraries from Ubuntu 22.04 (jammy) that the app needs: WebKitGTK, GTK 3, GLib, libsoup, GStreamer, Pango, cairo, HarfBuzz, the Ayatana tray libraries and what they use. The .deb and .rpm use the system's own instead.",
-    "Each one's Debian copyright file is in the AppImage at usr/share/doc/<package>/copyright. The license texts those files refer to in /usr/share/common-licenses (GPL-2, GPL-3, LGPL-2, LGPL-2.1, LGPL-3, Apache-2.0, MPL-2.0) are below. Where a file offers a choice (cairo, Pango and WebKitGTK also offer MPL-1.1), the LGPL is the one taken.",
-    "Packages whose copyright file isn't in the AppImage: libayatana-appindicator3-1 (Copyright Canonical Ltd., LGPL-2.1 or LGPL-3), libbz2-1.0 (Copyright Julian Seward, the bzip2 license, BSD-style), libcap2 (Copyright Andrew G. Morgan and others, BSD-3-Clause or GPL-2), libkeyutils1 (Copyright Red Hat, Inc., LGPL-2.1 or later), libselinux1 (public domain), libdbus-1-3 (Copyright Red Hat, Inc. and others, AFL-2.1 or GPL-2 or later; GPL-2 taken), libpcre3 (Copyright University of Cambridge, BSD-3-Clause).",
-    "Some of these libraries are under the GNU GPL (libjbig0 GPL-2 or later; parts of libayatana-indicator3-7 and libayatana-ido3-0.4-0 GPL-3) or the GNU LGPL. Brevduva itself is Apache-2.0, which may be combined with GPL-3 code, and its complete source is at https://github.com/martindahlswe/brevduva. The source of the libraries: the Ubuntu 22.04 source packages of the same versions (https://launchpad.net/ubuntu/jammy); and for three years from the release of this version of Brevduva, we send the exact source of any of them to anyone who asks at https://github.com/martindahlswe/brevduva/issues.",
-  );
-  use("Ubuntu libraries in the AppImage under the GNU GPL version 2 (/usr/share/common-licenses/GPL-2)", [read(join(texts, "GPL-2.0.txt"))]);
-  use("Ubuntu libraries in the AppImage under the GNU GPL version 3 (/usr/share/common-licenses/GPL-3)", [read(join(texts, "GPL-3.0.txt"))]);
-  use("Ubuntu libraries in the AppImage under the GNU LGPL version 2 (/usr/share/common-licenses/LGPL-2)", [read(join(texts, "LGPL-2.0.txt"))]);
-  use("Ubuntu libraries in the AppImage under the GNU LGPL version 2.1 (/usr/share/common-licenses/LGPL-2.1)", [read(join(texts, "LGPL-2.1.txt"))]);
-  use("Ubuntu libraries in the AppImage under the GNU LGPL version 3 (/usr/share/common-licenses/LGPL-3)", [read(join(texts, "LGPL-3.0.txt"))]);
-  use("Ubuntu libraries in the AppImage under the Apache License 2.0 (/usr/share/common-licenses/Apache-2.0)", [APACHE]);
-  use("Ubuntu libraries in the AppImage under the Mozilla Public License 2.0 (/usr/share/common-licenses/MPL-2.0)", [MPL]);
-}
+// /usr/share/common-licenses, nor the files of a few packages (scripts/notices/appimage.json): both go into the
+// AppImage's own notices file (--appimage-out), which stage.mjs puts in the AppImage in place of the package one.
+// scripts/notices-appimage.mjs checks the built AppImage against this (CI) and lists its packages' versions (release).
+const appimageOut = arg("--appimage-out");
+if (appimageOut && !target.includes("linux")) throw new Error(`--appimage-out is for a Linux target, not ${target}`);
+const appimage = JSON.parse(read(join(texts, "appimage.json")));
+const appimageLines = [
+  "This section is in the AppImage's notices only: the .deb and .rpm carry none of these libraries and use the system's own.",
+  "The AppImage carries system libraries from Ubuntu 22.04 (jammy) that the app needs: WebKitGTK, GTK 3, GLib, libsoup, GStreamer, Pango, cairo, HarfBuzz, the Ayatana tray libraries and what they use. The exact Ubuntu packages and versions of each release are attached to its GitHub release as Brevduva-<version>-appimage-packages.txt.",
+  "Each one's Debian copyright file is in the AppImage at usr/share/doc/<package>/copyright. The license texts those files refer to in /usr/share/common-licenses (GPL-2, GPL-3, LGPL-2, LGPL-2.1, LGPL-3, Apache-2.0, MPL-2.0) are below. Where a file offers a choice (cairo, Pango and WebKitGTK also offer MPL-1.1), the LGPL is the one taken.",
+  `Packages whose copyright file isn't in the AppImage: ${appimage.withoutCopyright.map((p) => `${p.package} (${p.notice})`).join(", ")}.`,
+  "Some of these libraries are under the GNU GPL (libjbig0 GPL-2 or later; parts of libayatana-indicator3-7 and libayatana-ido3-0.4-0 GPL-3) or the GNU LGPL. Brevduva itself is Apache-2.0, which may be combined with GPL-3 code, and its complete source is at https://github.com/martindahlswe/brevduva. The source of the libraries: the Ubuntu 22.04 source packages of the versions listed in the release's Brevduva-<version>-appimage-packages.txt (https://launchpad.net/ubuntu/jammy); and for three years from the release of this version of Brevduva, we send the exact source of any of them to anyone who asks at https://github.com/martindahlswe/brevduva/issues.",
+];
+const appimageTexts = [
+  ...appimage.withoutCopyright.filter((p) => p.text).map((p) => [`${p.package} in the AppImage`, [read(join(texts, p.text))]]),
+  ["Ubuntu libraries in the AppImage under the GNU GPL version 2 (/usr/share/common-licenses/GPL-2)", [read(join(texts, "GPL-2.0.txt"))]],
+  ["Ubuntu libraries in the AppImage under the GNU GPL version 3 (/usr/share/common-licenses/GPL-3)", [read(join(texts, "GPL-3.0.txt"))]],
+  ["Ubuntu libraries in the AppImage under the GNU LGPL version 2 (/usr/share/common-licenses/LGPL-2)", [read(join(texts, "LGPL-2.0.txt"))]],
+  ["Ubuntu libraries in the AppImage under the GNU LGPL version 2.1 (/usr/share/common-licenses/LGPL-2.1)", [read(join(texts, "LGPL-2.1.txt"))]],
+  ["Ubuntu libraries in the AppImage under the GNU LGPL version 3 (/usr/share/common-licenses/LGPL-3)", [read(join(texts, "LGPL-3.0.txt"))]],
+  ["Ubuntu libraries in the AppImage under the Apache License 2.0 (/usr/share/common-licenses/Apache-2.0)", [APACHE]],
+  ["Ubuntu libraries in the AppImage under the Mozilla Public License 2.0 (/usr/share/common-licenses/MPL-2.0)", [MPL]],
+];
 
 // ---- the file ------------------------------------------------------------------------------------------------------
 
@@ -313,14 +320,26 @@ ${rule}
 ${APACHE.trim()}
 `;
 const list = (title, items) => `\n${rule}\n${title}\n${rule}\n\n${items.join("\n")}\n`;
-let body = head;
-body += list(`Rust crates compiled into the app (${crates.length})`, crates.map((p) => `${p.name} ${p.version}  (${p.license})${p.repository ? `  ${p.repository}` : ""}`));
-body += list(`JavaScript packages in the app's interface (${bundled.length})`, bundled.map(([label, { pj }]) => `${label}  (${pj.license})`));
-body += list("Other code in the app", other.map(([label]) => label));
-if (linuxLines.length) body += list("System libraries in the Linux AppImage", linuxLines.flatMap((l) => [l, ""]));
-body += `\n${rule}\nLicense texts\n${rule}\n`;
-for (const g of [...groups.values()].sort((a, b) => b.users.size - a.users.size)) {
-  body += `\n${"-".repeat(100)}\nUsed by: ${[...g.users].join(", ")}\n${"-".repeat(100)}\n\n${g.text}\n`;
+function render(extra) {
+  let body = head;
+  body += list(`Rust crates compiled into the app (${crates.length})`, crates.map((p) => `${p.name} ${p.version}  (${p.license})${p.repository ? `  ${p.repository}` : ""}`));
+  body += list(`JavaScript packages in the app's interface (${bundled.length})`, bundled.map(([label, { pj }]) => `${label}  (${pj.license})`));
+  body += list("Other code in the app", other.map(([label]) => label));
+  if (extra) body += list("System libraries in the Linux AppImage", extra.flatMap((l) => [l, ""]));
+  body += `\n${rule}\nLicense texts\n${rule}\n`;
+  for (const g of [...groups.values()].sort((a, b) => b.users.size - a.users.size)) {
+    body += `\n${"-".repeat(100)}\nUsed by: ${[...g.users].join(", ")}\n${"-".repeat(100)}\n\n${g.text}\n`;
+  }
+  return body;
 }
+const done = (file, body) => console.log(`${file}: ${crates.length} crates, ${bundled.length} JavaScript packages, ${other.length} others; ${groups.size} license texts, ${(body.length / 1024).toFixed(0)} KB`);
+// the package's own (the .deb's and .rpm's on Linux), then the AppImage's: the same with its Ubuntu libraries
+const body = render(null);
 writeFileSync(out, body);
-console.log(`${out}: ${crates.length} crates, ${bundled.length} JavaScript packages, ${other.length} others; ${groups.size} license texts, ${(body.length / 1024).toFixed(0)} KB`);
+done(out, body);
+if (appimageOut) {
+  for (const [label, list] of appimageTexts) use(label, list);
+  const withUbuntu = render(appimageLines).replace(`(${target})`, `(${target}, AppImage)`);
+  writeFileSync(appimageOut, withUbuntu);
+  done(appimageOut, withUbuntu);
+}
