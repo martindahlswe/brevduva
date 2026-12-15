@@ -266,6 +266,17 @@ function MailApp() {
   const reconnectEvents = useRef(() => {});
   useEffect(() => {
     let es: EventSource, retry: ReturnType<typeof setTimeout> | undefined, wasDown = false;
+    // words the mail server wants you to read (an outage, a full mailbox, a password about to expire), in its own
+    // words: each once in this window, whether it came live or before the window was listening
+    const alertsSeen = new Set<string>();
+    const showAlert = (e: { accountId: string; text?: string }) => {
+      const key = `${e.accountId}\n${e.text ?? ""}`;
+      if (!e.text || alertsSeen.has(key)) return;
+      alertsSeen.add(key);
+      const cur = live.current;
+      const account = cur.accounts.find((a) => a.id === e.accountId);
+      cur.toast({ kind: "info", ttl: 60000, message: t("The mail server of {account} says: {text}", { account: account?.name || account?.email || "", text: e.text }) });
+    };
     // coming back to the tab: a stream the browser gave up on is opened again now, not at the next 60-second retry
     reconnectEvents.current = () => { if (es?.readyState === EventSource.CLOSED) { clearTimeout(retry); connect(); } };
     const connect = () => {
@@ -273,12 +284,7 @@ function MailApp() {
       es.onmessage = (m) => {
         const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string; text?: string };
         const cur = live.current;
-        // words the mail server wants you to read (an outage, a full mailbox, a password about to expire): its own words
-        if (e.type === "alert") {
-          const account = cur.accounts.find((a) => a.id === e.accountId);
-          cur.toast({ kind: "info", ttl: 60000, message: t("The mail server of {account} says: {text}", { account: account?.name || account?.email || "", text: e.text ?? "" }) });
-          return;
-        }
+        if (e.type === "alert") { showAlert(e); return; }
         window.dispatchEvent(new CustomEvent("brevduva:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("brevduva:search-done", { detail: e })); return; } // the open results may grow
@@ -294,7 +300,11 @@ function MailApp() {
         // The browser gives up on a refused stream (for example 429: too many open windows); try again later ourselves.
         if (es.readyState === EventSource.CLOSED) { clearTimeout(retry); retry = setTimeout(connect, 60_000); }
       };
-      es.onopen = () => { liveEvents.open = true; if (wasDown) { wasDown = false; live.current.loadFolders(); refreshSoon(); } };
+      es.onopen = () => {
+        liveEvents.open = true;
+        api<{ accountId: string; text?: string }[]>("/alerts").then((list) => list.forEach(showAlert), () => {});
+        if (wasDown) { wasDown = false; live.current.loadFolders(); refreshSoon(); }
+      };
     };
     connect();
     return () => { clearTimeout(retry); es.close(); liveEvents.open = false; };

@@ -126,6 +126,9 @@ pub struct Health {
     pub min_app_version: &'static str,
 }
 
+/// The mail servers' alerts kept for windows that open later.
+const MAX_ALERTS: usize = 50;
+
 /// Brevduva for one person: their data folder, opened with the key from the system keychain. Cheap to clone; every
 /// clone is the same core.
 #[derive(Clone)]
@@ -147,8 +150,8 @@ pub struct Core {
     locks: Arc<filters::Locks>,
     cloud: Arc<cloud::Cloud>,
     smart: Arc<smart::Smart>,
-    /// The mail servers' alerts already shown in this run: (account, words).
-    alerts_shown: Arc<Mutex<std::collections::HashSet<(String, String)>>>,
+    /// The mail servers' alerts of this run, oldest first: (account, words).
+    alerts_shown: Arc<Mutex<Vec<(String, String)>>>,
     /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
     background: Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the desktop app's Spotlight indexing (spotlight.rs): the switch changed, an account went.
@@ -186,14 +189,31 @@ impl Core {
     }
 
     /// Shows the alerts the account's mail server sent on this connection (it must be told to the user, RFC 9051
-    /// §7.1), each text once in this run: many servers repeat theirs at every sign-in.
+    /// §7.1), each text once in this run: many servers repeat theirs at every sign-in. A window that opens later
+    /// asks for them with [`Core::server_alerts`].
     pub(crate) fn note_alerts(&self, account_id: &str, s: &mut crate::mail::imap::Session) {
         self.show_alerts(account_id, s.take_alerts());
     }
 
+    /// The mail servers' alerts of this run, oldest first, as [`Event::Alert`] sends them.
+    pub fn server_alerts(&self) -> Vec<Event> {
+        let shown = self.alerts_shown.lock().map(|s| s.clone()).unwrap_or_default();
+        shown.into_iter().map(|(account_id, text)| Event::Alert { account_id, text }).collect()
+    }
+
     fn show_alerts(&self, account_id: &str, alerts: Vec<String>) {
         for text in alerts {
-            let new = self.alerts_shown.lock().is_ok_and(|mut shown| shown.len() < 1000 && shown.insert((account_id.to_string(), text.clone())));
+            let key = (account_id.to_string(), text.clone());
+            let new = self.alerts_shown.lock().is_ok_and(|mut shown| {
+                if shown.contains(&key) {
+                    return false;
+                }
+                if shown.len() >= MAX_ALERTS {
+                    shown.remove(0);
+                }
+                shown.push(key);
+                true
+            });
             if new {
                 crate::note!("the mail server of account {account_id} sent an alert");
                 self.publish(Event::Alert { account_id: account_id.to_string(), text });
@@ -245,7 +265,10 @@ mod tests {
             got.push(e);
         }
         let alert = |a: &str, t: &str| Event::Alert { account_id: a.into(), text: t.into() };
-        assert_eq!(got, [alert("1", "Maintenance tonight"), alert("1", "Your mailbox is almost full"), alert("2", "Maintenance tonight")]);
+        let all = [alert("1", "Maintenance tonight"), alert("1", "Your mailbox is almost full"), alert("2", "Maintenance tonight")];
+        assert_eq!(got, all);
+        // a window that opens later still gets them
+        assert_eq!(core.server_alerts(), all);
     }
 
     #[tokio::test]
