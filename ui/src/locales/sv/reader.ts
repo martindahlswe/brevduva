@@ -153,6 +153,14 @@ const sv: Catalogue = {
   "Add to calendar": "Lägg till i kalendern",
   "Show in calendar": "Visa i kalendern",
   "Open calendar": "Öppna kalendern",
+  "Apply update": "Uppdatera kalendern",
+  "Your calendar now has this version.": "Din kalender har nu den här versionen.",
+  "This update isn't in your calendar yet: it changes an event that's already there, and your mail server didn't confirm it comes from the organizer.": "Uppdateringen finns inte i din kalender än: den ändrar en händelse som redan finns där, och din e-postserver bekräftade inte att den kommer från arrangören.",
+  "organizer": "arrangör",
+  "going": "kommer",
+  "maybe": "kanske",
+  "not going": "kommer inte",
+  "delegated": "delegerad",
 
   // the message's source, attachment preview (Viewer.tsx)
   "Message source": "Meddelandets källkod",

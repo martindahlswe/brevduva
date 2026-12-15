@@ -85,7 +85,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * What may differ: each service's own version, its ids (numbered by first appearance, per service), times, and the
  * wording of zod's issues (the page shows only `error`).
  */
-const NEW_KEYS = new Set(["revocationUnchecked", "unverified"]);
+const NEW_KEYS = new Set(["revocationUnchecked", "unverified", "invited", "startAt", "endAt", "newer"]);
 function strip(a, ids) {
   // a message (it has a uid, or is a page's `next`) or a folder: each has numbers of its own
   let kind = "f";
@@ -134,7 +134,8 @@ function strip(a, ids) {
       kind = "uid" in v || "v" in v || ("date" in v && "id" in v) ? "m" : key === undefined || "path" in v ? "f" : kind;
       // in the order of the keys, so ids are numbered the same whatever order each service writes its keys in
       // what Brevduva says that NCMail's answers never did: whether a valid S/MIME signature's certificate was checked for
-      // revocation, and whether a message's sender was confirmed (both 1.3.1)
+      // revocation, and whether a message's sender was confirmed (both 1.3.1); an invitation's people, moments and
+      // whether it is a newer version not applied (1.3.2)
       const keys = Object.entries(v).filter(([k]) => !NEW_KEYS.has(k));
       const out = Object.fromEntries(keys.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, walk(x, k)]));
       kind = outer;

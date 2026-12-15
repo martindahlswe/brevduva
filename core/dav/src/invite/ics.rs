@@ -438,6 +438,26 @@ fn answer_in(e: Option<&IcsEvent>, mine: &[String]) -> (Keep, i64) {
     (Keep { partstat, status }, e.sequence)
 }
 
+/// When the first event in an invitation starts and ends, as moments (ms since 1970), with its zones read the way the
+/// calendar reads them: the invitation's own VTIMEZONEs, else the zone database (IANA and Windows names). None for an
+/// all-day event, a floating time or what can't be read, where the time as written is all there is.
+pub fn moments(text: &str) -> (Option<i64>, Option<i64>) {
+    use crate::ical::{self, Zones};
+    let Ok(root) = ical::parse(text) else { return (None, None) };
+    let zones = Zones::of(&root);
+    let Some(ev) = root.subs("vevent").next() else { return (None, None) };
+    let at = |name: &str| {
+        let mut t = ev.first(name)?.time(&zones, "vevent").ok()?;
+        if t.is_date() || t.zone.is_floating() { None } else { Some(t.to_ms()) }
+    };
+    let start = at("dtstart");
+    let end = at("dtend").or_else(|| {
+        let d = ev.first("duration")?.duration().ok()?;
+        Some(start? + d.to_seconds() * 1000)
+    });
+    (start, end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +465,28 @@ mod tests {
     const INVITE: &str = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:abc\r\nSEQUENCE:2\r\nSUMMARY:M\u{f6}te\\, viktigt\r\nDTSTART;TZID=Europe/Stockholm:20261201T100000\r\n\
         DTEND:20261201T110000Z\r\nSTATUS:CONFIRMED\r\nORGANIZER;CN=Bo:mailto:Bo@Example.org\r\nATTENDEE;CN=\"Me, Myself\";PARTSTAT=ACCEPTED;RSVP=TRUE:mailto:me@x.org\r\n\
         ATTACH:https://x\r\nBEGIN:VALARM\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+    /// The banner shows the moment, not the wall-clock time read as if it were here: 10:00 in Stockholm in winter is
+    /// 09:00 UTC, in summer 08:00, by IANA name, by an Exchange VTIMEZONE and by a Windows name alone.
+    #[test]
+    fn moments_of_an_invitation() {
+        let ev = |props: &str| format!("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n{props}END:VCALENDAR\r\n");
+        let winter = 1_797_498_000_000;
+        let iana = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20261217T100000\r\nDTEND;TZID=Europe/Stockholm:20261217T103000\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&iana), (Some(winter), Some(winter + 1_800_000)));
+        let summer = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20260617T100000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&summer), (Some(1_781_683_200_000), Some(1_781_683_200_000 + 3_600_000)));
+        let exchange = ev("BEGIN:VTIMEZONE\r\nTZID:W. Europe Standard Time\r\nBEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+            RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
+            RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=W. Europe Standard Time:20261217T100000\r\n\
+            DTEND;TZID=W. Europe Standard Time:20261217T103000\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&exchange).0, Some(winter));
+        let windows_name = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=W. Europe Standard Time:20261217T100000\r\nEND:VEVENT\r\n");
+        assert_eq!(moments(&windows_name), (Some(winter), None));
+        assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261217T090000Z\r\nEND:VEVENT\r\n")).0, Some(winter));
+        assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;VALUE=DATE:20261217\r\nEND:VEVENT\r\n")), (None, None));
+        assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261217T100000\r\nEND:VEVENT\r\n")), (None, None));
+    }
 
     #[test]
     fn quoted_parameters_and_folding_by_octets() {

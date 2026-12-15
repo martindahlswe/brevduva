@@ -23,6 +23,11 @@ All notable changes to Brevduva are documented here. The format follows
 - **Your answer to an invitation reaches the organizer** on calendar servers that don't send answers themselves
   (Radicale, Baïkal, DAViCal): it is mailed to them as a standard reply. Servers that send answers themselves (Nextcloud,
   Fastmail) still do, so nothing is sent twice. Answers people send to invitations you mailed are put on your event.
+- **See who is invited.** The invitation banner over a message lists the organizer and everyone invited, with their
+  answers, when you click "N people".
+- **Apply update.** When an invitation changes an event already in your calendar and wasn't applied by itself (your mail
+  server didn't confirm it comes from the organizer), the banner says so and offers to apply it, instead of quietly
+  showing the new date as if it were in your calendar.
 
 ### Changed
 
@@ -33,6 +38,9 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Fixed
 
+- **Invitation times in the message banner were an hour off** (two in summer): a time like 10:00 Europe/Stockholm
+  showed as 9:00. The banner now shows the moment in your own time, worked out with the invitation's own time zones.
+  The event in your calendar was always right.
 - **Events with a time zone name but no zone details** showed at the wrong time. The name is now looked up, including
   Windows names written by Exchange and Outlook ("W. Europe Standard Time").
 - **Contacts saved from Brevduva** no longer show as "No name" or sort under "#" in Apple Contacts and on phones when

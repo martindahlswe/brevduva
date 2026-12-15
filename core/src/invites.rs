@@ -1204,24 +1204,26 @@ impl Core {
     /// `GET /api/messages/:id/invite`: the invitation in a message, and where it stands in your calendar.
     pub async fn message_invite(&self, id: &str) -> Result<Value, Error> {
         let (m, _, parts) = self.invite_of(id).await?;
-        let Some(parsed) = parts.iter().map(|p| ics::parse_ics(p)).find(|p| !p.events.is_empty()) else { return Ok(Value::Null) };
+        let Some((text, parsed)) = parts.iter().map(|p| (p, ics::parse_ics(p))).find(|p| !p.1.events.is_empty()) else { return Ok(Value::Null) };
         let e = &parsed.events[0];
+        let (start_at, end_at) = ics::moments(text);
+        let seq = parsed.events.iter().map(|e| e.sequence).fold(0, i64::max);
         let link = self.get_link(&m.account_id).await?;
         let (acc, uid, rid) = (m.account_id.clone(), e.uid.clone(), occurrence_key(&parsed.events));
         // this invitation's own row; for a single occurrence, else the series'
-        let imp: Option<(ImportRow, String)> = self
+        let imp: Option<(ImportRow, String, i64)> = self
             .read(move |c| {
                 c.query_row(
-                    "select uid, href, status, answer, message_id, recurrence_id from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id in (?3, '')
+                    "select uid, href, status, answer, message_id, recurrence_id, sequence from calendar_imports where account_id = ?1 and uid = ?2 and recurrence_id in (?3, '')
                      order by recurrence_id = ?3 desc limit 1",
                     params![acc, uid, rid],
-                    |r| Ok((ImportRow { uid: r.get(0)?, recurrence_id: r.get(5)?, href: r.get(1)?, answer: r.get(3)?, message_id: r.get(4)? }, r.get(2)?)),
+                    |r| Ok((ImportRow { uid: r.get(0)?, recurrence_id: r.get(5)?, href: r.get(1)?, answer: r.get(3)?, message_id: r.get(4)? }, r.get(2)?, r.get(6)?)),
                 )
                 .optional()
             })
             .await?;
         let mut answer = imp.as_ref().map(|i| i.0.answer.clone()).unwrap_or_default();
-        if let (Some((row, _)), Some(l)) = (&imp, &link) {
+        if let (Some((row, _, _)), Some(l)) = (&imp, &link) {
             // the calendar out of reach: what was last known
             if let Ok(mine) = self.invite_mine(l).await
                 && let Ok(a) = self.sync_answer(l, row, &mine).await
@@ -1241,6 +1243,12 @@ impl Core {
             "description": e.description.chars().take(8000).collect::<String>(),
             "organizer": e.organizer,
             "attendees": e.attendees.len(),
+            "invited": people(e),
+            "startAt": start_at,
+            "endAt": end_at,
+            // a newer version of an event in your calendar that wasn't put in by itself (see import_ics): the banner
+            // says so and offers to apply it
+            "newer": imp.as_ref().is_some_and(|i| i.1 != "cancelled" && seq > i.2) && parsed.method != "CANCEL" && parsed.method != "REPLY",
             "status": e.status,
             "linked": link.is_some(),
             "calendarName": link.as_ref().map(|l| l.calendar_name.clone()).unwrap_or_default(),
@@ -1354,6 +1362,26 @@ const NOT_FROM_ORGANIZER: &str = "The event in your calendar did not come from t
 
 /// Your addresses for invitations, each once, lower case: `emails` ([`Core::my_emails`]), the calendar login when it is
 /// an address, and what the calendar server knows you by.
+/// Who an invitation names, for the banner: the organizer first, then everyone invited (an organizer that also lists
+/// itself as an attendee, as Exchange does, once), each with their answer. At most 200.
+fn people(e: &ics::IcsEvent) -> Vec<Value> {
+    let org = e.organizer.as_ref().map(|o| o.email.to_lowercase()).unwrap_or_default();
+    let mut out: Vec<Value> = e.organizer.iter().map(|o| json!({ "email": o.email, "name": o.name, "answer": "", "organizer": true })).collect();
+    let mut seen: Vec<String> = vec![org];
+    for a in &e.attendees {
+        let k = a.email.to_lowercase();
+        if seen.contains(&k) {
+            continue;
+        }
+        seen.push(k);
+        out.push(json!({ "email": a.email, "name": a.name, "answer": a.partstat.to_lowercase(), "organizer": false }));
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out
+}
+
 fn all_mine(emails: Vec<String>, login: &str, known: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for e in emails.into_iter().chain(Some(login.to_string())).chain(known.iter().cloned()) {
@@ -1428,6 +1456,21 @@ mod tests {
 
     /// The addresses that are you, for adding and answering alike: sender addresses, the calendar login and what the
     /// calendar server knows you by; an organizer behind a group counts.
+    /// The banner's list: the organizer first and once (Exchange lists it as an attendee too), then each one invited
+    /// with their answer.
+    #[test]
+    fn who_is_invited() {
+        let e = &ics::parse_ics("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:u\r\nORGANIZER;CN=Ani K:mailto:Ani@Iver.example\r\n\
+            ATTENDEE;CN=Ani K;PARTSTAT=ACCEPTED:mailto:ani@iver.example\r\nATTENDEE;CN=Andre Hansen;PARTSTAT=NEEDS-ACTION:mailto:andre@x.org\r\n\
+            ATTENDEE;PARTSTAT=ACCEPTED:mailto:mikael@x.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").events[0];
+        let p = people(e);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0], json!({ "email": "ani@iver.example", "name": "Ani K", "answer": "", "organizer": true }));
+        assert_eq!(p[1]["name"], "Andre Hansen");
+        assert_eq!(p[1]["answer"], "needs-action");
+        assert_eq!(p[2], json!({ "email": "mikael@x.org", "name": "", "answer": "accepted", "organizer": false }));
+    }
+
     #[test]
     fn you_organized_it_in_any_form_and_under_any_of_your_addresses() {
         let mine = all_mine(vec!["me@x.org".into()], "Login@Cloud.example", &["Cal@Cloud.example".into(), "me@x.org".into()]);
