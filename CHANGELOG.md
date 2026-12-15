@@ -26,6 +26,10 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Changed
 
+- **⌘R / Ctrl+R no longer reloads the app** (which threw away anything not yet saved). In Mail it replies, as in Apple
+  Mail, Outlook and Thunderbird, and ⇧⌘R / Ctrl+Shift+R replies to all; in Calendar, Contacts and Tasks it refreshes.
+  Ctrl+Shift+R and F5 no longer reload the window on Windows either. Reloading a window that has gone wrong is now Help →
+  Reload Window.
 - **Linux license papers.** The AppImage carries the full license texts of every library it bundles (bzip2, PCRE and
   libcap2 were named but not included) and its own notices file; the .deb and .rpm no longer list Ubuntu libraries they
   don't carry. Each release has one more file, `Brevduva-<version>-appimage-packages.txt`, with the exact Ubuntu

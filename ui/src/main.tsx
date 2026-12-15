@@ -24,6 +24,11 @@ function show(tree: () => ReactNode) {
   });
 }
 installModalFocus();
+// ⌘R / Ctrl+R is Reply in Mail and Refresh in Calendar, Contacts and Tasks (their own handlers), never the web view's
+// reload, which would throw away what isn't saved yet; nor are Ctrl+Shift+R and F5 (WebView2 on Windows reloads on them)
+window.addEventListener("keydown", (e) => {
+  if (e.key === "F5" || ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "r")) e.preventDefault();
+});
 
 // "Open in a new window" (popout.ts): this page is the composer only, Settings only, or one message only
 const params = new URLSearchParams(location.search);
