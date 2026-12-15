@@ -6,6 +6,38 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-15
+
+### Security
+
+- **Mail your server couldn't confirm** is no longer treated as coming from someone you know. When the account's mail
+  server checked a message and didn't confirm its From address, the message gets a "Not verified" tag in the list and a
+  warning in the reader, isn't announced as Important, and doesn't count as from a person. Accounts whose server never
+  confirms senders, mail stored before this update, and your own Sent and Drafts behave as before.
+- **Conversations and mute.** Only mail from you, or with a confirmed sender, can join two existing conversations into
+  one. Other mail joins at most the conversation it replies to, and a mute can no longer spread through it.
+- **S/MIME signatures say when revocation wasn't checked.** Brevduva never asks a certificate authority online whether
+  a certificate was withdrawn (that would tell them who writes to you). On Windows and Linux, and for certificates kept
+  in your contacts, a good signature now says so in one calm line; the banner stays green. Chains macOS checked keep
+  plain "Valid".
+- **Limits on what a server can make the app hold.** One IMAP answer may be at most 256 MB and one command at most 1 GB
+  in all, far above any real mailbox; over that, the command stops with a clear error. Old vCalendar 1.0 invitations
+  with many folded lines no longer slow the app down.
+
+### Changed
+
+- **Linux license papers.** The AppImage carries the full license texts of every library it bundles (bzip2, PCRE and
+  libcap2 were named but not included) and its own notices file; the .deb and .rpm no longer list Ubuntu libraries they
+  don't carry. Each release has one more file, `Brevduva-<version>-appimage-packages.txt`, with the exact Ubuntu
+  package versions in the AppImage, and CI fails if the bundled libraries and the notices drift apart.
+- **Release signing can wait for an approval.** The release job that signs the packages runs in a GitHub environment
+  named `release`, which can require the maintainer's approval (docs/releasing-tauri.md).
+
+### Note
+
+- 1.3.1 adds to the database, so after it has opened your data folder, 1.3.0 refuses to open it ("made by a newer
+  Brevduva"). Update instead of going back.
+
 ## [1.3.0] - 2026-12-14
 
 ### Changed
@@ -802,7 +834,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.1
 [1.3.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.0
 [1.2.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9
 [1.2.8]: https://github.com/martindahlswe/brevduva/releases/tag/v1.2.8
