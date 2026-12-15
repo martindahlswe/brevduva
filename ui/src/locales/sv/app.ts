@@ -46,6 +46,7 @@ const sv: Catalogue = {
   "Show the reading pane": "Visa läsfönstret",
   "Hide the reading pane": "Dölj läsfönstret",
   "A change made offline could not be made on the mail server ({action}): {error}": "En ändring som gjordes offline kunde inte göras på e-postservern ({action}): {error}",
+  "The mail server of {account} says: {text}": "E-postservern för {account} meddelar: {text}",
   "The key that protects your stored passwords is kept in a file in Brevduva's data folder, because this computer's keychain could not be used. Brevduva works as before and tries to move the key into the keychain each time it starts. Until then, anyone with a copy of the data folder could read your stored passwords.": "Nyckeln som skyddar dina sparade lösenord ligger i en fil i Brevduvas datamapp, eftersom datorns nyckelring inte kunde användas. Brevduva fungerar som vanligt och försöker flytta nyckeln till nyckelringen varje gång appen startar. Tills dess kan den som har en kopia av datamappen läsa dina sparade lösenord.",
   // ---- the outbox: sending, undo, failures (App.tsx, popout.ts)
   "“{subject}” is not sent yet: {error} {retry}.": "”{subject}” är inte skickat än: {error} {retry}.",

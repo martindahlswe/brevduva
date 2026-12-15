@@ -70,7 +70,7 @@ export function useMenuBar(accounts: AccountSummary[], loaded: boolean, current:
     const timers = new Map<string, ReturnType<typeof setTimeout>>();
     const synced = (e: Event) => {
       const id = String((e as CustomEvent).detail?.accountId ?? "");
-      if (!id || (e as CustomEvent).detail?.type === "outbox" || (e as CustomEvent).detail?.type === "search") return;
+      if (!id || (e as CustomEvent).detail?.type === "outbox" || (e as CustomEvent).detail?.type === "search" || (e as CustomEvent).detail?.type === "alert") return;
       clearTimeout(timers.get(id));
       timers.set(id, setTimeout(() => loadInboxes.current(id), 500)); // bursts of syncs: once
     };

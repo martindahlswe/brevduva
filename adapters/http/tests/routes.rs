@@ -32,7 +32,7 @@ async fn refuses_requests_without_the_token_or_with_another() {
     let app = router(core, Some(TOKEN.into()));
     let wrong = format!("{}!", &TOKEN[..TOKEN.len() - 1]);
     for token in [None, Some("wrong"), Some(wrong.as_str())] {
-        for path in ["/api/health", "/api/auth/me", "/api/events", "/api/accounts"] {
+        for path in ["/api/health", "/api/auth/me", "/api/events", "/api/alerts", "/api/accounts"] {
             let r = app.clone().oneshot(get(path, token)).await.unwrap();
             assert_eq!(r.status(), StatusCode::FORBIDDEN, "{path} with {token:?}");
             assert_eq!(json(r).await, serde_json::json!({ "error": "This request did not come from the app", "code": "desktop" }));
@@ -89,6 +89,15 @@ async fn streams_events_as_ncmail_does() {
     assert_eq!(frame(&mut body).await, "data: {\"type\":\"sync\",\"accountId\":\"4\",\"folderId\":\"12\"}\n\n");
     core.publish(Event::Outbox { account_id: "4".into() });
     assert_eq!(frame(&mut body).await, "data: {\"type\":\"outbox\",\"accountId\":\"4\"}\n\n");
+}
+
+/// The mail servers' alerts of this run, for a window that starts listening later: none yet.
+#[tokio::test]
+async fn alerts_for_a_window_that_opens_later() {
+    let (core, _dir) = core().await;
+    let r = router(core, Some(TOKEN.into())).oneshot(get("/api/alerts", Some(TOKEN))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(json(r).await, serde_json::json!([]));
 }
 
 #[tokio::test]

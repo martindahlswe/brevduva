@@ -26,6 +26,13 @@ All notable changes to Brevduva are documented here. The format follows
 - **Sending works on iPhone and iPad with TLS and STARTTLS.** The outgoing server's certificate is now checked the same
   way as the incoming server's, by the system itself. On the Mac, Windows and Linux the system's certificates are
   trusted as before.
+- **Encrypted mail shows its real subject.** Thunderbird, Delta Chat and other programs can encrypt the subject and
+  send "..." in its place. Brevduva now shows the subject (and To, Cc and date) from inside the encrypted or signed
+  message, and the message list shows the real subject once the message has been opened.
+- **Sign-in problems say why.** When the mail server refuses a sign-in and gives a reason (an app password is needed,
+  the mailbox is unavailable right now, the password has expired), you see that reason instead of "check the password".
+- **Notices from the mail server are shown.** A message the mail server asks to be shown to you, such as planned
+  maintenance or a nearly full mailbox, now appears as a notice in the window, once per account.
 
 ## [1.3.2] - 2026-12-15
 
