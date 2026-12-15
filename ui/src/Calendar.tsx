@@ -231,8 +231,9 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   const answer = async (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => {
     setSelected({ ...e, myStatus: a });
     try {
-      await api(`/calendar/event/answer?id=${encodeURIComponent(e.id)}`, { method: "POST", body: JSON.stringify({ answer: a }) });
+      const r = await api<{ invitationError?: string } | undefined>(`/calendar/event/answer?id=${encodeURIComponent(e.id)}`, { method: "POST", body: JSON.stringify({ answer: a }) });
       toast({ kind: "success", message: a === "ACCEPTED" ? t("You are going") : a === "TENTATIVE" ? t("You answered maybe") : t("You are not going") });
+      if (r?.invitationError) toast({ kind: "error", ttl: 15000, message: serverText(r.invitationError) });
       loadEvents();
     } catch (err: any) { setSelected(e); toast({ kind: "error", message: err.message }); }
   };

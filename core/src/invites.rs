@@ -257,9 +257,25 @@ fn uid_in_answer(body: &str, answered_from: &str, calendar: &str, uid: &str) -> 
     })
 }
 
+/// One invitation in a message, as iCalendar.
+struct InvitePart {
+    ics: String,
+    /// What the mail says it is for (upper case, "" when it doesn't say): an iCalendar part's Content-Type `method`
+    /// (RFC 6047 §2.4), or for Outlook's winmail.dat the kind of meeting message it is.
+    declared: String,
+}
+
+/// Whether an invitation may be added by itself, as mail comes in: only a scheduling message (RFC 6047), whose part
+/// says it is one with a `method` that matches the METHOD inside. A plain attached .ics (a ticket, a booking, a file
+/// someone shares: no METHOD, or PUBLISH) waits for the Add to calendar button. An answer to an invitation you sent
+/// (REPLY) is put on your event.
+fn scheduling_message(declared: &str, method: &str) -> bool {
+    !declared.is_empty() && declared.eq_ignore_ascii_case(method) && ["REQUEST", "CANCEL", "REPLY"].contains(&declared)
+}
+
 /// The invitations in a message's source (iCalendar, vCalendar 1.0 or Outlook's winmail.dat), each as iCalendar, with
 /// who sent it and whether the receiving server (one of the `trusted` authserv-ids) proved that.
-fn read_message(raw: &[u8], trusted: &[String]) -> (Vec<String>, String, bool) {
+fn read_message(raw: &[u8], trusted: &[String]) -> (Vec<InvitePart>, String, bool) {
     let parsed = mail_parser::MessageParser::default().parse(raw);
     let list = |a: Option<mail_parser::AddressList<'_>>| -> Vec<Addr> {
         a.map(|l| l.mailboxes().filter_map(|m| m.address().filter(|e| !e.is_empty()).map(|e| Addr { email: e.to_string(), name: m.name().unwrap_or_default().to_string() })).collect())
@@ -281,14 +297,16 @@ fn read_message(raw: &[u8], trusted: &[String]) -> (Vec<String>, String, bool) {
             let text = String::from_utf8_lossy(&a.content).into_owned();
             let ics = if invite::vcal::is_vcalendar1(&text) { invite::vcal::from_vcalendar(&text, people.from.as_ref()) } else { text };
             if !ics.is_empty() {
-                out.push(ics);
+                out.push(InvitePart { ics, declared: a.method });
             }
         } else if mail_invite::is_tnef_part(&a.content_type, &a.filename)
             // not a TNEF stream that can be read: no invitation in it
             && let Ok(ics) = invite::tnef::tnef_to_ics(&a.content, &people)
             && !ics.is_empty()
         {
-            out.push(ics);
+            // a winmail.dat says what it is by its message class (a meeting request, a cancellation), read into METHOD
+            let declared = ics::parse_ics(&ics).method;
+            out.push(InvitePart { ics, declared });
         }
     }
     (out, sender, verified)
@@ -509,9 +527,10 @@ impl Core {
 
     /// Puts one invitation (a whole .ics) into the calendar. The manual button (and answering from the message) also
     /// re-adds what you deleted and accepts changes from anyone ([`How`]). Automatic changes to an event already in the
-    /// calendar are only applied when they come from its organizer, proven by the receiving server (RFC 5546).
+    /// calendar are only applied when they come from its organizer, proven by the receiving server (RFC 5546), and a new
+    /// event is only added by itself when the message's sender isn't unconfirmed (`confirmed`, see senders.rs).
     #[allow(clippy::too_many_arguments)]
-    async fn import_ics(&self, link: &Link, text: &str, mine: &[String], message_id: Option<i64>, how: How, sender: &str, verified: bool) -> Result<ImportResult, Error> {
+    async fn import_ics(&self, link: &Link, text: &str, mine: &[String], message_id: Option<i64>, how: How, sender: &str, verified: bool, confirmed: bool) -> Result<ImportResult, Error> {
         let force = how != How::Auto;
         let parsed = ics::parse_ics(text);
         let method = if parsed.method.is_empty() { "PUBLISH".to_string() } else { parsed.method.clone() };
@@ -520,6 +539,24 @@ impl Core {
         let org_of = |e: &ics::IcsEvent| e.organizer.as_ref().map(|o| o.email.clone()).unwrap_or_default();
         if parsed.events.iter().any(|e| e.uid != ev.uid || org_of(e) != org_of(ev)) {
             return Ok(skipped("the invitation mixes different events", uid));
+        }
+        // an answer to an invitation you mailed: put on your event, when it comes from the one who answers (as the
+        // receiving server proved, unless you apply it with the button)
+        if method == "REPLY" {
+            let from = sender.to_lowercase();
+            if !parsed.events.iter().all(|e| e.attendees.iter().any(|a| a.email.eq_ignore_ascii_case(&from))) {
+                return Ok(skipped("an answer not sent by the person who answers", uid));
+            }
+            if !organized_by(&parsed.events, mine) {
+                return Ok(skipped("an answer to an invitation of someone else's", uid));
+            }
+            if how == How::Auto && !(verified || confirmed) {
+                return Ok(skipped(UNCONFIRMED_SENDER, uid));
+            }
+            return Ok(match self.apply_mailed_reply(text, &ev.uid, &from).await? {
+                Ok(()) => ImportResult { action: "updated", reason: None, uid: Some(ev.uid.clone()) },
+                Err(why) => skipped(why, uid),
+            });
         }
         if !["REQUEST", "PUBLISH", "CANCEL"].contains(&method.as_str()) {
             return Ok(skipped(format!("{} messages are not added", method.to_lowercase()), uid));
@@ -568,6 +605,11 @@ impl Core {
         }
         if tagged.is_none() && cancel {
             return Ok(skipped("cancelled, and it was never in your calendar", uid));
+        }
+        // a new event by itself only from a sender the receiving server confirmed: anyone can write any From address,
+        // and the calendar is no place for someone else's spam
+        if tagged.is_none() && !force && !confirmed {
+            return Ok(skipped(UNCONFIRMED_SENDER, uid));
         }
         // answering from a message acts on the event in the calendar only when it is the same organizer's
         if let (Some((existing, _)), How::Answer) = (&tagged, how)
@@ -635,14 +677,23 @@ impl Core {
         if parts.is_empty() {
             return Ok(Vec::new());
         }
+        // whether the account's server left the sender unconfirmed (worked out as the message was mirrored: senders.rs)
+        let unconfirmed = match message_id {
+            Some(id) if how == How::Auto => self.read(move |c| c.query_row("select unverified from messages where id = ?1", [id], |r| r.get::<_, bool>(0)).optional()).await?.unwrap_or(false),
+            _ => false,
+        };
         let mine = self.invite_mine(link).await?;
         let mut out = Vec::new();
-        for (n, t) in parts.iter().enumerate() {
+        for (n, p) in parts.iter().enumerate() {
             if n >= parts_to_add(parts.len(), how) {
                 out.push(skipped(format!("only the first {AUTO_PARTS} invitations in a message are added by themselves; use Add to calendar for the rest"), None));
                 continue;
             }
-            out.push(self.import_ics(link, t, &mine, message_id, how, &sender, verified).await?);
+            if how == How::Auto && !scheduling_message(&p.declared, &ics::parse_ics(&p.ics).method) {
+                out.push(skipped(NOT_SCHEDULING, None));
+                continue;
+            }
+            out.push(self.import_ics(link, &p.ics, &mine, message_id, how, &sender, verified, !unconfirmed).await?);
         }
         Ok(out)
     }
@@ -1147,7 +1198,7 @@ impl Core {
         let m = self.load_message(id).await?;
         let raw = self.fetch_raw(&m).await?;
         let (parts, _, _) = read_message(&raw, &[]);
-        Ok((m, raw, parts))
+        Ok((m, raw, parts.into_iter().map(|p| p.ics).collect()))
     }
 
     /// `GET /api/messages/:id/invite`: the invitation in a message, and where it stands in your calendar.
@@ -1241,7 +1292,7 @@ impl Core {
         let raw = self.fetch_raw(&m).await?;
         let trusted = self.trusted_authserv_ids(&m.account_id).await?;
         let (parts, sender, verified) = read_message(&raw, &trusted);
-        let parsed = parts.iter().map(|p| ics::parse_ics(p)).find(|p| !p.events.is_empty()).ok_or_else(|| refuse(Refusal::BadInput, "This message has no invitation to answer."))?;
+        let parsed = parts.iter().map(|p| ics::parse_ics(&p.ics)).find(|p| !p.events.is_empty()).ok_or_else(|| refuse(Refusal::BadInput, "This message has no invitation to answer."))?;
         let e = &parsed.events[0];
         if parsed.method == "CANCEL" || e.status == "CANCELLED" {
             return Err(refuse(Refusal::BadInput, "This invitation was cancelled, so there is nothing to answer."));
@@ -1282,10 +1333,21 @@ impl Core {
         // recorded like an answer given in the calendar: the message is marked read and moved from the inbox to Trash
         let row = ImportRow { message_id: Some(m.id), ..imp };
         let answer = self.sync_answer(&link, &row, &mine).await?;
-        Ok(json!({ "answer": answer }))
+        let mut out = json!({ "answer": answer });
+        // the organizer is told: by the calendar server when it schedules for you, else by mail from here
+        let r = match self.scheduling_at(&link.sched_key, &link.creds, &link.sched_home).await {
+            Ok(s) => self.send_reply(&updated, &mine, Some(&s), false, link.collection_id.as_deref(), Some(&m.account_id)).await,
+            Err(e) if e.unreachable => Err(format!("the calendar server could not be asked whether it sends it itself ({}).", e.message)),
+            // a server that doesn't answer the question doesn't send answers by itself (as in invite_mine)
+            Err(_) => self.send_reply(&updated, &mine, None, false, link.collection_id.as_deref(), Some(&m.account_id)).await,
+        };
+        crate::calendar::reply_outcome(r, &mut out);
+        Ok(out)
     }
 }
 
+const NOT_SCHEDULING: &str = "not sent as an invitation (a calendar file, or a mismatched method); use Add to calendar to add it";
+const UNCONFIRMED_SENDER: &str = "the sender is not confirmed by your mail server; use Add to calendar to add it";
 const OTHER_ORGANIZER: &str = "the event in your calendar has another organizer; use Add to calendar to replace it";
 const OTHER_ORGANIZER_ANSWER: &str = "The event in your calendar has another organizer than this invitation, so it is not answered from here. Answer it in the calendar instead.";
 const NOT_FROM_ORGANIZER: &str = "The event in your calendar did not come from this message, and the message isn't proven to come from its organizer. Answer it in the calendar instead.";
@@ -1334,6 +1396,28 @@ fn answered_to(trash: Option<i64>, archive: Option<i64>) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a scheduling message is added by itself: its part says REQUEST or CANCEL (or REPLY, an answer to yours) with
+    /// `method`, and that matches the METHOD inside. A plain .ics file waits for the button.
+    #[test]
+    fn only_scheduling_messages_are_added_by_themselves() {
+        assert!(scheduling_message("REQUEST", "REQUEST") && scheduling_message("CANCEL", "cancel") && scheduling_message("REPLY", "REPLY"));
+        assert!(!scheduling_message("", "REQUEST"), "an attached file without a method");
+        assert!(!scheduling_message("REQUEST", "CANCEL"), "the part and the content disagree");
+        assert!(!scheduling_message("PUBLISH", "PUBLISH") && !scheduling_message("", ""));
+        let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261201T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let raw = format!(
+            "From: a@x.test\r\nTo: b@y.test\r\nSubject: hi\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+             --b\r\nContent-Type: text/plain\r\n\r\nhello\r\n\
+             --b\r\nContent-Type: text/calendar; charset=utf-8; method=request\r\n\r\n{ics}\
+             --b\r\nContent-Type: application/octet-stream; name=\"ticket.ics\"\r\nContent-Disposition: attachment; filename=\"ticket.ics\"\r\n\r\n{ics}--b--\r\n"
+        );
+        let (parts, sender, verified) = read_message(raw.as_bytes(), &[]);
+        assert_eq!(parts.iter().map(|p| p.declared.as_str()).collect::<Vec<_>>(), ["REQUEST", ""]);
+        assert_eq!((sender.as_str(), verified), ("a@x.test", false));
+        assert!(scheduling_message(&parts[0].declared, &ics::parse_ics(&parts[0].ics).method));
+        assert!(!scheduling_message(&parts[1].declared, &ics::parse_ics(&parts[1].ics).method));
+    }
 
     #[test]
     fn answered_invitations_leave_the_inbox() {

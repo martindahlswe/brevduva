@@ -473,6 +473,7 @@ export const PATTERNS: [RegExp, string][] = [
   [/^Cannot encrypt: no (.+) for (.+)\. Import their (.+) under Settings > \(account\) > Encryption, or turn encryption off\.$/, "Kan inte kryptera: ingen $1 för $2. Importera deras $3 under Inställningar > (konto) > Kryptering, eller stäng av krypteringen."],
   [/^You have no valid (.+) for (.+), so this message cannot be signed\. Add one under Settings > \(account\) > Encryption\.$/, "Du har ingen giltig $1 för $2, så meddelandet kan inte signeras. Lägg till en under Inställningar > (konto) > Kryptering."],
   [/^The people invited were not emailed: (.+)$/, "De inbjudna fick inget e-postmeddelande: $1"],
+  [/^The organizer was not emailed your answer: (.+)$/, "Organisatören fick inte ditt svar per e-post: $1"],
 
   // ---- folders and messages
   [/^Inbox is a special folder and cannot be renamed\.$/, "Inkorgen är en specialmapp och kan inte byta namn."],
