@@ -95,7 +95,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
   return (
     <div className={`sec ${cancelled ? "bad" : "ok"}`} style={{ alignItems: "center", flexWrap: "wrap" }}>
       <Icon name="calendar" size={18} />
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ flex: "1 1 280px", minWidth: 0 }}>
         <b>{cancelled ? t("Cancelled: {title}", { title: inv.summary || t("(no title)") }) : t("Invitation: {title}", { title: inv.summary || t("(no title)") })}</b>
         <div className="hint">{when(inv)}{place ? ` · ${place}` : ""}{inv.organizer ? " · " + t("from {who}", { who: inv.organizer.name || inv.organizer.email }) : ""}{inv.attendees > 1 && !inv.invited?.length ? " · " + tn("{count} person", "{count} people", inv.attendees) : ""}
           {inv.invited && inv.invited.length > 0 && <>{" · "}<button className="btn link inline" style={{ font: "inherit" }} aria-expanded={showPeople} onClick={() => setShowPeople((v) => !v)}>{tn("{count} person", "{count} people", inv.invited.length)}</button></>}
