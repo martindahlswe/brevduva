@@ -13,8 +13,7 @@ export type UpdateState =
 export type Notice =
   | { kind: "available"; version: string; current: string }   // this copy cannot update itself: the user downloads it
   | { kind: "ready"; version: string }                        // downloaded and checked: installed when the app quits
-  | { kind: "updated"; version: string; highlights: string[] } // shown once, on the first start of a new version
-  | { kind: "appimage"; version: string };                    // Tauri app run as an AppImage: no more AppImages after it
+  | { kind: "updated"; version: string; highlights: string[] }; // shown once, on the first start of a new version
 
 /** The notice's identity: Later or Close hides it until the notice changes to another one. */
 export const noticeKey = (n: Notice) => `${n.kind}:${n.version}`;
