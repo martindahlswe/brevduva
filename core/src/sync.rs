@@ -342,6 +342,50 @@ impl Core {
         Ok(())
     }
 
+    /// Every folder of the account brought up to date, one after another on one connection: for when the server
+    /// says it dropped change notices it couldn't keep up with (NOTIFY's NOTIFICATIONOVERFLOW), so any folder may have
+    /// changed unannounced. The folder list first; folders that can't be opened or read are left out, and a lost
+    /// connection leaves the rest to the next sync.
+    pub(crate) async fn sync_every_folder(&self, account_id: &str) -> Result<(), Error> {
+        let id = account_id.to_string();
+        self.once(format!("all:{id}"), || async {
+            self.send_queued(&id).await;
+            let (imap, _) = self.account_servers(&id).await?;
+            let mut s = Session::open(&imap).await.map_err(refused)?;
+            let list_changed = self.sync_folder_list(&mut s, &imap, &id).await?;
+            let (store, account) = (self.store.clone(), id.clone());
+            let folders: Vec<Position> = blocking(move || {
+                store.with(|c| {
+                    let mut q = c.prepare(
+                        "select * from folders where account_id = ?1 and selectable and open_refused_at is null
+                           and unavailable_at is null and (rights is null or instr(rights, 'r') > 0)
+                         order by special_use = '\\Inbox' desc, path",
+                    )?;
+                    q.query_map([&account], position)?.collect::<rusqlite::Result<Vec<_>>>()
+                })
+            })
+            .await?
+            .map_err(sql)?;
+            for p in folders {
+                let fid = p.id.to_string();
+                match self.sync_folder_safe(&mut s, p).await {
+                    Ok(true) => self.publish(Event::Sync { account_id: id.clone(), folder_id: Some(fid) }),
+                    Ok(false) => {}
+                    Err(e) if is_lost(&e) => break,
+                    Err(_) => {}
+                }
+            }
+            self.note_alerts(&id, &mut s);
+            s.logout().await;
+            if list_changed {
+                self.publish(Event::Sync { account_id: id.clone(), folder_id: None });
+            }
+            self.prefetch_bodies(&id);
+            Ok(())
+        })
+        .await
+    }
+
     /// One folder, from the server.
     pub async fn sync_folder(&self, folder_id: &str) -> Result<(), Error> {
         let fid = folder_id.parse::<i64>().unwrap_or(-1);
@@ -750,9 +794,12 @@ impl Core {
         };
         let (mut window_start, mut older) = (f.window_start, f.unsynced_older);
         let mut inserted = 0usize;
-        let mut next_uid = i64::from(sel.uid_next);
+        // a server that leaves UIDNEXT out of its answer (it must send it, but some old ones don't): unknown, so new mail
+        // is looked for every time, from just past the newest UID known
+        let uid_next_known = sel.uid_next > 0;
+        let mut next_uid = if uid_next_known { i64::from(sel.uid_next) } else { max_uid + 1 };
         // 1) new messages, newest first so the top of the list fills in first
-        if sel.exists > 0 && i64::from(sel.uid_next) > max_uid + 1 {
+        if sel.exists > 0 && (!uid_next_known || i64::from(sel.uid_next) > max_uid + 1) {
             let mut fresh: Vec<u32>;
             if had == 0 {
                 let months = self.sync_window(&f.account_id).await?.months.unwrap_or(DEFAULT_MONTHS);
@@ -1276,6 +1323,70 @@ fn locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that leaves UIDNEXT out when a folder is opened: new mail is still looked for (from just past the
+    /// newest UID known), and the next UID kept is the real one, not 0.
+    #[tokio::test]
+    async fn new_mail_is_found_without_uidnext() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut io = BufReader::new(tcp);
+                    io.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+                    let mut line = String::new();
+                    while io.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let (tag, rest) = line.trim_end().split_once(' ').unwrap_or(("*", ""));
+                        let (tag, rest) = (tag.to_string(), rest.to_ascii_uppercase());
+                        log.lock().unwrap().push(rest.clone());
+                        let answer = if rest.starts_with("CAPABILITY") {
+                            format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("SELECT") {
+                            // EXISTS and UIDVALIDITY, no UIDNEXT
+                            format!("* 1 EXISTS\r\n* OK [UIDVALIDITY 100] ok\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("UID SEARCH") {
+                            format!("* SEARCH 5\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("LOGOUT") {
+                            format!("* BYE\r\n{tag} OK bye\r\n")
+                        } else {
+                            format!("{tag} OK done\r\n")
+                        };
+                        if io.get_mut().write_all(answer.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', ?1, 'none', 'u', ?2, '127.0.0.1', 1, 'none', 'u', ?2, 0)",
+                rusqlite::params![port, pw],
+            )?;
+            c.execute_batch(
+                "insert into folders (id, account_id, path, name, special_use, uidvalidity, selectable) values (1, 'a', 'INBOX', 'INBOX', '\\Inbox', 100, 1);
+                 insert into messages (id, folder_id, uid, date) values (10, 1, 5, 0);",
+            )
+        })
+        .await
+        .unwrap();
+        core.sync_folder("1").await.unwrap();
+        assert!(seen.lock().unwrap().iter().any(|c| c == "UID SEARCH UID 6:*"), "{:?}", seen.lock().unwrap());
+        let next: Option<i64> = core.read(|c| c.query_row("select uidnext from folders where id = 1", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(next, Some(6));
+    }
 
     #[test]
     fn two_drops_in_a_day_quarantine_a_folder_for_a_week() {

@@ -125,6 +125,62 @@ const MAX_COMMAND_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const LOGIN_DISABLED: &str =
     "The mail server doesn't accept a password on an unencrypted connection. Choose TLS or STARTTLS for it under Security.";
 
+/// Said when the server takes a password only in a way Brevduva doesn't offer (it disabled LOGIN and lists no
+/// AUTH=PLAIN, even on an encrypted connection).
+pub(crate) const NO_PASSWORD_WAY: &str =
+    "The mail server doesn't accept a user name and password in a way Brevduva supports.";
+
+/// Most answers in a row the server may send that can't be read (skipped one by one) before the connection is given
+/// up as broken.
+const MAX_UNREADABLE: usize = 100;
+
+/// How a password goes to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignIn {
+    /// AUTHENTICATE PLAIN (RFC 4616): UTF-8, and what servers list first.
+    Plain,
+    /// The classic LOGIN command.
+    Login,
+}
+
+/// How to sign in, from what the server lists before signing in: AUTHENTICATE PLAIN where it lists AUTH=PLAIN, else
+/// LOGIN. A server that says LOGINDISABLED takes no LOGIN (RFC 9051 §6.2.3), and on an unencrypted connection it is
+/// asking for no password at all: nothing is sent then.
+pub(crate) fn sign_in_way(caps: &[String], encrypted: bool) -> Result<SignIn, ImapError> {
+    let has = |c: &str| caps.iter().any(|x| x == c);
+    if has("LOGINDISABLED") {
+        if !encrypted {
+            return Err(ImapError::Refused(LOGIN_DISABLED.into()));
+        }
+        if !has("AUTH=PLAIN") {
+            return Err(ImapError::Refused(NO_PASSWORD_WAY.into()));
+        }
+    }
+    Ok(if has("AUTH=PLAIN") { SignIn::Plain } else { SignIn::Login })
+}
+
+/// The PLAIN message (RFC 4616): no separate identity to act as, then the user name and the password, each after a
+/// NUL byte.
+pub(crate) fn plain_message(user: &str, password: &str) -> Vec<u8> {
+    let mut m = Vec::with_capacity(user.len() + password.len() + 2);
+    m.push(0);
+    m.extend_from_slice(user.as_bytes());
+    m.push(0);
+    m.extend_from_slice(password.as_bytes());
+    m
+}
+
+/// The app's version, as released (the repository's package.json, which every release sets; the Rust crates keep a
+/// version of their own). Said in ID.
+pub(crate) fn app_version() -> String {
+    let package = include_str!("../../../package.json");
+    package
+        .split_once("\"version\"")
+        .and_then(|(_, rest)| rest.split('"').nth(1))
+        .unwrap_or(env!("CARGO_PKG_VERSION"))
+        .to_string()
+}
+
 /// A signed-in connection.
 pub struct Session {
     stream: Stream,
@@ -147,6 +203,10 @@ pub struct Session {
     max_untagged: usize,
     /// [`MAX_COMMAND_BYTES`]; lower in tests.
     max_command_bytes: u64,
+    /// Answers in a row that couldn't be read (see [`MAX_UNREADABLE`]).
+    unreadable: usize,
+    /// The start of the last answer that couldn't be read, to tell whether it was a command's final answer.
+    skipped: Vec<u8>,
 }
 
 /// imap-next's client, counting the bytes the server has sent (for [`MAX_COMMAND_BYTES`]). Derefs to the client.
@@ -221,19 +281,13 @@ impl Session {
             if s.capabilities.is_empty() {
                 s.ask_capabilities().await?;
             }
-            // the server takes no password on this connection (RFC 9051 §6.2.3: LOGIN must not be sent)
-            if s.has("LOGINDISABLED") {
-                return Err(ImapError::Refused(LOGIN_DISABLED.into()));
-            }
+            let how = sign_in_way(&s.capabilities, server.security != Security::None)?;
             if !plain_ok {
                 return Err(ImapError::Refused(crate::plain_password_refused(WHAT, &server.host)));
             }
-            let login = CommandBody::login(server.username.clone(), server.password.clone()).map_err(|_| {
-                ImapError::Refused("The user name or password has characters the mail server can't be sent.".into())
-            })?;
             // what a server supports may change on signing in (RFC 9051 §7.1.2): learnt anew, from its OK or by asking
-            let ok = match s.run_status(login).await? {
-                Ok((_, ok)) => ok,
+            let ok = match s.sign_in(how, &server.username, &server.password).await? {
+                Ok(ok) => ok,
                 Err(no) => {
                     let code = no.code.as_ref().map(code_name).unwrap_or_default();
                     // an alert sent just before the refusal is the reason when the refusal itself gives none
@@ -249,7 +303,88 @@ impl Session {
         if s.capabilities.is_empty() || !s.capabilities.iter().any(|c| c.starts_with("IMAP4")) {
             s.ask_capabilities().await?;
         }
+        s.send_id().await?;
         Ok(s)
+    }
+
+    /// Signs in the way chosen: the final answer, OK or the refusal.
+    async fn sign_in(&mut self, how: SignIn, user: &str, password: &str) -> Result<Result<StatusBody<'static>, StatusBody<'static>>, ImapError> {
+        if how == SignIn::Plain {
+            match self.authenticate_plain(user, password).await? {
+                // a server that lists AUTH=PLAIN but can't parse the command: the classic LOGIN is tried once
+                Err(no) if no.kind == StatusKind::Bad && no.code.is_none() && !self.has("LOGINDISABLED") => {}
+                done => return Ok(done),
+            }
+        }
+        let login = CommandBody::login(user.to_string(), password.to_string()).map_err(|_| {
+            ImapError::Refused("The user name or password has characters the mail server can't be sent.".into())
+        })?;
+        Ok(self.run_status(login).await?.map(|(_, ok)| ok))
+    }
+
+    /// AUTHENTICATE PLAIN (RFC 4616): the user name and password as UTF-8, in the command itself where the server
+    /// takes that (SASL-IR, RFC 4959), else after its go-ahead.
+    async fn authenticate_plain(&mut self, user: &str, password: &str) -> Result<Result<StatusBody<'static>, StatusBody<'static>>, ImapError> {
+        use imap_next::imap_types::auth::{AuthMechanism, AuthenticateData};
+        let message = plain_message(user, password);
+        let at_once = self.has("SASL-IR");
+        let body = if at_once {
+            CommandBody::authenticate_with_ir(AuthMechanism::Plain, message.clone())
+        } else {
+            CommandBody::authenticate(AuthMechanism::Plain)
+        };
+        let tag = self.tag();
+        self.client.enqueue_command(Command { tag, body });
+        self.unreadable = 0;
+        let mut sent = at_once;
+        loop {
+            let Some(event) = self.next_event().await? else { continue };
+            match event {
+                Event::AuthenticateContinuationRequestReceived { .. } => {
+                    // the credentials once; a second go-ahead means the server wants something PLAIN doesn't have
+                    let data = if sent { AuthenticateData::Cancel } else { AuthenticateData::r#continue(message.clone()) };
+                    sent = true;
+                    let _ = self.client.set_authenticate_data(data);
+                }
+                Event::AuthenticateStatusReceived { status, .. } => {
+                    let body = match status {
+                        Status::Tagged(t) => t.body,
+                        Status::Untagged(b) => b,
+                        Status::Bye(b) => StatusBody { kind: StatusKind::No, code: b.code, text: b.text },
+                    };
+                    return Ok(if body.kind == StatusKind::Ok {
+                        self.note_alert(body.code.as_ref(), body.text.inner());
+                        Ok(body)
+                    } else {
+                        Err(body)
+                    });
+                }
+                Event::StatusReceived { status: Status::Untagged(StatusBody { code: Some(c), text, .. }) } => {
+                    self.note_alert(Some(&c), text.inner());
+                }
+                Event::StatusReceived { status: Status::Bye(b) } => {
+                    return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// ID (RFC 2971), where the server has it: the app's name and version, nothing about the computer or the person.
+    /// Some providers keep a folder closed to clients that never said who they are. A refusal changes nothing.
+    async fn send_id(&mut self) -> Result<(), ImapError> {
+        use imap_next::imap_types::core::{IString, NString};
+        if !self.has("ID") {
+            return Ok(());
+        }
+        let pair = |k: &str, v: &str| -> Option<(IString<'static>, NString<'static>)> {
+            Some((IString::try_from(k.to_string()).ok()?, NString(Some(IString::try_from(v.to_string()).ok()?))))
+        };
+        let parameters = [pair("name", "Brevduva"), pair("version", &app_version())].into_iter().collect::<Option<Vec<_>>>();
+        match self.run_status(CommandBody::Id { parameters }).await {
+            Ok(_) | Err(ImapError::Refused(_)) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// CAPABILITY: what the server supports now.
@@ -281,7 +416,65 @@ impl Session {
             alerts: Vec::new(),
             max_untagged: MAX_UNTAGGED,
             max_command_bytes: MAX_COMMAND_BYTES,
+            unreadable: 0,
+            skipped: Vec::new(),
         }
+    }
+
+    fn tag(&mut self) -> Tag<'static> {
+        let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
+        self.next_tag += 1;
+        tag
+    }
+
+    /// The next event from the server, or `None` for an answer that couldn't be read. imap-next has dropped that
+    /// answer and goes on with the next one, so one unknown or broken line (an extension's answer the parser doesn't
+    /// know, a server's quirk) costs only itself (RFC 9051 §7: a client ignores what it doesn't understand). Too many
+    /// in a row end the connection.
+    async fn next_event(&mut self) -> Result<Option<Event>, ImapError> {
+        use imap_next::client::Error as E;
+        use imap_next::stream::Error;
+        match self.stream.next(&mut self.client).await {
+            Ok(e) => {
+                self.unreadable = 0;
+                Ok(Some(e))
+            }
+            Err(Error::State(E::MalformedMessage { discarded_bytes } | E::ExpectedCrlfGotLf { discarded_bytes })) => {
+                self.unreadable += 1;
+                if self.unreadable > MAX_UNREADABLE {
+                    return Err(ImapError::Lost(format!("The {WHAT} sent answers that couldn't be read; the connection was dropped.")));
+                }
+                let bytes = discarded_bytes.declassify();
+                // only the first line, and only its start: enough for the tag and outcome of a final answer
+                let end = bytes.iter().position(|b| *b == b'\r' || *b == b'\n').unwrap_or(bytes.len()).min(300);
+                self.skipped = bytes[..end].to_vec();
+                eprintln!("brevduva: skipped an answer from the mail server that couldn't be read ({} bytes)", bytes.len());
+                Ok(None)
+            }
+            Err(e) => Err(lost(e)),
+        }
+    }
+
+    /// The last skipped answer as the final answer of the command tagged `tag`, if that is what it was
+    /// (`B12 OK [some code this parser doesn't know] done`): its outcome and words, without the code.
+    fn skipped_final(&self, tag: &Tag<'_>) -> Option<StatusBody<'static>> {
+        use imap_next::imap_types::core::Text;
+        let line = String::from_utf8_lossy(&self.skipped);
+        let rest = line.strip_prefix(tag.inner())?.strip_prefix(' ')?;
+        let (word, words) = rest.split_once(' ').unwrap_or((rest, ""));
+        let kind = match word.to_ascii_uppercase().as_str() {
+            "OK" => StatusKind::Ok,
+            "NO" => StatusKind::No,
+            "BAD" => StatusKind::Bad,
+            _ => return None,
+        };
+        // the words after a response code this parser couldn't read
+        let words = match words.strip_prefix('[') {
+            Some(w) => w.split_once(']').map_or(words, |(_, t)| t.trim_start()),
+            None => words,
+        };
+        let text = Text::try_from(words.to_string()).or_else(|_| Text::try_from("done".to_string())).ok()?;
+        Some(StatusBody { kind, code: None, text })
     }
 
     /// What the server asked to be shown to the user since last asked: its [ALERT]s, in plain text.
@@ -355,8 +548,7 @@ impl Session {
     }
 
     async fn run_status(&mut self, body: CommandBody<'static>) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
-        let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
-        self.next_tag += 1;
+        let tag = self.tag();
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
         let mut data = Vec::new();
         let codes_from = self.untagged_codes.len();
@@ -364,8 +556,15 @@ impl Session {
         let mut untagged = 0usize;
         // bytes the server had sent before this command (see MAX_COMMAND_BYTES)
         let bytes_from = self.client.received;
+        self.unreadable = 0;
         loop {
-            let event = self.stream.next(&mut self.client).await.map_err(lost)?;
+            let Some(event) = self.next_event().await? else {
+                // an answer that couldn't be read is passed over, unless it was this command's final one
+                if let Some(body) = self.skipped_final(&tag) {
+                    return Ok(if body.kind == StatusKind::Ok { Ok((data, body)) } else { Err(body) });
+                }
+                continue;
+            };
             if self.client.received - bytes_from > self.max_command_bytes {
                 self.untagged_codes.truncate(codes_from);
                 return Err(too_much());
@@ -438,12 +637,13 @@ impl Session {
     /// Waits in IDLE on the selected folder until the server announces a change, `max` passes, or `stop` is
     /// notified; then ends IDLE (DONE) and waits for the server's OK, so the session can be used again.
     pub async fn idle(&mut self, max: std::time::Duration, stop: &tokio::sync::Notify) -> Result<IdleEnd, ImapError> {
-        let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
-        self.next_tag += 1;
+        let tag = self.tag();
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body: CommandBody::Idle });
+        self.unreadable = 0;
         // until the server says go ahead
         loop {
-            match self.stream.next(&mut self.client).await.map_err(lost)? {
+            let Some(event) = self.next_event().await? else { continue };
+            match event {
                 Event::IdleAccepted { handle: h, .. } if h == handle => break,
                 Event::IdleRejected { handle: h, status } if h == handle => {
                     let body = match status {
@@ -464,12 +664,13 @@ impl Session {
         let mut end = IdleEnd::Quiet;
         loop {
             tokio::select! {
-                e = self.stream.next(&mut self.client) => match e.map_err(lost)? {
-                    Event::DataReceived { .. } => { end = IdleEnd::Changed; break; }
-                    Event::StatusReceived { status: Status::Bye(b) } => {
+                e = self.next_event() => match e? {
+                    // something the parser couldn't read is still news from the server: looked at as a change
+                    None | Some(Event::DataReceived { .. }) => { end = IdleEnd::Changed; break; }
+                    Some(Event::StatusReceived { status: Status::Bye(b) }) => {
                         return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
                     }
-                    _ => {}
+                    Some(_) => {}
                 },
                 _ = &mut deadline => break,
                 _ = stop.notified() => { end = IdleEnd::Stopped; break; }
@@ -477,7 +678,13 @@ impl Session {
         }
         self.client.set_idle_done();
         loop {
-            match self.stream.next(&mut self.client).await.map_err(lost)? {
+            let Some(event) = self.next_event().await? else {
+                if self.skipped_final(&tag).is_some() {
+                    return Ok(end);
+                }
+                continue;
+            };
+            match event {
                 Event::DataReceived { .. } if end == IdleEnd::Quiet => end = IdleEnd::Changed,
                 Event::StatusReceived { status: Status::Tagged(t) } if t.tag == tag => return Ok(end),
                 Event::StatusReceived { status: Status::Bye(b) } => {
@@ -504,8 +711,7 @@ impl Session {
     ) -> Result<Vec<Result<Vec<Data<'static>>, ImapError>>, ImapError> {
         let mut tags = Vec::new();
         for body in bodies {
-            let tag = Tag::try_from(format!("B{}", self.next_tag)).expect("a valid tag");
-            self.next_tag += 1;
+            let tag = self.tag();
             self.client.enqueue_command(Command { tag: tag.clone(), body });
             tags.push(tag);
         }
@@ -515,8 +721,18 @@ impl Session {
         let mut untagged = 0usize;
         // bytes the server had sent before these commands (see MAX_COMMAND_BYTES)
         let bytes_from = self.client.received;
+        self.unreadable = 0;
         while out.iter().any(Option::is_none) {
-            let event = self.stream.next(&mut self.client).await.map_err(lost)?;
+            let Some(event) = self.next_event().await? else {
+                // a final answer that couldn't be read still ends its command
+                if let Some((i, body)) = tags.iter().enumerate().find_map(|(i, t)| Some((i, self.skipped_final(t)?))) {
+                    out[i] = Some(match body.kind {
+                        StatusKind::Ok => Ok(std::mem::take(&mut data[i])),
+                        _ => Err(refused(&body, "do this")),
+                    });
+                }
+                continue;
+            };
             if self.client.received - bytes_from > self.max_command_bytes {
                 return Err(too_much());
             }
@@ -781,8 +997,8 @@ mod tests {
     async fn capabilities_are_learnt_again_after_signing_in() {
         use crate::scripted::{scripted_from, server};
         let port = scripted_from(
-            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
-            vec![("LOGIN", vec!["{tag} OK in"]), ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE MOVE QRESYNC UIDPLUS", "{tag} OK done"])],
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
+            vec![("AUTHENTICATE PLAIN", vec!["{tag} OK in"]), ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE MOVE QRESYNC UIDPLUS", "{tag} OK done"])],
         )
         .await;
         let s = Session::open(&server(port)).await.unwrap();
@@ -790,6 +1006,145 @@ mod tests {
         // the OK's own list counts, without asking
         let port = scripted_from("* OK [CAPABILITY IMAP4rev1] ready", vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"])]).await;
         assert!(Session::open(&server(port)).await.unwrap().capabilities().idle);
+    }
+
+    fn caps(list: &str) -> Vec<String> {
+        list.split_whitespace().map(str::to_string).collect()
+    }
+
+    /// AUTHENTICATE PLAIN where the server lists AUTH=PLAIN, LOGIN otherwise; LOGINDISABLED stops a password on an
+    /// unencrypted connection, and over TLS leaves PLAIN as the only way.
+    #[test]
+    fn the_way_to_sign_in() {
+        assert_eq!(sign_in_way(&caps("IMAP4rev1 AUTH=PLAIN SASL-IR"), true).unwrap(), SignIn::Plain);
+        assert_eq!(sign_in_way(&caps("IMAP4rev1 AUTH=PLAIN AUTH=LOGIN"), false).unwrap(), SignIn::Plain);
+        assert_eq!(sign_in_way(&caps("IMAP4rev1 AUTH=LOGIN AUTH=XOAUTH2"), true).unwrap(), SignIn::Login);
+        assert_eq!(sign_in_way(&caps("IMAP4rev1"), true).unwrap(), SignIn::Login);
+        assert_eq!(sign_in_way(&caps("IMAP4rev1 LOGINDISABLED AUTH=PLAIN"), true).unwrap(), SignIn::Plain);
+        assert!(matches!(sign_in_way(&caps("IMAP4rev1 STARTTLS LOGINDISABLED AUTH=PLAIN"), false), Err(ImapError::Refused(m)) if m == LOGIN_DISABLED));
+        assert!(matches!(sign_in_way(&caps("IMAP4rev1 LOGINDISABLED AUTH=GSSAPI"), true), Err(ImapError::Refused(m)) if m == NO_PASSWORD_WAY));
+        assert_eq!(plain_message("u", "p"), b"\0u\0p");
+    }
+
+    /// With SASL-IR the user name and password go in the AUTHENTICATE command itself ("\0u\0p" in base64).
+    #[tokio::test]
+    async fn plain_sign_in_in_one_go() {
+        use crate::scripted::{scripted_from, server};
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN AUTH=LOGIN] ready",
+            vec![("AUTHENTICATE PLAIN AHUAcA==", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE MOVE] Logged in"])],
+        )
+        .await;
+        let s = Session::open(&server(port)).await.unwrap();
+        assert!(s.capabilities().idle && s.capabilities().move_);
+    }
+
+    /// Without SASL-IR the credentials follow the server's go-ahead; a password in UTF-8 is sent as UTF-8.
+    #[tokio::test]
+    async fn plain_sign_in_after_the_go_ahead() {
+        use crate::scripted::{scripted_from, server};
+        use base64::Engine;
+        let expected: &'static str = Box::leak(
+            format!("={}", base64::engine::general_purpose::STANDARD.encode("\0anna@example.test\0lösenord✓")).into_boxed_str(),
+        );
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["+ "]),
+                (expected, vec!["* OK [ALERT] Welcome back", "{tag} OK Logged in"]),
+                ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 QRESYNC", "{tag} OK done"]),
+            ],
+        )
+        .await;
+        let mut s = Session::open(&Server { username: "anna@example.test".into(), password: "lösenord✓".into(), ..server(port) }).await.unwrap();
+        assert!(s.capabilities().qresync);
+        assert_eq!(s.take_alerts(), ["Welcome back"]);
+    }
+
+    /// A refused PLAIN sign-in says why, as a refused LOGIN does; a server that couldn't parse AUTHENTICATE gets
+    /// LOGIN once.
+    #[tokio::test]
+    async fn plain_sign_in_refused_or_not_understood() {
+        use crate::scripted::{scripted_from, server};
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready",
+            vec![("AUTHENTICATE PLAIN", vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."])],
+        )
+        .await;
+        let e = Session::open(&server(port)).await.err().expect("refused").to_string();
+        assert_eq!(e, plain("AUTHENTICATIONFAILED").unwrap());
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready",
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["{tag} BAD Unknown command"]),
+                ("LOGIN u p", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"]),
+            ],
+        )
+        .await;
+        assert!(Session::open(&server(port)).await.is_ok());
+        // a second go-ahead (the server wants more than PLAIN has): the exchange is called off
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
+            vec![("AUTHENTICATE PLAIN", vec!["+ "]), ("=AHUAcA==", vec!["+ more"]), ("=*", vec!["{tag} BAD Authentication canceled"])],
+        )
+        .await;
+        assert!(Session::open(&server(port)).await.is_err());
+    }
+
+    /// ID (RFC 2971) after signing in, where the server lists it: the app's name and version and nothing else. The
+    /// server's own `* ID (...)` answer is read, and a refusal changes nothing.
+    #[tokio::test]
+    async fn the_app_says_who_it_is() {
+        use crate::scripted::{scripted_from, server};
+        assert!(app_version().starts_with(|c: char| c.is_ascii_digit()) && app_version().contains('.'), "{}", app_version());
+        let id: &'static str = Box::leak(format!("ID (\"name\" \"Brevduva\" \"version\" \"{}\")", app_version()).into_boxed_str());
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 ID IDLE] in"]),
+                (id, vec![r#"* ID ("name" "Dovecot" "version" "2.3.21")"#, "{tag} OK ID completed."]),
+                ("NOOP", vec!["{tag} OK done"]),
+            ],
+        )
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        s.run(CommandBody::Noop).await.unwrap();
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
+            vec![("AUTHENTICATE PLAIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 ID] in"]), ("ID", vec!["{tag} NO not now"])],
+        )
+        .await;
+        assert!(Session::open(&server(port)).await.is_ok());
+    }
+
+    /// An answer the parser can't read is passed over and the command goes on; a final answer it can't read still
+    /// ends its command with the right outcome.
+    #[tokio::test]
+    async fn an_unreadable_answer_is_skipped() {
+        use crate::scripted::scripted;
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"]),
+            ("NOOP", vec!["* 3 EXISTS", "* XFOO (((broken", "* 4 EXISTS", "{tag} OK done"]),
+            ("NOOP", vec!["{tag} OK [READ-WRITE done"]),
+            ("NOOP", vec!["{tag} NO [READ-WRITE mailbox locked"]),
+            ("NOOP", vec!["{tag} OK still here"]),
+        ])
+        .await;
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        let (data, _) = s.run(CommandBody::Noop).await.unwrap();
+        assert_eq!(data, vec![Data::Exists(3), Data::Exists(4)]);
+        assert!(s.skipped.starts_with(b"* XFOO"));
+        assert!(s.run(CommandBody::Noop).await.is_ok());
+        assert!(s.skipped.ends_with(b"[READ-WRITE done"));
+        let e = s.run(CommandBody::Noop).await.expect_err("refused").to_string();
+        assert!(e.contains("mailbox locked"), "{e}");
+        assert!(s.run(CommandBody::Noop).await.is_ok());
+        // a server sending nothing but unreadable answers is given up on
+        let mut garbage = vec!["* XFOO ((("; MAX_UNREADABLE + 1];
+        garbage.push("{tag} OK done");
+        let port = scripted(vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"]), ("NOOP", garbage)]).await;
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        assert!(matches!(s.run(CommandBody::Noop).await, Err(ImapError::Lost(m)) if m.contains("couldn't be read")));
     }
 
     async fn refusal(answer: Vec<&'static str>) -> String {

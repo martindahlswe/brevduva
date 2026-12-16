@@ -57,7 +57,7 @@ tower = { version = "0.5", features = ["util"] }
 tempfile = "3"
 # step 2: mail servers (logging in to test an account), finding them, and cleaning signatures. Mail connections use
 # rustls with ring (no C toolchain beyond a compiler) and the system's certificate store (rustls-platform-verifier)
-imap-next = { version = "0.3", features = ["expose_stream", "starttls", "ext_condstore_qresync", "ext_namespace"] }
+imap-next = { version = "0.3", features = ["expose_stream", "starttls", "ext_condstore_qresync", "ext_namespace", "ext_id"] }
 mail-parser = { version = "1", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 # the IANA time zones new events are written in (the system's database; on Windows one built in)
