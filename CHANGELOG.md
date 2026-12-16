@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.7] - 2026-12-16
+
 ### Added
 
 - **Calendars and contacts found from your email address.** When you connect a CalDAV or CardDAV server, you can now
@@ -1024,7 +1026,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.6...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.7...HEAD
+[1.3.7]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.7
 [1.3.6]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.6
 [1.3.5]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.5
 [1.3.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.4
