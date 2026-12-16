@@ -28,6 +28,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub struct AclSession {
     pub(crate) io: BufReader<Box<dyn Io>>,
     pub(crate) next_tag: u32,
+    /// What the server supports after signing in, once asked ([`AclSession::capabilities`]).
+    capabilities: Option<Vec<String>>,
 }
 
 /// One answer line, with its literals put in place (as quoted strings would be).
@@ -107,14 +109,20 @@ impl AclSession {
                 Some(c) => c,
                 None => s.run(&["CAPABILITY"]).await?.iter().find_map(|l| capabilities_in(&l.0)).unwrap_or_default(),
             };
-            // the server takes no password on this connection (RFC 9051 §6.2.3: LOGIN must not be sent)
-            if caps.iter().any(|c| c == "LOGINDISABLED") {
-                return Err(ImapError::Refused(crate::imap::LOGIN_DISABLED.into()));
-            }
+            let how = crate::imap::sign_in_way(&caps, server.security != Security::None)?;
             if !plain_ok {
                 return Err(ImapError::Refused(crate::plain_password_refused(WHAT, &server.host)));
             }
-            if let Err((code, text)) = s.run_coded(&["LOGIN", &server.username, &server.password]).await? {
+            let mut outcome = Ok(());
+            if how == crate::imap::SignIn::Plain {
+                outcome = s.authenticate_plain(&server.username, &server.password, caps.iter().any(|c| c == "SASL-IR")).await?;
+            }
+            // LOGIN where the server lists no AUTH=PLAIN, or once when it couldn't parse AUTHENTICATE (a BAD without a code)
+            let retry = matches!(&outcome, Err((bad, code, _)) if *bad && code.is_empty() && !caps.iter().any(|c| c == "LOGINDISABLED"));
+            if how == crate::imap::SignIn::Login || retry {
+                outcome = s.run_coded(&["LOGIN", &server.username, &server.password]).await?.map(|_| ()).map_err(|(c, t)| (false, c, t));
+            }
+            if let Err((_, code, text)) = outcome {
                 return Err(crate::imap::login_refused(&code, &text));
             }
         }
@@ -122,7 +130,54 @@ impl AclSession {
     }
 
     fn wrap(io: Box<dyn Io>) -> AclSession {
-        AclSession { io: BufReader::new(io), next_tag: 1 }
+        AclSession { io: BufReader::new(io), next_tag: 1, capabilities: None }
+    }
+
+    /// AUTHENTICATE PLAIN (RFC 4616), in the command itself where the server lists SASL-IR (RFC 4959). A refusal is
+    /// (whether it was BAD, its response code, its words).
+    async fn authenticate_plain(&mut self, user: &str, password: &str, at_once: bool) -> Result<Result<(), (bool, String, String)>, ImapError> {
+        use base64::Engine;
+        let tag = format!("C{}", self.next_tag);
+        self.next_tag += 1;
+        let message = base64::engine::general_purpose::STANDARD.encode(crate::imap::plain_message(user, password));
+        let command = if at_once { format!("{tag} AUTHENTICATE PLAIN {message}\r\n") } else { format!("{tag} AUTHENTICATE PLAIN\r\n") };
+        self.send(command.as_bytes()).await?;
+        let mut sent = at_once;
+        loop {
+            let l = self.line().await?;
+            if l.0.starts_with('+') {
+                // the credentials once; asked again, the exchange is called off ("*", RFC 9051 §6.2.2)
+                let answer = if sent { "*\r\n".to_string() } else { format!("{message}\r\n") };
+                sent = true;
+                self.send(answer.as_bytes()).await?;
+                continue;
+            }
+            if let Some(rest) = l.0.strip_prefix(&format!("{tag} ")) {
+                return Ok(match outcome_of(rest) {
+                    Ok(()) => Ok(()),
+                    Err((code, text)) => Err((rest.get(..3).is_some_and(|w| w.eq_ignore_ascii_case("BAD")), code, text)),
+                });
+            }
+            if l.0.to_ascii_uppercase().starts_with("* BYE") {
+                return Err(ImapError::Lost(format!("The {WHAT} closed the connection.")));
+            }
+        }
+    }
+
+    async fn send(&mut self, bytes: &[u8]) -> Result<(), ImapError> {
+        let io = self.io.get_mut();
+        io.write_all(bytes).await.map_err(lost)?;
+        io.flush().await.map_err(lost)
+    }
+
+    /// What the server supports now (asked once, after signing in), upper case.
+    pub(crate) async fn capabilities(&mut self) -> Result<Vec<String>, ImapError> {
+        if let Some(c) = &self.capabilities {
+            return Ok(c.clone());
+        }
+        let caps: Vec<String> = self.run(&["CAPABILITY"]).await?.iter().filter_map(|l| capabilities_in(&l.0)).flatten().collect();
+        self.capabilities = Some(caps.clone());
+        Ok(caps)
     }
 
     /// One answer line, literals included.
@@ -201,17 +256,7 @@ impl AclSession {
         loop {
             let l = self.line().await?;
             if let Some(rest) = l.0.strip_prefix(&format!("{tag} ")) {
-                let up = rest.to_ascii_uppercase();
-                if up.starts_with("OK") {
-                    return Ok(Ok(data));
-                }
-                // "NO [CODE ...] text" or "BAD text"
-                let words = rest.get(3..).unwrap_or("").trim_start();
-                let (code, text) = match words.strip_prefix('[').and_then(|w| w.split_once(']')) {
-                    Some((c, t)) => (c.split_whitespace().next().unwrap_or("").to_ascii_uppercase(), t.trim_start()),
-                    None => (String::new(), words),
-                };
-                return Ok(Err((code, text.to_string())));
+                return Ok(outcome_of(rest).map(|()| data));
             }
             if l.0.starts_with('*') {
                 if l.0.to_ascii_uppercase().starts_with("* BYE") {
@@ -222,17 +267,18 @@ impl AclSession {
         }
     }
 
-    /// Your rights in a folder ("lrs": look up, read, keep seen...), or None when the server says nothing.
+    /// Your rights in a folder ("lrs": look up, read, keep seen...) as RFC 4314 letters ([`modern_rights`]), or None
+    /// when the server says nothing.
     /// A refusal is `Ok(None)`; only a lost connection is an error.
     pub async fn my_rights(&mut self, path: &str) -> Result<Option<String>, ImapError> {
         match self.run(&["MYRIGHTS", &utf7::encode(path)]).await {
-            Ok(lines) => Ok(lines.iter().find_map(|l| rights_of(&l.0))),
+            Ok(lines) => Ok(lines.iter().find_map(|l| rights_of(&l.0)).map(|r| modern_rights(&r))),
             Err(ImapError::Refused(_)) => Ok(None),
             Err(e) => Err(e),
         }
     }
 
-    /// Who may do what in a folder: (identifier, rights).
+    /// Who may do what in a folder: (identifier, rights as RFC 4314 letters).
     pub async fn get_acl(&mut self, path: &str) -> Result<Vec<(String, String)>, ImapError> {
         let lines = self.run(&["GETACL", &utf7::encode(path)]).await?;
         let mut out = Vec::new();
@@ -242,7 +288,7 @@ impl AclSession {
                 // * ACL <mailbox> <identifier> <rights> ...
                 for pair in words[3..].chunks(2) {
                     if let [who, rights] = pair {
-                        out.push((who.clone(), rights.clone()));
+                        out.push((who.clone(), modern_rights(rights)));
                     }
                 }
             }
@@ -250,8 +296,12 @@ impl AclSession {
         Ok(out)
     }
 
+    /// Grants `rights` (RFC 4314 letters). A server that lists no RIGHTS= capability may know only the older letters
+    /// of RFC 2086, where "c" makes and deletes subfolders and "d" deletes messages: those are sent for it instead.
     pub async fn set_acl(&mut self, path: &str, identifier: &str, rights: &str) -> Result<(), ImapError> {
-        self.run(&["SETACL", &utf7::encode(path), identifier, rights]).await.map(|_| ())
+        let modern = self.capabilities().await?.iter().any(|c| c.starts_with("RIGHTS="));
+        let rights = if modern { rights.to_string() } else { legacy_rights(rights) };
+        self.run(&["SETACL", &utf7::encode(path), identifier, &rights]).await.map(|_| ())
     }
 
     pub async fn delete_acl(&mut self, path: &str, identifier: &str) -> Result<(), ImapError> {
@@ -261,6 +311,62 @@ impl AclSession {
     pub async fn logout(mut self) {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), self.run(&["LOGOUT"])).await;
     }
+}
+
+/// Rights as RFC 4314 letters. A server that follows only the older RFC 2086 reports "c" (create, which also let
+/// you delete a folder) and "d" (delete messages, which also expunged), never "k", "x", "t" or "e"; then "c" counts as
+/// "k" and "x", and "d" as "t", "e" and "x" (RFC 4314 §2.1.1). Where any of the newer letters is there, "c" and "d"
+/// are only the server's summary of them and change nothing.
+pub fn modern_rights(rights: &str) -> String {
+    if rights.contains(['k', 'x', 't', 'e']) {
+        return rights.to_string();
+    }
+    let mut out = rights.to_string();
+    let mut add = |c: char| {
+        if !out.contains(c) {
+            out.push(c);
+        }
+    };
+    if rights.contains('c') {
+        add('k');
+        add('x');
+    }
+    if rights.contains('d') {
+        add('t');
+        add('e');
+        add('x');
+    }
+    out
+}
+
+/// RFC 4314 letters as an RFC 2086 server knows them: "k" and "x" as "c", "t" and "e" as "d"; the rest as they are.
+fn legacy_rights(rights: &str) -> String {
+    let mut out = String::new();
+    for c in rights.chars() {
+        let c = match c {
+            'k' | 'x' => 'c',
+            't' | 'e' => 'd',
+            c => c,
+        };
+        if !out.contains(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A final answer after its tag: OK, or a refusal's response code ("" for none) and words.
+fn outcome_of(rest: &str) -> Result<(), (String, String)> {
+    if rest.to_ascii_uppercase().starts_with("OK") {
+        return Ok(());
+    }
+    // "NO [CODE ...] text" or "BAD text"
+    let words = rest.split_once(' ').map_or("", |(_, w)| w).trim_start();
+    let (code, text) = match words.strip_prefix('[').and_then(|w| w.split_once(']')) {
+        Some((c, t)) => (c.split_whitespace().next().unwrap_or("").to_ascii_uppercase(), t.trim_start()),
+        None => (String::new(), words),
+    };
+    Err((code, text.to_string()))
 }
 
 /// The words of an answer line: atoms, and quoted strings (literals arrive as those) unquoted.
@@ -348,6 +454,75 @@ mod tests {
         assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Try again later"));
         let port = scripted(vec![("LOGIN", vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."])]).await;
         assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password"));
+    }
+
+    /// This connection signs in with AUTHENTICATE PLAIN too where the server lists it, in one go with SASL-IR or
+    /// after the go-ahead, and with LOGIN once where the server couldn't parse AUTHENTICATE.
+    #[tokio::test]
+    async fn plain_sign_in() {
+        use crate::scripted::{scripted_from, server};
+        let port = scripted_from("* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready", vec![("AUTHENTICATE PLAIN AHUAcA==", vec!["{tag} OK in"]), ("NOOP", vec!["{tag} OK"])]).await;
+        let mut a = AclSession::open(&server(port)).await.unwrap();
+        assert!(a.run(&["NOOP"]).await.is_ok());
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
+            vec![("AUTHENTICATE PLAIN", vec!["+ "]), ("=AHUAcA==", vec!["{tag} OK in"]), ("NOOP", vec!["{tag} OK"])],
+        )
+        .await;
+        let mut a = AclSession::open(&server(port)).await.unwrap();
+        assert!(a.run(&["NOOP"]).await.is_ok());
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
+            vec![("AUTHENTICATE PLAIN", vec!["{tag} BAD what?"]), ("LOGIN u p", vec!["{tag} OK in"])],
+        )
+        .await;
+        assert!(AclSession::open(&server(port)).await.is_ok());
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
+            vec![("AUTHENTICATE PLAIN", vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."])],
+        )
+        .await;
+        assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password"));
+    }
+
+    /// RFC 2086 servers' "c" and "d" count as the RFC 4314 rights they stood for; next to the newer letters they
+    /// change nothing.
+    #[test]
+    fn older_rights_letters() {
+        assert_eq!(modern_rights("lrswicda"), "lrswicdakxte");
+        assert_eq!(modern_rights("lrc"), "lrckx");
+        assert_eq!(modern_rights("lrsd"), "lrsdtex");
+        assert_eq!(modern_rights("lrswipkxtecda"), "lrswipkxtecda");
+        assert_eq!(modern_rights("lrs"), "lrs");
+        assert_eq!(legacy_rights("lrswipte"), "lrswipd");
+        assert_eq!(legacy_rights("lrswipkxtea"), "lrswipcda");
+    }
+
+    /// Rights read from an RFC 2086 server come out in RFC 4314 letters; granting on a server without RIGHTS= sends
+    /// the older letters, and on one with it the newer.
+    #[tokio::test]
+    async fn rights_on_an_older_server() {
+        use crate::scripted::scripted;
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK in"]),
+            ("MYRIGHTS Shared/team", vec!["* MYRIGHTS Shared/team lrswicd", "{tag} OK"]),
+            ("GETACL Shared/team", vec!["* ACL Shared/team anna lrswicda bob lrs", "{tag} OK"]),
+            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 ACL", "{tag} OK"]),
+            ("SETACL Shared/team carl lrswipd", vec!["{tag} OK"]),
+        ])
+        .await;
+        let mut a = AclSession::open(&crate::scripted::server(port)).await.unwrap();
+        assert_eq!(a.my_rights("Shared/team").await.unwrap().as_deref(), Some("lrswicdkxte"));
+        assert_eq!(a.get_acl("Shared/team").await.unwrap(), vec![("anna".into(), "lrswicdakxte".into()), ("bob".into(), "lrs".into())]);
+        a.set_acl("Shared/team", "carl", "lrswipte").await.unwrap();
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK in"]),
+            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 ACL RIGHTS=texk", "{tag} OK"]),
+            ("SETACL Shared/team carl lrswipte", vec!["{tag} OK"]),
+        ])
+        .await;
+        let mut a = AclSession::open(&crate::scripted::server(port)).await.unwrap();
+        a.set_acl("Shared/team", "carl", "lrswipte").await.unwrap();
     }
 
     #[test]

@@ -14,6 +14,15 @@ All notable changes to Brevduva are documented here. The format follows
   usual addresses as before. If the DNS points to a server outside your domain, Brevduva shows that address and lets
   you enter it yourself rather than sending your password there.
 
+### Changed
+
+- **Signing in to the mail server uses the modern method.** When a mail server offers it, Brevduva now signs in with
+  AUTHENTICATE PLAIN, the method servers prefer, instead of the older LOGIN command. Passwords with letters such as
+  å, ö or é work reliably. Servers that only know LOGIN keep working as before, and a password is still never sent
+  over an unencrypted connection when the server says not to.
+- **Brevduva tells the mail server its name.** Servers that ask which program is connecting are told "Brevduva" and
+  its version, and nothing about your computer or you. Some providers keep folders closed until a program says this.
+
 ### Fixed
 
 - **Account setup reads more provider settings files correctly.** Settings files that use single quotes, or that
@@ -25,6 +34,23 @@ All notable changes to Brevduva are documented here. The format follows
 - **Clearer message when your mail server can't run a filter.** Before saving filters or an automatic reply,
   Brevduva checks what your mail server supports. If something is missing (for example automatic replies, moving
   messages to folders or marking them), you get a plain message saying what, instead of a raw server error.
+- **One strange line from the mail server no longer stops syncing.** An answer Brevduva can't read is now skipped,
+  and the folder syncs on, instead of failing again on every try.
+- **New mail is caught after the server falls behind.** When the mail server reports that it had too many changes to
+  announce at once (for example after moving many messages), Brevduva now brings every folder up to date and starts
+  listening again at once, instead of possibly missing changes for up to ten minutes.
+- **Folders with unusual names open.** A folder whose name another mail program wrote in an unusual way, or one
+  named from the root of the server (such as "/Archive"), is shown and now also opens, counts and syncs.
+- **Shared folders with non-English names are recognised as shared.** When the shared or other users' folders on
+  your server start with a name that has letters such as ä, those folders are now treated as shared and new mail in
+  them is announced.
+- **New mail arrives on older servers.** Servers that don't say what number the next message will get no longer
+  stop Brevduva from fetching new mail.
+- **Older servers' sharing rights are understood.** On servers that use the older way of writing folder permissions,
+  shared folders you may create in or delete are shown as such, and sharing a folder from Brevduva works there too.
+- **Folder roles come only from servers that really name them.** A server that offers Gmail's old folder-list
+  command no longer has its folder list read as if it named Sent, Trash and the rest; the names decide, as for
+  other servers.
 
 ## [1.3.6] - 2026-12-16
 

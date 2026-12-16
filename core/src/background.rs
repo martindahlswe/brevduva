@@ -525,14 +525,26 @@ impl Core {
                 *backoff = Duration::from_secs(2);
                 match waited {
                     Waited::Changed(changes) => {
-                        let mut list = false;
+                        let (mut list, mut overflow) = (false, false);
                         for c in changes {
                             match c {
                                 Change::Folder(path) => list |= !self.trigger_path(account_id, &path, &live.state).await,
                                 Change::Folders => list = true,
+                                Change::Overflow => overflow = true,
                             }
                         }
-                        if list {
+                        if overflow {
+                            // the server stopped announcing changes (it had too many to send): every folder is
+                            // brought up to date, and NOTIFY is set again so announcements start once more
+                            let (core, account) = (self.clone(), account_id.to_string());
+                            tokio::spawn(async move {
+                                tokio::time::sleep(COALESCE).await;
+                                if let Err(e) = core.sync_every_folder(&account).await {
+                                    crate::note!("catching up after missed change notices failed ({account}): {e}");
+                                }
+                            });
+                            n.refresh().await.map_err(unavailable)?;
+                        } else if list {
                             // a folder made, renamed or deleted: the list again, and NOTIFY again to cover new folders
                             let (core, account) = (self.clone(), account_id.to_string());
                             tokio::spawn(async move {
