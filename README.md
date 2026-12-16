@@ -47,7 +47,6 @@ Get the package for your system from the [latest release](https://github.com/mar
 | Debian, Ubuntu | `sudo apt install ./Brevduva-<version>-amd64.deb` |
 | Fedora | `sudo dnf install ./Brevduva-<version>-x86_64.rpm` |
 | NixOS, Nix | `nix run github:martindahlswe/brevduva` |
-| Other Linux | `.AppImage` |
 
 Brevduva updates itself and checks each update's signature (turn it off under **Check for Updates Automatically**).
 Nix installs are updated by Nix.

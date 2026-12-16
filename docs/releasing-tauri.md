@@ -15,22 +15,22 @@ How Brevduva updates itself, and what a release needs for that. The steps for ta
     (`src-tauri/windows/hooks.nsh`) first run the Electron app's own uninstaller (from `%LOCALAPPDATA%\Programs\brevduva`,
     which keeps the data folder) and remove its folder and its entry in installed apps, and with `--force-run` start the
     new version afterwards.
-  - Linux: `Brevduva-<version>-<arch>.AppImage` (x86_64 or arm64), which replaces the AppImage it runs from. The .deb
-    (`Brevduva-<version>-<amd64|arm64>.deb`) is for people to install themselves, as before; from 1.1 so is the .rpm.
+  - Linux: 0.11's AppImage was replaced by the 0.12 AppImage. The .deb (`Brevduva-<version>-<amd64|arm64>.deb`) is for
+    people to install themselves, as before; from 1.1 so is the .rpm. Releases after 1.3.4 have no AppImage (below).
 - **From 0.12 on:** the Tauri app uses Tauri's updater plugin (`src-tauri/src/updater.rs`). It reads `latest.json` from
   the newest release and downloads this system's package. It accepts the package only if the package is signed with the
   release key for exactly that version (`requireSignedVersion`). The package is installed when the user quits, or now
   with "Restart now".
   - macOS: `Brevduva-<version>-<arch>-mac.app.tar.gz` and its `.sig`.
   - Windows: the same `-setup.exe`, and its `.sig`; the plugin runs it in passive mode.
-  - Linux: the same AppImage and .deb, and from 1.1 `Brevduva-<version>-<arch>.rpm` (Fedora), each with a `.sig`. An
-    AppImage replaces itself; a .deb install is updated with the .deb and an .rpm install with the .rpm, through
-    `pkexec`. A copy installed with Nix (`flake.nix`, `nix/package.nix`) doesn't update itself.
-  - The AppImage is being retired: in the last release that has one, the Tauri app run as an AppImage installs
-    nothing. It looks at the .deb's entry only for the version, offers it as a download, and says once in the window
-    that it should be swapped for the .deb or .rpm (`updater.rs`, the "appimage" notice). The release after it drops
-    the AppImage. `latest.json` must then have no bare `linux-x86_64` entry: an older AppImage falls back to it and
-    would write whatever it names (a .deb) over itself.
+  - Linux: the .deb, and from 1.1 `Brevduva-<version>-<arch>.rpm` (Fedora), each with a `.sig`, under the keys
+    `linux-x86_64-deb` and `linux-x86_64-rpm`. A .deb install is updated with the .deb and an .rpm install with the
+    .rpm, through `pkexec`. A copy installed with Nix (`flake.nix`, `nix/package.nix`) doesn't update itself.
+  - The AppImage is gone. The last one (1.3.4) installs nothing: it reads the .deb's entry only for the version,
+    offers it as a download, and said once in the window to switch to the .deb or .rpm. Older AppImages find no entry
+    for themselves, so their check fails (shown only from "Check for Updates…"). `latest.json` must never have a bare
+    `linux-x86_64` entry: an old AppImage falls back to it and would write whatever it names (a .deb) over itself. The
+    Release workflow fails if it has one, or a `linux-x86_64-appimage`.
   - Nix: after publishing, `node scripts/nix-source.mjs vX.Y.Z` points `nix/source.json` at the new .deb (its
     SHA-256 as GitHub gives it); commit it, and `nix run github:martindahlswe/brevduva` installs that release.
   - `latest.json`: one entry per system (`scripts/latest-json.mjs`).
@@ -95,34 +95,26 @@ and attach everything to the release.
 
 - Windows needs no more than Rust, Node and Tauri's command-line tool. Where `cargo install tauri-cli` can't build (no C
   compiler), the npm package does: `BREVDUVA_TAURI=<path to its tauri.cmd>`.
-- Linux needs Tauri's usual packages plus `file` (the AppImage tool uses it).
+- Linux needs Tauri's usual packages, and `rpm` for the .rpm.
 - `--prebuilt` takes the web app in `resources/web` as it is (built once, on another machine).
 
 The Release workflow (`.github/workflows/release.yml`) does all of this for a tag: each system's job (after your
-approval, above) runs `stage.mjs --release` on macOS arm64, Windows x64 and Linux x64 (Ubuntu 22.04, so the AppImage
-runs on systems that old), with the key from the secrets, and uploads the files to the draft release. A last job joins
-the `latest-*.json` into `latest.json`, checks it has all three systems, replaces them with it, and checks that the
-release has these 14 files:
+approval, above) runs `stage.mjs --release` on macOS arm64, Windows x64 and Linux x64 (Ubuntu 22.04, so the packages
+link against libraries every supported system has), with the key from the secrets, and uploads the files to the draft
+release. A last job joins the `latest-*.json` into `latest.json`, checks it has all three systems (and no AppImage or
+bare `linux-x86_64` entry), replaces them with it, and checks that the release has these 11 files:
 
 - macOS: `Brevduva-<v>-arm64-mac.zip`, `-mac.dmg`, `-mac.app.tar.gz` and its `.sig` (4)
 - Windows: `Brevduva-<v>-x64-setup.exe` and its `.sig` (2)
-- Linux: `Brevduva-<v>-x86_64.AppImage`, `Brevduva-<v>-amd64.deb`, `Brevduva-<v>-x86_64.rpm`, each with its `.sig` (6),
-  and `Brevduva-<v>-appimage-packages.txt` (1)
+- Linux: `Brevduva-<v>-amd64.deb` and `Brevduva-<v>-x86_64.rpm`, each with its `.sig` (4)
 - `latest.json` (1)
 
 ## License notices in the packages
 
 `stage.mjs` writes `THIRD-PARTY-NOTICES.txt` (`scripts/notices.mjs`) into every package, beside the web app, where
-Help > Open-source licences shows it. Each system's lists what that system's build carries. On Linux the AppImage has
-its own: the same, plus the system libraries it carries from Ubuntu 22.04 (linuxdeploy copies them in), their license
-texts and the written offer of their source. The .deb and .rpm, which use the system's libraries, don't have that part.
-
-- The Ubuntu packages whose copyright file the AppImage doesn't carry are listed by hand in
-  `scripts/notices/appimage.json` (with their license text in `scripts/notices/` where it must be passed on). CI
-  (`scripts/notices-appimage.mjs`, in the Linux package job) traces each library in the built AppImage to its Ubuntu
-  package and fails if one has neither its copyright file in the AppImage nor an entry there.
-- The release attaches `Brevduva-<v>-appimage-packages.txt`: the exact Ubuntu packages and versions the AppImage's
-  libraries come from, and their source packages. Keep it with the release: it is what the source offer refers to.
+Help > Open-source licences shows it. Each system's lists what that system's build carries. The .deb and .rpm use the
+system's own libraries, so they carry no third-party system libraries. (Until 1.3.4 the AppImage carried Ubuntu's, with
+its own notices and a list of their packages attached to each release; those releases keep theirs.)
 
 ## Checking an update before a release
 
@@ -148,9 +140,9 @@ BREVDUVA_SPIKE_DATA=$S/data BREVDUVA_SPIKE_SCRIPT=src-tauri/checks/updates/resta
 0.12.1, restarting` and `updated from 0.12.0 to 0.12.1`. `BREVDUVA_UPDATE_ENDPOINT` points any build at another
 `latest.json`, but the package must still be signed with the key that build carries.
 
-On Linux the same runs in the container: `src-tauri/linux/run.sh release 0.12.1 --bench --config
-/work/updates/insecure.json`, the same for 0.12.0, then `src-tauri/linux/run.sh update`. That one has 0.11's updater
-replace an AppImage with 0.12.0, which then updates itself to 0.12.1 and restarts. It was last run on 9 December 2026.
+On Linux the container's `update` check had 0.11's updater replace an AppImage with 0.12.0, which then updated itself
+to 0.12.1 (last run on 9 December 2026). It went with the AppImage; `src-tauri/linux/run.sh release <version>` still
+builds the .deb and .rpm there.
 
 On Windows, build the two versions the same way, run `old-updater.ts` on an installed 0.11 (`...\Programs\brevduva\Brevduva.exe`),
 and then start the new `%LOCALAPPDATA%\Brevduva\brevduva.exe` with the variables above. A Windows app's output goes

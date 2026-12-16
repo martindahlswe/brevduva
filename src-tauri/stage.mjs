@@ -3,7 +3,7 @@
 // folder is moved by 1.2.x, and 1.3 points to it. tauri.bundle.conf.json lists the resources for the bundle.
 //   node src-tauri/stage.mjs            stage resources/ only
 //   node src-tauri/stage.mjs --bundle   and build the test app (macOS: target/release/bundle/macos/Brevduva Test.app;
-//                                       Windows: an NSIS installer; Linux: an AppImage and a .deb), named so it can sit
+//                                       Windows: an NSIS installer; Linux: a .deb and an .rpm), named so it can sit
 //                                       beside the installed Brevduva
 //   node src-tauri/stage.mjs --release [--version 0.12.0]
 //       the real app (the Electron app's name and bundle ID, package.json's version unless given) and its release files
@@ -13,8 +13,9 @@
 //                  Brevduva-<v>-<arch>-mac.app.tar.gz(.sig) what this app's updater (updater.rs) takes from 0.12 on
 //         Windows  Brevduva-<v>-<arch>-setup.exe(.sig)      both: 0.11 runs it silently, and so does the plugin; it takes
 //                                                           over the Electron install (windows/hooks.nsh)
-//         Linux    Brevduva-<v>-<arch>.AppImage(.sig)       both: each replaces the AppImage it runs from
-//                  Brevduva-<v>-<arch>.deb(.sig)            0.11 links to it; the plugin installs it (with pkexec)
+//         Linux    Brevduva-<v>-<arch>.deb(.sig)            0.11 links to it; the plugin installs it (with pkexec)
+//                  Brevduva-<v>-<arch>.rpm(.sig)            the plugin installs it (with pkexec)
+//                  (no AppImage after 1.3.4: the last one points to these, updater.rs)
 //         and latest-<target>.json: this system's entries for the release's latest.json (scripts/latest-json.mjs)
 //       Needs the release key: its public half in src-tauri/updater.pub (or BREVDUVA_UPDATER_PUBKEY), and the private
 //       key in TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH (with TAURI_SIGNING_PRIVATE_KEY_PASSWORD).
@@ -22,10 +23,9 @@
 //       notices list what that system's build carries, and Tauri builds into target/<triple>/release
 //   For checking: --bench builds with the checks' hooks; --config <file> adds a Tauri config of its own (an update
 //   server on http://127.0.0.1 needs dangerousInsecureTransportProtocol); --prebuilt takes resources/web as it
-//   is (built elsewhere); --bundles appimage leaves out the .deb on Linux (Tauri downloads a GStreamer plugin for it,
-//   which an offline check can do without).
+//   is (built elsewhere); --bundles deb (or rpm) builds only that one on Linux.
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -63,13 +63,8 @@ if (prebuilt) {
   cpSync(web, join(res, "web"), { recursive: true, filter: (p) => !p.endsWith(".map") });
 }
 // the third-party code in the target system's package and the license texts it asks for, beside the web app, so
-// Help > Open-source licences can show it, and in every package. Linux: the AppImage's own as well, with the Ubuntu
-// libraries only it carries; the AppImage has it in place of this one (below), the .deb and .rpm don't
-const appimageNotices = join(root, "target", "THIRD-PARTY-NOTICES-APPIMAGE.txt");
-const linux = buildTarget.includes("linux");
-if (linux) mkdirSync(dirname(appimageNotices), { recursive: true });
-execFileSync(process.execPath, [join(root, "scripts", "notices.mjs"), "--out", join(res, "web", "THIRD-PARTY-NOTICES.txt"), "--target", buildTarget,
-  ...(linux ? ["--appimage-out", appimageNotices] : [])], { stdio: "inherit" });
+// Help > Open-source licences can show it, and in every package
+execFileSync(process.execPath, [join(root, "scripts", "notices.mjs"), "--out", join(res, "web", "THIRD-PARTY-NOTICES.txt"), "--target", buildTarget], { stdio: "inherit" });
 console.log("staged resources/ (web, notices)");
 
 if (process.argv.includes("--bundle") || release) {
@@ -79,10 +74,7 @@ if (process.argv.includes("--bundle") || release) {
   // Linux: the desktop file says the app opens mailto: links (and passes them on, %u), so it can be chosen for them.
   // Not on Windows, where the installer would then take every mailto: link for itself (main.rs make_default instead)
   if (os === "linux") overrides.plugins = { "deep-link": { desktop: { schemes: ["mailto"] } } };
-  // Linux: the AppImage's notices go over the package one in its copy of the resources (Tauri copies the resources to
-  // usr/lib/<product name>/ first and these files after); scripts/notices-appimage.mjs checks they did
   const productName = overrides.productName ?? tauriConf.productName;
-  if (linux) overrides.bundle = { linux: { appimage: { files: { [`/usr/lib/${productName}/web/THIRD-PARTY-NOTICES.txt`]: appimageNotices } } } };
   // Windows: the app's own brevduva: links, which a click on its notifications opens (notify.rs); the installer
   // registers them, and the uninstaller removes them
   if (os === "win32") overrides.plugins = { "deep-link": { desktop: { schemes: ["brevduva"] } } };
@@ -91,10 +83,10 @@ if (process.argv.includes("--bundle") || release) {
   writeFileSync(extra, JSON.stringify(overrides));
   const env = { ...process.env, BREVDUVA_UPDATER_PUBKEY: pubkey };
   if (!pubkey) delete env.BREVDUVA_UPDATER_PUBKEY;
-  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "appimage,deb,rpm");
-  // Tauri adds to what an earlier build left (the bundles' folders, such as the AppImage's AppDir, and its copy of the
-  // resources next to the binary, which it packs from): each build starts from nothing
-  for (const b of [...bundles.split(","), "appimage_deb"]) rmSync(join(releaseDir, "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
+  const bundles = os === "darwin" ? "app" : os === "win32" ? "nsis" : (arg("--bundles") ?? "deb,rpm");
+  // Tauri adds to what an earlier build left (the bundles' folders, and its copy of the resources next to the binary,
+  // which it packs from): each build starts from nothing, and an old AppImage build's goes too
+  for (const b of [...bundles.split(","), "appimage", "appimage_deb"]) rmSync(join(releaseDir, "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
   for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(releaseDir, d), { recursive: true, force: true });
   const more = [...(arg("--config") ? ["--config", arg("--config")] : []), ...(process.argv.includes("--bench") ? ["--features", "bench"] : []),
     ...(arg("--target") ? ["--target", arg("--target")] : [])];
@@ -155,13 +147,11 @@ function releaseFiles(bundleDir, productName) {
     copyFileSync(one(join(bundleDir, "nsis"), "-setup.exe"), exe);
     offer(exe, `windows-${arch}-nsis`, `windows-${arch}`);
   } else {
-    // electron-builder's names: x86_64 for an AppImage, amd64 for a .deb
-    const image = join(out, `Brevduva-${version}-${arch === "aarch64" ? "arm64" : arch}.AppImage`);
-    copyFileSync(one(join(bundleDir, "appimage"), ".AppImage"), image);
-    chmodSync(image, 0o755);
-    offer(image, `linux-${arch}-appimage`, `linux-${arch}`);
+    // .deb and .rpm only, each under its own key. Never a bare linux-<arch> entry: an AppImage of 1.3.4 or earlier falls
+    // back to it and would write the package over itself (updater.rs)
     const asked = arg("--bundles") ?? "deb,rpm";
     if (asked.includes("deb")) {
+      // electron-builder's name: amd64 for a .deb
       const deb = join(out, `Brevduva-${version}-${arch === "x86_64" ? "amd64" : "arm64"}.deb`);
       copyFileSync(one(join(bundleDir, "deb"), ".deb"), deb);
       offer(deb, `linux-${arch}-deb`);
