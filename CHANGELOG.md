@@ -30,6 +30,15 @@ your data folder if you go back (it then saves every sent copy in your own Sent 
 - **A sent message always keeps its copy.** If the chosen folder is gone, or you may not add mail to it, or the server
   refuses the copy, it is saved in your own Sent and a short note says so.
 
+### Fixed
+
+- **Links rewritten by mail security services no longer look like phishing.** When your organisation's mail
+  security (Microsoft Defender Safe Links, Proofpoint, Barracuda, Cisco, Trellix) or Google rewrites the links in a
+  message, Brevduva now reads where they really go from the link itself, shows that address when you point at the
+  link, and warns only if it is not where the link says. Brevduva never opens or asks about a link to find this out.
+  Links through Mimecast or Sophos, whose real addresses cannot be read this way, get a short note instead of a
+  warning.
+
 ## [1.3.5] - 2026-12-16
 
 Nothing changes in the database, so 1.3.4 can still open your data folder if you go back.
