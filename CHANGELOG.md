@@ -12,6 +12,12 @@ Nothing changes in the database, so 1.3.2 can still open your data folder if you
 
 ### Fixed
 
+- **A saved draft can be sent again.** A draft whose recipients came from Outlook (which often writes the address as the
+  name, as in "anna@example.org" <anna@example.org>) said "at least one valid address is required" and could not be sent.
+  Names reopened from a draft also no longer end in a stray quote mark, and a name with a comma ("Berg, Anna") stays one
+  recipient.
+- **Long plain-English attachment names** are split over short lines like other names, and a forwarded message's file
+  name no longer has a space before ".eml".
 - **Send later dates the message when it goes.** A message sent later (or retried after a failure) now carries the
   date and time it actually went, so it no longer shows up days back in the recipient's inbox.
 - **Long file names with letters outside English** (Swedish, Japanese…) are written so every mail server and app reads

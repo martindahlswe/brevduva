@@ -32,8 +32,8 @@ fn looks_like_address(s: &str) -> bool {
 }
 
 /// The one address in `s`: "anna@example.org", "Anna <anna@example.org>" or "\"Anna, A.\" <anna@example.org>". None
-/// when it holds none, several, a group, or a name with angle brackets or an address in it (it would show one
-/// recipient while the mail goes to another).
+/// when it holds none, several, a group, or a name with angle brackets or another address in it (it would show one
+/// recipient while the mail goes to another). A name that is the address itself is dropped.
 pub fn parse_recipient(s: &str) -> Option<Recipient> {
     if s.contains(['\r', '\n']) || s.matches('<').count() > 1 {
         return None;
@@ -55,10 +55,19 @@ pub fn parse_recipient(s: &str) -> Option<Recipient> {
     if !name.is_empty() && !s.trim_start().starts_with('"') && name.contains([',', ';', ':']) {
         return None;
     }
-    if !email_ok(&address) || name.contains(['<', '>']) || looks_like_address(&name) {
+    if !email_ok(&address) || name.contains(['<', '>']) {
         return None;
     }
-    Some(Recipient { name: name.trim().to_string(), address })
+    // a name with another address in it would show one recipient while the mail goes to another; a name that is just
+    // the address itself (Outlook and others write it so) is harmless and left out
+    let name = name.trim();
+    if name.eq_ignore_ascii_case(&address) {
+        return Some(Recipient { name: String::new(), address });
+    }
+    if looks_like_address(name) {
+        return None;
+    }
+    Some(Recipient { name: name.to_string(), address })
 }
 
 /// A display name with its quotes and escapes taken off.
@@ -79,7 +88,7 @@ fn unquote(s: &str) -> Option<String> {
 
 /// One recipient as header text every parser reads the same way.
 pub fn format_recipient(r: &Recipient) -> String {
-    if r.name.is_empty() {
+    if r.name.is_empty() || r.name.trim().eq_ignore_ascii_case(&r.address) {
         r.address.clone()
     } else {
         format!("\"{}\" <{}>", r.name.replace('\\', "\\\\").replace('"', "\\\""), r.address)
@@ -98,6 +107,11 @@ pub fn encode_header_text(s: &str) -> String {
     if s.chars().all(|c| (' '..='~').contains(&c)) {
         return s.to_string();
     }
+    encoded_words(s)
+}
+
+/// `s` as RFC 2047 encoded words (UTF-8, base64), one per line after the first, each line within 78 characters.
+fn encoded_words(s: &str) -> String {
     let mut words = Vec::new();
     let mut chunk = String::new();
     for ch in s.chars() {
@@ -277,21 +291,21 @@ fn plain_filename(name: &str) -> bool {
     name.chars().all(|c| (' '..='~').contains(&c) && c != '"' && c != '\\')
 }
 
-/// The `name` parameter of a file's Content-Type, on a line of its own: quoted as it is when it can be, else as RFC 2047
-/// encoded words in the quotes, the form older Outlook and some webmails read (Thunderbird writes the same).
+/// The `name` parameter of a file's Content-Type, on a line of its own: quoted as it is when it can be and fits the line,
+/// else as RFC 2047 encoded words in the quotes, the form older Outlook and some webmails read (Thunderbird writes the same).
 fn name_param(name: &str) -> String {
-    if plain_filename(name) {
+    if plain_filename(name) && " name=\"\";".len() + name.len() <= LINE {
         format!(";\r\n name=\"{name}\"")
     } else {
-        format!(";\r\n name=\"{}\"", encode_header_text(name))
+        format!(";\r\n name=\"{}\"", encoded_words(name))
     }
 }
 
-/// The `filename` parameter of a Content-Disposition, on a line of its own: quoted as it is when it can be, else RFC
-/// 2231 (UTF-8, percent-encoded), split into numbered pieces (`filename*0*=`, `filename*1*=`…) on lines of their own when
-/// it is long, so no line runs past 78 characters.
+/// The `filename` parameter of a Content-Disposition, on a line of its own: quoted as it is when it can be and fits the
+/// line, else RFC 2231 (UTF-8, percent-encoded), split into numbered pieces (`filename*0*=`, `filename*1*=`…) on lines
+/// of their own when it is long, so no line runs past 78 characters.
 fn filename_param(name: &str) -> String {
-    if plain_filename(name) {
+    if plain_filename(name) && " filename=\"\";".len() + name.len() <= LINE {
         return format!(";\r\n filename=\"{name}\"");
     }
     let enc: Vec<String> = name
@@ -774,6 +788,9 @@ mod tests {
         assert_eq!(r("\"Berg, Anna\" <anna@example.org>").as_deref(), Some("\"Berg, Anna\" <anna@example.org>"));
         assert_eq!(r("x <evil@x.test> <friend@y.test>"), None);
         assert_eq!(r("friend@y.test <evil@x.test>"), None);
+        // the address written as its own name, as Outlook does: kept, without the name
+        assert_eq!(r("\"sandro@iver.example\" <Sandro@iver.example>").as_deref(), Some("Sandro@iver.example"));
+        assert_eq!(r("\"friend@y.test\" <evil@x.test>"), None);
         assert_eq!(r("a@b.c, d@e.f"), None);
         assert_eq!(r("not an address"), None);
         assert_eq!(r("anna@example.org\r\nBcc: x@y.z"), None);
@@ -937,7 +954,7 @@ mod tests {
 
     #[test]
     fn a_long_file_name_is_split_over_lines_and_reads_back_whole() {
-        for name in ["日本語のファイル名".repeat(15) + ".pdf", "Årsredovisning för föreningen Västra Göteborgs båtklubb, räkenskapsåret 2026 (slutlig version).pdf".into(), "plain name.txt".into(), "with \"quotes\".txt".into()] {
+        for name in ["日本語のファイル名".repeat(15) + ".pdf", "Årsredovisning för föreningen Västra Göteborgs båtklubb, räkenskapsåret 2026 (slutlig version).pdf".into(), "plain name.txt".into(), "with \"quotes\".txt".into(), "Minutes of the annual general meeting of the sailing club, final version for the members.eml".into()] {
             let m = Outgoing { attachments: vec![Attachment { filename: name.clone(), content_type: "application/pdf".into(), content: b"%PDF".to_vec(), cid: None }], ..base() };
             let raw = build(&m);
             for l in all_header_lines(&raw) {

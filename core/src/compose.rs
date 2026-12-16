@@ -315,7 +315,7 @@ fn eml_name(subject: &str) -> String {
             in_run = false;
         }
     }
-    let t: String = out.trim().chars().take(80).collect();
+    let t: String = out.trim().chars().take(80).collect::<String>().trim_end().to_string();
     format!("{}.eml", if t.is_empty() { "message".into() } else { t })
 }
 
@@ -935,6 +935,8 @@ mod tests {
     fn names_and_hosts() {
         assert_eq!(eml_name("Re: Plans / May?"), "Re_ Plans _ May_.eml");
         assert_eq!(eml_name(""), "message.eml");
+        // cut at 80 characters, with no space left before the extension
+        assert_eq!(eml_name(&format!("{} tail", "x".repeat(79))), format!("{}.eml", "x".repeat(79)));
         assert!(auto_saves_sent("smtp.gmail.com"));
         assert!(!auto_saves_sent("mail.example.test"));
         let v = json!({ "to": ["Bo <bo@example.test>", "nope"], "delaySeconds": 5 });
