@@ -6,6 +6,10 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-16
+
+Nothing changes in the database, so 1.3.3 can still open your data folder if you go back.
+
 ### Changed
 
 - **This is the last AppImage.** From the next release, Brevduva for Linux comes as a .deb (Debian, Ubuntu) and an .rpm
@@ -933,7 +937,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.3...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.4...HEAD
+[1.3.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.4
 [1.3.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.3
 [1.3.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.2
 [1.3.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.1
