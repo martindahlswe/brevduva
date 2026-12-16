@@ -331,6 +331,7 @@ impl Core {
             Some(p) => self.sync_folder_safe(&mut s, p.clone()).await.unwrap_or(false),
             None => false,
         };
+        self.note_alerts(account_id, &mut s);
         s.logout().await;
         if list_changed || inbox_changed {
             self.publish(Event::Sync { account_id: account_id.into(), folder_id: inbox.map(|p| p.id.to_string()) });
@@ -350,6 +351,7 @@ impl Core {
             let (imap, _) = self.account_servers(&p.account_id).await?;
             let mut s = Session::open(&imap).await.map_err(refused)?;
             let changed = self.sync_folder_safe(&mut s, p.clone()).await;
+            self.note_alerts(&p.account_id, &mut s);
             s.logout().await;
             if changed? {
                 self.publish(Event::Sync { account_id: p.account_id.clone(), folder_id: Some(p.id.to_string()) });
@@ -1025,7 +1027,7 @@ impl Core {
         Ok(n)
     }
 
-    async fn write<R: Send + 'static>(
+    pub(crate) async fn write<R: Send + 'static>(
         &self,
         f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static,
     ) -> Result<R, Error> {

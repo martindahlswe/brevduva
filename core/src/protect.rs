@@ -41,10 +41,36 @@ pub(crate) fn from_address(v: &str) -> String {
         .unwrap_or_default()
 }
 
-fn join(outer: &[Header], part: &[u8]) -> Vec<u8> {
-    let mut out = mime::latin1_bytes(&(outer.iter().map(|h| h.raw.as_str()).collect::<Vec<_>>().join("\r\n") + "\r\n"));
-    out.extend_from_slice(part);
-    out
+/// Header fields a signed or encrypted part may carry itself, so that they are protected too: these replace the
+/// outer ones, which a sender may have hidden behind a placeholder such as "...".
+const PROTECTED: &[&str] = &["subject", "to", "cc", "reply-to", "date", "message-id", "in-reply-to", "references"];
+
+/// The outer headers in front of a part opened from inside them, and whether the part carried header fields of its
+/// own. Those win over the outer ones. A From inside is not taken: the sender shown stays the outer From, the address
+/// the signature, the server's checks and the sender warnings are all judged against.
+fn join(outer: &[Header], part: &[u8]) -> (Vec<u8>, bool) {
+    // a part that starts with an empty line has no headers of its own
+    let (inner, body): (Vec<Header>, &[u8]) = if part.starts_with(b"\r\n") || part.starts_with(b"\n") {
+        (Vec::new(), part)
+    } else {
+        let (head, body) = mime::split_message(part);
+        (mime::parse_headers(&head), body)
+    };
+    let named = |hs: &[Header], n: &str| hs.iter().any(|h| h.name.eq_ignore_ascii_case(n));
+    let protected = PROTECTED.iter().any(|n| named(&inner, n));
+    if !protected {
+        let mut out = mime::latin1_bytes(&(outer.iter().map(|h| h.raw.as_str()).collect::<Vec<_>>().join("\r\n") + "\r\n"));
+        out.extend_from_slice(part);
+        return (out, false);
+    }
+    let lower = |h: &Header| h.name.to_ascii_lowercase();
+    let kept_outer = outer.iter().filter(|h| !(PROTECTED.contains(&lower(h).as_str()) && named(&inner, &h.name)));
+    // the outer headers as the sender sent them (RFC 9788's HP-Outer) are only a record of what was outside
+    let kept_inner = inner.iter().filter(|h| !matches!(lower(h).as_str(), "from" | "hp-outer"));
+    let head: Vec<&str> = kept_outer.chain(kept_inner).map(|h| h.raw.as_str()).collect();
+    let mut out = mime::latin1_bytes(&(head.join("\r\n") + "\r\n\r\n"));
+    out.extend_from_slice(body);
+    (out, true)
 }
 
 /// The content headers and the body again, as one entity (for S/MIME's application/pkcs7-mime).
@@ -229,8 +255,10 @@ impl Core {
                         })
                         .await
                         .map_err(|e| e.to_string())??;
-                        let (inner, mut sec) = self.inspect_secure(join(&outer, &parts[0]), depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
+                        let (joined, protected) = join(&outer, &parts[0]);
+                        let (inner, mut sec) = self.inspect_secure(joined, depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
                         sec.signature = Some(signature);
+                        sec.protected_headers |= protected;
                         Ok((inner, sec))
                     }
                     "smime-opaque-signed" => {
@@ -244,8 +272,10 @@ impl Core {
                         })
                         .await
                         .map_err(|e| e.to_string())??;
-                        let (inner, mut sec) = self.inspect_secure(join(&outer, &content), depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
+                        let (joined, protected) = join(&outer, &content);
+                        let (inner, mut sec) = self.inspect_secure(joined, depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
                         sec.signature = Some(signature);
+                        sec.protected_headers |= protected;
                         Ok((inner, sec))
                     }
                     "pgp-encrypted" => {
@@ -259,10 +289,18 @@ impl Core {
                         let f = from.clone();
                         let d = crate::blocking(move || pgp::pgp_decrypt(&armored, &mine, &known, &f)).await.map_err(|e| e.to_string())?;
                         let Some(data) = d.data else {
-                            return Ok((raw.clone(), SecurityInfo { encryption: Some(d.info), signature: None }));
+                            return Ok((raw.clone(), SecurityInfo { encryption: Some(d.info), ..Default::default() }));
                         };
-                        let (inner, nested) = self.inspect_secure(join(&outer, &data), depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
-                        Ok((inner, SecurityInfo { encryption: Some(d.info), signature: nested.signature.or(d.signature) }))
+                        let (joined, protected) = join(&outer, &data);
+                        let (inner, nested) = self.inspect_secure(joined, depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
+                        Ok((
+                            inner,
+                            SecurityInfo {
+                                encryption: Some(d.info),
+                                signature: nested.signature.or(d.signature),
+                                protected_headers: protected || nested.protected_headers,
+                            },
+                        ))
                     }
                     _ => {
                         // smime-encrypted
@@ -280,13 +318,14 @@ impl Core {
                                             message: "This message is encrypted for a certificate you do not have.".into(),
                                             authenticated: None,
                                         }),
-                                        signature: None,
+                                        ..Default::default()
                                     },
                                 ));
                             }
                             smime::Decrypted::Data(d) => d,
                         };
-                        let (inner, nested) = self.inspect_secure(join(&outer, &plain), depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
+                        let (joined, protected) = join(&outer, &plain);
+                        let (inner, nested) = self.inspect_secure(joined, depth + 1, Some(from.clone())).await.map_err(|e| e.to_string())?;
                         // CMS enveloped data carries no integrity check: only a valid signature by the sender vouches for
                         // what was decrypted
                         let sig = nested.signature;
@@ -303,6 +342,7 @@ impl Core {
                             SecurityInfo {
                                 encryption: Some(EncryptionInfo { protocol: Protocol::Smime, status: EncryptionStatus::Decrypted, message: message.into(), authenticated: Some(authenticated) }),
                                 signature: sig,
+                                protected_headers: protected || nested.protected_headers,
                             },
                         ))
                     }
@@ -315,9 +355,9 @@ impl Core {
                     let protocol = if kind.starts_with("pgp") { Protocol::Pgp } else { Protocol::Smime };
                     let msg = format!("This {} message could not be processed ({e}).", if protocol == Protocol::Pgp { "PGP" } else { "S/MIME" });
                     let sec = if kind.contains("encrypted") {
-                        SecurityInfo { encryption: Some(EncryptionInfo { protocol, status: EncryptionStatus::Failed, message: msg, authenticated: None }), signature: None }
+                        SecurityInfo { encryption: Some(EncryptionInfo { protocol, status: EncryptionStatus::Failed, message: msg, authenticated: None }), ..Default::default() }
                     } else {
-                        SecurityInfo { signature: Some(SignatureInfo::new(protocol, SignatureStatus::Invalid, msg)), encryption: None }
+                        SecurityInfo { signature: Some(SignatureInfo::new(protocol, SignatureStatus::Invalid, msg)), ..Default::default() }
                     };
                     Ok((raw, sec))
                 }
@@ -353,5 +393,76 @@ impl Core {
         key.private_data = None;
         let (id, _) = self.save_key(&m.account_id, &key, true).await?;
         Ok(json!({ "id": id, "emails": key.emails }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::{AccountInput, ServerInput};
+
+    fn headers(raw: &str) -> Vec<Header> {
+        mime::parse_headers(&mime::split_message(raw.as_bytes()).0)
+    }
+
+    fn values<'a>(hs: &'a [Header], name: &str) -> Vec<&'a str> {
+        hs.iter().filter(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value.as_str()).collect()
+    }
+
+    #[test]
+    fn a_part_with_its_own_headers_wins_over_the_outer_ones() {
+        let outer = headers("From: Ann <ann@example.net>\r\nTo: bob@example.net\r\nSubject: ...\r\nX-Mailer: m\r\n\r\n");
+        let part = b"Content-Type: text/plain; protected-headers=\"v1\"\r\nSubject: Quarterly figures\r\nFrom: Eve <eve@example.org>\r\nTo: Bob <bob@example.net>\r\nHP-Outer: Subject: ...\r\n\r\nhello\r\n";
+        let (joined, protected) = join(&outer, part);
+        assert!(protected);
+        let hs = headers(std::str::from_utf8(&joined).unwrap());
+        assert_eq!(values(&hs, "subject"), ["Quarterly figures"]);
+        assert_eq!(values(&hs, "to"), ["Bob <bob@example.net>"]);
+        // the sender stays the outer one: that is the address everything about the sender is judged against
+        assert_eq!(values(&hs, "from"), ["Ann <ann@example.net>"]);
+        assert!(values(&hs, "hp-outer").is_empty());
+        assert_eq!(values(&hs, "x-mailer"), ["m"]);
+        assert!(joined.ends_with(b"\r\n\r\nhello\r\n"));
+    }
+
+    #[test]
+    fn a_part_with_content_headers_only_is_joined_as_before() {
+        let outer = headers("From: ann@example.net\r\nSubject: Lunch\r\n\r\n");
+        let part = b"Content-Type: text/plain\r\n\r\nhello\r\n";
+        assert_eq!(join(&outer, part), (b"From: ann@example.net\r\nSubject: Lunch\r\nContent-Type: text/plain\r\n\r\nhello\r\n".to_vec(), false));
+        // no headers at all: the body's first lines are not mistaken for any
+        let part = b"\r\nSubject: not a header\r\n";
+        assert_eq!(join(&outer, part), (b"From: ann@example.net\r\nSubject: Lunch\r\n\r\nSubject: not a header\r\n".to_vec(), false));
+    }
+
+    /// Thunderbird and others encrypt the real Subject and send "..." outside: the opened message has the real one.
+    #[tokio::test]
+    async fn an_encrypted_message_shows_its_protected_subject() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let server = |h: &str| ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
+        let account = core
+            .add_account(AccountInput { name: "Work".into(), sender_name: None, email: "me@example.com".into(), imap: server("imap.example.com"), smtp: server("smtp.example.com"), sync_months: None })
+            .await
+            .unwrap()
+            .id;
+        let me = pgp::pgp_generate("Me", &["me@example.com".into()], "my passphrase").unwrap();
+        core.save_key(&account, &me.key, false).await.unwrap();
+        let inner = "Content-Type: multipart/mixed; boundary=\"in\"; protected-headers=\"v1\"\r\nSubject: =?utf-8?q?M=C3=A5nadsrapport?=\r\n\
+                     To: Me <me@example.com>, Carol <carol@example.net>\r\nDate: Tue, 02 May 2024 09:00:00 +0000\r\n\r\n\
+                     --in\r\nContent-Type: text/plain\r\n\r\nhello\r\n--in--\r\n";
+        let armored = pgp::pgp_encrypt(inner.as_bytes(), &[me.key.stored("me")]).unwrap();
+        let outer = headers("From: Ann <ann@example.net>\r\nTo: Me <me@example.com>\r\nDate: Mon, 01 May 2024 10:00:00 +0000\r\nSubject: ...\r\nMIME-Version: 1.0\r\n\r\n");
+        let raw = mime::assemble_pgp_encrypted(&outer, &armored);
+        let (shown, sec) = core.inspect_secure(raw, 0, None).await.unwrap();
+        assert_eq!(sec.encryption.as_ref().map(|e| e.status), Some(EncryptionStatus::Decrypted));
+        assert!(sec.protected_headers);
+        let m = mail_parser::MessageParser::new().parse(&shown).unwrap();
+        assert_eq!(m.subject(), Some("Månadsrapport"));
+        assert_eq!(m.to().map(|t| t.iter().count()), Some(2));
+        assert_eq!(m.from().and_then(|f| f.first()).and_then(|a| a.address()), Some("ann@example.net"));
+        assert_eq!(m.body_text(0).as_deref().map(str::trim), Some("hello"));
+        // nor is the flag shown to the page
+        assert!(!security_view(&sec).to_string().contains("protected"));
     }
 }

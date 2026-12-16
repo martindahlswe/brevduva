@@ -445,7 +445,7 @@ impl Core {
 
     /// One message for the reader (NCMail's `GET /api/messages/:id`).
     pub async fn message(&self, id: &str) -> Result<MessageView, Error> {
-        let m = self.load_message(id).await?;
+        let mut m = self.load_message(id).await?;
         let (mut b, raw) = self.body_of(&m).await?;
         let mut security = None;
         if b.body.headers.secure.is_some() {
@@ -459,6 +459,9 @@ impl Core {
             if sec.encryption.as_ref().is_some_and(|e| e.status == EncryptionStatus::Decrypted) {
                 let (core, account, from, inner) = (self.clone(), m.account_id.clone(), m.from_addr.clone(), inner.clone());
                 tokio::spawn(async move { core.wks_confirm(&account, &from, &inner).await });
+            }
+            if sec.protected_headers {
+                self.show_protected_headers(&mut m, &inner).await?;
             }
             let parsed = blocking(move || body::parse(&inner)).await?;
             let outer = std::mem::take(&mut b.body.headers);
@@ -532,6 +535,30 @@ impl Core {
             has_invite,
             security: security.as_ref().map_or(Value::Null, crate::protect::security_view),
         })
+    }
+
+    /// A signed or encrypted message that carries its header fields inside (so that they are protected too, with
+    /// perhaps "..." outside): the reader shows the inner Subject, To, Cc and Date. The list shows the inner Subject
+    /// from now on.
+    async fn show_protected_headers(&self, m: &mut Msg, inner: &[u8]) -> Result<(), Error> {
+        let (head, _) = crate::secure::mime::split_message(inner);
+        let block = crate::secure::mime::latin1_bytes(&head);
+        let shown = protected_view(&block);
+        if let Some(to) = shown.to {
+            m.to = to;
+        }
+        if let Some(cc) = shown.cc {
+            m.cc = cc;
+        }
+        if let Some(date) = shown.date {
+            m.date = date;
+        }
+        let Some(subject) = shown.subject.filter(|s| *s != m.subject) else { return Ok(()) };
+        m.subject = subject.clone();
+        let id = m.id;
+        self.write(move |c| c.execute("update messages set subject = ?1 where id = ?2", params![subject, id]).map(|_| ())).await?;
+        self.publish(crate::events::Event::Sync { account_id: m.account_id.clone(), folder_id: Some(m.folder_id.to_string()) });
+        Ok(())
     }
 
     /// The message's source for "View source".
@@ -791,9 +818,11 @@ impl Core {
                 Ok(Unsubscribed { done: true, method: offer.method, target: offer.target })
             }
             "mail" => {
-                // one address, and our own fixed words: the header's subject, body and other recipients aren't used
-                let to = h.unsubscribe.as_ref().and_then(|u| listunsub::mailto_address(u.mailto.as_deref())).ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
-                self.unsubscribe_by_mail(&m, &to).await?;
+                // one address, and the subject the list asks for (some lists need it to know who leaves); the link's
+                // body and other recipients aren't used
+                let mailto = h.unsubscribe.as_ref().and_then(|u| u.mailto.as_deref());
+                let to = listunsub::mailto_address(mailto).ok_or_else(|| refused(Refusal::BadInput, "This message offers no way to unsubscribe."))?;
+                self.unsubscribe_by_mail(&m, &to, listunsub::mailto_subject(mailto)).await?;
                 Ok(Unsubscribed { done: true, method: offer.method, target: to })
             }
             _ => Ok(Unsubscribed { done: false, method: offer.method, target: offer.target }),
@@ -910,7 +939,29 @@ fn unverified_warning(from_addr: &str) -> auth::Warning {
 }
 
 /// The list row of a message (NCMail's listItem).
+/// What an opened message's own header block says, for the fields it has.
+#[derive(Debug, Default, PartialEq)]
+struct ProtectedView {
+    subject: Option<String>,
+    to: Option<Value>,
+    cc: Option<Value>,
+    date: Option<i64>,
+}
+
+fn protected_view(block: &[u8]) -> ProtectedView {
+    use crate::mail::headers::{Fetched, raw_header, to_row};
+    let row = to_row(Fetched { uid: 0, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: None, header_block: block });
+    let has = |n: &str| raw_header(block, n).is_some();
+    ProtectedView {
+        subject: has("Subject").then_some(row.subject),
+        to: has("To").then(|| json!(row.to)),
+        cc: has("Cc").then(|| json!(row.cc)),
+        date: has("Date").then_some(row.date),
+    }
+}
+
 fn item_of(m: &Msg) -> Item {
+    let (sent_to, sent_to_more) = crate::messages::sent_to(&m.to.to_string(), &m.cc.to_string());
     Item {
         labels: m.flags.iter().filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(str::to_string)).collect(),
         id: m.id.to_string(),
@@ -929,6 +980,8 @@ fn item_of(m: &Msg) -> Item {
         thread_id: None,
         muted: false,
         unverified: m.unverified,
+        to_list: sent_to,
+        to_more: sent_to_more,
     }
 }
 
@@ -1034,6 +1087,17 @@ mod tests {
         assert!(verdict("mail.example.com; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("evil.test; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("mx.example.com; dmarc=pass header.from=bank.test").await, "only the server's own name");
+    }
+
+    /// What the reader takes from a protected part's own headers: only the fields it has.
+    #[test]
+    fn protected_view_takes_the_fields_present() {
+        let v = protected_view(b"Subject: =?utf-8?q?M=C3=A5nadsrapport?=\r\nCc: Carol <carol@example.net>\r\nDate: Tue, 02 May 2024 09:00:00 +0000\r\n");
+        assert_eq!(v.subject.as_deref(), Some("M\u{e5}nadsrapport"));
+        assert_eq!(v.cc, Some(json!([{ "name": "Carol", "address": "carol@example.net" }])));
+        assert_eq!(v.date, Some(1_714_640_400_000));
+        assert_eq!(v.to, None);
+        assert_eq!(protected_view(b"Content-Type: text/plain\r\n"), ProtectedView::default());
     }
 
     #[test]

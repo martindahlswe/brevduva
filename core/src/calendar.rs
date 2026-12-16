@@ -1473,14 +1473,9 @@ fn itip_mail(from_name: &str, from_email: &str, to: &[String], method: &str, ics
     let mut rnd = [0u8; 12];
     let _ = getrandom::fill(&mut rnd);
     let boundary = format!("--_brevduva_itip_{}", rnd.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    let name = one_line(from_name).trim().replace(['"', '\\'], "");
     let from_email = one_line(from_email);
     let from_email = from_email.trim();
-    let from = match name.as_str() {
-        "" => from_email.to_string(),
-        n if n.is_ascii() => format!("\"{n}\" <{from_email}>"),
-        n => format!("{} <{from_email}>", encode_header_text(n)),
-    };
+    let from = crate::mail::compose::mailbox(from_name, from_email);
     let date = chrono::DateTime::from_timestamp_millis(store::now_ms()).unwrap_or_default();
     let ics = ics.replace("\r\n", "\n").replace('\n', "\r\n");
     let head = [
@@ -1581,6 +1576,10 @@ mod tests {
         let p = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
         assert!(p.body_text(0).unwrap().contains("When: 2026-03-19 09:00 (Europe/Stockholm)\r\nWhere: Room 1"));
         assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Åsa Ek"));
+        // quotes in the organizer's name are kept, as in any other message
+        let raw = itip_mail("Anna \"AJ\" Berg", "asa@example.org", &["ann@example.org".into()], "REQUEST", ics);
+        let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some("Anna \"AJ\" Berg"));
         let cancel = String::from_utf8(itip_mail("", "asa@example.org", &["ann@example.org".into()], "CANCEL", ics)).unwrap();
         assert!(cancel.contains("Subject: Cancelled: Planning") && cancel.contains("method=CANCEL"));
         // your answer, to the organizer

@@ -414,6 +414,8 @@ const perServer = (en: string, sv: string): [RegExp, string][] =>
 
 /** A pattern and its Swedish, `$1`… for what it caught. Anchored: each matches a whole sentence or text. */
 export const PATTERNS: [RegExp, string][] = [
+  // the server's own words stay as they were written
+  [/^The mail server did not accept the sign-in\. It said: (.+)$/, "E-postservern godtog inte inloggningen. Den svarade: $1"],
   // ---- connecting (core/mail lib.rs connect_error, imap.rs, smtp.rs)
   ...perServer("The {S} (\\S+) refused the connection on port (\\d+)\\. Check the port\\.", "{S} $1 vägrade anslutningen på port $2. Kontrollera porten."),
   ...perServer("The {S} (\\S+) did not answer in time\\.", "{S} $1 svarade inte i tid."),

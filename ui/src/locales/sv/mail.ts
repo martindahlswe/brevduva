@@ -10,6 +10,8 @@ const sv: Catalogue = {
   "Account": "Konto",
   "{count} messages in this conversation": { one: "{count} meddelande i den här konversationen", other: "{count} meddelanden i den här konversationen" },
   "Select {subject}": "Markera {subject}",
+  "To: {who}": "Till: {who}",
+  "(no recipients)": "(inga mottagare)",
   "Select message": "Markera meddelandet",
   "Has attachments": "Har bilagor",
   "Muted": "Tystad",

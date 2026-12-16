@@ -1,9 +1,14 @@
 //! SMTP (lettre): signing in to the outgoing server, and sending finished messages as they are (the envelope apart).
 
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::TlsParameters;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 
-use crate::{CONNECT_TIMEOUT, Security, Server};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::AsyncTokioStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::TcpStream;
+
+use crate::{CONNECT_TIMEOUT, Security, Server, tls};
 
 const WHAT: &str = "outgoing mail server";
 
@@ -51,7 +56,6 @@ async fn open(server: &Server) -> Result<lettre::transport::smtp::client::AsyncS
         };
     }
     let hello = ClientId::default();
-    let params = || TlsParameters::builder(server.host.clone()).build_rustls().map_err(|e| failure(server, &e));
     // without encryption: the address is looked up here and connected to as such, so the one checked is the one used
     let (dial, plain_ok) = if server.security == Security::None {
         let found = match tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((server.host.as_str(), server.port))).await {
@@ -64,12 +68,19 @@ async fn open(server: &Server) -> Result<lettre::transport::smtp::client::AsyncS
     } else {
         (server.host.clone(), true)
     };
-    let wrapper = if server.security == Security::Tls { Some(params()?) } else { None };
-    let mut conn = within!(AsyncSmtpConnection::connect_tokio1((dial.as_str(), server.port), Some(CONNECT_TIMEOUT), &hello, wrapper, None))?;
-    let r = async {
-        if server.security == Security::Starttls {
-            within!(conn.starttls(params()?, &hello))?;
+    // TLS (from the start, or after STARTTLS) is made here, with the same checks as the incoming server's
+    // ([`tls::config`]: the system's own judgement of the certificate), and the encrypted connection handed to lettre
+    let mut conn = match server.security {
+        Security::None => within!(AsyncSmtpConnection::connect_tokio1((dial.as_str(), server.port), Some(CONNECT_TIMEOUT), &hello, None, None))?,
+        Security::Tls | Security::Starttls => {
+            let stream = match tokio::time::timeout(CONNECT_TIMEOUT, encrypted(server, &hello)).await {
+                Ok(r) => r?,
+                Err(_) => return Err(late()),
+            };
+            within!(AsyncSmtpConnection::connect_with_transport(stream, &hello))?
         }
+    };
+    let r = async {
         // a server that offers no sign-in is used without one (nodemailer does the same)
         if conn.server_info().get_auth_mechanism(DEFAULT_MECHANISMS).is_none() {
             return Ok(());
@@ -87,6 +98,148 @@ async fn open(server: &Server) -> Result<lettre::transport::smtp::client::AsyncS
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), conn.abort()).await;
             Err(e)
         }
+    }
+}
+
+/// A TLS connection to `server`: from the first byte (security "TLS"), or after STARTTLS on a plain one. The greeting,
+/// EHLO and STARTTLS are read straight off the socket a byte at a time, so nothing sent before the encryption is read
+/// as if it came after it; the TLS handshake starts on a clean stream.
+async fn encrypted(server: &Server, hello: &lettre::transport::smtp::extension::ClientId) -> Result<Box<dyn AsyncTokioStream>, SmtpError> {
+    let host = server.host.as_str();
+    let io = |e: std::io::Error| SmtpError(crate::connect_error(WHAT, host, server.port, &e), io_failure(&e));
+    let mut tcp = TcpStream::connect((host, server.port)).await.map_err(io)?;
+    if server.security == Security::Tls {
+        let tls = handshake(tcp, host).await?;
+        return Ok(Box::new(tls));
+    }
+    let (code, said) = bare_reply(&mut tcp).await.map_err(io)?;
+    if code != 220 {
+        return Err(refused(code, &said.join(" ")));
+    }
+    tcp.write_all(format!("EHLO {hello}\r\n").as_bytes()).await.map_err(io)?;
+    let (code, said) = bare_reply(&mut tcp).await.map_err(io)?;
+    if code != 250 {
+        return Err(refused(code, &said.join(" ")));
+    }
+    let offers_starttls = said.iter().skip(1).any(|l| l.split_whitespace().next().is_some_and(|k| k.eq_ignore_ascii_case("STARTTLS")));
+    if !offers_starttls {
+        return Err(SmtpError::permanent(format!("The {WHAT} {host} does not offer STARTTLS. Choose TLS (port 465) or check the port under Security.")));
+    }
+    tcp.write_all(b"STARTTLS\r\n").await.map_err(io)?;
+    let (code, said) = bare_reply(&mut tcp).await.map_err(io)?;
+    if code != 220 {
+        return Err(refused(code, &said.join(" ")));
+    }
+    let tls = handshake(tcp, host).await?;
+    // lettre starts by reading a greeting, then says EHLO again (RFC 3207 §4.2): the greeting is the server's 220 above
+    Ok(Box::new(Greeted { greeting: b"220 STARTTLS done\r\n".to_vec(), at: 0, inner: tls }))
+}
+
+/// The TLS handshake over `tcp`, checked by [`tls::config`].
+async fn handshake(tcp: TcpStream, host: &str) -> Result<Tls, SmtpError> {
+    let config = tls::config().map_err(SmtpError::permanent)?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_string()).map_err(|_| SmtpError::permanent(format!("\"{host}\" is not a server address.")))?;
+    match tokio_rustls::TlsConnector::from(config).connect(name, tcp).await {
+        Ok(s) => Ok(Tls(s)),
+        // a certificate or protocol refused stays refused; a connection lost on the way may work another time
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(SmtpError::permanent(tls::handshake_error(WHAT, host, &e))),
+        Err(e) => Err(SmtpError(tls::handshake_error(WHAT, host, &e), io_failure(&e))),
+    }
+}
+
+/// One reply (all its lines) read a byte at a time: its code and each line's text.
+async fn bare_reply(tcp: &mut TcpStream) -> std::io::Result<(u16, Vec<String>)> {
+    let broken = || std::io::Error::new(std::io::ErrorKind::InvalidData, "the server's answer could not be read");
+    let mut lines = Vec::new();
+    loop {
+        let mut v = Vec::new();
+        loop {
+            let b = tcp.read_u8().await?;
+            if b == b'\n' {
+                break;
+            }
+            v.push(b);
+            if v.len() > 4096 {
+                return Err(broken());
+            }
+        }
+        let line = String::from_utf8_lossy(&v).trim_end_matches('\r').to_string();
+        let code: u16 = line.get(..3).and_then(|c| c.parse().ok()).ok_or_else(broken)?;
+        let more = line.as_bytes().get(3) == Some(&b'-');
+        lines.push(line.get(4..).unwrap_or("").to_string());
+        if !more {
+            return Ok((code, lines));
+        }
+        if lines.len() > 200 {
+            return Err(broken());
+        }
+    }
+}
+
+/// A TLS connection as lettre takes one.
+#[derive(Debug)]
+struct Tls(tokio_rustls::client::TlsStream<TcpStream>);
+
+impl AsyncTokioStream for Tls {
+    fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.0.get_ref().0.peer_addr()
+    }
+}
+
+impl AsyncRead for Tls {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Tls {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+/// A connection that reads `greeting` first: after STARTTLS, the greeting lettre waits for.
+#[derive(Debug)]
+struct Greeted<S> {
+    greeting: Vec<u8>,
+    at: usize,
+    inner: S,
+}
+
+impl<S: AsyncTokioStream> AsyncTokioStream for Greeted<S> {
+    fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
+        self.inner.peer_addr()
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Greeted<S> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        if self.at < self.greeting.len() {
+            let n = buf.remaining().min(self.greeting.len() - self.at);
+            let at = self.at;
+            buf.put_slice(&self.greeting[at..at + n]);
+            self.at += n;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Greeted<S> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
     }
 }
 
@@ -153,7 +306,9 @@ pub async fn send(server: &Server, from: &str, to: &[String], raw: &[u8]) -> Res
         }
         // from here on the server may take the message: only its own answer says it didn't
         match tokio::time::timeout(DATA_TIMEOUT, conn.message(raw)).await {
-            Ok(Ok(_)) => Ok(()),
+            Ok(Ok(r)) if r.code().severity == lettre::transport::smtp::response::Severity::PositiveCompletion => Ok(()),
+            // any other answer (a 3xx out of place) doesn't say it was taken, nor that it wasn't
+            Ok(Ok(r)) => Err(SmtpError(format!("The {WHAT} {} answered the message unexpectedly ({}). {MAYBE_SENT}", server.host, r.code()), Failure::MaybeSent)),
             Ok(Err(e)) => Err(after_data(failure(server, &e), &e)),
             Err(_) => Err(SmtpError(format!("The {WHAT} {} did not confirm the message in time. {MAYBE_SENT}", server.host), Failure::MaybeSent)),
         }
@@ -185,9 +340,6 @@ fn failure(server: &Server, e: &lettre::transport::smtp::Error) -> SmtpError {
     }
     if e.is_timeout() {
         return SmtpError(format!("The {WHAT} {} did not answer in time.", server.host), Failure::Temporary);
-    }
-    if e.is_tls() {
-        return SmtpError::permanent(format!("A secure connection to the {WHAT} {} could not be made ({e}). Check the security setting and the port.", server.host));
     }
     if let Some(code) = e.status() {
         let code: u16 = code.to_string().parse().unwrap_or(0);
@@ -317,7 +469,8 @@ mod tests {
                             return;
                         }
                         in_data = false;
-                        w.write_all(b"250 queued\r\n").await.unwrap();
+                        // "odd": an answer to the message that is neither taken (2xx) nor refused
+                        w.write_all(if hang_up_at == "odd" { b"354 more?\r\n" } else { b"250 queued\r\n" }).await.unwrap();
                     }
                     continue;
                 }
@@ -355,5 +508,67 @@ mod tests {
         let e = send(&fake_server(".").await, "me@x.test", &to, raw).await.unwrap_err();
         assert_eq!(e.1, Failure::MaybeSent, "{}", e.0);
         assert!(e.0.ends_with(MAYBE_SENT), "{}", e.0);
+        // an answer to the message that isn't "taken" doesn't count as sent, nor as not sent
+        let e = send(&fake_server("odd").await, "me@x.test", &to, raw).await.unwrap_err();
+        assert_eq!(e.1, Failure::MaybeSent, "{}", e.0);
+        assert!(e.0.contains("354") && e.0.ends_with(MAYBE_SENT), "{}", e.0);
+    }
+
+    /// A plain server for STARTTLS: greets, answers EHLO with `ehlo`, and after STARTTLS's 220 sends `after` (not TLS).
+    async fn starttls_server(ehlo: &'static [u8], after: &'static [u8]) -> Server {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (r, mut w) = s.into_split();
+            let mut r = BufReader::new(r);
+            w.write_all(b"220-test ESMTP\r\n220 ready\r\n").await.unwrap();
+            let mut line = String::new();
+            while { line.clear(); r.read_line(&mut line).await.unwrap_or(0) > 0 } {
+                match line.trim_end().to_uppercase().split(' ').next().unwrap_or("") {
+                    "EHLO" => w.write_all(ehlo).await.unwrap(),
+                    "STARTTLS" => {
+                        w.write_all(b"220 go ahead\r\n").await.unwrap();
+                        let _ = w.write_all(after).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                        return;
+                    }
+                    _ => w.write_all(b"500 what\r\n").await.unwrap(),
+                }
+            }
+        });
+        Server { host: "127.0.0.1".into(), port, security: Security::Starttls, username: "u".into(), password: "p".into() }
+    }
+
+    #[tokio::test]
+    async fn starttls_is_required_and_checked() {
+        // not offered: refused, nothing sent unencrypted
+        let e = check(&starttls_server(b"250-test\r\n250 AUTH PLAIN\r\n", b"").await).await.unwrap_err();
+        assert_eq!(e.1, Failure::Permanent);
+        assert!(e.0.contains("does not offer STARTTLS"), "{}", e.0);
+        // offered, but what follows is no TLS (plain text after the 220): the handshake fails, no sign-in is sent
+        let e = check(&starttls_server(b"250-test\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n", b"250 AUTH PLAIN\r\n").await).await.unwrap_err();
+        assert_eq!(e.1, Failure::Permanent, "{}", e.0);
+        assert!(e.0.contains("secure connection") || e.0.contains("certificate"), "{}", e.0);
+    }
+
+    #[tokio::test]
+    async fn a_reply_over_several_lines_is_read_whole() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut s, _) = listener.accept().await.unwrap();
+            s.write_all(b"250-mail.test\r\n250-SIZE 1000\r\n250 STARTTLS\r\nnext").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        });
+        let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let (code, lines) = bare_reply(&mut tcp).await.unwrap();
+        assert_eq!((code, lines), (250, vec!["mail.test".to_string(), "SIZE 1000".into(), "STARTTLS".into()]));
+        // nothing past the reply was read
+        let mut rest = [0u8; 4];
+        tcp.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"next");
     }
 }

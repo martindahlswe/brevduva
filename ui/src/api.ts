@@ -46,6 +46,10 @@ export interface MessageItem {
   muted?: boolean;
   /** Mail from a person whose sender your mail server could not confirm: anyone can write the address (only sent when true) */
   unverified?: boolean;
+  /** Who it was sent to: its first To and then Cc addresses (at most 5; only sent when there are any) */
+  toList?: Addr[];
+  /** How many more To and Cc addresses than toList holds (only sent when some) */
+  toMore?: number;
 }
 export type SignatureStatus = "valid" | "untrusted" | "mismatch" | "expired" | "invalid" | "unknown-key";
 export interface SecurityInfo {
@@ -201,12 +205,28 @@ export function recipientOf(name: string, email: string): string {
   const n = name.replace(/[<>,;"\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
   return n ? `${n} <${address}>` : address;
 }
+/** Split at commas and semicolons, except inside a quoted name ("Berg, Anna" <a@b.c>) or angle brackets. */
+function splitRecipients(s: string): string[] {
+  const out: string[] = [];
+  let cur = "", quoted = false, angled = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (quoted && c === "\\" && i + 1 < s.length) { cur += c + s[++i]; continue; }
+    if (c === '"' && !angled) quoted = !quoted;
+    else if (c === "<" && !quoted) angled = true;
+    else if (c === ">" && !quoted) angled = false;
+    else if ((c === "," || c === ";") && !quoted && !angled) { out.push(cur); cur = ""; continue; }
+    cur += c;
+  }
+  out.push(cur);
+  return out;
+}
 /** "Anna <a@b.c>, d@e.f" -> list of entries; entries that are not an address are flagged invalid. */
 export function parseRecipients(s: string): { raw: string; label: string; address: string; valid: boolean }[] {
-  return s.split(/[,;]/).map((x) => x.trim()).filter(Boolean).map((raw) => {
+  return splitRecipients(s).map((x) => x.trim()).filter(Boolean).map((raw) => {
     // one <...> at most: with two, the server would deliver to a different one than the chip shows, so it is not an address
     const m = raw.match(/^([^<>]*)<([^<>]+)>$/);
-    const address = (m ? m[2]! : raw).trim(), name = m ? m[1]!.replace(/^"|"$/g, "").trim() : "";
+    const address = (m ? m[2]! : raw).trim(), name = m ? m[1]!.trim().replace(/^"([\s\S]*)"$/, "$1").replace(/\\(.)/g, "$1").trim() : "";
     return { raw, label: name || address, address, valid: isEmail(address) };
   });
 }
