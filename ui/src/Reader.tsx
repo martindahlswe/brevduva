@@ -181,7 +181,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     return () => { live = false; };
   }, [item.id, expanded]);
 
-  const linkCheck = useMemo(() => (m?.html ? analyzeLinks(m.html) : { html: null as string | null, issues: [] }), [m?.html]);
+  const linkCheck = useMemo(() => (m?.html ? analyzeLinks(m.html) : { html: null as string | null, issues: [], notes: [] }), [m?.html]);
   // images load when allowed for this message, or for its sender when the message can be trusted with that (see imagesTrustable)
   const autoImages = !!m?.imagesTrustable && imagesAllowedFor(prefs.imageSenders, m.fromAddr);
   const showImages = (allowImages || autoImages) && !m?.remoteBlocked;
@@ -436,7 +436,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
             </div>
           </div>
         </div>
-        <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} />
+        <PhishingBanner warnings={m.warnings ?? []} links={linkCheck.issues} notes={linkCheck.notes} />
         <SecurityBanner message={m} accountId={folder.accountId} />
         {m.hasInvite && <InviteBanner messageId={m.id} />}
         {!smartAbove && m.text.length >= LONG_MESSAGE && <SmartPanel key={m.id} messageIds={[m.id]} accountId={folder.accountId} accounts={c.accounts} onCompose={c.onCompose} />}

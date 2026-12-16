@@ -260,6 +260,9 @@ const sv: Catalogue = {
   "The address hides its real destination ({host}) behind a user name.": "Adressen döljer sitt verkliga mål ({host}) bakom ett användarnamn.",
   "The link goes to a numeric address ({host}), not a named site.": "Länken leder till en numerisk adress ({host}), inte till en namngiven webbplats.",
   "The link goes to {host}, which uses unusual characters that can imitate another name.": "Länken leder till {host}, som använder ovanliga tecken som kan efterlikna ett annat namn.",
+  "The link goes through {service}, but the address inside it is not a normal web address.": "Länken går via {service}, men adressen i den är inte en vanlig webbadress.",
+  "Goes to {url} (the link passes through {service})": "Leder till {url} (länken går via {service})",
+  "Links in this message go through {service}, your organisation's link checker, so their real addresses can't be shown.": "Länkarna i meddelandet går via {service}, din organisations länkkontroll, så deras verkliga adresser kan inte visas.",
 
   // who can get encrypted mail (encryptionHints.tsx)
   "{address} can get encrypted mail (key found at their mail provider)": "{address} kan ta emot krypterad e-post (nyckeln hittades hos deras e-postleverantör)",
