@@ -47,9 +47,9 @@ export interface MessageItem {
   /** Mail from a person whose sender your mail server could not confirm: anyone can write the address (only sent when true) */
   unverified?: boolean;
   /** Who it was sent to: its first To and then Cc addresses (at most 5; only sent when there are any) */
-  sentTo?: Addr[];
-  /** How many more To and Cc addresses than sentTo holds (only sent when some) */
-  sentToMore?: number;
+  toList?: Addr[];
+  /** How many more To and Cc addresses than toList holds (only sent when some) */
+  toMore?: number;
 }
 export type SignatureStatus = "valid" | "untrusted" | "mismatch" | "expired" | "invalid" | "unknown-key";
 export interface SecurityInfo {

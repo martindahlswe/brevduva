@@ -149,7 +149,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   const toSide = !many && (m.folderId ? look.sentFolders.has(m.folderId) : look.sent);
   const to = toSide ? recipientsText(m) : "";
   const who = many ? (m.names ?? []).slice(0, 3).join(", ") : !toSide ? m.fromName || m.fromAddr : !to ? t("(no recipients)") : table && look.sent ? to : t("To: {who}", { who: to });
-  const pic = many ? { name: who, address: who } : toSide ? { name: m.sentTo?.[0]?.name ?? "", address: m.sentTo?.[0]?.address ?? "" } : { name: m.fromName, address: m.fromAddr };
+  const pic = many ? { name: who, address: who } : toSide ? { name: m.toList?.[0]?.name ?? "", address: m.toList?.[0]?.address ?? "" } : { name: m.fromName, address: m.fromAddr };
   const chips = !table && !look.show.labels ? null : (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; });
   // in the table, a folder or account with a column of its own is not repeated among the labels
   const folderChip = showFolder && !(table && look.cols.includes("folder")), accountChip = (showAccount || (!table && look.show.account)) && !(table && look.cols.includes("account"));

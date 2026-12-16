@@ -42,10 +42,10 @@ pub struct Item {
     /// Who it was sent to: its first To and then Cc addresses, at most [`SENT_TO_MAX`] (the list shows them in place of
     /// the sender in Sent and Drafts). From the addresses kept with the row, so no more is read; left out when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sent_to: Vec<Recipient>,
-    /// How many more To and Cc addresses it has than [`Item::sent_to`] carries; left out when none.
+    pub to_list: Vec<Recipient>,
+    /// How many more To and Cc addresses it has than [`Item::to_list`] carries; left out when none.
     #[serde(skip_serializing_if = "is_zero")]
-    pub sent_to_more: usize,
+    pub to_more: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -64,7 +64,7 @@ pub struct Recipient {
 /// The most recipients a list row carries: enough for a row's width; the rest are counted.
 pub const SENT_TO_MAX: usize = 5;
 
-/// A row's [`Item::sent_to`] and [`Item::sent_to_more`] from its To and Cc as the mirror keeps them (JSON lists of
+/// A row's [`Item::to_list`] and [`Item::to_more`] from its To and Cc as the mirror keeps them (JSON lists of
 /// `{name, address}`; anything else counts as none).
 pub(crate) fn sent_to(to: &str, cc: &str) -> (Vec<Recipient>, usize) {
     let all: Vec<Recipient> = [to, cc]
@@ -174,8 +174,8 @@ pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         thread_id: r.get("thread_id")?,
         muted: false,
         unverified: r.get("unverified")?,
-        sent_to,
-        sent_to_more,
+        to_list: sent_to,
+        to_more: sent_to_more,
     })
 }
 
@@ -565,8 +565,8 @@ mod tests {
         let items = v["items"].as_array().unwrap();
         assert_eq!(items[0]["subject"], "Note");
         // none: left out, as NCMail's rows have no such field
-        assert!(items[0].get("sentTo").is_none() && items[0].get("sentToMore").is_none());
-        assert_eq!(items[1]["sentTo"], serde_json::json!([{ "name": "Anna Berg", "address": "anna@x.se" }, { "name": "", "address": "bo@x.se" }]));
-        assert!(items[1].get("sentToMore").is_none());
+        assert!(items[0].get("toList").is_none() && items[0].get("toMore").is_none());
+        assert_eq!(items[1]["toList"], serde_json::json!([{ "name": "Anna Berg", "address": "anna@x.se" }, { "name": "", "address": "bo@x.se" }]));
+        assert!(items[1].get("toMore").is_none());
     }
 }

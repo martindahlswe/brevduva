@@ -68,11 +68,11 @@ test("Sent and Drafts show who the mail went to: names, else addresses, then +N"
   assert.equal(showsRecipients("\\Drafts"), true);
   for (const f of ["\\Inbox", "\\Archive", null, undefined]) assert.equal(showsRecipients(f), false, String(f));
   assert.equal(recipientsText({}), "");
-  assert.equal(recipientsText({ sentTo: [] }), "");
-  assert.equal(recipientsText({ sentTo: [{ name: "Anna Berg", address: "anna@x.se" }, { name: " ", address: "bo@x.se" }] }), "Anna Berg, bo@x.se");
+  assert.equal(recipientsText({ toList: [] }), "");
+  assert.equal(recipientsText({ toList: [{ name: "Anna Berg", address: "anna@x.se" }, { name: " ", address: "bo@x.se" }] }), "Anna Berg, bo@x.se");
   const four = ["a", "b", "c", "d"].map((n) => ({ name: n.toUpperCase(), address: `${n}@x.se` }));
-  assert.equal(recipientsText({ sentTo: four }), "A, B, C +1");
+  assert.equal(recipientsText({ toList: four }), "A, B, C +1");
   // more than the row carries: counted too
-  assert.equal(recipientsText({ sentTo: four, sentToMore: 7 }), "A, B, C +8");
-  assert.equal(recipientsText({ sentTo: four.slice(0, 2), sentToMore: 2 }), "A, B +2");
+  assert.equal(recipientsText({ toList: four, toMore: 7 }), "A, B, C +8");
+  assert.equal(recipientsText({ toList: four.slice(0, 2), toMore: 2 }), "A, B +2");
 });

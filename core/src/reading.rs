@@ -980,8 +980,8 @@ fn item_of(m: &Msg) -> Item {
         thread_id: None,
         muted: false,
         unverified: m.unverified,
-        sent_to,
-        sent_to_more,
+        to_list: sent_to,
+        to_more: sent_to_more,
     }
 }
 

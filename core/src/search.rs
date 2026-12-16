@@ -416,11 +416,11 @@ pub struct Hit {
     pub size: i64,
     pub folder_id: String,
     pub folder_name: String,
-    /// As a folder list's rows ([`crate::messages::Item::sent_to`]): who it was sent to, left out when none.
+    /// As a folder list's rows ([`crate::messages::Item::to_list`]): who it was sent to, left out when none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sent_to: Vec<crate::messages::Recipient>,
+    pub to_list: Vec<crate::messages::Recipient>,
     #[serde(skip_serializing_if = "is_zero")]
-    pub sent_to_more: usize,
+    pub to_more: usize,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -846,8 +846,8 @@ impl Core {
                             size: r.get("size")?,
                             folder_id: r.get::<_, i64>("fid")?.to_string(),
                             folder_name: r.get("fname")?,
-                            sent_to,
-                            sent_to_more,
+                            to_list: sent_to,
+                            to_more: sent_to_more,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
