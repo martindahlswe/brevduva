@@ -110,6 +110,11 @@ fn istr(s: &IString<'_>) -> String {
     String::from_utf8_lossy(s.as_ref()).into_owned()
 }
 
+/// A namespace's prefix, decoded like a folder path.
+fn prefix(s: &IString<'_>) -> String {
+    utf7::decode(&istr(s))
+}
+
 fn uid_set(uids: &[u32]) -> SequenceSet {
     let text = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     SequenceSet::try_from(text.as_str()).expect("UIDs make a valid set")
@@ -125,11 +130,13 @@ impl Session {
         let mut out = Vec::new();
         for d in data {
             if let Data::Namespace { other, shared, .. } = d {
+                // prefixes are folder names, so in modified UTF-7 (RFC 2342 §5): decoded, as the paths they're
+                // compared with are
                 for n in other {
-                    out.push((istr(&n.prefix), n.delimiter.map(|c| c.inner()), Namespace::Other(None)));
+                    out.push((prefix(&n.prefix), n.delimiter.map(|c| c.inner()), Namespace::Other(None)));
                 }
                 for n in shared {
-                    out.push((istr(&n.prefix), n.delimiter.map(|c| c.inner()), Namespace::Shared));
+                    out.push((prefix(&n.prefix), n.delimiter.map(|c| c.inner()), Namespace::Shared));
                 }
             }
         }
@@ -151,17 +158,14 @@ impl Session {
                 let flags: Vec<String> = items.iter().map(flag_name).collect();
                 let path = mailbox_path(&mailbox);
                 let delim = delimiter.map(|c| c.inner().to_string());
-                let mut path = path;
-                if let Some(dl) = &delim
-                    && path.starts_with(dl.as_str())
-                {
-                    path = path[dl.len()..].to_string();
-                }
+                // the path stays as the server named it, a leading delimiter included ("/foo" on servers that name
+                // folders from the root): it is what commands must use (RFC 9051 §6.3.9). The name shown is the
+                // last part.
                 let name = match &delim {
-                    Some(dl) => path.rsplit(dl.as_str()).next().unwrap_or(&path).to_string(),
+                    Some(dl) => path.rsplit(dl.as_str()).find(|p| !p.is_empty()).unwrap_or(&path).to_string(),
                     None => path.clone(),
                 };
-                rows.push((path, name, delim, flags));
+                rows.push((path, utf7::display(&name), delim, flags));
             }
         }
         let entries: Vec<special_use::Entry<'_>> = rows
@@ -170,10 +174,12 @@ impl Session {
                 path,
                 name,
                 flags,
-                depth: delim.as_ref().map_or(0, |d| path.matches(d.as_str()).count()),
+                depth: delim.as_ref().map_or(0, |d| path.strip_prefix(d.as_str()).unwrap_or(path).matches(d.as_str()).count()),
             })
             .collect();
-        let ext = self.has("SPECIAL-USE") || self.has("XLIST");
+        // XLIST (Gmail's forerunner) is not SPECIAL-USE: its roles come only in answer to an XLIST command, never
+        // sent here, so a plain LIST carries none of them
+        let ext = self.has("SPECIAL-USE");
         let roles = special_use::resolve(ext, &entries);
         Ok(rows
             .into_iter()
@@ -768,7 +774,7 @@ impl Session {
             if let Data::Namespace { personal, .. } = d
                 && let Some(n) = personal.first()
             {
-                return (istr(&n.prefix), n.delimiter.map(|c| c.inner()));
+                return (prefix(&n.prefix), n.delimiter.map(|c| c.inner()));
             }
         }
         (String::new(), None)
@@ -1086,6 +1092,55 @@ mod tests {
 
     fn script(rest: Vec<(&'static str, Vec<&'static str>)>) -> Vec<(&'static str, Vec<&'static str>)> {
         SIGN_IN.iter().map(|(c, a)| (*c, a.to_vec())).chain(rest).collect()
+    }
+
+    /// A raw 8-bit name (a server that doesn't encode) still names that folder in commands, never the Inbox.
+    #[test]
+    fn raw_names_are_sent_as_they_came() {
+        let m = mailbox(&utf7::decode("Räkningar"));
+        assert_ne!(m, Mailbox::Inbox);
+        assert_eq!(mailbox_path(&m), utf7::decode("Räkningar"));
+        assert_eq!(utf7::display(&mailbox_path(&m)), "Räkningar");
+    }
+
+    /// The folder list as servers with their own habits send it: a path from the root ("/Archive" with "/") keeps its
+    /// leading delimiter for commands and shows as "Archive"; XLIST in the capabilities isn't SPECIAL-USE (only the
+    /// names count then); a shared namespace whose prefix has non-ASCII letters is matched decoded; a name written
+    /// oddly by another program is sent back exactly as it came.
+    #[tokio::test]
+    async fn folder_lists_with_quirks() {
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK in"]),
+            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 NAMESPACE XLIST", "{tag} OK done"]),
+            ("NAMESPACE", vec![r#"* NAMESPACE (("" "/")) NIL (("Gemensamma &AOQ-renden/" "/"))"#, "{tag} OK"]),
+            (
+                "LIST \"\" *",
+                vec![
+                    r#"* LIST (\HasNoChildren) "/" INBOX"#,
+                    r#"* LIST (\HasNoChildren \Sent) "/" "/Archive""#,
+                    r#"* LIST (\HasNoChildren \Trash) "/" Papierkorb"#,
+                    r#"* LIST (\HasNoChildren) "/" "Gemensamma &AOQ-renden/Support""#,
+                    r#"* LIST (\HasNoChildren) "/" "Foo&bar""#,
+                    "{tag} OK",
+                ],
+            ),
+            ("SELECT /Archive", vec!["* 1 EXISTS", "* OK [UIDVALIDITY 5] ok", "{tag} OK done"]),
+            ("STATUS Foo&bar (MESSAGES UNSEEN)", vec!["* STATUS Foo&bar (MESSAGES 2 UNSEEN 1)", "{tag} OK"]),
+        ])
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let list = s.list().await.unwrap();
+        let get = |p: &str| list.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} in {list:?}"));
+        let archive = get("/Archive");
+        assert_eq!(archive.name, "Archive");
+        // no SPECIAL-USE: the \Sent attribute in a plain LIST of an XLIST server isn't trusted, the name is
+        assert_eq!(archive.flagged, None);
+        assert_eq!(get("Papierkorb").special_use, Some("\\Trash"));
+        assert_eq!(get("Gemensamma ärenden/Support").namespace, Namespace::Shared);
+        let odd = list.iter().find(|f| f.name == "Foo&bar").expect("the odd name");
+        assert_eq!(s.select(&archive.path).await.unwrap().exists, 1);
+        let counts = s.counts(std::slice::from_ref(&odd.path)).await.unwrap();
+        assert_eq!(counts.get(&odd.path).map(|c| c.messages), Some(2));
     }
 
     /// Dovecot 2.3's answer after 2 of 10 messages were deleted and 2 changed flags (recorded).

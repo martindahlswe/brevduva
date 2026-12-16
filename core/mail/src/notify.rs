@@ -42,7 +42,8 @@ fn with_shared(prefixes: &[String]) -> Option<String> {
         .iter()
         .map(|p| p.trim_end_matches(['/', '.']))
         .filter(|p| !p.is_empty())
-        .map(|p| format!("\"{}\"", utf7::encode(p).replace('\\', "\\\\").replace('"', "\\\"")))
+        // as the server sent them in NAMESPACE: already in modified UTF-7, so only quoted
+        .map(|p| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\"")))
         .collect();
     (!names.is_empty()).then(|| format!("(subtree ({}) (MessageNew MessageExpunge FlagChange))", names.join(" ")))
 }
@@ -100,6 +101,9 @@ pub enum Change {
     Folder(String),
     /// The folder list: a folder made, renamed, deleted or (un)subscribed.
     Folders,
+    /// The server had more changes than it could announce and has stopped announcing (RFC 5465 §5.8,
+    /// NOTIFICATIONOVERFLOW): any folder may have changed, and NOTIFY must be set again.
+    Overflow,
 }
 
 /// What ended a wait.
@@ -131,6 +135,7 @@ pub fn change_of(line: &str) -> Option<Change> {
             Some(Change::Folder(if name.eq_ignore_ascii_case("INBOX") { "INBOX".into() } else { utf7::decode(name) }))
         }
         Some("LIST") | Some("LSUB") => Some(Change::Folders),
+        Some("OK") | Some("NO") if w.get(2).is_some_and(|c| c.eq_ignore_ascii_case("[NOTIFICATIONOVERFLOW]")) => Some(Change::Overflow),
         _ => None,
     }
 }
@@ -146,13 +151,7 @@ impl Notifier {
     /// caller waits in IDLE on single folders instead.
     pub async fn open(server: &Server) -> Result<Option<Notifier>, ImapError> {
         let mut s = AclSession::open(server).await?;
-        let caps: Vec<String> = s
-            .run(&["CAPABILITY"])
-            .await?
-            .iter()
-            .filter(|l| l.0.to_ascii_uppercase().starts_with("* CAPABILITY "))
-            .flat_map(|l| l.0.split_whitespace().skip(2).map(str::to_ascii_uppercase).collect::<Vec<_>>())
-            .collect();
+        let caps = s.capabilities().await?;
         let has = |c: &str| caps.iter().any(|x| x == c);
         if !has("NOTIFY") || !has("IDLE") {
             s.logout().await;
@@ -295,6 +294,11 @@ mod tests {
         assert_eq!(change_of("* STATUS Kvitton/R&AOQ-kningar (MESSAGES 3)"), Some(Change::Folder("Kvitton/Räkningar".into())));
         assert_eq!(change_of("* LIST () \"/\" NewFolder"), Some(Change::Folders));
         assert_eq!(change_of("* OK Still here"), None);
+        // the server had too many changes to announce and stopped (RFC 5465 §5.8)
+        assert_eq!(change_of("* OK [NOTIFICATIONOVERFLOW] Too many events"), Some(Change::Overflow));
+        assert_eq!(change_of("* OK [notificationoverflow]"), Some(Change::Overflow));
+        // a name some other program wrote oddly stays as the server sent it, for the folder to be found
+        assert_eq!(change_of("* STATUS Foo&bar (MESSAGES 1)").map(|c| match c { Change::Folder(p) => utf7::encode(&p), _ => String::new() }), Some("Foo&bar".into()));
         assert_eq!(change_of("* 3 EXISTS"), None);
         assert_eq!(change_of("+ idling"), None);
     }
@@ -312,6 +316,29 @@ mod tests {
             "NOTIFY SET (personal (MessageNew MessageExpunge FlagChange MailboxName SubscriptionChange)) (subtree (\"Shared\" \"Public\") (MessageNew MessageExpunge FlagChange))"
         );
         assert_eq!(filters(&[]), FILTERS.to_vec());
+        // a prefix with non-ASCII letters is sent as the server wrote it, not encoded a second time
+        let ns = shared_prefixes(r#"* NAMESPACE (("" "/")) NIL (("Delade mappar &AOQ-/" "/"))"#);
+        assert_eq!(ns, vec!["Delade mappar &AOQ-/"]);
+        assert!(filters(&ns)[0].ends_with(r#"(subtree ("Delade mappar &AOQ-") (MessageNew MessageExpunge FlagChange))"#), "{}", filters(&ns)[0]);
+    }
+
+    /// After an overflow the wait reports it, so every folder is caught up and NOTIFY set again.
+    #[tokio::test]
+    async fn an_overflow_is_reported() {
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK in"]),
+            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE NOTIFY", "{tag} OK done"]),
+            ("NOTIFY SET (personal (MessageNew MessageExpunge FlagChange MailboxName", vec!["{tag} OK set"]),
+            ("IDLE", vec!["+ idling", "* STATUS Archive (MESSAGES 2)", "* OK [NOTIFICATIONOVERFLOW] Too many events"]),
+            ("DONE", vec!["{tag} OK Idle completed"]),
+            ("NOTIFY SET (personal", vec!["{tag} OK set"]),
+        ])
+        .await;
+        let mut n = Notifier::open(&server(port)).await.unwrap().expect("NOTIFY");
+        let stop = tokio::sync::Notify::new();
+        let w = n.wait(Duration::from_secs(5), &stop).await.unwrap();
+        assert!(matches!(&w, Waited::Changed(c) if c.contains(&Change::Overflow)), "{w:?}");
+        n.refresh().await.unwrap();
     }
 
     /// The test stack's Dovecot: NOTIFY with the shared namespaces is accepted.
@@ -356,5 +383,88 @@ mod tests {
         ])
         .await;
         assert!(Notifier::open(&server(port)).await.unwrap().is_none());
+    }
+}
+
+/// Against the test stack's Dovecot (127.0.0.1:11143), through a relay that records what the app sends: the main
+/// connection signs in with AUTHENTICATE PLAIN in one go (SASL-IR) and says who it is (ID); the NOTIFY connection
+/// signs in the same way and hears of a message added to the Inbox.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    /// A relay to Dovecot on a free port; every line the client sends is kept (passwords included: test ones).
+    async fn relay() -> (u16, Arc<Mutex<Vec<String>>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let server = tokio::net::TcpStream::connect("127.0.0.1:11143").await.unwrap();
+                    let (cr, mut cw) = client.into_split();
+                    let (mut sr, mut sw) = server.into_split();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 8192];
+                        while let Ok(n) = sr.read(&mut buf).await {
+                            if n == 0 || cw.write_all(&buf[..n]).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                    let mut cr = BufReader::new(cr);
+                    let mut line = Vec::new();
+                    while cr.read_until(b'\n', &mut line).await.unwrap_or(0) > 0 {
+                        log.lock().unwrap().push(String::from_utf8_lossy(&line).trim_end().to_string());
+                        if sw.write_all(&line).await.is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        (port, sent)
+    }
+
+    #[tokio::test]
+    #[ignore = "needs the test stack's Dovecot"]
+    async fn plain_sign_in_id_and_notify_against_dovecot() {
+        let (port, sent) = relay().await;
+        let user = "u52@example.test";
+        let server = Server { host: "127.0.0.1".into(), port, security: crate::Security::None, username: user.into(), password: "test".into() };
+        let s = crate::imap::Session::open(&server).await.expect("signed in");
+        s.logout().await;
+        {
+            let sent = sent.lock().unwrap();
+            println!("main connection sent: {:?}", sent.iter().map(|l| if l.contains("AUTHENTICATE") { "AUTHENTICATE PLAIN <credentials>" } else { l.as_str() }).collect::<Vec<_>>());
+            assert!(sent.iter().any(|l| l.contains(" AUTHENTICATE PLAIN ")), "{sent:?}");
+            assert!(!sent.iter().any(|l| l.contains(" LOGIN ")), "{sent:?}");
+            let id = format!(" ID (\"name\" \"Brevduva\" \"version\" \"{}\")", crate::imap::app_version());
+            assert!(sent.iter().any(|l| l.ends_with(&id)), "{sent:?}");
+        }
+        sent.lock().unwrap().clear();
+
+        let mut n = Notifier::open(&server).await.unwrap().expect("NOTIFY");
+        assert!(sent.lock().unwrap().iter().any(|l| l.contains(" AUTHENTICATE PLAIN ")));
+        println!("NOTIFY set with: {}", n.filter);
+        let stop = tokio::sync::Notify::new();
+        let add = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let mut a = crate::imap::Session::open(&server).await.unwrap();
+            let msg = b"From: a@example.test\r\nTo: u52@example.test\r\nSubject: notify check\r\nMessage-ID: <notify-check@example.test>\r\n\r\nhello\r\n";
+            a.append("INBOX", &[], msg).await.unwrap();
+            a.logout().await;
+        };
+        let (w, ()) = tokio::join!(n.wait(Duration::from_secs(10), &stop), add);
+        let w = w.unwrap();
+        println!("heard: {w:?}");
+        assert!(matches!(&w, Waited::Changed(c) if c.contains(&Change::Folder("INBOX".into()))), "{w:?}");
+        n.refresh().await.unwrap();
+        n.logout().await;
     }
 }

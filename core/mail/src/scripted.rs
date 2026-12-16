@@ -2,7 +2,8 @@
 
 use crate::Server;
 
-/// A scripted server: answers each command with the recorded lines, `{tag}` standing for the command's tag.
+/// A scripted server: answers each command with the recorded lines, `{tag}` standing for the command's tag. An
+/// expected line starting with "=" is a whole line sent without a tag (as after a "+" go-ahead).
 pub(crate) async fn scripted(script: Vec<(&'static str, Vec<&'static str>)>) -> u16 {
     scripted_from("* OK [CAPABILITY IMAP4rev1] ready", script).await
 }
@@ -21,7 +22,10 @@ pub(crate) async fn scripted_from(greeting: &'static str, script: Vec<(&'static 
             let mut line = String::new();
             io.read_line(&mut line).await.unwrap();
             let line = line.trim_end();
-            if expect != "DONE" {
+            if let Some(raw) = expect.strip_prefix('=') {
+                // a line sent after a go-ahead (DONE, an AUTHENTICATE answer): no tag
+                assert_eq!(line, raw);
+            } else if expect != "DONE" {
                 let (t, rest) = line.split_once(' ').unwrap();
                 tag = t.to_string();
                 assert!(rest.starts_with(expect), "expected {expect}, got {rest}");
