@@ -51,23 +51,10 @@ case "${1:-}" in
     # a 1440x900 screen; the window is 1280x820
     timeout "${TIMEOUT:-300}" dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" /work/target/release/brevduva 2>&1 \
       | grep -E "^\[(spike|test)|panicked|error|Error|WARN|failed" | grep -vE "ECONNREFUSED|IDLE watcher|equality operator" | head -200 || true ;;
-  tools)
-    # once, with the network: the AppImage tools tauri-bundler 2.11 would fetch, into its cache in the volume (its paths)
-    c=/work/cache/tauri a=$(uname -m) gh=https://github.com
-    mkdir -p $c/linuxdeploy-07333c6-$a $c/linuxdeploy-plugin-appimage-$a
-    curl -fsSL -o $c/AppRun-$a $gh/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$a
-    curl -fsSL -o $c/linuxdeploy-07333c6-$a/linuxdeploy-07333c6-$a.AppImage $gh/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-$a.AppImage
-    curl -fsSL -o $c/linuxdeploy-plugin-appimage-$a/linuxdeploy-plugin-appimage.AppImage $gh/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-$a.AppImage
-    # and the AppImage runtime the appimage plugin would fetch when it packs (it reads LDAI_RUNTIME_FILE instead)
-    curl -fsSL -o $c/runtime-$a $gh/AppImage/type2-runtime/releases/download/continuous/runtime-$a
-    chmod +x $c/AppRun-$a $c/*/*.AppImage
-    find $c -type f -exec ls -l {} \; -exec sha256sum {} \; ;;
   release)
     # the Linux release files (stage.mjs --release --prebuilt), for "$2" (a version), from the web app built on the host
     # (ui/dist), signed with the throwaway key in /work/updates; into /work/updates/files-<version>. Extra arguments go to
-    # stage.mjs (--bench, --config <file>, --bundles appimage). The AppImage tools Tauri fetches (linuxdeploy, AppRun, the appimage plugin)
-    # and the AppImage runtime are kept in the volume, /work/cache/tauri (the `tools` case), so the build runs offline.
-    export XDG_CACHE_HOME=/work/cache LDAI_RUNTIME_FILE=/work/cache/tauri/runtime-$(uname -m)
+    # stage.mjs (--bench, --config <file>, --bundles deb).
     sync
     mkdir -p /work/resources && rsync -a --delete --exclude '*.map' /repo/ui/dist/ /work/resources/web/
     command -v cargo-tauri >/dev/null || cargo install -q tauri-cli --version "^2" --locked
@@ -75,7 +62,7 @@ case "${1:-}" in
     echo '{"plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}}' > /work/updates/insecure.json
     cd /work && version="$2" && shift 2
     BREVDUVA_UPDATER_PUBKEY="$(cat /work/updates/test.key.pub)" TAURI_SIGNING_PRIVATE_KEY_PATH=/work/updates/test.key \
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 \
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD=test NO_STRIP=1 \
       node src-tauri/stage.mjs --release --prebuilt --version "$version" "$@" 2>&1 | grep -vE "^\s+(Compiling|Downloaded|Downloading)"
     rm -rf /work/updates/files-$version && cp -R /work/release/tauri /work/updates/files-$version && ls -la /work/updates/files-$version ;;
   certstore)
@@ -104,26 +91,28 @@ case "${1:-}" in
       echo "$how: $line; the test certificate in trusted-certs.pem: $in"
     done ;;
   default-mail)
-    # Make Brevduva the Default Mail App with an AppImage of "$2" (a version made by "release"), under GNOME and under KDE:
-    # mailto: is then Brevduva's (xdg-mime), and a link opened by xdg-open starts a new message (checks/default-mail.js)
+    # Make Brevduva the Default Mail App with the .deb of "$2" (a version made by "release", unpacked, not installed),
+    # under GNOME and under KDE: mailto: is then Brevduva's (xdg-mime), and a link opened by xdg-open starts a new
+    # message (checks/default-mail.js). Its desktop file is put where an installed .deb has it, in the home folder.
     rsync -a --delete /repo/src-tauri/checks/ /work/src-tauri/checks/
-    t=/work/default-mail && rm -rf $t && mkdir -p $t
-    cp /work/updates/files-$2/*.AppImage $t/Brevduva.AppImage && chmod +x $t/Brevduva.AppImage
+    t=/work/default-mail && rm -rf $t && mkdir -p $t/deb
+    dpkg-deb -x /work/updates/files-$2/*.deb $t/deb
     for desk in GNOME KDE; do
       home=$t/home-$desk && mkdir -p $home && cp -a "/work/bench/seeded/Brevduva (development)" $t/data-$desk
-      # as a desktop session has them: Plasma says its version; the AppImage runtime names the image (it does under FUSE,
-      # which the container hasn't, so the image runs extracted)
+      mkdir -p $home/.local/share/applications
+      sed "s|^Exec=[^ ]*|Exec=$t/deb/usr/bin/brevduva|" $t/deb/usr/share/applications/*.desktop > $home/.local/share/applications/Brevduva.desktop
+      # as a desktop session has them: Plasma says its version
       kde=() && [ $desk = KDE ] && kde=(KDE_SESSION_VERSION=6)
-      env "${kde[@]}" BREVDUVA_SPIKE_SINGLE=1 APPIMAGE=$t/Brevduva.AppImage HOME=$home XDG_CURRENT_DESKTOP=$desk XDG_DATA_HOME=$home/.local/share XDG_CONFIG_HOME=$home/.config NO_AT_BRIDGE=1 \
-        APPIMAGE_EXTRACT_AND_RUN=1 BREVDUVA_SPIKE_DATA=$t/data-$desk BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/default-mail.js \
+      env "${kde[@]}" BREVDUVA_SPIKE_SINGLE=1 HOME=$home XDG_CURRENT_DESKTOP=$desk XDG_DATA_HOME=$home/.local/share XDG_CONFIG_HOME=$home/.config NO_AT_BRIDGE=1 \
+        BREVDUVA_SPIKE_DATA=$t/data-$desk BREVDUVA_SPIKE_SCRIPT=/work/src-tauri/checks/default-mail.js \
         timeout 300 dbus-run-session -- xvfb-run -a -s "-screen 0 1440x900x24" bash -c '
           log='$t'/app-'$desk'.log
-          '$t'/Brevduva.AppImage > $log 2>&1 &
+          '$t'/deb/usr/bin/brevduva > $log 2>&1 &
           for i in $(seq 1 150); do grep -q "making it the default" $log && break; sleep 1; done
           sleep 4; xdotool key Return; sleep 1
           grep -o "\[shell\] mailto: opens.*" $log | sed "s/^/'$desk': app says /"
           echo "'$desk': xdg-mime says mailto: opens $(xdg-mime query default x-scheme-handler/mailto)"
-          f=$HOME/.local/share/applications/brevduva-appimage.desktop
+          f=$HOME/.local/share/applications/Brevduva.desktop
           [ -f $f ] && echo "'$desk': $(grep -E "^(Exec|MimeType)=" $f | tr "\n" " ")"
           echo "'$desk': mimeapps.list has $(grep -h "^x-scheme-handler/mailto=" $XDG_CONFIG_HOME/mimeapps.list)"
           # the link as the desktop opens it: xdg-open, which under Plasma calls kde-open (not in the container): there it
@@ -131,32 +120,8 @@ case "${1:-}" in
           if [ '$desk' = KDE ]; then gio open "mailto:ann@example.org?subject=Hello%20there"; else xdg-open "mailto:ann@example.org?subject=Hello%20there"; fi > '$t'/open-'$desk'.log 2>&1
           for i in $(seq 1 60); do grep -q "new message:" $log && break; sleep 1; done
           grep -o "new message:.*" $log | head -1 | sed "s/^/'$desk': /"
-          pkill -f Brevduva.AppImage; pkill -f "brevduva"; true' || true
+          pkill -f "brevduva"; true' || true
     done ;;
-  update)
-    # the update path on Linux (docs/releasing-tauri.md), with the release files of "release 0.12.0" and "release 0.12.1"
-    # (built with --bench): Electron 0.11's updater replaces an AppImage with 0.12.0, which then finds 0.12.1 through the
-    # updater plugin, installs it over itself, restarts and reports it (checks/updates/restart.js)
-    u=/work/updates && t=$u/try && rm -rf $t && mkdir -p $t
-    node /repo/src-tauri/checks/updates/server.mjs $u 8765 0.12.0 0.12.1 > $t/server.log 2>&1 &
-    sleep 1
-    cp /bin/true $t/Brevduva.AppImage # stands in for the installed 0.11 AppImage: 0.11's updater replaces the file
-    (cd /repo && node --experimental-strip-types src-tauri/checks/updates/old-updater.ts $t/Brevduva.AppImage http://127.0.0.1:8765)
-    ls -la $t/Brevduva.AppImage
-    cp -a "/work/bench/seeded/Brevduva (development)" $t/data
-    export BREVDUVA_SPIKE_DATA=$t/data BREVDUVA_SPIKE_SCRIPT=/repo/src-tauri/checks/updates/restart.js NO_AT_BRIDGE=1 \
-      BREVDUVA_UPDATE_ENDPOINT=http://127.0.0.1:8765/latest.json BREVDUVA_UPDATE_DELAY=15 APPIMAGE_EXTRACT_AND_RUN=1
-    # a screen and a session bus of their own: xvfb-run and dbus-run-session would end with the first process, as it
-    # hands over to the new version
-    Xvfb :77 -screen 0 1440x900x24 >/dev/null 2>&1 & export DISPLAY=:77
-    eval "$(dbus-launch --sh-syntax)"
-    $t/Brevduva.AppImage > $t/app.log 2>&1 &
-    for i in $(seq 1 "${TIMEOUT:-400}"); do grep -q "UPDATED to\|TIMEOUT" $t/app.log && break; sleep 1; done
-    sleep 15 # it quits itself
-    grep -E "^\[(spike|test)|panicked|update" $t/app.log | head -60; grep -A4 panicked $t/app.log | head -12
-    echo "--- desktop.log"; grep -E "starting|update|install|restart" "$t/data/logs/desktop.log" | tail -20
-    echo "--- server"; cat $t/server.log
-    echo "--- the AppImage now"; ls -la $t/Brevduva.AppImage; cmp -s $t/Brevduva.AppImage $u/files-0.12.1/Brevduva-0.12.1-*.AppImage && echo "is 0.12.1" ;;
   notify)
     # a notification for new mail shown through the desktop's notification service (dunst here), clicked (dunstctl:
     # its default action), and the message it names asked of the page (checks/notifications.js)

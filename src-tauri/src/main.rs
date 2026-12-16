@@ -605,26 +605,11 @@ fn make_default(_app: &AppHandle) {
     default_said(ok, "Choose Brevduva in Settings.", "Windows lets only you choose it: in the Settings window that opened, choose Brevduva for MAILTO.");
 }
 
-/// Linux: makes the app's desktop file the one for mailto: links (xdg-mime). An AppImage has none installed, so it gets
-/// one in ~/.local/share/applications that starts it where it is; the .deb's lists mailto: (stage.mjs).
+/// Linux: makes the app's desktop file the one for mailto: links (xdg-mime); the .deb's and the .rpm's list mailto:
+/// (stage.mjs).
 #[cfg(target_os = "linux")]
 fn make_default(_app: &AppHandle) {
-    let desktop = match std::env::var_os("APPIMAGE") {
-        Some(image) => {
-            let dir = dirs_home().join(".local/share/applications");
-            let entry = format!(
-                "[Desktop Entry]\nType=Application\nName={APP_NAME}\nComment=Mail, calendar and contacts\nExec=\"{}\" %u\nTerminal=false\nCategories=Network;Email;\nMimeType=x-scheme-handler/mailto;\n",
-                std::path::Path::new(&image).display()
-            );
-            let written = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("brevduva-appimage.desktop"), entry));
-            if let Err(e) = written {
-                eprintln!("[shell] could not write a desktop file: {e}");
-            }
-            let _ = std::process::Command::new("update-desktop-database").arg(&dir).output();
-            "brevduva-appimage.desktop"
-        }
-        None => "Brevduva.desktop",
-    };
+    let desktop = "Brevduva.desktop";
     // xdg-mime writes mimeapps.list in the config folder, and says it worked even when that folder isn't there yet: it's
     // made first, and what xdg-mime then answers for mailto: is what counts
     let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| dirs_home().join(".config"));
