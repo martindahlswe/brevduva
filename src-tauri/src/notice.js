@@ -49,7 +49,8 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
   var ICONS = {
     available: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
     ready: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
-    updated: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z"/>'
+    updated: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z"/>',
+    appimage: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/>'
   };
   var swedish = () => typeof document !== "undefined" && document.documentElement.lang === "sv";
   function noticeContent(n) {
@@ -67,6 +68,13 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
       text: "Restart to update, or it installs when you quit.",
       buttons: [{ action: "restart", label: "Restart now", primary: true }, { action: "later", label: "Later" }],
       dismiss: "later"
+    };
+    if (n.kind === "appimage") return {
+      pill: "AppImage: no more updates",
+      title: "Brevduva no longer updates the AppImage.",
+      text: "To keep getting updates, install the .deb (Debian, Ubuntu) or the .rpm (Fedora) from the downloads page, or use the Nix package. Your accounts, mail and settings stay as they are.",
+      buttons: [{ action: "download", label: "Downloads", primary: true }, { action: "close", label: "Close" }],
+      dismiss: "close"
     };
     return {
       pill: `What's new in ${n.version}`,
@@ -90,6 +98,13 @@ button:focus-visible { outline: 2px solid var(--color-primary-element, AccentCol
       text: "Starta om f\xF6r att uppdatera, annars installeras den n\xE4r du avslutar.",
       buttons: [{ action: "restart", label: "Starta om nu", primary: true }, { action: "later", label: "Senare" }],
       dismiss: "later"
+    };
+    if (n.kind === "appimage") return {
+      pill: "AppImage: inga fler uppdateringar",
+      title: "Brevduva uppdaterar inte l\xE4ngre AppImage-filen.",
+      text: "Installera .deb-paketet (Debian, Ubuntu) eller .rpm-paketet (Fedora) fr\xE5n nedladdningssidan, eller anv\xE4nd Nix-paketet, f\xF6r att forts\xE4tta f\xE5 uppdateringar. Dina konton, din e-post och dina inst\xE4llningar finns kvar.",
+      buttons: [{ action: "download", label: "Nedladdningar", primary: true }, { action: "close", label: "St\xE4ng" }],
+      dismiss: "close"
     };
     return {
       pill: `Nytt i ${n.version}`,

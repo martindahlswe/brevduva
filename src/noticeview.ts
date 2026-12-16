@@ -57,6 +57,7 @@ const ICONS: Record<Notice["kind"], string> = {
   available: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
   ready: '<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/>',
   updated: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z"/>',
+  appimage: '<circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5v.01"/>',
 };
 
 /** Whether the page speaks Swedish (the app's Settings → Language sets the page's lang: ui/src/main.tsx). */
@@ -73,6 +74,11 @@ export function noticeContent(n: Notice): { pill: string; title: string; text?: 
     pill: `Restart to update`, title: `Brevduva ${n.version} is ready.`, text: "Restart to update, or it installs when you quit.",
     buttons: [{ action: "restart", label: "Restart now", primary: true }, { action: "later", label: "Later" }], dismiss: "later",
   };
+  if (n.kind === "appimage") return {
+    pill: "AppImage: no more updates", title: "Brevduva no longer updates the AppImage.",
+    text: "To keep getting updates, install the .deb (Debian, Ubuntu) or the .rpm (Fedora) from the downloads page, or use the Nix package. Your accounts, mail and settings stay as they are.",
+    buttons: [{ action: "download", label: "Downloads", primary: true }, { action: "close", label: "Close" }], dismiss: "close",
+  };
   return {
     pill: `What's new in ${n.version}`, title: `Updated to ${n.version}`, list: n.highlights,
     buttons: [{ action: "changes", label: "All changes" }], dismiss: "close",
@@ -88,6 +94,11 @@ function noticeSv(n: Notice): ReturnType<typeof noticeContent> {
   if (n.kind === "ready") return {
     pill: "Starta om och uppdatera", title: `Brevduva ${n.version} är klar.`, text: "Starta om för att uppdatera, annars installeras den när du avslutar.",
     buttons: [{ action: "restart", label: "Starta om nu", primary: true }, { action: "later", label: "Senare" }], dismiss: "later",
+  };
+  if (n.kind === "appimage") return {
+    pill: "AppImage: inga fler uppdateringar", title: "Brevduva uppdaterar inte längre AppImage-filen.",
+    text: "Installera .deb-paketet (Debian, Ubuntu) eller .rpm-paketet (Fedora) från nedladdningssidan, eller använd Nix-paketet, för att fortsätta få uppdateringar. Dina konton, din e-post och dina inställningar finns kvar.",
+    buttons: [{ action: "download", label: "Nedladdningar", primary: true }, { action: "close", label: "Stäng" }], dismiss: "close",
   };
   return {
     pill: `Nytt i ${n.version}`, title: `Uppdaterad till ${n.version}`, list: n.highlights,

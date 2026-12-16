@@ -26,6 +26,11 @@ How Brevduva updates itself, and what a release needs for that. The steps for ta
   - Linux: the same AppImage and .deb, and from 1.1 `Brevduva-<version>-<arch>.rpm` (Fedora), each with a `.sig`. An
     AppImage replaces itself; a .deb install is updated with the .deb and an .rpm install with the .rpm, through
     `pkexec`. A copy installed with Nix (`flake.nix`, `nix/package.nix`) doesn't update itself.
+  - The AppImage is being retired: in the last release that has one, the Tauri app run as an AppImage installs
+    nothing. It looks at the .deb's entry only for the version, offers it as a download, and says once in the window
+    that it should be swapped for the .deb or .rpm (`updater.rs`, the "appimage" notice). The release after it drops
+    the AppImage. `latest.json` must then have no bare `linux-x86_64` entry: an older AppImage falls back to it and
+    would write whatever it names (a .deb) over itself.
   - Nix: after publishing, `node scripts/nix-source.mjs vX.Y.Z` points `nix/source.json` at the new .deb (its
     SHA-256 as GitHub gives it); commit it, and `nix run github:martindahlswe/brevduva` installs that release.
   - `latest.json`: one entry per system (`scripts/latest-json.mjs`).
