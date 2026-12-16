@@ -42,6 +42,7 @@ mod senders;
 pub mod uploads;
 pub mod threads;
 pub mod settings;
+pub mod shared_senders;
 pub mod sync;
 pub mod background;
 pub mod cloud;
@@ -246,6 +247,8 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 
 #[cfg(test)]
 mod live_sync;
+#[cfg(test)]
+mod live_shared;
 
 #[cfg(test)]
 mod tests {

@@ -226,6 +226,26 @@ fn header_values(lines: &[(String, String)], key: &str) -> Vec<String> {
         .collect()
 }
 
+/// Who a header block says a message went to: the addresses the server delivered it to (Delivered-To, X-Original-To,
+/// Envelope-To), then those in To and Cc. Lower case, each once in its list.
+pub fn recipients_in_headers(block: &[u8]) -> (Vec<String>, Vec<String>) {
+    let lines = header_lines(block);
+    let collect = |keys: &[&str]| {
+        let mut out: Vec<String> = Vec::new();
+        for key in keys {
+            for v in header_values(&lines, key) {
+                for a in emails_in(&v) {
+                    if !out.contains(&a) {
+                        out.push(a);
+                    }
+                }
+            }
+        }
+        out
+    };
+    (collect(&["delivered-to", "x-original-to", "envelope-to"]), collect(&["to", "cc"]))
+}
+
 /// The addresses in a header value, wherever they are (Delivered-To and the like are written in many ways).
 fn emails_in(v: &str) -> Vec<String> {
     v.split(|c: char| c.is_whitespace() || "<>\"',;".contains(c))
@@ -403,6 +423,15 @@ pub fn attachments(raw: &[u8], which: Option<usize>) -> Option<Vec<Attachment>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recipients_from_a_header_block() {
+        let block = b"To: \"Support\" <Support@Example.test>, bo@x.test\r\nCc: ann@y.test\r\nDelivered-To: support@example.test\r\nX-Original-To: <SUPPORT@example.test>\r\n\r\n";
+        let (delivered, to) = recipients_in_headers(block);
+        assert_eq!(delivered, ["support@example.test"]);
+        assert_eq!(to, ["support@example.test", "bo@x.test", "ann@y.test"]);
+        assert_eq!(recipients_in_headers(b"\r\n"), (Vec::new(), Vec::new()));
+    }
 
     /// The cached headers hold no verdict drawn from Authentication-Results (whom to believe is decided each time a
     /// message is read), only the values themselves, and how many senders the message names.

@@ -35,6 +35,16 @@ fn candidate(special_use_ext: bool, flags: &[String], name: &str) -> Option<(&'s
     None
 }
 
+/// The role the server's own flag gives a folder (RFC 6154), whatever its name or namespace.
+pub fn flagged(special_use_ext: bool, flags: &[String]) -> Option<&'static str> {
+    candidate(special_use_ext, flags, "").filter(|(_, s)| *s == Source::Extension).map(|(f, _)| f)
+}
+
+/// The role a folder's name alone gives it ("Sent", "Sent Items", "Skickat"...).
+pub fn named(name: &str) -> Option<&'static str> {
+    candidate(false, &[], name).map(|(f, _)| f)
+}
+
 /// One listed folder, for [`resolve`].
 pub struct Entry<'a> {
     pub path: &'a str,
@@ -92,5 +102,17 @@ mod tests {
         assert_eq!(r, vec![Some("\\Inbox"), None, Some("\\Sent"), Some("\\Junk"), None, Some("\\Trash")]);
         // without SPECIAL-USE the flag counts for nothing, and "Sent Mail" is the Sent folder by its name
         assert_eq!(resolve(false, &entries)[1], Some("\\Sent"));
+    }
+
+    #[test]
+    fn a_role_from_the_flag_or_the_name_alone() {
+        let sent = vec!["\\HasNoChildren".to_string(), "\\Sent".to_string()];
+        assert_eq!(flagged(true, &sent), Some("\\Sent"));
+        assert_eq!(flagged(false, &sent), None);
+        assert_eq!(flagged(true, &[]), None);
+        for n in ["Sent", "sent items", "Sent Messages", "Skickat"] {
+            assert_eq!(named(n), Some("\\Sent"), "{n}");
+        }
+        assert_eq!(named("Support"), None);
     }
 }

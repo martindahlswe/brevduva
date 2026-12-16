@@ -811,13 +811,14 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
         return onCompose({ accountId: d.accountId, identityId: d.identityId ?? undefined, to: d.to, cc: d.cc, bcc: d.bcc, subject: d.subject, body: d.text, html: d.html ?? undefined, inReplyTo: d.inReplyTo ?? undefined, references: d.references, attachments: d.attachments, draftUid: d.uid, security: d.security ?? undefined, readReceipt: !!d.readReceipt });
       }
       const m = await cload<MessageFull>(`/messages/${r.id}`);
-      onCompose(kind === "forward" ? forwardInit(m, accounts, acctOf(r)) : kind === "replyList" ? replyToListInit(m, accounts, acctOf(r)) : replyInit(m, accounts, acctOf(r), kind === "replyAll"));
+      const place = folders.find((f) => f.id === String(m.folderId)) ?? folder;
+      onCompose(kind === "forward" ? forwardInit(m, accounts, acctOf(r), place) : kind === "replyList" ? replyToListInit(m, accounts, acctOf(r), place) : replyInit(m, accounts, acctOf(r), kind === "replyAll", place));
     } catch (e: any) { toast({ message: e.message, kind: "error" }); }
   };
   /** The original messages attached whole (.eml), not quoted; one message also picks the address it reached. */
   const forwardAsAttachments = async (rows: MessageItem[]) => {
     const first = rows.length === 1 ? await cload<MessageFull>(`/messages/${rows[0]!.id}`).catch(() => undefined) : undefined;
-    onCompose(forwardAsAttachmentInit(rows, accounts, acctOf(rows[0]!), first));
+    onCompose(forwardAsAttachmentInit(rows, accounts, acctOf(rows[0]!), first, first && (folders.find((f) => f.id === String(first.folderId)) ?? folder)));
   };
   /** Labels as on/off switches: checked when every one of `rows` has it, so choosing it adds or removes it for all. */
   const labelItems = (rows: MessageItem[]): MenuItem[] => allLabels.length

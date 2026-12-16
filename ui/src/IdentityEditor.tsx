@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { AccountSummary, Identity } from "@brevduva/shared";
-import { api, htmlToPlain, textToHtml } from "./api.ts";
+import type { AccountSummary, Identity, SharedSender } from "@brevduva/shared";
+import { api, htmlToPlain, textToHtml, type Folder } from "./api.ts";
+import { sentFolderChoices } from "./sentCopy.ts";
 import { RichEditor } from "./RichEditor.tsx";
 import { signatureFrame, signaturePlain } from "./htmlSignature.ts";
 import { SIGNATURE_PICTURES } from "./pictures.ts";
@@ -109,6 +110,58 @@ function IdentityDetails({ identity, base, onSaved, onCancel }: { identity: Iden
   );
 }
 
+/**
+ * A shared mailbox you can read, offered once as a sender address: its address (from the mail in its Inbox, and only
+ * when that is clear) can be changed before adding it. Adding it, or No thanks, is remembered and it isn't offered again.
+ */
+function SharedSuggestion({ s, account, onDone }: { s: SharedSender; account: AccountSummary; onDone: (added: boolean) => void }) {
+  const [email, setEmail] = useState(s.address);
+  const { run, busy, note } = useRun();
+  const base = `/accounts/${account.id}`;
+  const name = s.name ? s.name.charAt(0).toUpperCase() + s.name.slice(1) : email.split("@")[0]!;
+  const add = () => run(async () => {
+    await api(`${base}/identities`, { method: "POST", body: JSON.stringify({ name, email: email.trim(), sentFolder: s.sentFolder ?? "", sharedRoot: s.root }) });
+    onDone(true);
+  }, t("Added {address}", { address: email.trim() }));
+  const decline = () => run(async () => {
+    await api(`${base}/shared-senders/decline`, { method: "POST", body: JSON.stringify({ root: s.root }) });
+    onDone(false);
+  });
+  return (
+    <div className="subcard shared-suggest" role="group" aria-label={t("Suggested sender address")}>
+      <div>{tNode("You can read {address}. Send from it too?", { address: <b>{s.address}</b> })}</div>
+      <div className="row">
+        <input aria-label={t("Address to send from")} type="email" className="w-medium" value={email} onChange={(e) => setEmail(e.target.value)} />
+        <button className="btn primary sm" disabled={busy || !email.includes("@")} onClick={add}>{t("Add")}</button>
+        <button className="btn sm ghost" disabled={busy} onClick={decline}>{t("No thanks")}</button>
+      </div>
+      <p className="hint sm">{s.sentFolder
+        ? t("Mail you send from it is saved in {folder}.", { folder: s.sentFolder })
+        : t("Mail you send from it is saved in your own Sent folder.")}</p>
+      {note}
+    </div>
+  );
+}
+
+/** Where one sender address keeps its sent mail: your own Sent, or another folder (a shared mailbox's Sent). */
+function SentFolderPicker({ identity, folders, base, onSaved }: { identity: Identity; folders: Folder[]; base: string; onSaved: () => void }) {
+  const { run, busy, note } = useRun();
+  const value = identity.sentFolder ?? "";
+  const change = (sentFolder: string) => run(async () => {
+    await api(`${base}/${identity.id}`, { method: "PATCH", body: JSON.stringify({ sentFolder }) });
+    onSaved();
+  }, t("Saved"));
+  return (
+    <div className="row sent-folder">
+      <label className="hint" htmlFor={`sent-${identity.id}`}>{t("Save sent copies in")}</label>
+      <select id={`sent-${identity.id}`} className="w-medium" value={value} disabled={busy} onChange={(e) => change(e.target.value)}>
+        {sentFolderChoices(folders, value).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+      {note}
+    </div>
+  );
+}
+
 /** All sender addresses of an account: names, default, signatures, add and remove. */
 export function IdentityEditor({ account, onChanged }: { account: AccountSummary; onChanged: () => void }) {
   const dialog = useDialog();
@@ -119,6 +172,12 @@ export function IdentityEditor({ account, onChanged }: { account: AccountSummary
   const { run, busy, note } = useRun();
   const [open, setOpen] = useState<{ id: string; what: "details" | "signature" } | null>(null);
   const base = `/accounts/${account.id}/identities`;
+  // the account's folders, for where each address keeps its sent mail
+  const [folders, setFolders] = useState<Folder[]>([]);
+  useEffect(() => { api<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders, () => {}); }, [account.id]);
+  // shared mailboxes to offer as sender addresses (asked of the mail server; nothing shows when it can't be reached)
+  const [shared, setShared] = useState<SharedSender[]>([]);
+  useEffect(() => { api<SharedSender[]>(`/accounts/${account.id}/shared-senders`).then(setShared, () => {}); }, [account.id]);
   const act = async (fn: () => Promise<unknown>, ok: string) => { if (await run(fn, ok)) onChanged(); };
   const done = () => { setOpen(null); onChanged(); };
   // opening another editor (or closing this one) with unsaved edits asks first
@@ -138,6 +197,8 @@ export function IdentityEditor({ account, onChanged }: { account: AccountSummary
           {tNode("You can send mail from each of these. The {default} is preselected when you write a new message; you can pick another in the From line of the composer.", { default: <b>{t("default")}</b> })}{" "}
           {t("Each address has its own name, signature and optional Reply-To address.")}
         </p>
+        {shared[0] && <SharedSuggestion key={shared[0].root} s={shared[0]} account={account}
+          onDone={(added) => { setShared((l) => l.slice(1)); if (added) onChanged(); }} />}
         <div className="list">
           {account.identities.map((i) => (
             <div key={i.id} className="list-row">
@@ -148,6 +209,7 @@ export function IdentityEditor({ account, onChanged }: { account: AccountSummary
                   {(i.signatureHtml || i.signatureText) && <span className="chip">{t("Signature")}</span>}
                 </div>
                 {i.replyTo && <div className="hint">{t("Replies go to {address}", { address: i.replyTo })}</div>}
+                <SentFolderPicker identity={i} folders={folders} base={base} onSaved={onChanged} />
                 <div className="row list-row-actions">
                   <button className="btn sm" aria-expanded={open?.id === i.id && open.what === "details"} onClick={() => toggle(i.id, "details")}>{t("Edit name and address")}</button>
                   <button className="btn sm" aria-expanded={open?.id === i.id && open.what === "signature"} onClick={() => toggle(i.id, "signature")}>

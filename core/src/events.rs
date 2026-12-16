@@ -24,6 +24,9 @@ pub enum Event {
     },
     /// The account's mail server asked for these words to be shown to the user (an IMAP [ALERT]): each once.
     Alert { account_id: String, text: String },
+    /// A message was sent, but its copy couldn't go to the folder its sender address keeps sent mail in (`reason`:
+    /// "missing", "rights" or "failed"): it went to your own Sent (`saved`), or nowhere when you have none.
+    SentCopy { account_id: String, folder: String, reason: String, saved: bool },
 }
 
 #[cfg(test)]
@@ -47,6 +50,10 @@ mod tests {
         assert_eq!(
             j(Event::Alert { account_id: "4".into(), text: "Maintenance tonight".into() }),
             json!({ "type": "alert", "accountId": "4", "text": "Maintenance tonight" })
+        );
+        assert_eq!(
+            j(Event::SentCopy { account_id: "5".into(), folder: "Shared/support/Sent".into(), reason: "rights".into(), saved: true }),
+            json!({ "type": "sentCopy", "accountId": "5", "folder": "Shared/support/Sent", "reason": "rights", "saved": true })
         );
     }
 }
