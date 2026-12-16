@@ -131,6 +131,36 @@ fn tokens(s: &str) -> Option<Vec<Tok>> {
     Some(out)
 }
 
+/// The extensions a script's `require` commands ask for (lowercase), in order; empty when it can't be read.
+pub fn required(script: &str) -> Vec<String> {
+    let toks = tokens(script).unwrap_or_default();
+    let mut out: Vec<String> = Vec::new();
+    let mut at_start = true;
+    let mut i = 0;
+    while i < toks.len() {
+        match &toks[i] {
+            Tok::Comment(_) => {}
+            Tok::Ident(w) if at_start && w == "require" => {
+                i += 1;
+                while i < toks.len() && toks[i] != Tok::Punct(';') {
+                    if let Tok::Str(x) = &toks[i] {
+                        let x = x.to_ascii_lowercase();
+                        if !out.contains(&x) {
+                            out.push(x);
+                        }
+                    }
+                    i += 1;
+                }
+                at_start = true;
+            }
+            Tok::Punct(';' | '{' | '}') => at_start = true,
+            _ => at_start = false,
+        }
+        i += 1;
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Arg {
     Tag(String),

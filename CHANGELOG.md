@@ -6,6 +6,26 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Calendars and contacts found from your email address.** When you connect a CalDAV or CardDAV server, you can now
+  enter your email address (or just your domain) instead of the server's address. Brevduva looks for the calendar
+  and contacts servers your domain publishes in its DNS, over encrypted connections only, and falls back to the
+  usual addresses as before. If the DNS points to a server outside your domain, Brevduva shows that address and lets
+  you enter it yourself rather than sending your password there.
+
+### Fixed
+
+- **Account setup reads more provider settings files correctly.** Settings files that use single quotes, or that
+  name the login in an unusual way, are now read as intended, so the right user name is filled in.
+- **Account setup respects "no mail service here".** When a domain's DNS says it offers no mail service, Brevduva
+  no longer tries to connect to it or guesses other server names for it.
+- **Filters with unusual names.** Filter scripts whose names contain quotes, backslashes or letters such as å, ä
+  and ö now work with every mail server.
+- **Clearer message when your mail server can't run a filter.** Before saving filters or an automatic reply,
+  Brevduva checks what your mail server supports. If something is missing (for example automatic replies, moving
+  messages to folders or marking them), you get a plain message saying what, instead of a raw server error.
+
 ## [1.3.6] - 2026-12-16
 
 ### Added
