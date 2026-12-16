@@ -345,7 +345,7 @@ impl ManageSieve {
     }
 
     pub async fn get(&mut self, name: &str) -> Result<Option<String>, SieveError> {
-        self.send(format!("GETSCRIPT \"{name}\"\r\n").as_bytes()).await?;
+        self.send(format!("GETSCRIPT {}\r\n", Self::string(name)).as_bytes()).await?;
         let r = self.read().await?;
         if r.status == Status::No {
             return Ok(None);
@@ -357,18 +357,32 @@ impl ManageSieve {
         format!("{{{}+}}\r\n{s}", s.len())
     }
 
+    /// A string argument (RFC 5804 section 4): quoted, with `"` and `\` escaped, when it can be; as a literal when it has
+    /// a line break or NUL in it (which a quoted string can't hold) or is long. Letters outside ASCII go as UTF-8 either way.
+    fn string(s: &str) -> String {
+        if s.len() > 1024 || s.contains(['\r', '\n', '\0']) {
+            return Self::lit(s);
+        }
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+
     /// The server's own syntax check: its message (line and column) when the script is wrong.
     pub async fn check(&mut self, script: &str) -> Result<(), SieveError> {
         self.cmd(&format!("CHECKSCRIPT {}", Self::lit(script)), false).await.map(|_| ())
     }
 
     pub async fn put(&mut self, name: &str, script: &str) -> Result<(), SieveError> {
-        self.cmd(&format!("PUTSCRIPT \"{name}\" {}", Self::lit(script)), false).await.map(|_| ())
+        self.cmd(&format!("PUTSCRIPT {} {}", Self::string(name), Self::lit(script)), false).await.map(|_| ())
     }
 
     /// Makes a script the active one; "" switches filtering off.
     pub async fn set_active(&mut self, name: &str) -> Result<(), SieveError> {
-        self.cmd(&format!("SETACTIVE \"{name}\""), false).await.map(|_| ())
+        self.cmd(&format!("SETACTIVE {}", Self::string(name)), false).await.map(|_| ())
+    }
+
+    /// Removes a script (not the active one: the server refuses that).
+    pub async fn delete(&mut self, name: &str) -> Result<(), SieveError> {
+        self.cmd(&format!("DELETESCRIPT {}", Self::string(name)), false).await.map(|_| ())
     }
 
     pub async fn close(mut self) {
@@ -389,6 +403,44 @@ mod tests {
         ];
         assert_eq!(extensions_of(&lines).unwrap(), ["fileinto", "reject", "envelope", "body", "imap4flags"]);
         assert_eq!(extensions_of(&lines[..1]), None);
+    }
+
+    #[test]
+    fn names_are_quoted_or_sent_as_literals() {
+        assert_eq!(ManageSieve::string("ncmail"), "\"ncmail\"");
+        assert_eq!(ManageSieve::string(""), "\"\"");
+        assert_eq!(ManageSieve::string(r#"Kim's "rules" \ old"#), r#""Kim's \"rules\" \\ old""#);
+        assert_eq!(ManageSieve::string("Räkningar från Åsa"), "\"Räkningar från Åsa\"");
+        // a line break can't be in a quoted string: a literal, counted in bytes
+        assert_eq!(ManageSieve::string("a\r\nö"), "{5+}\r\na\r\nö");
+        let long = "x".repeat(1025);
+        assert_eq!(ManageSieve::string(&long), format!("{{1025+}}\r\n{long}"));
+    }
+
+    /// What the client sends for a name with quotes, a backslash and å/ä/ö, and that it reads such names back (quoted
+    /// with escapes, or as a literal) from LISTSCRIPTS.
+    #[tokio::test]
+    async fn names_go_out_escaped_and_come_back_whole() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            // SETACTIVE, then LISTSCRIPTS
+            for answer in [b"OK\r\n".as_slice(), "\"Kim \\\"x\\\" \\\\ å\" ACTIVE\r\n{6}\r\nä\"\\ö\r\nOK\r\n".as_bytes()] {
+                let n = s.read(&mut buf).await.unwrap();
+                got.extend_from_slice(&buf[..n]);
+                s.write_all(answer).await.unwrap();
+            }
+            String::from_utf8(got).unwrap()
+        });
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let mut m = ManageSieve { io: Conn::Plain(tcp), buf: Vec::new(), closed: None, extensions: Vec::new() };
+        m.set_active(r#"Kim "x" \ å"#).await.unwrap();
+        let list = m.list().await.unwrap();
+        assert_eq!(list, [(r#"Kim "x" \ å"#.to_string(), true), ("ä\"\\ö".to_string(), false)]);
+        assert_eq!(server.await.unwrap(), "SETACTIVE \"Kim \\\"x\\\" \\\\ å\"\r\nLISTSCRIPTS\r\n");
     }
 
     /// A server that answers LISTSCRIPTS with endless lines (short ones, or long ones)
@@ -417,5 +469,36 @@ mod tests {
             drop(m);
             server.await.unwrap();
         }
+    }
+}
+
+/// Against the test stack's Dovecot ManageSieve (127.0.0.1:14190, testing/): a script whose name has quotes, a
+/// backslash and å/ä/ö is saved, listed, read back, switched on and off and removed. Run with
+/// `cargo test -p brevduva-sieve --lib live -- --ignored --nocapture`.
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs the test stack (testing/)"]
+    async fn odd_script_names() {
+        let c = SieveConn { host: "127.0.0.1".into(), port: 14190, security: Security::None, username: "u41@example.test".into(), password: "test".into() };
+        let mut m = ManageSieve::open(&c).await.unwrap();
+        let before = m.list().await.unwrap();
+        let name = r#"Kvitton "från" Åsa \ Ödmjuk & ä"#;
+        let script = "require \"fileinto\";\r\nif header :contains \"subject\" \"kvitto\" { fileinto \"INBOX\"; }\r\n";
+        m.put(name, script).await.unwrap();
+        let list = m.list().await.unwrap();
+        assert!(list.iter().any(|(n, _)| n == name), "{list:?}");
+        assert_eq!(m.get(name).await.unwrap().as_deref(), Some(script));
+        m.set_active(name).await.unwrap();
+        assert!(m.list().await.unwrap().iter().any(|(n, a)| n == name && *a));
+        // put back what was active before, then remove the test script
+        let was = before.iter().find(|(_, a)| *a).map(|(n, _)| n.clone()).unwrap_or_default();
+        m.set_active(&was).await.unwrap();
+        m.delete(name).await.unwrap();
+        assert!(!m.list().await.unwrap().iter().any(|(n, _)| n == name));
+        println!("extensions: {:?}", m.extensions());
+        m.close().await;
     }
 }

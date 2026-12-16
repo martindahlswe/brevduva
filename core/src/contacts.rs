@@ -532,7 +532,7 @@ impl Core {
         let (Some(url), Some(username), Some(password)) = (url.filter(|x| !x.is_empty()), username.filter(|x| !x.is_empty()), password.filter(|x| !x.is_empty())) else {
             return Err(refuse(Refusal::BadInput, "Enter the server address, your user name and your password."));
         };
-        let base = client::dav_url(&url).map_err(dav_refused)?;
+        let base = client::locate(&url).await.map_err(dav_refused)?;
         let c = Creds { username: username.clone(), password: password.clone() };
         let (u2, b2) = (username.clone(), base.clone());
         let dup: i64 = self.read(move |c| c.query_row("select count(*) from dav_accounts where username = ?1 and base_url = ?2", params![u2, b2], |r| r.get(0))).await?;

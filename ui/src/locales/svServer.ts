@@ -240,7 +240,14 @@ export const EXACT: Record<string, string> = {
   "Enter the password for the Sieve service.": "Ange lösenordet för Sieve-tjänsten.",
   "Enter the user name for the Sieve service.": "Ange användarnamnet för Sieve-tjänsten.",
   "To use another server for filters, enter its own user name and password.": "Ange serverns eget användarnamn och lösenord för att använda en annan server för filter.",
-  "Your mail server's filters can't look at the message text. Remove the conditions on the message text.": "Din e-postservers filter kan inte titta på meddelandetexten. Ta bort villkoren om meddelandetexten.",
+  // filters the mail server can't run: one sentence per thing (core/sieve script.rs unsupported)
+  "Your mail server doesn't support automatic replies in filters.": "Din e-postserver stöder inte automatiska svar i filter.",
+  "Your mail server doesn't support start and end dates for automatic replies.": "Din e-postserver stöder inte start- och slutdatum för automatiska svar.",
+  "Your mail server doesn't support filters that move messages to folders.": "Din e-postserver stöder inte filter som flyttar meddelanden till mappar.",
+  "Your mail server doesn't support filters that mark messages as read, starred or labelled.": "Din e-postserver stöder inte filter som markerar meddelanden som lästa, stjärnmärkta eller med etikett.",
+  "Your mail server doesn't support filters that forward a copy.": "Din e-postserver stöder inte filter som vidarebefordrar en kopia.",
+  "Your mail server's filters can't look at the message text.": "Din e-postservers filter kan inte titta på meddelandetexten.",
+  "Change those settings and save again.": "Ändra de inställningarna och spara igen.",
   "Lost the connection to the Sieve server (The connection closed)": "Anslutningen till Sieve-servern bröts (anslutningen stängdes)",
 
   // ---- Nextcloud
@@ -592,6 +599,10 @@ export const PATTERNS: [RegExp, string][] = [
   [/^Could not put the model file in place: (.+)$/, "Det gick inte att flytta modellfilen på plats: $1"],
   [/^Could not delete the model: (.+)$/, "Det gick inte att radera modellen: $1"],
   [/^The model could not be loaded: (.+)$/, "Modellen kunde inte läsas in: $1"],
+  [/^Your mail server doesn't support the Sieve extension "(.+)"\.$/, 'Din e-postserver stöder inte Sieve-tillägget "$1".'],
+  // CalDAV/CardDAV found from an email address (core/dav client.rs srv_address)
+  [/^The DNS records of (\S+) send calendar and contacts requests to (\S+)\. To use that server, enter (\S+) as the server address\.$/,
+    "DNS-posterna för $1 skickar kalender- och kontaktförfrågningar till $2. Ange $3 som serveradress om du vill använda den servern."],
   [/^The model stopped: (.+)$/, "Modellen avbröt: $1"],
   [/^That model file is too large for this computer's memory: the file is (.+) and the computer has (.+)\.$/, "Modellfilen är för stor för datorns minne: filen är $1 och datorn har $2."],
 ];
