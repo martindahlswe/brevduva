@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  COLS, DEFAULT_COLS, DEFAULT_SHOW, MAX_WIDTH, colWidth, moveCol, moveColTo, parseCols, parseShow, resetWidth, setWidth, shownCols, stringifyCols, tableTemplate, toggleCol,
+  COLS, DEFAULT_COLS, DEFAULT_SHOW, MAX_WIDTH, colWidth, moveCol, moveColTo, parseCols, parseShow, recipientsText, resetWidth, setWidth, showsRecipients, shownCols, stringifyCols, tableTemplate, toggleCol,
 } from "../ui/src/listColumns.ts";
 
 test("nothing stored, or something broken, gives the default columns", () => {
@@ -61,4 +61,18 @@ test("each layout's row fields: defaults, and a broken value per field", () => {
   assert.equal(s.compact.labels, DEFAULT_SHOW.compact.labels);
   assert.deepEqual(s.preview, DEFAULT_SHOW.preview);
   assert.ok(!("table" in s));
+});
+
+test("Sent and Drafts show who the mail went to: names, else addresses, then +N", () => {
+  assert.equal(showsRecipients("\\Sent"), true);
+  assert.equal(showsRecipients("\\Drafts"), true);
+  for (const f of ["\\Inbox", "\\Archive", null, undefined]) assert.equal(showsRecipients(f), false, String(f));
+  assert.equal(recipientsText({}), "");
+  assert.equal(recipientsText({ toList: [] }), "");
+  assert.equal(recipientsText({ toList: [{ name: "Anna Berg", address: "anna@x.se" }, { name: " ", address: "bo@x.se" }] }), "Anna Berg, bo@x.se");
+  const four = ["a", "b", "c", "d"].map((n) => ({ name: n.toUpperCase(), address: `${n}@x.se` }));
+  assert.equal(recipientsText({ toList: four }), "A, B, C +1");
+  // more than the row carries: counted too
+  assert.equal(recipientsText({ toList: four, toMore: 7 }), "A, B, C +8");
+  assert.equal(recipientsText({ toList: four.slice(0, 2), toMore: 2 }), "A, B +2");
 });
