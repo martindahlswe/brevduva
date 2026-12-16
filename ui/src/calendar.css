@@ -88,6 +88,15 @@
 .mg-more { align-self: flex-start; border: 0; background: none; color: var(--c-muted); font: inherit; font-size: 12px; font-weight: 600; padding: 1px 6px; cursor: pointer; border-radius: 5px; }
 .mg-more:hover { background: var(--c-hover); color: var(--c-text); }
 
+/* moving an event by dragging it: those you may move show a grab cursor; while dragging, a ghost shows where it lands */
+.tg-event.movable, .ev-chip.movable { cursor: grab; user-select: none; -webkit-user-select: none; }
+body.ev-dragging, body.ev-dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.tg-event.dragging, .ev-chip.dragging { opacity: .4; }
+.tg-ghost, .ev-ghost { pointer-events: none; z-index: 4; box-shadow: 0 4px 14px rgba(0, 0, 0, .22); outline: 2px solid var(--ev); outline-offset: -2px; }
+.tg-ghost { background: color-mix(in srgb, var(--ev) 34%, var(--c-bg)); }
+.ev-ghost { background: color-mix(in srgb, var(--ev) 30%, var(--c-bg)); }
+.mg-cell.drop, .tg-allday-cell.drop { background: color-mix(in srgb, var(--c-primary) 8%, transparent); }
+
 /* agenda */
 .agenda { flex: 1; overflow-y: auto; padding: 8px 20px 24px; }
 .agenda-day h2 { margin: 16px 0 6px; font-size: 12px; font-weight: 600; color: var(--c-muted); text-transform: uppercase; letter-spacing: .04em; }

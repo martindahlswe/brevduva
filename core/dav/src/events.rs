@@ -981,6 +981,12 @@ pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence
                 let (Some(s), Some(o), Some(e)) = (ms_of(start, all_day), ms_of(occ, all_day), ms_of(end, all_day)) else { return err("Invalid time value") };
                 let (delta, length) = (s - o, e - s);
                 let Some(ms) = old_start.clone() else { return no_start() };
+                // the occurrence it is changed from, when it was changed on its own before: it goes where it is put, as
+                // the rest go by as much (it would otherwise stay behind, keeping its own time)
+                let own = match slot(&root, mi, rid, &z) {
+                    Ok((t, _)) => exception_for(&root, mi, &t, &z)?,
+                    Err(_) => None,
+                };
                 let s0 = match zone {
                     // as much on the clock: the occurrence's wall-clock time where it was, to the new one in the new zone
                     Some(zone) if rezone => {
@@ -996,6 +1002,11 @@ pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence
                     rezone_slots(&mut root, mi, &old, &z)?;
                 } else if delta != 0 {
                     shift_slots(&mut root, mi, delta, &z)?;
+                }
+                if let Some(xi) = own.filter(|_| !rezone) {
+                    let h = EventFields { start: f.start.clone(), end: f.end.clone(), all_day: f.all_day, ..Default::default() };
+                    apply(&mut root.comps[xi], &h, &z, None)?;
+                    stamp_by(&mut root.comps[xi], mine);
                 }
             }
             _ => {
