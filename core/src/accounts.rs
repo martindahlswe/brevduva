@@ -72,6 +72,9 @@ pub struct Identity {
     pub signature_text: String,
     pub signature_is_html: bool,
     pub reply_to: String,
+    /// The folder mail sent from it is saved in; `None` (left out, as NCMail's answer has no such field): your own Sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_folder: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -84,6 +87,10 @@ pub struct IdentityInput {
     pub signature_is_html: Option<bool>,
     pub reply_to: Option<String>,
     pub is_default: Option<bool>,
+    /// The folder mail sent from it is saved in; "" for your own Sent.
+    pub sent_folder: Option<String>,
+    /// Added from this shared mailbox's suggestion (its top folder): it isn't offered again.
+    pub shared_root: Option<String>,
 }
 
 /// An account as the page sees it (NCMail's `AccountSummary`).
@@ -211,7 +218,22 @@ fn identity(r: &Row) -> rusqlite::Result<Identity> {
         signature_text: r.get("signature_text")?,
         signature_is_html: r.get("signature_is_html")?,
         reply_to: r.get("reply_to")?,
+        sent_folder: None,
     })
+}
+
+/// Fills in where each sender address keeps its sent mail (kept apart from the identities table: see shared_senders.rs).
+fn with_sent_folders(c: &rusqlite::Connection, mut list: Vec<Identity>) -> rusqlite::Result<Vec<Identity>> {
+    let sent = crate::shared_senders::sent_folders(c)?;
+    for i in &mut list {
+        i.sent_folder = sent.get(&i.id).cloned();
+    }
+    Ok(list)
+}
+
+fn identity_by_id(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Identity> {
+    let i = c.query_row("select * from identities where id = ?1", [id], identity)?;
+    Ok(with_sent_folders(c, vec![i])?.remove(0))
 }
 
 fn server_summary(r: &Row, p: &str) -> rusqlite::Result<ServerSummary> {
@@ -241,7 +263,8 @@ const IDENTITY_ORDER: &str = "order by is_default desc, created_at, rowid";
 
 fn identities_of(c: &rusqlite::Connection, account_id: &str) -> rusqlite::Result<Vec<Identity>> {
     let mut q = c.prepare(&format!("select * from identities where account_id = ?1 {IDENTITY_ORDER}"))?;
-    q.query_map([account_id], identity)?.collect()
+    let list = q.query_map([account_id], identity)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    with_sent_folders(c, list)
 }
 
 fn account_by_id(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Account>> {
@@ -541,6 +564,9 @@ impl Core {
                 if !exists {
                     return Err(refused(Refusal::NotFound, "Account not found"));
                 }
+                if let Some(p) = &b.sent_folder {
+                    crate::shared_senders::check_sent_folder(c, &account_id, p)?;
+                }
                 let id = new_id();
                 let r = c.execute(
                     "insert into identities (id, account_id, name, email, is_default, signature_html, signature_text, reply_to, signature_is_html, created_at)
@@ -552,7 +578,13 @@ impl Core {
                     Err(e) if unique_violation(&e) => return Err(refused(Refusal::Conflict, SAME_ADDRESS)),
                     r => r.map_err(store::StoreError::from)?,
                 };
-                Ok(c.query_row("select * from identities where id = ?1", [&id], identity).map_err(store::StoreError::from)?)
+                if b.sent_folder.is_some() {
+                    crate::shared_senders::set_sent_folder(c, &id, b.sent_folder.as_deref()).map_err(store::StoreError::from)?;
+                }
+                if let Some(root) = &b.shared_root {
+                    crate::shared_senders::mark_answered(c, &account_id, root).map_err(store::StoreError::from)?;
+                }
+                Ok(identity_by_id(c, &id).map_err(store::StoreError::from)?)
             })
         })
         .await?
@@ -573,6 +605,10 @@ impl Core {
                     .optional()
                     .map_err(store::StoreError::from)?;
                 let Some(cur_default) = cur else { return Err(refused(Refusal::NotFound, "Identity not found")) };
+                if let Some(p) = &b.sent_folder {
+                    crate::shared_senders::check_sent_folder(&tx, &account_id, p)?;
+                    crate::shared_senders::set_sent_folder(&tx, &identity_id, Some(p)).map_err(store::StoreError::from)?;
+                }
                 match b.is_default {
                     Some(true) => {
                         tx.execute("update identities set is_default = 0 where account_id = ?1", [&account_id]).map_err(store::StoreError::from)?;
@@ -592,7 +628,7 @@ impl Core {
                     Err(e) if unique_violation(&e) => return Err(refused(Refusal::Conflict, SAME_ADDRESS)),
                     r => r.map_err(store::StoreError::from)?,
                 };
-                let out = tx.query_row("select * from identities where id = ?1", [&identity_id], identity).map_err(store::StoreError::from)?;
+                let out = identity_by_id(&tx, &identity_id).map_err(store::StoreError::from)?;
                 tx.commit().map_err(store::StoreError::from)?;
                 Ok(out)
             })
@@ -621,6 +657,7 @@ impl Core {
                     return Err(refused(Refusal::BadInput, "An account needs at least one sender address"));
                 }
                 tx.execute("delete from identities where id = ?1", [&identity_id]).map_err(store::StoreError::from)?;
+                crate::shared_senders::set_sent_folder(&tx, &identity_id, None).map_err(store::StoreError::from)?;
                 if *was_default {
                     let next = all.iter().find(|(id, _)| *id != identity_id).expect("another one");
                     tx.execute("update identities set is_default = 1 where id = ?1", [&next.0]).map_err(store::StoreError::from)?;
@@ -698,7 +735,7 @@ mod tests {
     #[test]
     fn an_identity_name_is_one_line() {
         let with = |n: &str| {
-            let b = IdentityInput { name: Some(n.into()), email: Some("a@b.co".into()), signature_html: None, signature_text: None, signature_is_html: None, reply_to: None, is_default: None };
+            let b = IdentityInput { name: Some(n.into()), email: Some("a@b.co".into()), signature_html: None, signature_text: None, signature_is_html: None, reply_to: None, is_default: None, sent_folder: None, shared_root: None };
             let mut issues = Vec::new();
             check_identity(&b, false, &mut issues);
             issues.len()

@@ -50,6 +50,14 @@ pub struct Listed {
     pub selectable: bool,
     pub special_use: Option<&'static str>,
     pub namespace: Namespace,
+    /// The role the server's own flag gives it (RFC 6154 SPECIAL-USE), in any namespace: someone else's Sent says so
+    /// here, while `special_use` is only ever yours.
+    pub flagged: Option<&'static str>,
+}
+
+/// The role a folder's name alone gives it ("Sent", "Sent Items", "Skickat"...).
+pub fn role_by_name(name: &str) -> Option<&'static str> {
+    special_use::named(name)
 }
 
 /// A folder's counts.
@@ -165,7 +173,8 @@ impl Session {
                 depth: delim.as_ref().map_or(0, |d| path.matches(d.as_str()).count()),
             })
             .collect();
-        let roles = special_use::resolve(self.has("SPECIAL-USE") || self.has("XLIST"), &entries);
+        let ext = self.has("SPECIAL-USE") || self.has("XLIST");
+        let roles = special_use::resolve(ext, &entries);
         Ok(rows
             .into_iter()
             .zip(roles)
@@ -181,7 +190,8 @@ impl Session {
                 } else {
                     role
                 };
-                Listed { path, name, delimiter, selectable, special_use, namespace }
+                let flagged = special_use::flagged(ext, &flags);
+                Listed { path, name, delimiter, selectable, special_use, namespace, flagged }
             })
             .collect())
     }
@@ -489,6 +499,49 @@ impl Session {
                 if let (true, Some(block)) = (asked.contains(&uid), block) {
                     let row = to_row(Fetched { uid, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: Some(0), header_block: &block });
                     out.push((uid, row.category));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// These header fields of each message (without marking it read), as one header block per UID. Messages no longer
+    /// in the folder are left out, and so are FETCH responses the server sent unasked.
+    pub async fn fetch_header_fields(&mut self, uids: &[u32], fields: &[&str]) -> Result<Vec<(u32, Vec<u8>)>, ImapError> {
+        if uids.is_empty() || fields.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fields: Vec<AString<'static>> = fields.iter().map(|f| AString::try_from(f.to_string()).expect("a header name")).collect();
+        let items = vec![
+            MessageDataItemName::Uid,
+            MessageDataItemName::BodyExt {
+                section: Some(Section::HeaderFields(None, Vec1::try_from(fields).expect("some fields"))),
+                partial: None,
+                peek: true,
+            },
+        ];
+        let (data, _) = self
+            .run(CommandBody::Fetch {
+                sequence_set: uid_set(uids),
+                macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(items),
+                uid: true,
+                modifiers: Vec::new(),
+            })
+            .await?;
+        let asked: HashSet<u32> = uids.iter().copied().collect();
+        let mut out = Vec::new();
+        for d in data {
+            if let Data::Fetch { items, .. } = d {
+                let (mut uid, mut block) = (0, None);
+                for i in items.into_iter() {
+                    match i {
+                        MessageDataItem::Uid(u) => uid = u.get(),
+                        MessageDataItem::BodyExt { data, .. } => block = Some(data.0.map(|s| s.as_ref().to_vec()).unwrap_or_default()),
+                        _ => {}
+                    }
+                }
+                if let (true, Some(block)) = (asked.contains(&uid), block) {
+                    out.push((uid, block));
                 }
             }
         }

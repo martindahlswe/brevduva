@@ -6,6 +6,25 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+Nothing changes in the database (the new settings are kept with the app's other settings), so 1.3.5 can still open
+your data folder if you go back (it then saves every sent copy in your own Sent again).
+
+### Added
+
+- **Send from a shared mailbox you can read.** When your account can read a shared mailbox (such as
+  support@example.com) and its address is clear from the mail in its Inbox, Account & settings → Sender addresses
+  asks once: "You can read support@example.com. Send from it too?" Add it (you can change the address first) or say
+  No thanks, and you won't be asked again. Once added it is in the From menu like any other address, and replies to
+  mail in that mailbox are sent from it. Your mail server still decides whether you may send as it.
+- **Sent copies where they belong.** Each sender address has a "Save sent copies in" setting. An address added from a
+  shared mailbox saves its sent mail in that mailbox's Sent folder, so everyone who reads it sees what was answered;
+  other addresses keep using your own Sent. This also applies to mail sent later and from the Outbox.
+
+### Changed
+
+- **A sent message always keeps its copy.** If the chosen folder is gone, or you may not add mail to it, or the server
+  refuses the copy, it is saved in your own Sent and a short note says so.
+
 ## [1.3.5] - 2026-12-16
 
 Nothing changes in the database, so 1.3.4 can still open your data folder if you go back.

@@ -31,6 +31,7 @@ import { joinable } from "./menuBarState.ts";
 import { openTalk } from "./talk.ts";
 import { fmtNumber, serverText, t, useLang } from "./i18n.ts";
 import { openMeeting } from "./meetingLink.ts";
+import { sentCopyNote, type SentCopyEvent } from "./sentCopy.ts";
 import type { CalEvent } from "./Calendar.tsx";
 import { SmartFolders, acrossAccounts, useSmartCounts, useSmartFolder } from "./SmartFolders.tsx";
 
@@ -285,6 +286,8 @@ function MailApp() {
         const e = JSON.parse(m.data) as { type?: string; accountId: string; folderId?: string; text?: string };
         const cur = live.current;
         if (e.type === "alert") { showAlert(e); return; }
+        // a sent message whose copy couldn't go to its sender address's own Sent folder (a shared mailbox's): it is in yours
+        if (e.type === "sentCopy") { cur.toast(sentCopyNote(e as SentCopyEvent)); return; }
         window.dispatchEvent(new CustomEvent("brevduva:live", { detail: e })); // (the desktop app's menu bar counts every account's Inbox)
         if (e.type === "outbox") { cur.checkOutbox(); return; }
         if (e.type === "search") { window.dispatchEvent(new CustomEvent("brevduva:search-done", { detail: e })); return; } // the open results may grow

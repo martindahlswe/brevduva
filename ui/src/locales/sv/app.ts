@@ -246,5 +246,11 @@ const sv: Catalogue = {
   "Report on GitHub": "Rapportera på GitHub",
   "Crash report": "Kraschrapport",
   "This is the exact text. Mail addresses, subjects, links and server names were taken out. Report on GitHub opens it in your browser for you to check and submit.": "Det här är den exakta texten. E-postadresser, ämnen, länkar och servernamn har tagits bort. Rapportera på GitHub öppnar den i din webbläsare så att du kan granska och skicka in den.",
+  // a sent copy that couldn't go to its sender address's own Sent folder
+  "that folder isn't on the server": "den mappen finns inte på servern",
+  "you may not add mail to that folder": "du får inte lägga till e-post i den mappen",
+  "the server didn't take it": "servern tog inte emot den",
+  "Sent. The copy is in your own Sent folder, not in {folder}: {why}.": "Skickat. Kopian ligger i din egen Skickat-mapp, inte i {folder}: {why}.",
+  "Sent, but no copy was saved: {why} ({folder}).": "Skickat, men ingen kopia sparades: {why} ({folder}).",
 };
 export default sv;

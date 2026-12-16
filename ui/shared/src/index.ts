@@ -22,9 +22,17 @@ export const identityInputSchema = z.object({
   signatureIsHtml: z.boolean().optional(),
   /** Where replies should go, when that is not this address. Empty: replies come back to this address. */
   replyTo: z.union([z.literal(""), z.string().email()]).optional(),
+  /** The folder mail sent from this address is saved in (a shared mailbox's Sent). Empty: your own Sent. */
+  sentFolder: z.string().optional(),
+  /** Added from the suggestion for this shared mailbox (its top folder): it isn't suggested again. */
+  sharedRoot: z.string().optional(),
 });
 export type IdentityInput = z.infer<typeof identityInputSchema>;
-export interface Identity { id: string; accountId: string; name: string; email: string; isDefault: boolean; signatureHtml: string; signatureText: string; signatureIsHtml: boolean; replyTo: string }
+export interface Identity { id: string; accountId: string; name: string; email: string; isDefault: boolean; signatureHtml: string; signatureText: string; signatureIsHtml: boolean; replyTo: string;
+  /** The folder mail sent from it is saved in; missing: your own Sent. */
+  sentFolder?: string }
+/** A shared mailbox you can read whose address is known, offered as a sender address (`root`: its top folder). */
+export interface SharedSender { address: string; root: string; name: string; sentFolder: string | null }
 
 export const accountInputSchema = z.object({
   /** A label only you see (sidebar, account list), e.g. "Work". */

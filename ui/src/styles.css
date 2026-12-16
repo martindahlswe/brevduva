@@ -656,6 +656,9 @@ pre.source.card { overflow: auto; }
 .list { display: grid; }
 .list-row { padding: 14px 0; border-top: 1px solid var(--c-border); } .list-row:first-child { border-top: 0; padding-top: 2px; }
 .list-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sent-folder { margin-top: 6px; } .sent-folder select { flex: 1 1 200px; }
+.shared-suggest { margin: 0 0 10px; background: var(--c-accent-soft); border-color: color-mix(in srgb, var(--c-primary) 25%, var(--c-bg)); }
+.shared-suggest input { flex: 1 1 220px; }
 .list-row-actions { margin-top: 8px; justify-content: flex-start; gap: 6px; } .list-row-actions > * { flex: 0 0 auto; }
 .danger-zone { border-color: color-mix(in srgb, var(--c-danger) 45%, var(--c-bg)); }
 .shortcuts { display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; margin: 0; align-items: center; }

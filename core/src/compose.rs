@@ -14,6 +14,7 @@ use crate::mail::compose::{self, Attachment, Outgoing, Recipient};
 use crate::mail::imap::Session;
 use crate::mail::{body, mdn, sanitize, smtp};
 use crate::store::rusqlite::{OptionalExtension, params};
+use crate::shared_senders::Fallback;
 use crate::uploads::{MAX_ATTACHMENTS, max_message_bytes};
 use crate::{Core, Error, Issue, Refusal, store};
 
@@ -491,14 +492,54 @@ impl Core {
         if auto_saves_sent(&smtp_server.host) {
             return Ok(());
         }
+        // the sender address's own place for sent mail (a shared mailbox's Sent), if it has one and may be used
+        let wanted = self.sent_folder_for(account_id, &p.from).await?;
+        let mut moved: Option<(String, Fallback)> = None;
+        if let Some(path) = wanted {
+            match self.may_save_sent_in(account_id, &imap, &path).await {
+                Ok(()) => {
+                    let saved = async {
+                        let mut s = Session::open(&imap).await?;
+                        let r = s.append(&path, &["\\Seen"], &p.raw).await;
+                        s.logout().await;
+                        r
+                    }
+                    .await;
+                    match saved {
+                        Ok(_) => {
+                            let (a, fp) = (account_id.to_string(), path.clone());
+                            let fid: Option<i64> =
+                                self.read(move |c| c.query_row("select id from folders where account_id = ?1 and path = ?2", [&a, &fp], |r| r.get(0)).optional()).await?;
+                            if let Some(fid) = fid {
+                                self.sync_soon(fid);
+                            }
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            crate::note!("a sent copy could not be saved in the sender address's folder: {e}");
+                            moved = Some((path, Fallback::Failed));
+                        }
+                    }
+                }
+                Err(why) => moved = Some((path, why)),
+            }
+        }
         let a = account_id.to_string();
         let sent: Option<(i64, String)> = self
             .read(move |c| c.query_row("select id, path from folders where account_id = ?1 and special_use = '\\Sent'", [&a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
             .await?;
-        let Some((sent_id, path)) = sent else { return Ok(()) };
+        let Some((sent_id, path)) = sent else {
+            if let Some((folder, why)) = moved {
+                self.tell_sent_copy_moved(account_id, &folder, why, false);
+            }
+            return Ok(());
+        };
         let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
         let r = s.append(&path, &["\\Seen"], &p.raw).await;
         s.logout().await;
+        if let Some((folder, why)) = moved {
+            self.tell_sent_copy_moved(account_id, &folder, why, r.is_ok());
+        }
         r.map_err(crate::sync::refused)?;
         self.sync_soon(sent_id);
         Ok(())
