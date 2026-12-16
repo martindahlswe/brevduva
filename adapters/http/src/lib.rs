@@ -62,6 +62,9 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
             "/api/accounts/{id}/identities/{identity}",
             patch(routes::update_identity).delete(routes::remove_identity),
         )
+        // shared mailboxes you can read, offered as sender addresses (core/src/shared_senders.rs)
+        .route("/api/accounts/{id}/shared-senders", get(routes::shared_senders))
+        .route("/api/accounts/{id}/shared-senders/decline", post(routes::decline_shared_sender))
         .route("/api/prefs", get(routes::prefs).patch(routes::set_prefs))
         // crash reports kept on this computer (core/src/crash.rs): the one to offer, the page's own, and handled
         .route("/api/crash-report", get(routes::crash_report).post(routes::record_crash))

@@ -32,6 +32,7 @@ export const EXACT: Record<string, string> = {
   "Not a draft": "Inte ett utkast",
   "This draft is encrypted with a key you do not have here, so it cannot be edited.": "Det här utkastet är krypterat med en nyckel som du inte har här, så det kan inte redigeras.",
   "This account has no Drafts folder on the server": "Det här kontot har ingen Utkast-mapp på servern",
+  "That folder isn't on the mail server": "Den mappen finns inte på e-postservern",
   "The message could not be saved on the mail server (it isn't valid mail).": "Meddelandet kunde inte sparas på e-postservern (det är inte giltig e-post).",
   "The message is too large to hold an invitation.": "Meddelandet är för stort för att rymma en inbjudan.",
   "Brevduva tried for a day and gave up.": "Brevduva försökte i ett dygn och gav upp.",

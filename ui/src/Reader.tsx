@@ -328,10 +328,10 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   };
 
   const unsubscribe = async () => { if (m.unsubscribe && (await unsubscribeFrom(m, dialog, toast)) && m.unsubscribe.method !== "link") setUnsubscribed(true); };
-  const reply = (all: boolean) => c.onCompose(replyInit(m, c.accounts, folder.accountId, all));
-  const forward = () => c.onCompose(forwardInit(m, c.accounts, folder.accountId));
-  const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId));
-  const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, m));
+  const reply = (all: boolean) => c.onCompose(replyInit(m, c.accounts, folder.accountId, all, folder));
+  const forward = () => c.onCompose(forwardInit(m, c.accounts, folder.accountId, folder));
+  const replyList = () => m.listPost && c.onCompose(replyToListInit(m, c.accounts, folder.accountId, folder));
+  const forwardAsAttachment = () => c.onCompose(forwardAsAttachmentInit([m], c.accounts, folder.accountId, m, folder));
   compose.current = { reply: () => !isDraft && reply(false), replyAll: () => !isDraft && reply(true), replyList: () => !isDraft && replyList(), forward: () => !isDraft && forward(),
     unread: () => maySeen && seen && patch({ seen: false }), read: () => maySeen && !seen && patch({ seen: true }), star: () => mayFlag && patch({ flagged: !m.flagged }) };
 

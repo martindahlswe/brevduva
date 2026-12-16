@@ -164,6 +164,29 @@ async fn accounts_and_identities_answer_as_ncmail() {
     assert_eq!(json(app.oneshot(get("/api/accounts", None)).await.unwrap()).await, json!([]));
 }
 
+/// A sender address's place for sent mail must be one of the account's folders; without one the answer is as NCMail's
+/// (no sentFolder field). No thanks to a shared mailbox is answered without asking the mail server.
+#[tokio::test]
+async fn sent_folders_and_shared_senders_have_routes() {
+    use serde_json::json;
+    let (core, _dir) = core().await;
+    let app = router(core, None);
+    let server = |port| json!({ "host": "127.0.0.1", "port": port, "security": "none", "username": "me@example.test", "password": "pw" });
+    let a = json(app.clone().oneshot(send("POST", "/api/accounts", json!({ "name": "Work", "email": "me@example.test", "imap": server(143), "smtp": server(25) }))).await.unwrap()).await;
+    let id = a["id"].as_str().unwrap().to_string();
+    assert!(a["identities"][0].get("sentFolder").is_none());
+    let ids = format!("/api/accounts/{id}/identities");
+    let r = app.clone().oneshot(send("POST", &ids, json!({ "name": "Support", "email": "support@example.test", "sentFolder": "Shared/support/Sent" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(r).await, json!({ "error": "That folder isn't on the mail server" }));
+    // "" is your own Sent
+    let r = app.clone().oneshot(send("POST", &ids, json!({ "name": "Support", "email": "support@example.test", "sentFolder": "", "sharedRoot": "Shared/support" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    assert!(json(r).await.get("sentFolder").is_none());
+    let r = app.clone().oneshot(send("POST", &format!("/api/accounts/{id}/shared-senders/decline"), json!({ "root": "Public/sales" }))).await.unwrap();
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+}
+
 /// The account's mail server name has a route of its own: read it, set it, and a name that isn't one is refused.
 #[tokio::test]
 async fn the_mail_server_name_has_a_route_of_its_own() {

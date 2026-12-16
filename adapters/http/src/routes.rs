@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use brevduva_core::accounts::{AccountInput, AccountUpdate, IdentityInput, TestInput};
 use brevduva_core::settings::PrefsPatch;
+use brevduva_core::shared_senders::Answer;
 use brevduva_core::{Error, Issue, Refusal};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -151,6 +152,14 @@ pub(crate) async fn update_identity(
 
 pub(crate) async fn remove_identity(State(app): Shared, Path((id, identity)): Path<(String, String)>) -> Response {
     gone(app.core.remove_identity(&id, &identity).await)
+}
+
+pub(crate) async fn shared_senders(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.shared_sender_suggestions(&id).await)
+}
+
+pub(crate) async fn decline_shared_sender(State(app): Shared, Path(id): Path<String>, Body(a): Body<Answer>) -> Response {
+    gone(app.core.decline_shared_sender(&id, a).await)
 }
 
 pub(crate) async fn prefs(State(app): Shared) -> Response {
