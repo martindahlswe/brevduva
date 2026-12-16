@@ -888,6 +888,10 @@ pub(crate) async fn update_event(State(app): Shared, Query(q): Query<EventQuery>
     answer(app.core.update_event(q.id.as_deref().unwrap_or_default(), input).await)
 }
 
+pub(crate) async fn event_telling(State(app): Shared, Query(q): Query<EventQuery>) -> Response {
+    answer(app.core.event_telling(q.id.as_deref().unwrap_or_default()).await)
+}
+
 pub(crate) async fn answer_event(State(app): Shared, Query(q): Query<EventQuery>, Body(input): JsonBody) -> Response {
     answer(app.core.answer_event(q.id.as_deref().unwrap_or_default(), input).await)
 }

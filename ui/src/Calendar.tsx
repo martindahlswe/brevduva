@@ -21,6 +21,8 @@ import { FreeBusy } from "./FreeBusy.tsx";
 import { RepeatDialog } from "./CalendarRepeat.tsx";
 import { defaultForm, describeRule, parseRule, simpleOf, toRule, type RepeatForm } from "./repeat.ts";
 import { keyedDebounce } from "./debounce.ts";
+import { daysBetween, mayDrag, moveBody, moveByDays, moveDates, moveTimed, othersOf, snap, type MoveScope } from "./calendarDrag.ts";
+import { setLastUndo } from "./undoStack.ts";
 import { N_, serverText, t, tn, tNode, useLang } from "./i18n.ts";
 
 /**
@@ -42,6 +44,8 @@ export interface CalEvent {
   myStatus: string | null;
   /** the series' repeat rule (RRULE) as written; "" without one */
   rrule?: string;
+  /** you organize it (one of your addresses is its organizer) */
+  isOrganizer?: boolean;
 }
 type View = "day" | "week" | "month" | "year" | "agenda";
 /** A calendar whose server could not be reached: it is shown from its copy, made at syncedAt. */
@@ -238,6 +242,58 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     } catch (err: any) { setSelected(e); toast({ kind: "error", message: err.message }); }
   };
   const calName = (id: string) => calendars?.find((c) => c.id === id);
+  const eventsNow = useRef(events);
+  eventsNow.current = events;
+  /**
+   * An event dragged to a new time (`to`: moments, or dates for an all-day event), saved as Edit saves a change: SEQUENCE up,
+   * its own time zone and length kept. A repeating one asks whether only it moves or the whole series (by as much); with
+   * people invited, whether to send them the new time. Then Undo, which moves it back the same way (and, when they were
+   * sent the new time, asks again whether to send them the old one). `again`: an Undo's own scope and whether to ask.
+   */
+  const moveEvent = async (e: CalEvent, to: { start: string; end: string }, again?: { scope: MoveScope; ask: boolean }) => {
+    let scope: MoveScope = again?.scope ?? "series";
+    if (e.recurring && !again) {
+      const c = await dialog.choose<MoveScope>({ title: t("Move “{title}”?", { title: e.title }), message: t("It repeats. Move only this event, or all the events in the series?"),
+        choices: [{ value: "occurrence", label: t("Only this one") }, { value: "series", label: t("All events in the series") }] });
+      if (!c) return;
+      scope = c;
+    }
+    let notify = true, told = false;
+    const n = othersOf(e);
+    if (n > 0 && (!again || again.ask)) {
+      // how they would hear of it: the calendar server tells them itself (it can't be left out), or mail from here
+      const by = await api<{ by: "server" | "mail" | "none" }>(`/calendar/event/telling?id=${encodeURIComponent(e.id)}`).then((r) => r.by, () => "mail" as const);
+      if (by !== "none") {
+        const c = await dialog.choose<"send" | "keep">({ title: tn("Send the new time to {count} person?", "Send the new time to {count} people?", n),
+          message: by === "server" ? t("Your calendar server emails them the change itself.") : t("They are emailed the change, so their calendars show the new time."),
+          choices: by === "server" ? [{ value: "send", label: t("Send") }] : [{ value: "send", label: t("Send") }, { value: "keep", label: t("Don't send") }] });
+        if (!c) return;
+        notify = c === "send";
+        told = notify;
+      }
+    } else if (again && !again.ask) notify = false;
+    // shown there at once; the calendar is read again once the server has it
+    if (!e.recurring || scope === "occurrence") setEvents((l) => l.map((x) => (x.id === e.id ? { ...x, start: to.start, end: to.end } : x)));
+    try {
+      const r = await api<{ queued?: boolean; invitationError?: string }>(`/calendar/event?id=${encodeURIComponent(e.id)}`, { method: "PATCH", body: JSON.stringify(moveBody(e, to, scope, notify)) });
+      if (r.invitationError) toast({ kind: "error", ttl: 15000, message: serverText(r.invitationError) });
+      const s = e.allDay ? parseDay(to.start) : new Date(to.start);
+      const when = e.allDay ? fmtWith(s, { weekday: "short", day: "numeric", month: "short" }) : `${fmtWeekday(s)} ${fmtTime(s)}`;
+      if (again) toast({ kind: "success", message: t("Moved back to {when}", { when }) });
+      else {
+        const undo = () => {
+          // the event where it is now (a series moved: its occurrences have new names)
+          const now = eventsNow.current.find((x) => x.uid === e.uid && x.calendarId === e.calendarId && (e.allDay ? x.start.slice(0, 10) === to.start : +new Date(x.start) === +new Date(to.start)))
+            ?? { ...e, start: to.start, end: to.end };
+          void moveEvent(now, { start: e.allDay ? e.start.slice(0, 10) : startOf(e).toISOString(), end: e.allDay ? e.end.slice(0, 10) : endOf(e).toISOString() }, { scope, ask: told });
+        };
+        setLastUndo(undo);
+        toast({ kind: "success", message: r.queued ? t("Moved to {when} (saved to the server when it can be reached)", { when }) : t("Moved to {when}", { when }), action: { label: t("Undo"), run: undo } });
+      }
+    } catch (err: any) { toast({ kind: "error", message: err.message }); }
+    loadEvents();
+  };
+  const drag = useEventDrag((e, to) => { void moveEvent(e, to); });
   /** Saves an .ics file: the event (with all its occurrences), or a whole calendar. */
   const exportEvent = (e: CalEvent) => { window.location.href = `/api/calendar/event/export?id=${encodeURIComponent(e.id)}`; };
   const exportCalendar = (c: CalInfo) => { window.location.href = `/api/calendar/calendars/${encodeURIComponent(c.id)}/export`; };
@@ -444,13 +500,13 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
         ) : found ? (
           <Agenda from={from} to={to} events={found} meet={meetIds} onOpen={setSelected} empty={t("No events match “{query}” in {range}", { query: q.trim(), range: titleOf(view, anchor) })} />
         ) : view === "month" ? (
-          <MonthGrid anchor={anchor} from={from} events={events} meet={meetIds} onOpen={setSelected} onNew={(d) => newAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9))} onDay={(d) => { setAnchor(d); setView("day"); }} />
+          <MonthGrid anchor={anchor} from={from} events={events} meet={meetIds} onOpen={setSelected} drag={drag.view} onDrag={drag.start} onNew={(d) => newAt(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 9))} onDay={(d) => { setAnchor(d); setView("day"); }} />
         ) : view === "year" ? (
           <YearView year={anchor.getFullYear()} events={events} onDay={(d) => { setAnchor(d); setView("day"); }} />
         ) : view === "agenda" ? (
           <Agenda from={from} to={to} events={events} meet={meetIds} onOpen={setSelected} />
         ) : (
-          <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, i) => addDays(from, i))} events={events} meet={meetIds} selectedId={selected?.id} onOpen={setSelected} onNew={newAt} />
+          <TimeGrid days={view === "day" ? [anchor] : Array.from({ length: 7 }, (_, i) => addDays(from, i))} events={events} meet={meetIds} selectedId={selected?.id} onOpen={setSelected} onNew={newAt} drag={drag.view} onDrag={drag.start} />
         )}
       </main>
       {tools && createPortal(
@@ -500,6 +556,95 @@ function MiniMonth({ anchor, from, to, onPick }: { anchor: Date; from: Date; to:
   );
 }
 
+// ---- moving an event by dragging it ----
+/** Where a dragged event is going: by time (the day and week views' hours) or by day (the month view, the all-day row). */
+type DragKind = "time" | "day";
+interface DragState {
+  e: CalEvent; kind: DragKind;
+  /** where it was taken: the day, and the minutes into it its top showed at (by day: 0) */
+  from: { day: Date; minutes: number };
+  /** where it would land now (null until it has moved) */
+  to: { day: Date; minutes: number } | null;
+}
+/** A drag as the views show it: the event, and its new times (a ghost of it there). */
+export interface DragView { e: CalEvent; kind: DragKind; to: { day: Date; minutes: number } | null; times: { start: Date; end: Date } | null }
+type DragStart = (x: React.PointerEvent, e: CalEvent, kind: DragKind, day: Date, minutes: number) => void;
+/** The new start and end of a dragged event (moments; for an all-day event, its dates). */
+function draggedTo(d: DragState): { start: string; end: string; shown: { start: Date; end: Date } } | null {
+  if (!d.to) return null;
+  const was = { start: startOf(d.e), end: endOf(d.e) };
+  if (d.kind === "day" && d.e.allDay) {
+    const r = moveDates(d.e.start, d.e.end, daysBetween(d.from.day, d.to.day));
+    return { ...r, shown: { start: parseDay(r.start), end: parseDay(r.end) } };
+  }
+  const r = d.kind === "time" ? moveTimed(was, d.from, d.to) : moveByDays(was, daysBetween(d.from.day, d.to.day));
+  return { start: r.start.toISOString(), end: r.end.toISOString(), shown: r };
+}
+/**
+ * Dragging events you may move ([`mayDrag`]): with the mouse (or a pen or finger) held down past a few pixels it becomes a
+ * drag, shown as a ghost where the event would land; let go to move it there (`onDrop`), Esc to stop. A click without a
+ * drag still opens the event, and keys are as they were (Enter opens it).
+ */
+function useEventDrag(onDrop: (e: CalEvent, to: { start: string; end: string }) => void): { view: DragView | null; start: DragStart } {
+  const [state, setState] = useState<DragState | null>(null);
+  const drop = useRef(onDrop);
+  drop.current = onDrop;
+  const start: DragStart = (x, e, kind, day, minutes) => {
+    if (x.button !== 0 || x.ctrlKey || x.metaKey || !mayDrag(e)) return;
+    const own = x.currentTarget as HTMLElement;
+    const x0 = x.clientX, y0 = x.clientY;
+    // where in the event it was taken, in minutes from its top (the time grid): the event keeps that spot under the pointer
+    const col = own.closest<HTMLElement>(".tg-col");
+    const grab = col ? ((y0 - col.getBoundingClientRect().top) / HOUR) * 60 - minutes : 0;
+    let d: DragState = { e, kind, from: { day, minutes }, to: null }, active = false;
+    const at = (cx: number, cy: number): DragState["to"] => {
+      const el = document.elementFromPoint(cx, cy) as HTMLElement | null;
+      if (kind === "time") {
+        const c = el?.closest<HTMLElement>(".tg-col[data-day]");
+        if (!c) return d.to;
+        return { day: parseDay(c.dataset.day!), minutes: snap(((cy - c.getBoundingClientRect().top) / HOUR) * 60 - grab) };
+      }
+      const cell = el?.closest<HTMLElement>(own.closest(".tg-allday-cell") ? ".tg-allday-cell[data-day]" : ".mg-cell[data-day]");
+      return cell ? { day: parseDay(cell.dataset.day!), minutes: 0 } : d.to;
+    };
+    const move = (p: PointerEvent) => {
+      if (!active) {
+        if (Math.hypot(p.clientX - x0, p.clientY - y0) < 5) return;
+        active = true;
+        document.body.classList.add("ev-dragging");
+      }
+      p.preventDefault();
+      d = { ...d, to: at(p.clientX, p.clientY) };
+      setState(d);
+    };
+    const finish = (go: boolean) => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("keydown", key, true);
+      document.body.classList.remove("ev-dragging");
+      setState(null);
+      if (!active) return;
+      // the click that ends a drag doesn't open the event
+      const swallow = (c: MouseEvent) => { c.stopPropagation(); c.preventDefault(); };
+      window.addEventListener("click", swallow, true);
+      setTimeout(() => window.removeEventListener("click", swallow, true), 0);
+      const r = go ? draggedTo(d) : null;
+      // dropped where it was: nothing to do
+      if (r && (r.start !== (d.e.allDay ? d.e.start.slice(0, 10) : startOf(d.e).toISOString()))) drop.current(d.e, { start: r.start, end: r.end });
+    };
+    const up = () => finish(true);
+    const cancel = () => finish(false);
+    const key = (k: KeyboardEvent) => { if (k.key === "Escape") { k.preventDefault(); k.stopImmediatePropagation(); finish(false); } };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("keydown", key, true);
+  };
+  const r = state && draggedTo(state);
+  return { view: state && { e: state.e, kind: state.kind, to: state.to, times: r ? r.shown : null }, start };
+}
+
 // ---- day and week: hours down, days across ----
 const HOUR = 48;
 interface Seg { e: CalEvent; top: number; height: number; col: number; cols: number }
@@ -534,7 +679,8 @@ const placeOf = (e: CalEvent, meet: Meetings) => meet.get(e.id)?.place ?? e.loca
 function MeetIcon({ m, size }: { m?: { title: string }; size: number }) {
   return m ? <Icon name="video" size={size} className="ev-talk" title={m.title} /> : null;
 }
-function TimeGrid({ days, events, meet, selectedId, onOpen, onNew }: { days: Date[]; events: CalEvent[]; meet: Meetings; selectedId?: string; onOpen: (e: CalEvent) => void; onNew: (d: Date, allDay?: boolean) => void }) {
+function TimeGrid({ days, events, meet, selectedId, onOpen, onNew, drag, onDrag }: { days: Date[]; events: CalEvent[]; meet: Meetings; selectedId?: string; onOpen: (e: CalEvent) => void; onNew: (d: Date, allDay?: boolean) => void;
+  drag?: DragView | null; onDrag?: DragStart }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => new Date());
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 60_000); return () => clearInterval(t); }, []);
@@ -563,8 +709,9 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew }: { days: Dat
       <div className="tg-allday" style={headCols}>
         <span className="tg-allday-label">{t("All day")}</span>
         {days.map((d) => (
-          <div key={ymd(d)} className="tg-allday-cell" data-day={ymd(d)} data-allday="" onDoubleClick={() => onNew(d, true)}>
-            {allDay(d).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} selected={e.id === selectedId} onOpen={onOpen} />)}
+          <div key={ymd(d)} className={`tg-allday-cell${drag?.kind === "day" && drag.to && sameDay(drag.to.day, d) ? " drop" : ""}`} data-day={ymd(d)} data-allday="" onDoubleClick={() => onNew(d, true)}>
+            {allDay(d).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} selected={e.id === selectedId} onOpen={onOpen} dragging={drag?.e.id === e.id} onDrag={onDrag && ((x) => onDrag(x, e, "day", d, 0))} />)}
+            {drag?.kind === "day" && drag.to && drag.times && sameDay(drag.to.day, d) && <DragGhostChip v={drag} />}
           </div>
         ))}
       </div>
@@ -578,14 +725,20 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew }: { days: Dat
               onNew(new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(half / 2), (half % 2) * 30));
             }}>
               {layoutDay(d, timed).map((s) => (
-                <button key={s.e.id} className={`tg-event${s.e.id === selectedId ? " sel" : ""}${s.e.status === "CANCELLED" ? " cancelled" : ""}${isMaybe(s.e) ? " maybe" : ""}`}
+                <button key={s.e.id} className={`tg-event${s.e.id === selectedId ? " sel" : ""}${s.e.status === "CANCELLED" ? " cancelled" : ""}${isMaybe(s.e) ? " maybe" : ""}${onDrag && mayDrag(s.e) ? " movable" : ""}${drag?.e.id === s.e.id ? " dragging" : ""}`}
                   style={{ top: s.top, height: s.height, left: `calc(${(s.col / s.cols) * 100}% + 2px)`, width: `calc(${100 / s.cols}% - 4px)`, ["--ev" as any]: s.e.color || "var(--c-primary)" }}
-                  data-ev={s.e.id} onClick={() => onOpen(s.e)}>
+                  data-ev={s.e.id} onClick={() => onOpen(s.e)} onPointerDown={onDrag && ((x) => onDrag(x, s.e, "time", d, (s.top / HOUR) * 60))}>
                   <b><span className="tg-title">{s.e.title}</span><MeetIcon m={meet.get(s.e.id)} size={13} /></b>
                   {s.height >= 36 && <span className="tg-when">{fmtTimeRange(startOf(s.e), endOf(s.e))}{isMaybe(s.e) ? " · Maybe" : ""}</span>}
                   {s.height >= 72 && placeOf(s.e, meet) && <span>{placeOf(s.e, meet)}</span>}
                 </button>
               ))}
+              {drag?.kind === "time" && drag.to && drag.times && sameDay(drag.to.day, d) && (
+                <div className="tg-event tg-ghost" aria-hidden="true" style={{ top: (drag.to.minutes / 60) * HOUR, height: Math.max(Math.min((drag.times.end.getTime() - drag.times.start.getTime()) / 3_600_000, 24 - drag.to.minutes / 60) * HOUR, 20), left: 2, width: "calc(100% - 4px)", ["--ev" as any]: drag.e.color || "var(--c-primary)" }}>
+                  <b><span className="tg-title">{drag.e.title}</span></b>
+                  <span className="tg-when">{fmtWeekday(drag.times.start)} {fmtTimeRange(drag.times.start, drag.times.end)}</span>
+                </div>
+              )}
               {sameDay(d, now) && <div className="tg-now" style={{ top: ((now.getHours() * 60 + now.getMinutes()) / 60) * HOUR }} />}
             </div>
           ))}
@@ -594,9 +747,11 @@ function TimeGrid({ days, events, meet, selectedId, onOpen, onNew }: { days: Dat
     </div>
   );
 }
-function EventChip({ e, meet, selected, onOpen, showTime }: { e: CalEvent; meet?: { title: string }; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean }) {
+function EventChip({ e, meet, selected, onOpen, showTime, dragging, onDrag }: { e: CalEvent; meet?: { title: string }; selected?: boolean; onOpen: (e: CalEvent) => void; showTime?: boolean;
+  dragging?: boolean; onDrag?: (x: React.PointerEvent) => void }) {
   return (
-    <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}${isMaybe(e) ? " maybe" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} data-ev={e.id} onClick={(x) => { x.stopPropagation(); onOpen(e); }}
+    <button className={`ev-chip${e.allDay ? " allday" : ""}${selected ? " sel" : ""}${isMaybe(e) ? " maybe" : ""}${onDrag && mayDrag(e) ? " movable" : ""}${dragging ? " dragging" : ""}`} style={{ ["--ev" as any]: e.color || "var(--c-primary)" }} data-ev={e.id}
+      onClick={(x) => { x.stopPropagation(); onOpen(e); }} onPointerDown={onDrag}
       title={e.allDay ? e.title : `${e.title}, ${fmtTimeRange(startOf(e), endOf(e))}${isMaybe(e) ? ` · ${t("Maybe")}` : ""}`}>
       {showTime && !e.allDay && <span className="ev-time">{fmtTime(startOf(e))}</span>}
       <span className="ev-title">{e.title}</span>
@@ -605,8 +760,20 @@ function EventChip({ e, meet, selected, onOpen, showTime }: { e: CalEvent; meet?
   );
 }
 
+/** Where a dragged event would land, by day: the month view's cell, or the all-day row's. */
+function DragGhostChip({ v }: { v: DragView }) {
+  const s = v.times!.start;
+  return (
+    <span className={`ev-chip ev-ghost${v.e.allDay ? " allday" : ""}`} aria-hidden="true" style={{ ["--ev" as any]: v.e.color || "var(--c-primary)" }}>
+      {!v.e.allDay && <span className="ev-time">{fmtTime(s)}</span>}
+      <span className="ev-title">{v.e.title}</span>
+    </span>
+  );
+}
+
 // ---- month ----
-function MonthGrid({ anchor, from, events, meet, onOpen, onNew, onDay }: { anchor: Date; from: Date; events: CalEvent[]; meet: Meetings; onOpen: (e: CalEvent) => void; onNew: (d: Date) => void; onDay: (d: Date) => void }) {
+function MonthGrid({ anchor, from, events, meet, onOpen, onNew, onDay, drag, onDrag }: { anchor: Date; from: Date; events: CalEvent[]; meet: Meetings; onOpen: (e: CalEvent) => void; onNew: (d: Date) => void; onDay: (d: Date) => void;
+  drag?: DragView | null; onDrag?: DragStart }) {
   const today = sod(new Date());
   const days = Array.from({ length: 42 }, (_, i) => addDays(from, i));
   return (
@@ -617,10 +784,12 @@ function MonthGrid({ anchor, from, events, meet, onOpen, onNew, onDay }: { ancho
           const list = events.filter((e) => startOf(e) < addDays(d, 1) && (endOf(e) > d || (+endOf(e) === +startOf(e) && sameDay(startOf(e), d))))
             .sort((a, b) => Number(b.allDay) - Number(a.allDay) || startOf(a).getTime() - startOf(b).getTime());
           const more = list.length - 3;
+          const here = !!drag?.to && !!drag.times && sameDay(drag.to.day, d);
           return (
-            <div key={ymd(d)} data-day={ymd(d)} data-month="" className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
+            <div key={ymd(d)} data-day={ymd(d)} data-month="" className={`mg-cell${d.getMonth() !== anchor.getMonth() ? " out" : ""}${sameDay(d, today) ? " today" : ""}${here ? " drop" : ""}`} onClick={(x) => { if (x.target === x.currentTarget) onNew(d); }}>
               <button className="mg-date" aria-label={fmtLongDay(d)} onClick={() => onDay(d)}>{d.getDate()}</button>
-              {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} onOpen={onOpen} showTime />)}
+              {here && <DragGhostChip v={drag!} />}
+              {list.slice(0, more > 0 ? 2 : 3).map((e) => <EventChip key={e.id} e={e} meet={meet.get(e.id)} onOpen={onOpen} showTime dragging={drag?.e.id === e.id} onDrag={onDrag && ((x) => onDrag(x, e, "day", d, 0))} />)}
               {more > 0 && <button className="mg-more" onClick={() => onDay(d)}>{more + 1} more</button>}
             </div>
           );

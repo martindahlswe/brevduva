@@ -549,6 +549,8 @@ impl Core {
                         o.insert("color".into(), json!(cal.color));
                         o.insert("readOnly".into(), json!(cal.read_only));
                         o.insert("myStatus".into(), my_status(&e));
+                        // you organize it: you may move it for everyone (the calendar lets you drag it)
+                        o.insert("isOrganizer".into(), json!(!e.organizer.is_empty() && me.contains(&e.organizer.to_lowercase())));
                     }
                     list.push((e.start.clone(), v));
                 }
@@ -650,6 +652,8 @@ impl Core {
             i.issue(&["scope"], "Invalid enum value. Expected 'series' | 'occurrence' | 'following'");
         }
         let occurrence_start = text(&mut i, "occurrenceStart", 40);
+        // false: the people invited are not mailed about this change (you chose not to tell them)
+        let notify = i.bool("notify").unwrap_or(true);
         i.done()?;
         let t = self.target(id).await?;
         let mut f = f;
@@ -682,8 +686,30 @@ impl Core {
         let data = events::update_by(&t.data, &t.rid, &scope, &f, occurrence_start.as_deref(), &mine).map_err(ical_refused)?;
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, Some(&data), false, &t.etag).await?;
         let mut out = json!({ "ok": true, "queued": queued });
-        self.tell_people(&t.cal, Some(&t.data), Some(&data), queued, f.attendees.as_deref(), &mut out).await;
+        if notify {
+            self.tell_people(&t.cal, Some(&t.data), Some(&data), queued, f.attendees.as_deref(), &mut out).await;
+        }
         Ok(out)
+    }
+
+    /// `GET /api/calendar/event/telling?id`: how the people invited to an event would hear of a change to it, asked
+    /// before one is made (moving an event asks whether to tell them): "server" (the calendar server emails them
+    /// itself, whatever is chosen here), "mail" (from here, so it can be left out), or "none" (nobody to tell from here:
+    /// nobody invited, someone else's event, or offline, where nobody is told until the server has the change).
+    pub async fn event_telling(&self, id: &str) -> Result<Value, Error> {
+        let t = self.target(id).await?;
+        let (org, people) = events::people(&t.data).map_err(ical_refused)?;
+        let mine = self.mine_for(&t.cal).await?;
+        if people.is_empty() || !mine.contains(&org.to_lowercase()) {
+            return Ok(json!({ "by": "none" }));
+        }
+        let s = if offline_changes() && self.is_down(&key(&t.cal.id)) { None } else { self.scheduling_of(&t.cal).await.ok() };
+        let by = match telling(s.as_ref(), &org, s.is_none()) {
+            Telling::Server => "server",
+            Telling::Mail => "mail",
+            Telling::Offline => "none",
+        };
+        Ok(json!({ "by": by }))
     }
 
     /// "This and following events" changed: the new series is saved first (so nothing is lost if the server then
@@ -1702,6 +1728,80 @@ mod tests {
         }
         let due = core.alarms_between(at - 60_000, at + 60_000).await.unwrap();
         assert_eq!(due.len(), 9, "{:?}", due.iter().map(|d| &d.0.title).collect::<Vec<_>>());
+    }
+
+    /// Dragging an event: it says when you organize it; the people invited are told of the move only when you choose
+    /// to tell them; one occurrence moves alone (an exception), or the whole series moves by as much.
+    #[tokio::test]
+    async fn moving_an_event_by_dragging() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (acc, cal) = (store::new_id(), store::new_id());
+        let (a, c) = (acc.clone(), cal.clone());
+        core.read(move |db| {
+            db.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                   smtp_security, smtp_username, smtp_password_enc, created_at) values ('m', 'M', 'me@x.org', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 0);
+                 insert into identities (id, account_id, name, email, is_default, created_at) values ('i', 'm', 'Me', 'me@x.org', 1, 0);",
+            )?;
+            db.execute("insert into dav_accounts (id, name, base_url, created_at) values (?1, 'Test', 'http://127.0.0.1:9/', 0)", [&a])?;
+            db.execute("insert into dav_collections (id, dav_account_id, kind, url, name) values (?1, ?2, 'calendar', 'http://127.0.0.1:9/cal/', 'Cal')", params![c, a])
+        })
+        .await
+        .unwrap();
+        let events = |core: Core| async move {
+            core.calendar_events("2026-01-01T00:00:00Z", "2026-03-01T00:00:00Z", false).await.unwrap()["events"].as_array().unwrap().clone()
+        };
+        // a meeting you organize, inviting Bo (offline: mail that would go is said to be waiting, as invitationError)
+        let r = core
+            .add_event(json!({ "calendarId": cal, "title": "Plan", "start": "2026-01-07T09:00:00.000Z", "end": "2026-01-07T10:00:00.000Z", "timeZone": "Europe/Stockholm", "attendees": [{ "email": "bo@example.org" }] }))
+            .await
+            .unwrap();
+        assert!(r["invitationError"].is_string(), "{r}");
+        let list = events(core.clone()).await;
+        let plan = list.iter().find(|e| e["title"] == "Plan").unwrap();
+        assert_eq!((plan["isOrganizer"].as_bool(), plan["myStatus"].is_null()), (Some(true), true), "{plan}");
+        let id = plan["id"].as_str().unwrap().to_string();
+        // offline, nobody is told from here (the server has the change first)
+        assert_eq!(core.event_telling(&id).await.unwrap(), json!({ "by": "none" }));
+        // moved without telling Bo: nothing would be mailed, so nothing is said about it
+        let r = core.update_event(&id, json!({ "start": "2026-01-08T13:00:00.000Z", "end": "2026-01-08T14:00:00.000Z", "allDay": false, "notify": false })).await.unwrap();
+        assert!(r.get("invitationError").is_none(), "{r}");
+        // moved, telling Bo: the mail would go (here it waits, being offline)
+        let r = core.update_event(&id, json!({ "start": "2026-01-09T13:00:00.000Z", "end": "2026-01-09T14:00:00.000Z", "allDay": false })).await.unwrap();
+        assert!(r["invitationError"].is_string(), "{r}");
+        let list = events(core.clone()).await;
+        let plan = list.iter().find(|e| e["title"] == "Plan").unwrap();
+        // the same length, in its own time zone, a newer version
+        assert_eq!((plan["start"].as_str(), plan["end"].as_str(), plan["timeZone"].as_str()), (Some("2026-01-09T13:00:00.000Z"), Some("2026-01-09T14:00:00.000Z"), Some("Europe/Stockholm")), "{plan}");
+        let (_, one) = core.export_event(&id).await.unwrap();
+        let one = String::from_utf8(one).unwrap();
+        assert!(one.contains("SEQUENCE:2") && one.contains("DTSTART;TZID=Europe/Stockholm:20260109T140000"), "{one}");
+
+        // a weekly series of your own, nobody invited
+        let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//x//EN\r\nBEGIN:VEVENT\r\nUID:weekly-2\r\nSUMMARY:Gym\r\nDTSTART:20260105T170000Z\r\nDTEND:20260105T180000Z\r\n\
+            RRULE:FREQ=WEEKLY;COUNT=4\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        core.import_events(json!({ "calendarId": cal, "ics": ics })).await.unwrap();
+        let gym = |list: &[Value]| list.iter().filter(|e| e["title"] == "Gym").map(|e| (e["start"].as_str().unwrap().to_string(), e["id"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+        let g = gym(&events(core.clone()).await);
+        assert_eq!(events(core.clone()).await.iter().find(|e| e["title"] == "Gym").unwrap()["isOrganizer"], json!(false));
+        // only the second: a day later, the others stay
+        let (occ, id2) = g[1].clone();
+        core.update_event(&id2, json!({ "scope": "occurrence", "start": "2026-01-13T17:00:00.000Z", "end": "2026-01-13T18:00:00.000Z", "allDay": false, "occurrenceStart": occ })).await.unwrap();
+        let starts: Vec<String> = gym(&events(core.clone()).await).into_iter().map(|x| x.0).collect();
+        assert_eq!(starts, ["2026-01-05T17:00:00.000Z", "2026-01-13T17:00:00.000Z", "2026-01-19T17:00:00.000Z", "2026-01-26T17:00:00.000Z"]);
+        // all of them, dragged from the third: two hours earlier each; the one moved on its own keeps its own time
+        let g = gym(&events(core.clone()).await);
+        let (occ, id3) = g[2].clone();
+        core.update_event(&id3, json!({ "scope": "series", "start": "2026-01-19T15:00:00.000Z", "end": "2026-01-19T16:00:00.000Z", "allDay": false, "occurrenceStart": occ })).await.unwrap();
+        let starts: Vec<String> = gym(&events(core.clone()).await).into_iter().map(|x| x.0).collect();
+        assert_eq!(starts, ["2026-01-05T15:00:00.000Z", "2026-01-13T17:00:00.000Z", "2026-01-19T15:00:00.000Z", "2026-01-26T15:00:00.000Z"]);
+        // all of them, dragged from the one moved on its own: it goes where it was dropped, the others by as much
+        let g = gym(&events(core.clone()).await);
+        let (occ, id2) = g[1].clone();
+        core.update_event(&id2, json!({ "scope": "series", "start": "2026-01-13T16:00:00.000Z", "end": "2026-01-13T17:00:00.000Z", "allDay": false, "occurrenceStart": occ })).await.unwrap();
+        let starts: Vec<String> = gym(&events(core.clone()).await).into_iter().map(|x| x.0).collect();
+        assert_eq!(starts, ["2026-01-05T14:00:00.000Z", "2026-01-13T16:00:00.000Z", "2026-01-19T14:00:00.000Z", "2026-01-26T14:00:00.000Z"]);
     }
 
     /// Import, "this and following", free/busy and export against a calendar whose server can't be reached: the

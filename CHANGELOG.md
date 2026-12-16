@@ -19,6 +19,11 @@ your data folder if you go back (it then saves every sent copy in your own Sent 
 - **Sent copies where they belong.** Each sender address has a "Save sent copies in" setting. An address added from a
   shared mailbox saves its sent mail in that mailbox's Sent folder, so everyone who reads it sees what was answered;
   other addresses keep using your own Sent. This also applies to mail sent later and from the Outbox.
+- **Drag an event to move it.** In the day and week views, drag an event to another time or day; in the month view,
+  drag it to another day (it keeps its time). It snaps to the quarter hour and shows where it will land; Esc stops.
+  You can drag events you organize and your own events with nobody invited, not invitations from others or events in
+  read-only calendars. For a repeating event you choose this one or the whole series, and with people invited you
+  choose whether to send them the new time. Undo moves it back.
 
 ### Changed
 
