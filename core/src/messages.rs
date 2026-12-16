@@ -39,6 +39,41 @@ pub struct Item {
     /// not verified. Left out when not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unverified: bool,
+    /// Who it was sent to: its first To and then Cc addresses, at most [`SENT_TO_MAX`] (the list shows them in place of
+    /// the sender in Sent and Drafts). From the addresses kept with the row, so no more is read; left out when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent_to: Vec<Recipient>,
+    /// How many more To and Cc addresses it has than [`Item::sent_to`] carries; left out when none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sent_to_more: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// One recipient of a list row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recipient {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub address: String,
+}
+
+/// The most recipients a list row carries: enough for a row's width; the rest are counted.
+pub const SENT_TO_MAX: usize = 5;
+
+/// A row's [`Item::sent_to`] and [`Item::sent_to_more`] from its To and Cc as the mirror keeps them (JSON lists of
+/// `{name, address}`; anything else counts as none).
+pub(crate) fn sent_to(to: &str, cc: &str) -> (Vec<Recipient>, usize) {
+    let all: Vec<Recipient> = [to, cc]
+        .into_iter()
+        .flat_map(|j| serde_json::from_str::<Vec<Recipient>>(j).unwrap_or_default())
+        .filter(|r| !r.address.is_empty() || !r.name.is_empty())
+        .collect();
+    let more = all.len().saturating_sub(SENT_TO_MAX);
+    (all.into_iter().take(SENT_TO_MAX).collect(), more)
 }
 
 /// What a conversation row adds.
@@ -112,7 +147,7 @@ pub(crate) const UNVERIFIED_SQL: &str = unverified_sql!();
 
 /// The columns [`item_of`] reads.
 pub(crate) const LIST_COLS: &str = concat!(
-    "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, ",
+    "m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.thread_id, m.to_addrs, m.cc_addrs, ",
     unverified_sql!(),
     " as unverified"
 );
@@ -120,6 +155,7 @@ pub(crate) const LIST_COLS: &str = concat!(
 /// A list row from a query that selected [`LIST_COLS`].
 pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
     let flags: Vec<String> = serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
+    let (sent_to, sent_to_more) = sent_to(&r.get::<_, String>("to_addrs")?, &r.get::<_, String>("cc_addrs")?);
     Ok(Item {
         labels: flags.iter().filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(str::to_string)).collect(),
         id: r.get::<_, i64>("id")?.to_string(),
@@ -138,6 +174,8 @@ pub(crate) fn item_of(r: &rusqlite::Row) -> rusqlite::Result<Item> {
         thread_id: r.get("thread_id")?,
         muted: false,
         unverified: r.get("unverified")?,
+        sent_to,
+        sent_to_more,
     })
 }
 
@@ -489,5 +527,46 @@ mod tests {
         let p = preview_of(&long);
         assert!(p.ends_with('…') && p.chars().count() <= PREVIEW_CHARS, "{p}");
         assert_eq!(preview_of(""), "");
+    }
+
+    #[test]
+    fn sent_to_takes_to_then_cc_and_counts_the_rest() {
+        let r = |n: &str, a: &str| Recipient { name: n.into(), address: a.into() };
+        assert_eq!(sent_to("[]", "[]"), (vec![], 0));
+        assert_eq!(sent_to("not json", ""), (vec![], 0));
+        let (list, more) = sent_to(r#"[{"name":"Anna Berg","address":"anna@x.se"},{"name":"","address":"bo@x.se"}]"#, r#"[{"name":"Cia","address":"cia@x.se"}]"#);
+        assert_eq!(list, [r("Anna Berg", "anna@x.se"), r("", "bo@x.se"), r("Cia", "cia@x.se")]);
+        assert_eq!(more, 0);
+        let to = serde_json::to_string(&(0..8).map(|i| r("", &format!("p{i}@x.se"))).collect::<Vec<_>>()).unwrap();
+        let (list, more) = sent_to(&to, "[]");
+        assert_eq!((list.len(), more), (SENT_TO_MAX, 8 - SENT_TO_MAX));
+        assert_eq!(list[0].address, "p0@x.se");
+    }
+
+    #[tokio::test]
+    async fn list_rows_carry_who_they_were_sent_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.store.with(|c| {
+            c.execute_batch(
+                r#"insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                                       smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                   values ('a1', 'Work', 'me@example.com', 'h', 993, 'tls', 'u', 'x', 'h', 465, 'tls', 'u', 'x', 0);
+                   insert into folders (id, account_id, path, name, special_use) values (13, 'a1', 'Sent', 'Sent', '\Sent');
+                   insert into messages (id, folder_id, uid, subject, from_name, from_addr, date, to_addrs, cc_addrs)
+                     values (1, 13, 1, 'Lunch', 'Me', 'me@example.com', 1000,
+                             '[{"name":"Anna Berg","address":"anna@x.se"}]', '[{"name":"","address":"bo@x.se"}]'),
+                            (2, 13, 2, 'Note', 'Me', 'me@example.com', 2000, '[]', '[]');"#,
+            )
+            .unwrap();
+        });
+        let page = core.messages("13", ListQuery::default()).await.unwrap();
+        let v = serde_json::to_value(&page).unwrap();
+        let items = v["items"].as_array().unwrap();
+        assert_eq!(items[0]["subject"], "Note");
+        // none: left out, as NCMail's rows have no such field
+        assert!(items[0].get("sentTo").is_none() && items[0].get("sentToMore").is_none());
+        assert_eq!(items[1]["sentTo"], serde_json::json!([{ "name": "Anna Berg", "address": "anna@x.se" }, { "name": "", "address": "bo@x.se" }]));
+        assert!(items[1].get("sentToMore").is_none());
     }
 }

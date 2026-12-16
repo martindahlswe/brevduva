@@ -10,6 +10,12 @@ All notable changes to Brevduva are documented here. The format follows
 
 Nothing changes in the database, so 1.3.2 can still open your data folder if you go back.
 
+### Changed
+
+- **Sent and Drafts show who the mail went to.** Their message list shows "To: Anna Berg, Bo Ek" (names when known,
+  otherwise addresses, "+2" when there are more) in place of your own name, with the first recipient's picture, and the
+  Table layout's From column is headed To there. Sent mail in search results and smart folders shows its recipients too.
+
 ### Fixed
 
 - **A saved draft can be sent again.** A draft whose recipients came from Outlook (which often writes the address as the

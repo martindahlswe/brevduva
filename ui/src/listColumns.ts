@@ -6,7 +6,18 @@
  */
 const N_ = <T extends string>(text: T): T => text;
 
-/** A column the Table layout can show. (No To column: the list's data has no recipients.) */
+/** Folders of your own mail (Sent, Drafts): their rows show who it went to (`To: …`) in place of the sender. */
+export const SENT_SIDE: readonly string[] = ["\\Sent", "\\Drafts"];
+export const showsRecipients = (specialUse: string | null | undefined): boolean => !!specialUse && SENT_SIDE.includes(specialUse);
+
+/** A row's recipients as the list shows them: names when known, else addresses, at most `max`; the rest as "+N". "" when none. */
+export function recipientsText(m: { sentTo?: { name: string; address: string }[]; sentToMore?: number }, max = 3): string {
+  const all = (m.sentTo ?? []).map((r) => r.name.trim() || r.address).filter(Boolean);
+  const rest = all.length - Math.min(all.length, max) + (m.sentToMore ?? 0);
+  return all.slice(0, max).join(", ") + (rest > 0 ? ` +${rest}` : "");
+}
+
+/** A column the Table layout can show. (In Sent and Drafts, From is headed To and shows the recipients.) */
 export type ColId = "from" | "subject" | "labels" | "attach" | "account" | "folder" | "date" | "size";
 interface ColDef {
   /** The column's name (shown with t()). */ label: string;

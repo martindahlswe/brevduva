@@ -961,6 +961,7 @@ fn protected_view(block: &[u8]) -> ProtectedView {
 }
 
 fn item_of(m: &Msg) -> Item {
+    let (sent_to, sent_to_more) = crate::messages::sent_to(&m.to.to_string(), &m.cc.to_string());
     Item {
         labels: m.flags.iter().filter_map(|f| f.strip_prefix(LABEL_PREFIX).map(str::to_string)).collect(),
         id: m.id.to_string(),
@@ -979,6 +980,8 @@ fn item_of(m: &Msg) -> Item {
         thread_id: None,
         muted: false,
         unverified: m.unverified,
+        sent_to,
+        sent_to_more,
     }
 }
 

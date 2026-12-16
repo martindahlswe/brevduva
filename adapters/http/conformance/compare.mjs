@@ -85,7 +85,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * What may differ: each service's own version, its ids (numbered by first appearance, per service), times, and the
  * wording of zod's issues (the page shows only `error`).
  */
-const NEW_KEYS = new Set(["revocationUnchecked", "unverified", "invited", "startAt", "endAt", "newer"]);
+const NEW_KEYS = new Set(["revocationUnchecked", "unverified", "invited", "startAt", "endAt", "newer", "sentTo", "sentToMore"]);
 function strip(a, ids) {
   // a message (it has a uid, or is a page's `next`) or a folder: each has numbers of its own
   let kind = "f";
