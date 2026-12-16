@@ -6,6 +6,13 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **This is the last AppImage.** From the next release, Brevduva for Linux comes as a .deb (Debian, Ubuntu) and an .rpm
+  (Fedora), and for NixOS as the Nix package. If you run the AppImage, Brevduva says so once and links to the
+  downloads; install the .deb or .rpm to keep getting updates. Your accounts, mail and settings stay where they are.
+  Until you switch, the AppImage still tells you when there is a new version, but no longer installs it itself.
+
 ## [1.3.3] - 2026-12-16
 
 Nothing changes in the database, so 1.3.2 can still open your data folder if you go back.
