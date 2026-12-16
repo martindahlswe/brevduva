@@ -6,8 +6,7 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
-Nothing changes in the database (the new settings are kept with the app's other settings), so 1.3.5 can still open
-your data folder if you go back (it then saves every sent copy in your own Sent again).
+## [1.3.6] - 2026-12-16
 
 ### Added
 
@@ -979,7 +978,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.5...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.6...HEAD
+[1.3.6]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.6
 [1.3.5]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.5
 [1.3.4]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.4
 [1.3.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.3
