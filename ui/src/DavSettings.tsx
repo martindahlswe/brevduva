@@ -75,7 +75,7 @@ function AddServer({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   return (
     <section className="card">
       <h3>{t("Connect a CalDAV or CardDAV server")}</h3>
-      <p className="hint">{tNode("The calendars and address books are found from the server's address. If that does not work, enter the full address your provider gives for CalDAV (for example {example}).", { example: <code>https://dav.example.com/dav/</code> })}</p>
+      <p className="hint">{tNode("Enter the server's address, or your email address to look the server up. If that does not work, enter the full address your provider gives for CalDAV (for example {example}).", { example: <code>https://dav.example.com/dav/</code> })}</p>
       <div className="row" role="group" aria-label={t("Fill in for a provider")}>
         {PROVIDERS.map((p) => <button key={p.label} type="button" className="btn sm" aria-pressed={url === p.url} onClick={() => { setUrl(p.url); setHint(t(p.hint)); if (!name) setName(p.label); }}>{p.label}</button>)}
       </div>

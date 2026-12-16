@@ -2,7 +2,8 @@
 //!  1. the domain's own autoconfig file (autoconfig.<domain>, then <domain>/.well-known/autoconfig);
 //!  2. Thunderbird's public list of mail providers (autoconfig.thunderbird.net), for the domain and then for the
 //!     provider its mail goes to (its MX record: a domain hosted by a big provider). Only domains are sent there;
-//!  3. DNS SRV records (RFC 6186 for IMAP and submission, RFC 5804 for ManageSieve);
+//!  3. DNS SRV records (RFC 6186 for IMAP and submission, RFC 5804 for ManageSieve). A record with the target "."
+//!     says the service is not offered: it is never connected to, and no hosts are guessed for a domain that says so;
 //!  4. Microsoft's autodiscover file (the plain XML one, autodiscover.<domain>; no sign-in), which is sent the address;
 //!  5. a guess: imap., mail. and smtp. hosts of the domain that answer as mail servers on their usual ports.
 //!
@@ -137,10 +138,15 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
             return Ok(Some(found.with(Source::Ispdb, format!("Thunderbird's list of mail providers ({provider}, which takes mail for {domain})"))));
         }
     }
-    // 3) DNS
-    if let Some(found) = from_srv(&domain).await {
-        let source = srv_source(&found, &domain);
-        return Ok(Some(found.with(source, format!("DNS records of {domain}"))));
+    // 3) DNS. A domain whose records say it offers no mail service ("." targets) is not guessed at below.
+    let mut may_guess = true;
+    match from_srv(&domain).await {
+        FromSrv::Found(found) => {
+            let source = srv_source(&found, &domain);
+            return Ok(Some(found.with(source, format!("DNS records of {domain}"))));
+        }
+        FromSrv::NoMail => may_guess = false,
+        FromSrv::Nothing => {}
     }
     // 4) autodiscover
     if let (Some(client), Some(email)) = (&client, email) {
@@ -153,7 +159,7 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
         }
     }
     // 5) a guess
-    if let Some(found) = guess(&domain).await {
+    if may_guess && let Some(found) = guess(&domain).await {
         return Ok(Some(found.with(Source::Guess, format!("mail servers that answered at {domain}"))));
     }
     Ok(None)
@@ -249,13 +255,17 @@ fn servers(xml: &str, element: &str, kind: &str, domain: &str) -> Option<(Found,
         let Some(end) = lower[head_end..].find(&close).map(|e| e + head_end) else { break };
         at = end + close.len();
         let head = &lower[i + open.len()..head_end];
-        if !head.split_whitespace().any(|a| a == format!("type=\"{kind}\"")) {
+        // a longer element name that starts the same (<incomingServers>) is another element
+        if !head.is_empty() && !head.starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
+            continue;
+        }
+        if attribute(head, "type").as_deref() != Some(kind) {
             continue;
         }
         let body = &xml[head_end + 1..end];
         let host = unescape(tag(body, "hostname")).replace("%EMAILDOMAIN%", domain).to_lowercase();
         let port: u32 = tag(body, "port").parse().unwrap_or(0);
-        let security = match tag(body, "socketType") {
+        let security = match tag(body, "socketType").to_ascii_uppercase().as_str() {
             "SSL" | "TLS" => Security::Tls,
             "STARTTLS" => Security::Starttls,
             // unencrypted: never offered, the password would cross the network readable (as with autodiscover); a
@@ -285,9 +295,35 @@ pub fn parse_autoconfig(xml: &str, domain: &str) -> Option<Servers> {
         imap,
         smtp,
         sieve: None,
-        username: if user.contains("%EMAILLOCALPART%") { Username::Local } else { Username::Email },
+        username: autoconfig_username(&unescape(&user)),
         name: (!name.is_empty()).then_some(name),
     })
+}
+
+/// The value of attribute `name` in the inside of a start tag (`type="imap"` or `type='imap'`, spaces around the `=`
+/// allowed), lower case as `head` is.
+fn attribute(head: &str, name: &str) -> Option<String> {
+    let mut rest = head;
+    loop {
+        rest = rest.trim_start();
+        let eq = rest.find('=')?;
+        let key = rest[..eq].trim();
+        let after = rest[eq + 1..].trim_start();
+        let quote = after.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let end = after[1..].find(quote)? + 1;
+        if key == name {
+            return Some(after[1..end].trim().to_string());
+        }
+        rest = &after[end + 1..];
+    }
+}
+
+/// The login an autoconfig file names. Only the whole placeholder counts: `%EMAILLOCALPART%` alone is the part before
+/// the @, anything longer (`%EMAILLOCALPART%@other.example`) is not. A server that fills the placeholders in itself
+/// was asked about "user@<domain>", so it answers with that address or with "user".
+fn autoconfig_username(user: &str) -> Username {
+    let user = user.trim();
+    if user == "%EMAILLOCALPART%" || user == "user" { Username::Local } else { Username::Email }
 }
 
 fn escape(s: &str) -> String {
@@ -426,17 +462,70 @@ fn srv_source(s: &Servers, domain: &str) -> Source {
     if all.into_iter().flatten().all(|f| within_domain(&f.host, domain)) { Source::Srv } else { Source::SrvElsewhere }
 }
 
-async fn from_srv(domain: &str) -> Option<Servers> {
-    let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+/// What a domain's DNS says about one service (RFC 2782).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SrvAnswer {
+    /// No usable record.
+    Nothing,
+    /// The only record has the target ".": the service is decidedly not offered at this domain.
+    NotOffered,
+    At(String, u16),
+}
+
+/// The best server among SRV records (priority, weight, port, target): lowest priority first, then the heaviest. A
+/// record whose target is "." says there is no such service, so it is never connected to.
+pub fn pick_srv(records: &[(u16, u16, u16, String)]) -> SrvAnswer {
+    let mut recs: Vec<_> = records.iter().collect();
+    recs.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    let mut not_offered = false;
+    for (_, _, port, target) in recs {
+        let host = target.trim_end_matches('.').to_lowercase();
+        if host.is_empty() {
+            not_offered = true;
+            continue;
+        }
+        if *port > 0 && public_host(&host) {
+            return SrvAnswer::At(host, *port);
+        }
+    }
+    if not_offered { SrvAnswer::NotOffered } else { SrvAnswer::Nothing }
+}
+
+/// What the DNS records of a domain say: its servers, or that it has said it offers no mail (IMAP or submission).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FromSrv {
+    Found(Servers),
+    NoMail,
+    Nothing,
+}
+
+/// The servers from the answers for `_imaps`, `_imap`, `_submissions`, `_submission` and `_sieve`. Implicit TLS is
+/// taken first (RFC 8314); a "." for it moves on to the STARTTLS record. When both records of IMAP, or both of
+/// submission, say ".", the domain has said it has no such service.
+fn servers_from_srv(imaps: SrvAnswer, imap: SrvAnswer, subs: SrvAnswer, sub: SrvAnswer, sieve: SrvAnswer) -> FromSrv {
+    let at = |a: SrvAnswer, security| match a {
+        SrvAnswer::At(host, port) => Some(Found { host, port, security }),
+        _ => None,
+    };
+    let none = |a: &SrvAnswer, b: &SrvAnswer| *a == SrvAnswer::NotOffered && *b == SrvAnswer::NotOffered;
+    if none(&imaps, &imap) || none(&subs, &sub) {
+        return FromSrv::NoMail;
+    }
+    let (Some(imap), Some(smtp)) = (at(imaps, Security::Tls).or(at(imap, Security::Starttls)), at(subs, Security::Tls).or(at(sub, Security::Starttls))) else {
+        return FromSrv::Nothing;
+    };
+    FromSrv::Found(Servers { imap, smtp, sieve: at(sieve, Security::Starttls), username: Username::Email, name: None })
+}
+
+async fn from_srv(domain: &str) -> FromSrv {
+    let Ok(builder) = hickory_resolver::Resolver::builder_tokio() else { return FromSrv::Nothing };
+    let resolver = builder.build();
     let srv = |name: String| {
         let resolver = resolver.clone();
         async move {
-            let mut recs: Vec<_> = resolver.srv_lookup(name).await.ok()?.into_iter().collect();
-            recs.sort_by(|a, b| a.priority().cmp(&b.priority()).then(b.weight().cmp(&a.weight())));
-            recs.into_iter().find_map(|r| {
-                let host = r.target().to_utf8().trim_end_matches('.').to_lowercase();
-                (r.port() > 0 && public_host(&host)).then_some((host, r.port()))
-            })
+            let Ok(Ok(found)) = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(name)).await else { return SrvAnswer::Nothing };
+            let recs: Vec<_> = found.into_iter().map(|r| (r.priority(), r.weight(), r.port(), r.target().to_utf8())).collect();
+            pick_srv(&recs)
         }
     };
     let (imaps, imap, subs, sub, sieve) = tokio::join!(
@@ -446,10 +535,7 @@ async fn from_srv(domain: &str) -> Option<Servers> {
         srv(format!("_submission._tcp.{domain}.")),
         srv(format!("_sieve._tcp.{domain}.")),
     );
-    let found = |x: Option<(String, u16)>, security| x.map(|(host, port)| Found { host, port, security });
-    let imap = found(imaps, Security::Tls).or(found(imap, Security::Starttls))?;
-    let smtp = found(subs, Security::Tls).or(found(sub, Security::Starttls))?;
-    Some(Servers { imap, smtp, sieve: found(sieve, Security::Starttls), username: Username::Email, name: None })
+    servers_from_srv(imaps, imap, subs, sub, sieve)
 }
 
 #[cfg(test)]
@@ -548,6 +634,61 @@ mod tests {
         // an encrypted server next to a plain one is the one offered
         let mixed = XML.replace("<port>143</port><socketType>STARTTLS</socketType>", "<port>143</port><socketType>plain</socketType>");
         assert_eq!(parse_autoconfig(&mixed, "example.com").unwrap().imap.security, Security::Tls);
+    }
+
+    #[test]
+    fn autoconfig_quirks() {
+        // single quotes and spaces around "=" are as valid XML as double quotes; socketType in any case
+        let single = XML.replace("type=\"imap\"", "type = 'imap'").replace("type=\"smtp\"", "type='smtp' ").replace("<socketType>SSL</socketType>", "<socketType>ssl</socketType>");
+        let s = parse_autoconfig(&single, "example.com").unwrap();
+        assert_eq!(s.imap, Found { host: "imap.example.com".into(), port: 993, security: Security::Tls });
+        assert_eq!(s.smtp.host, "smtp.example.com");
+        // an element whose name only starts the same is not a server
+        let longer = XML.replace("<incomingServer type=\"imap\"><hostname>imap.example.com", "<incomingServerX type=\"imap\"><hostname>imap.example.com").replacen("</incomingServer>\n<incomingServer type=\"pop3\">", "</incomingServerX>\n<incomingServer type=\"pop3\">", 1);
+        assert_eq!(parse_autoconfig(&longer, "example.com").unwrap().imap.port, 143);
+        // the login: only the whole placeholder is the part before the @
+        let login = |u: &str| parse_autoconfig(&XML.replace("<username>%EMAILLOCALPART%</username>", &format!("<username>{u}</username>")), "example.com").unwrap().username;
+        assert_eq!(login("%EMAILLOCALPART%"), Username::Local);
+        assert_eq!(login(" %EMAILLOCALPART% "), Username::Local);
+        assert_eq!(login("%EMAILADDRESS%"), Username::Email);
+        assert_eq!(login("%EMAILLOCALPART%@other.example"), Username::Email);
+        // a server that filled the placeholders in for the address it was asked about (user@<domain>)
+        assert_eq!(login("user"), Username::Local);
+        assert_eq!(login("user@example.com"), Username::Email);
+        assert_eq!(attribute(" a='1' type = \"imap\" /", "type").as_deref(), Some("imap"));
+        assert_eq!(attribute(" kind=\"imap\"", "type"), None);
+        assert_eq!(attribute(" type=imap", "type"), None);
+    }
+
+    #[test]
+    fn srv_records() {
+        let r = |p, w, port, t: &str| (p, w, port, t.to_string());
+        assert_eq!(pick_srv(&[]), SrvAnswer::Nothing);
+        // "." (with or without the root dot written out) says no such service
+        assert_eq!(pick_srv(&[r(0, 0, 0, ".")]), SrvAnswer::NotOffered);
+        assert_eq!(pick_srv(&[r(0, 0, 993, "")]), SrvAnswer::NotOffered);
+        // lowest priority, then heaviest
+        let recs = [r(20, 0, 993, "b.example.com."), r(10, 1, 993, "c.example.com."), r(10, 5, 9993, "A.example.com.")];
+        assert_eq!(pick_srv(&recs), SrvAnswer::At("a.example.com".into(), 9993));
+        // only public host names, and a port
+        assert_eq!(pick_srv(&[r(0, 0, 993, "localhost."), r(1, 0, 0, "imap.example.com.")]), SrvAnswer::Nothing);
+        assert_eq!(pick_srv(&[r(0, 0, 993, "10.0.0.1.")]), SrvAnswer::Nothing);
+
+        let at = |h: &str, port| SrvAnswer::At(h.into(), port);
+        use SrvAnswer::{NotOffered, Nothing};
+        // implicit TLS first
+        let FromSrv::Found(s) = servers_from_srv(at("imap.example.com", 993), at("imap.example.com", 143), at("smtp.example.com", 465), at("smtp.example.com", 587), at("example.com", 4190)) else { panic!() };
+        assert_eq!((s.imap.port, s.imap.security, s.smtp.port, s.smtp.security), (993, Security::Tls, 465, Security::Tls));
+        assert_eq!(s.sieve, Some(Found { host: "example.com".into(), port: 4190, security: Security::Starttls }));
+        // "." for implicit TLS: the STARTTLS record is used
+        let FromSrv::Found(s) = servers_from_srv(NotOffered, at("imap.example.com", 143), NotOffered, at("smtp.example.com", 587), NotOffered) else { panic!() };
+        assert_eq!((s.imap.port, s.imap.security, s.smtp.port, s.sieve), (143, Security::Starttls, 587, None));
+        // both say "." for IMAP or for submission: no mail service here, so nothing is guessed either
+        assert_eq!(servers_from_srv(NotOffered, NotOffered, at("smtp.example.com", 465), Nothing, Nothing), FromSrv::NoMail);
+        assert_eq!(servers_from_srv(at("imap.example.com", 993), Nothing, NotOffered, NotOffered, Nothing), FromSrv::NoMail);
+        // one "." and no other record: nothing said about the other way, so the later steps go on
+        assert_eq!(servers_from_srv(NotOffered, Nothing, Nothing, Nothing, Nothing), FromSrv::Nothing);
+        assert_eq!(servers_from_srv(Nothing, Nothing, Nothing, Nothing, Nothing), FromSrv::Nothing);
     }
 
     #[test]

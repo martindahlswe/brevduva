@@ -135,10 +135,10 @@ impl Core {
         let text = script::build_script(&cfg, &self.identity_emails(account_id).await?);
         let c = self.sieve_conn(account_id).await?;
         let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
-        let body = cfg.uses_body();
         self.with_sieve(&c.c, async |s| {
-            if body && !s.extensions().is_empty() && !s.extensions().iter().any(|x| x == "body") {
-                return Err(SieveError { status: 400, message: "Your mail server's filters can't look at the message text. Remove the conditions on the message text.".into() });
+            // a missing extension said in plain words, before the server answers with its own error
+            if let Some(message) = script::unsupported(&text, s.extensions()) {
+                return Err(SieveError { status: 400, message });
             }
             s.check(&text).await?;
             s.put(SCRIPT_NAME, &text).await?;

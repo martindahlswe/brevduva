@@ -409,6 +409,37 @@ fn is_address(s: &str) -> bool {
     ok(a) && ok(b)
 }
 
+/// What the filters can't do on a server that lacks some of the Sieve extensions the script `require`s, in plain
+/// sentences (one per thing, then what to do); None when the server has them all, or doesn't list its extensions.
+pub fn unsupported(script: &str, server: &[String]) -> Option<String> {
+    if server.is_empty() {
+        return None;
+    }
+    let mut said: Vec<String> = Vec::new();
+    for need in crate::parse::required(script) {
+        if server.iter().any(|x| x.eq_ignore_ascii_case(&need)) {
+            continue;
+        }
+        let sentence = match need.as_str() {
+            "vacation" => "Your mail server doesn't support automatic replies in filters.".to_string(),
+            "date" | "relational" => "Your mail server doesn't support start and end dates for automatic replies.".to_string(),
+            "fileinto" | "mailbox" => "Your mail server doesn't support filters that move messages to folders.".to_string(),
+            "imap4flags" => "Your mail server doesn't support filters that mark messages as read, starred or labelled.".to_string(),
+            "copy" => "Your mail server doesn't support filters that forward a copy.".to_string(),
+            "body" => "Your mail server's filters can't look at the message text.".to_string(),
+            other => format!("Your mail server doesn't support the Sieve extension \"{other}\"."),
+        };
+        if !said.contains(&sentence) {
+            said.push(sentence);
+        }
+    }
+    if said.is_empty() {
+        return None;
+    }
+    said.push("Change those settings and save again.".into());
+    Some(said.join(" "))
+}
+
 pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
     let mut need: Vec<&str> = Vec::new();
     let add = |need: &mut Vec<&str>, x: &'static str| {
@@ -553,6 +584,35 @@ fn stored_config(script: &str) -> Option<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extensions_the_server_lacks_are_said_plainly() {
+        let ext = |l: &str| l.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let script = "# Managed by Mail.\r\n# ncmail:config:e30=\r\nrequire [\"copy\", \"date\", \"fileinto\", \"imap4flags\", \"mailbox\", \"relational\", \"vacation\"];\r\nvacation \"x\";\r\n";
+        assert_eq!(crate::parse::required(script), ["copy", "date", "fileinto", "imap4flags", "mailbox", "relational", "vacation"]);
+        // all there, or the server didn't list them: nothing said (the server checks the script itself)
+        assert_eq!(unsupported(script, &ext("copy date fileinto imap4flags mailbox relational vacation body")), None);
+        assert_eq!(unsupported(script, &[]), None);
+        // one sentence per thing, in the script's order, each once
+        assert_eq!(
+            unsupported(script, &ext("fileinto imap4flags copy date vacation")).as_deref(),
+            Some("Your mail server doesn't support filters that move messages to folders. Your mail server doesn't support start and end dates for automatic replies. Change those settings and save again.")
+        );
+        assert_eq!(
+            unsupported("require \"body\";\r\nif body :text :contains \"x\" { keep; }\r\n", &ext("fileinto")).as_deref(),
+            Some("Your mail server's filters can't look at the message text. Change those settings and save again.")
+        );
+        assert_eq!(unsupported("require [\"Foo\"];", &ext("fileinto")).as_deref(), Some("Your mail server doesn't support the Sieve extension \"foo\". Change those settings and save again."));
+        // the server's list is read without regard to case
+        assert_eq!(unsupported("require \"copy\";", &ext("COPY")), None);
+        // only require commands count, also when there are several
+        let two = "require \"vacation\"; # \"copy\"\r\nif header :is \"x\" \"require\" { keep; }\r\nrequire [\"imap4flags\"];";
+        assert_eq!(crate::parse::required(two), ["vacation", "imap4flags"]);
+        // what the app builds is checked from its own require line
+        let cfg = parse_config(&serde_json::json!({ "vacation": { "enabled": true, "body": "Away" }, "rules": [] })).unwrap();
+        let built = build_script(&cfg, &[]);
+        assert_eq!(unsupported(&built, &ext("fileinto")).as_deref(), Some("Your mail server doesn't support automatic replies in filters. Change those settings and save again."));
+    }
     use serde_json::json;
 
     #[test]

@@ -57,6 +57,81 @@ pub fn dav_url(input: &str) -> Result<String, DavError> {
     Ok(u.to_string())
 }
 
+/// Where to look for calendars and contacts when the user entered an email address or a bare domain (RFC 6764): the
+/// domain's `_caldavs._tcp` / `_carddavs._tcp` records (with the path from their TXT record) when it has them, else
+/// the domain itself, whose /.well-known addresses are tried. Only the encrypted (https) services are looked up. A
+/// full address (with https:// or a path) is used as it is.
+pub async fn locate(input: &str) -> Result<String, DavError> {
+    let Some(domain) = bare_domain(input) else { return dav_url(input) };
+    let (cal_name, card_name) = (format!("_caldavs._tcp.{domain}."), format!("_carddavs._tcp.{domain}."));
+    let (cal, card) = tokio::join!(dns_service(&cal_name), dns_service(&card_name));
+    match cal.or(card) {
+        Some((host, port, path)) => srv_address(&domain, &host, port, &path),
+        None => dav_url(&domain),
+    }
+}
+
+/// The address a domain's SRV (and TXT) records name. The password goes there next, and DNS answers are not signed,
+/// so a server outside the user's domain is only used when they enter it themselves.
+pub fn srv_address(domain: &str, host: &str, port: u16, path: &str) -> Result<String, DavError> {
+    let at = if port == 443 { host.to_string() } else { format!("{host}:{port}") };
+    let url = format!("https://{at}{path}");
+    if host != domain && !host.ends_with(&format!(".{domain}")) {
+        return Err(fail(400, format!("The DNS records of {domain} send calendar and contacts requests to {at}. To use that server, enter {url} as the server address.")));
+    }
+    dav_url(&url)
+}
+
+/// The domain of an email address (`kim@example.com`), or a domain entered alone (`example.com`); None for anything
+/// that is already an address of a server (a scheme, a path or a port).
+pub fn bare_domain(input: &str) -> Option<String> {
+    let s = input.trim();
+    if s.contains("://") || s.contains('/') || s.contains(':') {
+        return None;
+    }
+    let d = s.rsplit_once('@').map_or(s, |(_, d)| d).trim_end_matches('.').to_lowercase();
+    let label = |l: &str| !l.is_empty() && l.len() <= 63 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !l.starts_with('-') && !l.ends_with('-');
+    (d.contains('.') && d.len() <= 253 && d.split('.').all(label) && !d.split('.').all(|l| l.chars().all(|c| c.is_ascii_digit()))).then_some(d)
+}
+
+/// The best SRV record for one service among (priority, weight, port, target): None when there is none, or when it
+/// says "." (the service is not offered there) or names no usable host.
+pub fn pick_srv(records: &[(u16, u16, u16, String)]) -> Option<(String, u16)> {
+    let mut recs: Vec<_> = records.iter().collect();
+    recs.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    recs.into_iter().find_map(|(_, _, port, target)| {
+        let host = target.trim_end_matches('.').to_lowercase();
+        let ok = *port > 0 && host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') && !host.chars().all(|c| c.is_ascii_digit() || c == '.');
+        ok.then_some((host, *port))
+    })
+}
+
+/// The context path from a service's TXT records (`path=/dav/`, RFC 6764 section 4), "/" when there is none.
+pub fn txt_path(records: &[String]) -> String {
+    records
+        .iter()
+        .find_map(|t| t.trim().strip_prefix("path="))
+        .map(str::trim)
+        .filter(|p| p.starts_with('/') && !p.chars().any(|c| c.is_whitespace() || c.is_control()))
+        .unwrap_or("/")
+        .to_string()
+}
+
+const DNS_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// A service's host, port and path from DNS.
+async fn dns_service(name: &str) -> Option<(String, u16, String)> {
+    let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+    let srv = tokio::time::timeout(DNS_TIMEOUT, resolver.srv_lookup(name)).await.ok()?.ok()?;
+    let recs: Vec<_> = srv.into_iter().map(|r| (r.priority(), r.weight(), r.port(), r.target().to_utf8())).collect();
+    let (host, port) = pick_srv(&recs)?;
+    let txt: Vec<String> = match tokio::time::timeout(DNS_TIMEOUT, resolver.txt_lookup(name)).await {
+        Ok(Ok(t)) => t.into_iter().map(|r| r.txt_data().iter().map(|b| String::from_utf8_lossy(b).into_owned()).collect()).collect(),
+        _ => Vec::new(),
+    };
+    Some((host, port, txt_path(&txt)))
+}
+
 pub struct Response {
     pub status: u16,
     pub url: String,
@@ -722,6 +797,35 @@ pub async fn addressbook_multiget(c: &Creds, book: &str, urls: &[String]) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dns_discovery_pieces() {
+        // an email address or a domain is looked up; a server address is used as it is
+        assert_eq!(bare_domain("Kim@Example.COM").as_deref(), Some("example.com"));
+        assert_eq!(bare_domain(" example.com. ").as_deref(), Some("example.com"));
+        assert_eq!(bare_domain("dav.example.com"), Some("dav.example.com".into()));
+        for s in ["https://dav.example.com", "dav.example.com/dav/", "dav.example.com:8443", "localhost", "kim@", "10.0.0.1", "a..b", "-x.example.com", "ex ample.com"] {
+            assert_eq!(bare_domain(s), None, "{s}");
+        }
+        let r = |p, w, port, t: &str| (p, w, port, t.to_string());
+        assert_eq!(pick_srv(&[]), None);
+        // "." is "not offered here": never a server
+        assert_eq!(pick_srv(&[r(0, 0, 0, ".")]), None);
+        assert_eq!(pick_srv(&[r(0, 0, 443, "")]), None);
+        assert_eq!(pick_srv(&[r(10, 0, 443, "b.example.com."), r(5, 1, 443, "c.example.com."), r(5, 9, 8443, "A.Example.com.")]), Some(("a.example.com".into(), 8443)));
+        assert_eq!(pick_srv(&[r(0, 0, 443, "192.0.2.1.")]), None);
+        assert_eq!(txt_path(&["path=/dav/".into()]), "/dav/");
+        assert_eq!(txt_path(&["v=other".into(), " path=/caldav/u ".into()]), "/caldav/u");
+        assert_eq!(txt_path(&[]), "/");
+        assert_eq!(txt_path(&["path=dav".into()]), "/");
+        assert_eq!(txt_path(&["path=/a b".into()]), "/");
+        // only https, and only inside the user's domain unless they enter the server themselves
+        assert_eq!(srv_address("example.com", "dav.example.com", 443, "/dav/").unwrap(), "https://dav.example.com/dav/");
+        assert_eq!(srv_address("example.com", "example.com", 8443, "/").unwrap(), "https://example.com:8443/");
+        let e = srv_address("example.com", "dav.example.com.other.example", 443, "/").unwrap_err();
+        assert_eq!(e.message, "The DNS records of example.com send calendar and contacts requests to dav.example.com.other.example. To use that server, enter https://dav.example.com.other.example/ as the server address.");
+        assert!(srv_address("example.com", "notexample.com", 443, "/").is_err());
+    }
 
     #[test]
     fn server_text_with_a_letter_across_byte_7_is_no_panic() {

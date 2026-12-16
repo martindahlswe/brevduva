@@ -223,7 +223,7 @@ const sv: Catalogue = {
   "Connected: {calendars}, {books}": "Ansluten: {calendars}, {books}",
   "{count} calendars": { one: "{count} kalender", other: "{count} kalendrar" },
   "{count} address books": { one: "{count} adressbok", other: "{count} adressböcker" },
-  "The calendars and address books are found from the server's address. If that does not work, enter the full address your provider gives for CalDAV (for example {example}).": "Kalendrarna och adressböckerna hittas utifrån serverns adress. Om det inte fungerar anger du den fullständiga CalDAV-adress som din leverantör uppger (till exempel {example}).",
+  "Enter the server's address, or your email address to look the server up. If that does not work, enter the full address your provider gives for CalDAV (for example {example}).": "Ange serverns adress, eller din e-postadress så letas servern upp. Om det inte fungerar anger du den fullständiga CalDAV-adress som din leverantör uppger (till exempel {example}).",
   "Fill in for a provider": "Fyll i för en leverantör",
   "Server address": "Serveradress",
   "Stored encrypted. An app password where your provider offers one.": "Sparas krypterat. Använd ett applösenord om din leverantör erbjuder det.",
