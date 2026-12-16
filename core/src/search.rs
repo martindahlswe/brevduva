@@ -416,6 +416,15 @@ pub struct Hit {
     pub size: i64,
     pub folder_id: String,
     pub folder_name: String,
+    /// As a folder list's rows ([`crate::messages::Item::to_list`]): who it was sent to, left out when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to_list: Vec<crate::messages::Recipient>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub to_more: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -810,7 +819,7 @@ impl Core {
         }
         page_params.push(Value::Integer(if server_paging { TEXT_RESULT_CAP } else { limit + 1 }));
         let page_sql = format!(
-            "select m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, f.id as fid, f.name as fname
+            "select m.id, m.uid, m.subject, m.from_name, m.from_addr, m.date, m.flags, m.has_attachments, m.size, m.to_addrs, m.cc_addrs, f.id as fid, f.name as fname
              from messages m join folders f on f.id = {folder} where {} order by m.date desc, m.id desc limit ?{}",
             page_wh.join(" and "),
             page_params.len()
@@ -822,6 +831,7 @@ impl Core {
                 let rows = st
                     .query_map(params_from_iter(page_params), |r| {
                         let flags: Vec<String> = serde_json::from_str(&r.get::<_, String>("flags")?).unwrap_or_default();
+                        let (sent_to, sent_to_more) = crate::messages::sent_to(&r.get::<_, String>("to_addrs")?, &r.get::<_, String>("cc_addrs")?);
                         Ok(Hit {
                             id: r.get::<_, i64>("id")?.to_string(),
                             uid: r.get::<_, i64>("uid")?.to_string(),
@@ -836,6 +846,8 @@ impl Core {
                             size: r.get("size")?,
                             folder_id: r.get::<_, i64>("fid")?.to_string(),
                             folder_name: r.get("fname")?,
+                            to_list: sent_to,
+                            to_more: sent_to_more,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()?;

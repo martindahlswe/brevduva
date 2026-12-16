@@ -126,6 +126,9 @@ pub struct Health {
     pub min_app_version: &'static str,
 }
 
+/// The mail servers' alerts kept for windows that open later.
+const MAX_ALERTS: usize = 50;
+
 /// Brevduva for one person: their data folder, opened with the key from the system keychain. Cheap to clone; every
 /// clone is the same core.
 #[derive(Clone)]
@@ -147,6 +150,8 @@ pub struct Core {
     locks: Arc<filters::Locks>,
     cloud: Arc<cloud::Cloud>,
     smart: Arc<smart::Smart>,
+    /// The mail servers' alerts of this run, oldest first: (account, words).
+    alerts_shown: Arc<Mutex<Vec<(String, String)>>>,
     /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
     background: Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the desktop app's Spotlight indexing (spotlight.rs): the switch changed, an account went.
@@ -163,7 +168,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default(), spotlight_indexer: Arc::default(), smart: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default(), spotlight_indexer: Arc::default(), smart: Arc::default(), alerts_shown: Arc::default() })
     }
 
     /// The database answers.
@@ -181,6 +186,39 @@ impl Core {
     /// Tells every open window (nobody listening is fine).
     pub fn publish(&self, event: Event) {
         let _ = self.events.send(event);
+    }
+
+    /// Shows the alerts the account's mail server sent on this connection (it must be told to the user, RFC 9051
+    /// §7.1), each text once in this run: many servers repeat theirs at every sign-in. A window that opens later
+    /// asks for them with [`Core::server_alerts`].
+    pub(crate) fn note_alerts(&self, account_id: &str, s: &mut crate::mail::imap::Session) {
+        self.show_alerts(account_id, s.take_alerts());
+    }
+
+    /// The mail servers' alerts of this run, oldest first, as [`Event::Alert`] sends them.
+    pub fn server_alerts(&self) -> Vec<Event> {
+        let shown = self.alerts_shown.lock().map(|s| s.clone()).unwrap_or_default();
+        shown.into_iter().map(|(account_id, text)| Event::Alert { account_id, text }).collect()
+    }
+
+    fn show_alerts(&self, account_id: &str, alerts: Vec<String>) {
+        for text in alerts {
+            let key = (account_id.to_string(), text.clone());
+            let new = self.alerts_shown.lock().is_ok_and(|mut shown| {
+                if shown.contains(&key) {
+                    return false;
+                }
+                if shown.len() >= MAX_ALERTS {
+                    shown.remove(0);
+                }
+                shown.push(key);
+                true
+            });
+            if new {
+                crate::note!("the mail server of account {account_id} sent an alert");
+                self.publish(Event::Alert { account_id: account_id.to_string(), text });
+            }
+        }
     }
 
     /// The desktop app's own setting `key`.
@@ -212,6 +250,26 @@ mod live_sync;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mail server's alert reaches the windows once per account, however often the server repeats it.
+    #[tokio::test]
+    async fn each_alert_is_shown_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let mut rx = core.events();
+        core.show_alerts("1", vec!["Maintenance tonight".into()]);
+        core.show_alerts("1", vec!["Maintenance tonight".into(), "Your mailbox is almost full".into()]);
+        core.show_alerts("2", vec!["Maintenance tonight".into()]);
+        let mut got = Vec::new();
+        while let Ok(e) = rx.try_recv() {
+            got.push(e);
+        }
+        let alert = |a: &str, t: &str| Event::Alert { account_id: a.into(), text: t.into() };
+        let all = [alert("1", "Maintenance tonight"), alert("1", "Your mailbox is almost full"), alert("2", "Maintenance tonight")];
+        assert_eq!(got, all);
+        // a window that opens later still gets them
+        assert_eq!(core.server_alerts(), all);
+    }
 
     #[tokio::test]
     async fn opens_answers_and_tells_every_listener() {

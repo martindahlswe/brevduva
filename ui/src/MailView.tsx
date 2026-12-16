@@ -14,7 +14,7 @@ import { EmptyState, IconButton, Menu, useDialog, useToast, type MenuItem } from
 import { clearLastUndo, setLastUndo } from "./undoStack.ts";
 import { usePref, setPref, type ListLayout } from "./prefs.ts";
 import { LIST_LAYOUTS } from "./listLayout.tsx";
-import { COLS, DEFAULT_SHOW, SHOW_FIELDS, parseCols, parseShow, shownCols, stringifyCols, tableTemplate, type ColId, type ShowField, type TableCols } from "./listColumns.ts";
+import { COLS, DEFAULT_SHOW, SHOW_FIELDS, parseCols, parseShow, recipientsText, showsRecipients, shownCols, stringifyCols, tableTemplate, type ColId, type ShowField, type TableCols } from "./listColumns.ts";
 import { ColumnsMenu, TableHead } from "./TableColumns.tsx";
 import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
@@ -116,7 +116,9 @@ interface RowFns {
 interface RowLook { layout: ListLayout; pictures: boolean; previewLines: 1 | 2; /** rows offer Unsubscribe (the Newsletters tab) */ unsub: boolean;
   /** the Table layout: its columns shown, in order */ cols: ColId[];
   /** the other layouts: what a row shows besides sender, subject and date */ show: Record<ShowField, boolean>;
-  /** the folder's own account's name, for rows whose list does not say (a folder of one account) */ account: string }
+  /** the folder's own account's name, for rows whose list does not say (a folder of one account) */ account: string;
+  /** Sent or Drafts (not a search of every folder): rows show who the mail went to, and the Table's From column is headed To */ sent: boolean;
+  /** the Sent and Drafts folders: a row that names its folder (search, unified and smart lists) shows its recipients when it is in one */ sentFolders: ReadonlySet<string> }
 const GROUP_HEAD = 30;
 
 /** The date heading a message falls under ("Today", "Last week", "November 2026"); weeks start on Monday. */
@@ -142,8 +144,12 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
 }) {
   usePref("dateStyle"); // the date column follows the setting
   useLang();
-  const who = many ? (m.names ?? []).slice(0, 3).join(", ") : m.fromName || m.fromAddr;
   const table = look.layout === "table";
+  // your own mail (Sent, Drafts): who it went to, in place of the sender
+  const toSide = !many && (m.folderId ? look.sentFolders.has(m.folderId) : look.sent);
+  const to = toSide ? recipientsText(m) : "";
+  const who = many ? (m.names ?? []).slice(0, 3).join(", ") : !toSide ? m.fromName || m.fromAddr : !to ? t("(no recipients)") : table && look.sent ? to : t("To: {who}", { who: to });
+  const pic = many ? { name: who, address: who } : toSide ? { name: m.toList?.[0]?.name ?? "", address: m.toList?.[0]?.address ?? "" } : { name: m.fromName, address: m.fromAddr };
   const chips = !table && !look.show.labels ? null : (m.labels ?? []).slice(0, table || look.layout === "compact" ? 1 : 2).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; });
   // in the table, a folder or account with a column of its own is not repeated among the labels
   const folderChip = showFolder && !(table && look.cols.includes("folder")), accountChip = (showAccount || (!table && look.show.account)) && !(table && look.cols.includes("account"));
@@ -155,7 +161,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   return (
     <div className={`msg-row${isChecked ? " checked" : ""}${anyChecked ? " any" : ""}${ctx ? " ctx-target" : ""}`} onContextMenu={(e) => fns.context(e, m, rowKey)}
       style={{ position: "absolute", top: 0, left: 0, width: "100%", height, transform: `translateY(${start}px)` }}>
-      {look.pictures && <Avatar className="msg-av" name={many ? who : m.fromName} address={many ? who : m.fromAddr} />}
+      {look.pictures && <Avatar className="msg-av" name={pic.name} address={pic.address} />}
       <label className="msg-check" onClick={(e) => e.stopPropagation()}>
         <input type="checkbox" aria-label={m.subject ? t("Select {subject}", { subject: m.subject }) : t("Select message")} checked={isChecked} onChange={() => {}}
           onClick={(e) => { e.stopPropagation(); fns.toggle(index, e.shiftKey); }} />
@@ -338,7 +344,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const showKey = SHOW_FIELDS.map((f) => (show[f.id] ? 1 : 0)).join("");
   // (keyed by strings, so a new parse of the same prefs keeps the rows memoized)
   const ownAccount = accounts.find((a) => a.id === folder.accountId)?.name ?? "";
-  const look = useMemo<RowLook>(() => ({ layout, pictures, previewLines, unsub, cols: shownKey.split(",") as ColId[], show, account: ownAccount }), [layout, pictures, previewLines, unsub, shownKey, showKey, ownAccount]);
+  const sent = showsRecipients(folder.specialUse) && search?.scope !== "all";
+  const sentKey = folders.filter((f) => showsRecipients(f.specialUse)).map((f) => f.id).join(",");
+  const look = useMemo<RowLook>(() => ({ layout, pictures, previewLines, unsub, cols: shownKey.split(",") as ColId[], show, account: ownAccount, sent, sentFolders: new Set(sentKey.split(",")) }),
+    [layout, pictures, previewLines, unsub, shownKey, showKey, ownAccount, sent, sentKey]);
   const [colsMenu, setColsMenu] = useState<{ x: number; y: number } | null>(null);
   const ROW = layout === "compact" ? 34 : layout === "table" ? 32 : layout === "preview" ? (previewLines === 1 ? 84 : 102) : pictures ? 68 : 52;
   const [items, setItems] = useState<MessageItem[]>([]);
@@ -1185,7 +1194,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
         )}
         {layout === "table" && (
           <TableHead cols={cols} onCols={setCols} onMenu={(x, y) => setColsMenu({ x, y })}
-            head={(id) => { const c = COLS[id]; return c.sort ? sortHead(t(c.label), c.sort) : id === "attach" ? <span className="th" title={t(c.label)} aria-label={t(c.label)}><Icon name="paperclip" size={12} /></span> : <span className="th">{t(c.label)}</span>; }} />
+            head={(id) => { const c = COLS[id]; if (id === "from" && sent) return <span className="th">{t("To")}</span>; return c.sort ? sortHead(t(c.label), c.sort) : id === "attach" ? <span className="th" title={t(c.label)} aria-label={t(c.label)}><Icon name="paperclip" size={12} /></span> : <span className="th">{t(c.label)}</span>; }} />
         )}
         {layout === "table" && colsMenu && <ColumnsMenu x={colsMenu.x} y={colsMenu.y} cols={cols} onCols={setCols} onClose={() => setColsMenu(null)} />}
         {category === "screener" ? (

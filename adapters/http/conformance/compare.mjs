@@ -85,7 +85,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
  * What may differ: each service's own version, its ids (numbered by first appearance, per service), times, and the
  * wording of zod's issues (the page shows only `error`).
  */
-const NEW_KEYS = new Set(["revocationUnchecked", "unverified", "invited", "startAt", "endAt", "newer"]);
+const NEW_KEYS = new Set(["revocationUnchecked", "unverified", "invited", "startAt", "endAt", "newer", "toList", "toMore"]);
 function strip(a, ids) {
   // a message (it has a uid, or is a page's `next`) or a folder: each has numbers of its own
   let kind = "f";
@@ -890,7 +890,8 @@ const checks = [
     // the report names the program that sent it (NCMail, Brevduva), so its size differs by that much
     compare: (a) => JSON.parse(JSON.stringify({ ...a, mail: a.mail?.map((m) => ({ ...m, attachments: m.attachments.map(({ size, ...f }) => f) })) }).replace(/node|rust/g, "(who)")) },
   { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true } },
-  { method: "POST", path: "/api/messages/{lista}/unsubscribe", mail: true },
+  { method: "POST", path: "/api/messages/{lista}/unsubscribe", mail: true,
+    known: "the list's mailto asks for the subject \"bye\": Brevduva sends it (some lists need it to act), NCMail always wrote \"unsubscribe\" (1.3.3)" },
   // step 7: labels, saved searches, bulk changes, Undo, snoozing, the combined inbox, working offline
   { method: "POST", path: "/api/accounts", body: ch1, save: (b) => ({ ch: b.id }), compare: (a) => ({ status: a.status }) },
   { path: "/api/accounts/{ch}/folders", until: synced, compare: (a) => ({ status: a.status }),

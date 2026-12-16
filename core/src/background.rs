@@ -552,6 +552,7 @@ impl Core {
         }
         let mut s = Session::open(&imap).await.map_err(unavailable)?;
         s.examine(&inbox.1).await.map_err(unavailable)?;
+        self.note_alerts(account_id, &mut s);
         let idle = s.has("IDLE");
         live.set_mode(if idle { "idle" } else { "poll" });
         live.set(if idle { "idle" } else { "polling (server has no IDLE)" });
@@ -588,6 +589,7 @@ impl Core {
         loop {
             let ended = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, s.idle(IDLE_RENEW, &live.stop)).await.map_err(|_| stale())?;
             let ended = ended.map_err(unavailable)?;
+            self.note_alerts(account_id, &mut s);
             *backoff = Duration::from_secs(2);
             match ended {
                 IdleEnd::Changed => self.trigger(account_id, fid, "changed", &live.state),

@@ -19,3 +19,13 @@ test("an address that holds more than one is left out", () => {
   }
   assert.equal(recipientOf("", " eva@corp.test "), "eva@corp.test");
 });
+
+test("a reopened draft's recipients read back as the chips they were", () => {
+  const r = parseRecipients(`"Jim Johansson" <jim@example.test>, "Berg, Anna" <anna@example.test>; "Say \\"Hi\\"" <hi@example.test>, bo@example.test`);
+  assert.deepEqual(r.map((x) => [x.label, x.address, x.valid]), [
+    ["Jim Johansson", "jim@example.test", true],
+    ["Berg, Anna", "anna@example.test", true],
+    ['Say "Hi"', "hi@example.test", true],
+    ["bo@example.test", "bo@example.test", true],
+  ]);
+});

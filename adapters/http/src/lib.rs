@@ -53,6 +53,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/health", get(health))
         .route("/api/auth/me", get(me))
         .route("/api/events", get(events))
+        .route("/api/alerts", get(alerts))
         .route("/api/accounts", get(routes::accounts).post(routes::add_account))
         .route("/api/accounts/test", post(routes::test_servers))
         .route("/api/accounts/{id}", patch(routes::update_account).delete(routes::remove_account))
@@ -317,6 +318,12 @@ async fn events(State(app): State<Arc<App>>) -> Response {
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
     r.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
     r
+}
+
+/// What the mail servers asked to show the user in this run (the same JSON as their events), for a window that
+/// starts listening after they came.
+async fn alerts(State(app): State<Arc<App>>) -> Response {
+    axum::Json(app.core.server_alerts()).into_response()
 }
 
 /// Serves `router` on `listener` until `stop` finishes.

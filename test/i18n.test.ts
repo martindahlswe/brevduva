@@ -185,6 +185,8 @@ test("the service's words: whole texts, patterns and sentence by sentence; Engli
     // the server's own words stay as they came
     assert.equal(serverText("You do not have permission for this on the mail server. (The mail server said: Permission denied)"),
       "Du har inte behörighet till det här på e-postservern. (E-postservern svarade: Permission denied)");
+    assert.equal(serverText("The mail server did not accept the sign-in. It said: Application-specific password required. See example.test/help"),
+      "E-postservern godtog inte inloggningen. Den svarade: Application-specific password required. See example.test/help");
     assert.equal(serverText(""), "");
     assert.equal(serverText(null), "");
     for (const [re] of PATTERNS) assert.ok(re.source.startsWith("^") && re.source.endsWith("$"), `${re} is anchored`);
