@@ -6,6 +6,10 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-16
+
+Nothing changes in the database, so 1.3.2 can still open your data folder if you go back.
+
 ### Fixed
 
 - **Send later dates the message when it goes.** A message sent later (or retried after a failure) now carries the
@@ -910,7 +914,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.3
 [1.3.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.2
 [1.3.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.1
 [1.3.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.0
