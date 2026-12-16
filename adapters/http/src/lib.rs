@@ -124,6 +124,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/calendar/events", get(routes::calendar_events).post(routes::add_event))
         .route("/api/calendar/event", patch(routes::update_event).delete(routes::remove_event))
         .route("/api/calendar/event/answer", post(routes::answer_event))
+        .route("/api/calendar/event/telling", get(routes::event_telling))
         .route("/api/calendar/event/export", get(routes::export_event))
         .route("/api/calendar/calendars/{id}", patch(routes::update_calendar))
         .route("/api/calendar/calendars/{id}/export", get(routes::export_calendar))

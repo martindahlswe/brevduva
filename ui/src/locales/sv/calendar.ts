@@ -254,5 +254,15 @@ const sv: Catalogue = {
   "Invitations go to {calendar} at {server}, set up before calendars were connected here. That keeps working; choose a calendar above to switch.": "Inbjudningar går till {calendar} på {server}, inställt innan kalendrar kunde anslutas här. Det fortsätter att fungera; välj en kalender ovan för att byta.",
   "Use this calendar": "Använd den här kalendern",
   "Stop adding invitations…": "Sluta lägga till inbjudningar…",
+  // moving an event by dragging it
+  "Move “{title}”?": "Flytta ”{title}”?",
+  "It repeats. Move only this event, or all the events in the series?": "Den upprepas. Flytta bara den här händelsen, eller alla händelser i serien?",
+  "All events in the series": "Alla händelser i serien",
+  "Send the new time to {count} people?": { one: "Skicka den nya tiden till {count} person?", other: "Skicka den nya tiden till {count} personer?" },
+  "Your calendar server emails them the change itself.": "Din kalenderserver mejlar ändringen till dem själv.",
+  "They are emailed the change, so their calendars show the new time.": "De får ändringen med e-post, så att deras kalendrar visar den nya tiden.",
+  "Moved to {when}": "Flyttad till {when}",
+  "Moved to {when} (saved to the server when it can be reached)": "Flyttad till {when} (sparas på servern när den kan nås)",
+  "Moved back to {when}": "Flyttad tillbaka till {when}",
 };
 export default sv;
