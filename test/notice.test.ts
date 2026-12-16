@@ -37,6 +37,13 @@ test("each update state has its notice, with the words and buttons asked for", (
   assert.equal(uc.dismiss, "close");
   assert.equal(uc.pill, "What's new in 1.1.0");
 
+  // the Tauri app run as an AppImage (updater.rs): where to get the .deb or .rpm, closed for good with Close
+  const ic = noticeContent({ kind: "appimage", version: "1.3.4" });
+  assert.equal(ic.title, "Brevduva no longer updates the AppImage.");
+  assert.match(ic.text!, /\.deb .*\.rpm .*Nix/);
+  assert.deepEqual(ic.buttons.map((b) => [b.action, b.label]), [["download", "Downloads"], ["close", "Close"]]);
+  assert.equal(ic.dismiss, "close");
+
   assert.equal(noticeFor(idle, { current: "1.1.0", updated: null, dismissed: none }), null);
   assert.equal(noticeFor({ kind: "busy", what: "Checking…" }, { current: "1.1.0", updated: null, dismissed: none }), null);
 });

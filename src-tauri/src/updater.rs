@@ -11,6 +11,14 @@
 //! src/noticeview.ts as under Electron), a notification while the window isn't in front, and dialogs only when Check
 //! for Updates finds nothing or fails.
 //!
+//! The AppImage: Linux releases after 1.3.x come as a .deb and an .rpm only (and Nix builds from the .deb), so the
+//! Tauri app run as an AppImage installs nothing. It asks for the .deb's entry in latest.json only to learn whether
+//! there is a newer version (offered as a download, never installed: the plugin would write the .deb over the
+//! AppImage), and says once, in the window, how to switch (the "appimage" notice, until it is closed). An AppImage of
+//! 1.3.x or earlier, without this, finds no entry for itself once the AppImage is gone from latest.json, so its
+//! check fails (shown only when asked for from the menu); latest.json must never give it a bare `linux-x86_64`
+//! entry, which it would take and write over itself.
+//!
 //! Electron's Brevduva (0.11) updates to 0.12 with its own updater, from release files it understands (stage.mjs
 //! --release makes them); this one takes over from there.
 
@@ -179,6 +187,17 @@ pub fn start(app: &AppHandle) {
     });
 }
 
+/// Run as an AppImage: the Tauri app's AppImage bundle, started from its file (APPIMAGE, set by the AppImage runtime;
+/// both, so an APPIMAGE passed down from another AppImage to a .deb install doesn't count).
+pub fn appimage() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("APPIMAGE").is_some()
+        && matches!(tauri::utils::platform::bundle_type(), Some(tauri::utils::config::BundleType::AppImage))
+}
+
+/// Where the AppImage notice sends people: the latest release, with its .deb and .rpm.
+const DOWNLOADS: &str = "https://github.com/martindahlswe/brevduva/releases/latest";
+
 fn auto(app: &AppHandle) -> bool {
     crate::read_config(app)["autoUpdate"] != false
 }
@@ -193,6 +212,10 @@ fn endpoint() -> Option<String> {
 fn cannot_install() -> Option<String> {
     if PUBKEY.is_none() {
         return Some("this build has no update key".into());
+    }
+    // the AppImage gets no more updates of its own: what it would be given is the .deb (see the top)
+    if appimage() {
+        return Some("Brevduva no longer comes as an AppImage: install the .deb or .rpm".into());
     }
     let exe = std::env::current_exe().ok()?;
     #[cfg(target_os = "macos")]
@@ -209,11 +232,6 @@ fn cannot_install() -> Option<String> {
     #[cfg(target_os = "linux")]
     if exe.starts_with("/nix/store") {
         return Some("installed with Nix: update it with Nix".into());
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(image) = std::env::var_os("APPIMAGE") {
-        let dir = Path::new(&image).parent()?.to_path_buf();
-        return (!writable(&dir)).then(|| format!("cannot write to {}", dir.display()));
     }
     #[allow(unreachable_code)]
     {
@@ -271,7 +289,14 @@ pub async fn check(app: AppHandle, manual: bool) {
     set(&app, State::Busy(crate::lang::tr("Checking for Updates…").into()));
     let current = current_version(&app);
     let found = async {
-        let updater = app.updater_builder().endpoints(vec![url.parse().map_err(|e| format!("{e}"))?]).map_err(|e| e.to_string())?.build().map_err(|e| e.to_string())?;
+        let mut builder = app.updater_builder().endpoints(vec![url.parse().map_err(|e| format!("{e}"))?]).map_err(|e| e.to_string())?;
+        // the AppImage: the .deb's entry, for its version only (cannot_install keeps it from being installed)
+        if appimage() {
+            if let Some(t) = tauri_plugin_updater::target() {
+                builder = builder.target(format!("{t}-deb"));
+            }
+        }
+        let updater = builder.build().map_err(|e| e.to_string())?;
         updater.check().await.map_err(|e| e.to_string())
     }
     .await;
@@ -367,6 +392,10 @@ fn changes_page(version: &str) -> String {
 fn current_notice(app: &AppHandle, all: bool) -> Option<Value> {
     let updates = app.state::<Updates>();
     let mut notices = Vec::new();
+    // first, until it is closed: the AppImage gets no more updates (an update found is shown after it)
+    if appimage() && crate::read_config(app)["appImageNoticeClosed"] != true {
+        notices.push(json!({ "kind": "appimage", "version": current_version(app) }));
+    }
     match &*updates.state.lock().unwrap() {
         State::Ready { version, .. } => notices.push(json!({ "kind": "ready", "version": version })),
         State::Available { version } => notices.push(json!({ "kind": "available", "version": version, "current": current_version(app) })),
@@ -450,6 +479,13 @@ pub fn update_notice_action(app: AppHandle, webview: tauri::WebviewWindow, actio
     match action.as_str() {
         "download" | "notes" if kind == "available" => {
             let _ = open::that_detached(release_page(&version));
+        }
+        "download" if kind == "appimage" => {
+            let _ = open::that_detached(DOWNLOADS);
+        }
+        "close" if kind == "appimage" => {
+            // once: not shown again on later starts
+            crate::write_config(&app, "appImageNoticeClosed", json!(true));
         }
         "changes" => {
             let _ = open::that_detached(changes_page(&version));
