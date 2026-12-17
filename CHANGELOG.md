@@ -11,6 +11,9 @@ All notable changes to Brevduva are documented here. The format follows
 - **Your mail server's warnings about your filters are shown.** When the mail server saves your filters but warns
   that something may not work as written (for example an automatic-reply interval it changes), Brevduva now shows
   that warning under the filters instead of only saying they were saved.
+- **A new model choice for the smart features: Qwen3 1.7B.** In Settings › Smart features you can now download
+  Qwen3 1.7B (1.8 GB). Its summaries, replies and task lists are more accurate than the recommended model's,
+  especially in Swedish, but it takes about twice as long and needs more memory. The recommended model stays the same.
 
 ### Changed
 
