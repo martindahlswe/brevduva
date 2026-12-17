@@ -45,6 +45,7 @@ pub mod settings;
 pub mod shared_senders;
 pub mod sync;
 pub mod background;
+mod pool;
 pub mod cloud;
 pub mod notices;
 pub mod vips;
@@ -153,6 +154,8 @@ pub struct Core {
     smart: Arc<smart::Smart>,
     /// The mail servers' alerts of this run, oldest first: (account, words).
     alerts_shown: Arc<Mutex<Vec<(String, String)>>>,
+    /// Signed-in IMAP connections kept for the next job (pool.rs).
+    pool: Arc<pool::Pool>,
     /// Whether the IDLE watchers and the cycle run (the app and the service start them; tests don't).
     background: Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the desktop app's Spotlight indexing (spotlight.rs): the switch changed, an account went.
@@ -169,7 +172,7 @@ impl Core {
         let store = blocking(move || Store::open(&dir)).await??;
         // a window that reads slower than this many events behind misses some; it then reloads (Event::Lagged)
         let (events, _) = broadcast::channel(256);
-        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default(), spotlight_indexer: Arc::default(), smart: Arc::default(), alerts_shown: Arc::default() })
+        Ok(Core { store, secrets: Secrets::new(&key), events, lookups: Arc::default(), syncs: Arc::default(), heavy: Arc::default(), watchers: Arc::default(), searches: Arc::default(), index: Arc::default(), uploads: Arc::default(), outbox: Arc::default(), changes: Arc::default(), contact_syncs: Arc::default(), cal_syncs: Arc::default(), locks: Arc::default(), cloud: Arc::default(), background: Arc::default(), spotlight_wake: Arc::default(), spotlight_indexer: Arc::default(), smart: Arc::default(), alerts_shown: Arc::default(), pool: Arc::default() })
     }
 
     /// The database answers.

@@ -27,8 +27,10 @@ use crate::{Core, Error, Issue, Refusal, blocking, store};
 fn max_message_bytes() -> i64 {
     std::env::var("BREVDUVA_MAX_MESSAGE_MB").ok().and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0).unwrap_or(100) * 1024 * 1024
 }
-/// Bodies kept ahead of opening are of messages smaller than this.
-const PREFETCH_MAX_BYTES: i64 = 3 * 1024 * 1024;
+/// Bodies kept ahead of opening are of messages smaller than this: nearly every message that is only words and a few
+/// pictures. A message with a large attachment is fetched when it is opened, not ahead, so a first sync of a mailbox
+/// full of attachments doesn't pull them all down (each server counts that against its daily limits).
+const PREFETCH_MAX_BYTES: i64 = 512 * 1024;
 /// Days of mail whose bodies are kept for reading offline (the desktop app's 30).
 fn offline_days() -> i64 {
     std::env::var("BREVDUVA_OFFLINE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).filter(|n| *n >= 0).unwrap_or(30)
@@ -243,14 +245,14 @@ impl Core {
         f: impl AsyncFnOnce(&mut Session) -> Result<T, ImapError>,
     ) -> Result<T, Error> {
         let (imap, _) = self.account_servers(&m.account_id).await?;
-        let mut s = Session::open(&imap).await.map_err(imap_refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(imap_refused)?;
         let kept = crate::sync::kept_uidvalidity(m.folder_uidvalidity);
         let opened = if write { s.select_kept(&m.folder_path, kept).await } else { s.examine_kept(&m.folder_path, kept).await };
         let r = match opened {
             Ok(_) => f(&mut s).await,
             Err(e) => Err(e),
         };
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         self.resync_if_renumbered(&r, m.folder_id);
         r.map_err(imap_refused)
     }
@@ -726,13 +728,13 @@ impl Core {
         let kept = crate::sync::kept_uidvalidity(m.folder_uidvalidity);
         async move {
             let (imap, _) = core.account_servers(&account).await.map_err(|e| ImapError::Refused(e.to_string()))?;
-            let mut s = Session::open(&imap).await?;
+            let mut s = core.imap_session(&imap).await?;
             // the UID is the mirror's: only while the folder keeps its UIDVALIDITY (RFC 3501 §2.3.1.1)
             let r = match s.select_kept(&path, kept).await {
                 Ok(_) => f(&mut s).await,
                 Err(e) => Err(e),
             };
-            s.logout().await;
+            core.imap_done(&imap, s).await;
             core.resync_if_renumbered(&r, fid);
             r
         }
@@ -901,7 +903,7 @@ impl Core {
             }
         }
         let (imap, _) = self.account_servers(account_id).await?;
-        let mut s = Session::open(&imap).await.map_err(imap_refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(imap_refused)?;
         for (path, uv, list) in by_folder {
             // (a renumbered folder: its UIDs may name other messages, whose bodies mustn't be kept as these)
             if s.examine_kept(&path, crate::sync::kept_uidvalidity(uv)).await.is_err() {
@@ -922,7 +924,7 @@ impl Core {
                 }
             }
         }
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         Ok(())
     }
 }

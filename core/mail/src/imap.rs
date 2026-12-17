@@ -205,6 +205,13 @@ pub struct Session {
     max_command_bytes: u64,
     /// Answers in a row that couldn't be read (see [`MAX_UNREADABLE`]).
     unreadable: usize,
+    /// A command was sent and its final answer not read yet (also when the wait for it was dropped, by a timeout):
+    /// the connection is in the middle of something, and is not used for anything else.
+    in_flight: bool,
+    /// The connection went away or was given up on (see [`ImapError::Lost`]).
+    broken: bool,
+    /// A folder is open (SELECT or EXAMINE went through, no UNSELECT or CLOSE since).
+    pub(crate) folder_open: bool,
     /// The start of the last answer that couldn't be read, to tell whether it was a command's final answer.
     skipped: Vec<u8>,
 }
@@ -418,7 +425,39 @@ impl Session {
             max_command_bytes: MAX_COMMAND_BYTES,
             unreadable: 0,
             skipped: Vec::new(),
+            in_flight: false,
+            broken: false,
+            folder_open: false,
         }
+    }
+
+    /// Whether the connection can be used again for something else: nothing is half done on it and it didn't break.
+    pub fn reusable(&self) -> bool {
+        !self.in_flight && !self.broken
+    }
+
+    /// Leaves the open folder, if any, so the connection can be handed to the next job as a fresh one would be.
+    /// False when that didn't work (or the server has no UNSELECT while a folder is open): the connection is then
+    /// best not used again.
+    pub async fn reset(&mut self) -> bool {
+        if !self.reusable() {
+            return false;
+        }
+        self.flag_updates.clear();
+        self.untagged_codes.clear();
+        self.copied_into = None;
+        if !self.folder_open {
+            return true;
+        }
+        if !self.has("UNSELECT") {
+            return false;
+        }
+        matches!(self.run_status(CommandBody::Unselect).await, Ok(Ok(_)))
+    }
+
+    /// A NOOP: whether the connection still answers.
+    pub async fn alive(&mut self) -> bool {
+        self.reusable() && matches!(self.run_status(CommandBody::Noop).await, Ok(Ok(_)))
     }
 
     fn tag(&mut self) -> Tag<'static> {
@@ -548,6 +587,23 @@ impl Session {
     }
 
     async fn run_status(&mut self, body: CommandBody<'static>) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
+        let opens = matches!(body, CommandBody::Select { .. } | CommandBody::Examine { .. });
+        let leaves = matches!(body, CommandBody::Unselect | CommandBody::Close);
+        self.in_flight = true;
+        let r = self.run_status_now(body).await;
+        self.in_flight = false;
+        match &r {
+            Ok(Ok(_)) if opens => self.folder_open = true,
+            Ok(Ok(_)) if leaves => self.folder_open = false,
+            // a refused SELECT or EXAMINE leaves no folder open (RFC 9051 §6.3.2)
+            Ok(Err(_)) if opens => self.folder_open = false,
+            Err(_) => self.broken = true,
+            _ => {}
+        }
+        r
+    }
+
+    async fn run_status_now(&mut self, body: CommandBody<'static>) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
         let tag = self.tag();
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
         let mut data = Vec::new();
@@ -637,6 +693,16 @@ impl Session {
     /// Waits in IDLE on the selected folder until the server announces a change, `max` passes, or `stop` is
     /// notified; then ends IDLE (DONE) and waits for the server's OK, so the session can be used again.
     pub async fn idle(&mut self, max: std::time::Duration, stop: &tokio::sync::Notify) -> Result<IdleEnd, ImapError> {
+        self.in_flight = true;
+        let r = self.idle_now(max, stop).await;
+        self.in_flight = false;
+        if r.is_err() {
+            self.broken = true;
+        }
+        r
+    }
+
+    async fn idle_now(&mut self, max: std::time::Duration, stop: &tokio::sync::Notify) -> Result<IdleEnd, ImapError> {
         let tag = self.tag();
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body: CommandBody::Idle });
         self.unreadable = 0;
@@ -706,6 +772,19 @@ impl Session {
     /// Data that came while several were open goes to the last command that was still open when it came, which is
     /// right for commands whose answers name what they're about (STATUS, MYRIGHTS).
     pub async fn run_many(
+        &mut self,
+        bodies: Vec<CommandBody<'static>>,
+    ) -> Result<Vec<Result<Vec<Data<'static>>, ImapError>>, ImapError> {
+        self.in_flight = true;
+        let r = self.run_many_now(bodies).await;
+        self.in_flight = false;
+        if r.is_err() {
+            self.broken = true;
+        }
+        r
+    }
+
+    async fn run_many_now(
         &mut self,
         bodies: Vec<CommandBody<'static>>,
     ) -> Result<Vec<Result<Vec<Data<'static>>, ImapError>>, ImapError> {

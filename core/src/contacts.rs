@@ -102,6 +102,8 @@ pub(crate) fn col_of(r: &rusqlite::Row) -> rusqlite::Result<Col> {
 #[derive(Default)]
 pub(crate) struct ContactSyncs {
     running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Each address book's sync-token or CTag at its last full sync, by book id (in memory only; see calendar.rs).
+    states: Mutex<HashMap<String, (String, std::time::Instant)>>,
 }
 
 fn slash(u: &str) -> String {
@@ -319,6 +321,31 @@ impl Core {
     /// Brings one address book's copy up to date: cards that are gone are removed, new or changed ones fetched a batch
     /// at a time (each batch kept as it comes). A server without multiget is read in one request. How many cards.
     async fn sync_book(&self, c: &Creds, book_id: &str, book_url: &str) -> Result<usize, Error> {
+        let state = client::collection_state(c, book_url).await.map_err(dav_refused)?;
+        let known = self
+            .contact_syncs
+            .states
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(book_id)
+            .filter(|(_, at)| at.elapsed() < crate::calendar::FULL_EVERY)
+            .map(|(s, _)| s.clone());
+        if state.is_some() && state == known {
+            let b = book_id.to_string();
+            let n: i64 = self.read(move |c| c.query_row("select count(*) from dav_contacts where collection_id = ?1", [b], |r| r.get(0))).await?;
+            return Ok(n as usize);
+        }
+        let n = self.sync_book_listed(c, book_id, book_url).await?;
+        let mut states = self.contact_syncs.states.lock().unwrap_or_else(|p| p.into_inner());
+        match state {
+            Some(s) => states.insert(book_id.to_string(), (s, std::time::Instant::now())),
+            None => states.remove(book_id),
+        };
+        Ok(n)
+    }
+
+    /// [`Core::sync_book`] with every card's ETag listed.
+    async fn sync_book_listed(&self, c: &Creds, book_id: &str, book_url: &str) -> Result<usize, Error> {
         let remote = client::list_etags(c, book_url, "contacts").await.map_err(dav_refused)?;
         let b = book_id.to_string();
         let have: HashMap<String, String> =
@@ -642,6 +669,10 @@ impl Core {
             // other apps show it too, where the server keeps it (calendar.rs)
             let (core, col) = (self.clone(), col.clone());
             tokio::spawn(async move { core.color_to_server(&col, &c).await });
+        }
+        if book && enabled.is_some() {
+            // turned off, its cards went; turned on, they come back from a full listing, not a "nothing changed"
+            self.contact_syncs.states.lock().unwrap_or_else(|p| p.into_inner()).remove(&col.id);
         }
         if book && let Some(on) = enabled {
             // a copy that's running may still be reading this book (or not): the next one reads the books as they are now
