@@ -136,6 +136,12 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
         setLookup({ state: "found", text: t("The DNS records of {domain} point to servers elsewhere ({where}). Check them below before adding the account.", { domain: r.domain, where }) });
         return;
       }
+      if (f.source === "autodiscover-elsewhere") {
+        // the settings came from a host outside the domain that a plain-http redirect or a DNS record named. Shown, to be checked.
+        setManual(true);
+        setLookup({ state: "found", text: t("{domain} sent the settings lookup to {host}, outside the domain, which named the servers {where}. Check them below before adding the account.", { domain: r.domain, host: f.from, where }) });
+        return;
+      }
       const from = f.source === "autoconfig" ? t("its own settings file ({file})", { file: f.from })
         : f.source === "srv" ? t("its DNS records")
         : f.source === "autodiscover" ? t("its Microsoft autodiscover file ({file})", { file: f.from })

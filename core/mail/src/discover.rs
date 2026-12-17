@@ -4,7 +4,11 @@
 //!     provider its mail goes to (its MX record: a domain hosted by a big provider). Only domains are sent there;
 //!  3. DNS SRV records (RFC 6186 for IMAP and submission, RFC 5804 for ManageSieve). A record with the target "."
 //!     says the service is not offered: it is never connected to, and no hosts are guessed for a domain that says so;
-//!  4. Microsoft's autodiscover file (the plain XML one, autodiscover.<domain>; no sign-in), which is sent the address;
+//!  4. Microsoft's autodiscover file (the plain XML one; no sign-in), which is sent the address. Where, in the order its
+//!     specification gives (MS-OXDISCO 3.1.5): https://<domain>, then https://autodiscover.<domain>, then where
+//!     http://autodiscover.<domain> redirects to (only to https, and nothing is sent over http), then the host the
+//!     `_autodiscover._tcp` SRV record names. Those last two are named by answers anyone on the way could forge, so a
+//!     host outside the domain gives servers that are only shown, to be checked;
 //!  5. a guess: imap., mail. and smtp. hosts of the domain that answer as mail servers on their usual ports.
 //!
 //! The password is never sent anywhere here; the account form tests the servers with it afterwards.
@@ -38,6 +42,10 @@ pub enum Source {
     /// could name their own, so like a guess these are only shown, to be checked (RFC 6186 section 6).
     #[serde(rename = "srv-elsewhere")]
     SrvElsewhere,
+    /// Autodiscover was answered by a host outside the domain, found by a plain-http redirect or an SRV record: only
+    /// shown, to be checked, as with [`Source::SrvElsewhere`].
+    #[serde(rename = "autodiscover-elsewhere")]
+    AutodiscoverElsewhere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -149,20 +157,88 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
         FromSrv::Nothing => {}
     }
     // 4) autodiscover
-    if let (Some(client), Some(email)) = (&client, email) {
-        let body = autodiscover_request(email);
-        for host in [format!("autodiscover.{domain}"), domain.clone()] {
-            let url = format!("https://{host}/autodiscover/autodiscover.xml");
-            if let Some(found) = fetch_xml(client, &url, Some(&body), "<autodiscover").await.and_then(|x| parse_autodiscover(&x, email)) {
-                return Ok(Some(found.with(Source::Autodiscover, host)));
-            }
-        }
+    if let (Some(client), Some(email)) = (&client, email)
+        && let Some(found) = autodiscover(client, &domain, email).await
+    {
+        return Ok(Some(found));
     }
     // 5) a guess
     if may_guess && let Some(found) = guess(&domain).await {
         return Ok(Some(found.with(Source::Guess, format!("mail servers that answered at {domain}"))));
     }
     Ok(None)
+}
+
+/// The autodiscover addresses tried first, in the specification's order: on the domain itself, then on
+/// autodiscover.<domain>.
+pub fn autodiscover_urls(domain: &str) -> [String; 2] {
+    [format!("https://{domain}/autodiscover/autodiscover.xml"), format!("https://autodiscover.{domain}/autodiscover/autodiscover.xml")]
+}
+
+/// Where a plain-http autodiscover answer redirects to, when that is somewhere usable: an https address on a public
+/// host. Anything else (http again, an IP address, a user name in it) is not followed.
+pub fn autodiscover_redirect(location: &str) -> Option<url::Url> {
+    let u = url::Url::parse(location).ok()?;
+    let host = u.host_str()?.to_lowercase();
+    (u.scheme() == "https" && u.username().is_empty() && u.password().is_none() && public_host(&host)).then_some(u)
+}
+
+/// Where a plain GET of `url` redirects to, if [`autodiscover_redirect`] takes it.
+async fn http_redirect(client: &reqwest::Client, url: &str) -> Option<url::Url> {
+    let r = client.get(url).send().await.ok()?;
+    if !r.status().is_redirection() {
+        return None;
+    }
+    r.headers().get("location").and_then(|v| v.to_str().ok()).and_then(autodiscover_redirect)
+}
+
+/// The autodiscover address an `_autodiscover._tcp` SRV record names.
+pub fn autodiscover_srv_url(host: &str, port: u16) -> String {
+    if port == 443 { format!("https://{host}/autodiscover/autodiscover.xml") } else { format!("https://{host}:{port}/autodiscover/autodiscover.xml") }
+}
+
+/// Where an autodiscover answer came from counts as the domain's own when it is the domain or within it; a host
+/// elsewhere, named by an answer that isn't protected, only gives servers to be checked.
+fn autodiscover_source(host: &str, domain: &str, protected: bool) -> Source {
+    if protected || within_domain(host, domain) { Source::Autodiscover } else { Source::AutodiscoverElsewhere }
+}
+
+/// Microsoft autodiscover in the order of MS-OXDISCO 3.1.5 (without the Active Directory step, which needs a
+/// Windows domain): the two https addresses, then the plain-http redirect, then the SRV record.
+async fn autodiscover(client: &reqwest::Client, domain: &str, email: &str) -> Option<Discovery> {
+    let body = autodiscover_request(email);
+    let ask = async |url: &str| fetch_xml(client, url, Some(&body), "<autodiscover").await.and_then(|x| parse_autodiscover(&x, email));
+    for url in autodiscover_urls(domain) {
+        if let Some(found) = ask(&url).await {
+            let host = url::Url::parse(&url).ok()?.host_str()?.to_string();
+            return Some(found.with(autodiscover_source(&host, domain, true), host));
+        }
+    }
+    // the redirect: a GET over http, so nothing of the person's goes out unencrypted
+    let redirect = http_redirect(client, &format!("http://autodiscover.{domain}/autodiscover/autodiscover.xml")).await;
+    let srv = async {
+        let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build();
+        let found = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(format!("_autodiscover._tcp.{domain}."))).await.ok()?.ok()?;
+        let recs: Vec<_> = found.into_iter().map(|r| (r.priority(), r.weight(), r.port(), r.target().to_utf8())).collect();
+        match pick_srv(&recs) {
+            SrvAnswer::At(host, port) => Some(autodiscover_srv_url(&host, port)),
+            _ => None,
+        }
+    };
+    let mut tries = Vec::new();
+    if let Some(u) = redirect {
+        tries.push(u.to_string());
+    }
+    if let Some(u) = srv.await {
+        tries.push(u);
+    }
+    for url in tries {
+        let Some(host) = url::Url::parse(&url).ok().and_then(|u| u.host_str().map(str::to_lowercase)) else { continue };
+        if let Some(found) = ask(&url).await {
+            return Some(found.with(autodiscover_source(&host, domain, false), host));
+        }
+    }
+    None
 }
 
 async fn ispdb_lookup(client: &reqwest::Client, provider: &str, domain: &str) -> Option<Servers> {
@@ -472,13 +548,59 @@ pub enum SrvAnswer {
     At(String, u16),
 }
 
-/// The best server among SRV records (priority, weight, port, target): lowest priority first, then the heaviest. A
-/// record whose target is "." says there is no such service, so it is never connected to.
+/// SRV records (priority, weight, port, target) in the order RFC 2782 says to try them: lowest priority first, and
+/// among records of the same priority a weighted random draw, again and again, until none is left. A record's chance
+/// is its weight over the sum of the weights still left; records of weight 0 go first in the list the draw walks, so
+/// they are picked only when the draw lands on 0 (rarely, beside weighted ones; evenly, when all weigh 0).
+/// `random(n)`: a number from 0 to n, both included.
+pub fn srv_order<T>(records: &[(u16, u16, u16, T)], mut random: impl FnMut(u32) -> u32) -> Vec<&(u16, u16, u16, T)> {
+    let mut by_priority: Vec<&(u16, u16, u16, T)> = records.iter().collect();
+    by_priority.sort_by_key(|r| r.0);
+    let mut out = Vec::with_capacity(records.len());
+    for group in by_priority.chunk_by(|a, b| a.0 == b.0) {
+        // weight 0 first (the RFC's ordering), otherwise as given
+        let mut left: Vec<_> = group.iter().filter(|r| r.1 == 0).chain(group.iter().filter(|r| r.1 != 0)).copied().collect();
+        while !left.is_empty() {
+            let sum: u32 = left.iter().map(|r| u32::from(r.1)).sum();
+            // with all weights 0 every record is as likely as the next
+            let at = if sum == 0 {
+                (random(left.len() as u32 - 1) as usize).min(left.len() - 1)
+            } else {
+                // 0 only while a weight-0 record is left (it is first): the weighted ones share 1..=sum by weight
+                let low = u32::from(left[0].1 != 0);
+                let draw = (low + random(sum - low)).min(sum);
+                let mut running = 0;
+                left.iter().position(|r| {
+                    running += u32::from(r.1);
+                    running >= draw
+                })
+                .unwrap_or(0)
+            };
+            out.push(left.remove(at));
+        }
+    }
+    out
+}
+
+/// A random number from 0 to `n`, both included (for [`srv_order`]).
+pub fn random_upto(n: u32) -> u32 {
+    let mut b = [0u8; 8];
+    if getrandom::fill(&mut b).is_err() {
+        return 0;
+    }
+    (u64::from_le_bytes(b) % (u64::from(n) + 1)) as u32
+}
+
+/// The server to use among SRV records (priority, weight, port, target), chosen as RFC 2782 says: lowest priority
+/// first, weighted random among records of the same priority. A record whose target is "." says there is no such
+/// service, so it is never connected to.
 pub fn pick_srv(records: &[(u16, u16, u16, String)]) -> SrvAnswer {
-    let mut recs: Vec<_> = records.iter().collect();
-    recs.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    pick_srv_with(records, random_upto)
+}
+
+fn pick_srv_with(records: &[(u16, u16, u16, String)], random: impl FnMut(u32) -> u32) -> SrvAnswer {
     let mut not_offered = false;
-    for (_, _, port, target) in recs {
+    for (_, _, port, target) in srv_order(records, random) {
         let host = target.trim_end_matches('.').to_lowercase();
         if host.is_empty() {
             not_offered = true;
@@ -595,6 +717,54 @@ mod tests {
     }
 
     #[test]
+    fn autodiscover_where_and_in_which_order() {
+        // the domain first, then autodiscover.<domain> (MS-OXDISCO 3.1.5)
+        assert_eq!(autodiscover_urls("contoso.com"), ["https://contoso.com/autodiscover/autodiscover.xml", "https://autodiscover.contoso.com/autodiscover/autodiscover.xml"]);
+        // a redirect is taken only to https, on a public host, without a login in it
+        assert_eq!(autodiscover_redirect("https://mail.contoso.com/autodiscover/autodiscover.xml").unwrap().host_str(), Some("mail.contoso.com"));
+        for bad in ["http://mail.contoso.com/autodiscover/autodiscover.xml", "https://10.0.0.1/autodiscover/autodiscover.xml", "https://localhost/a", "https://u:p@mail.contoso.com/a", "/autodiscover/autodiscover.xml", "ftp://mail.contoso.com/"] {
+            assert!(autodiscover_redirect(bad).is_none(), "{bad}");
+        }
+        assert_eq!(autodiscover_srv_url("mail.contoso.com", 443), "https://mail.contoso.com/autodiscover/autodiscover.xml");
+        assert_eq!(autodiscover_srv_url("mail.contoso.com", 8443), "https://mail.contoso.com:8443/autodiscover/autodiscover.xml");
+        // an answer from the domain's own https addresses counts; one from where an unprotected answer pointed counts
+        // only inside the domain
+        assert_eq!(autodiscover_source("contoso.com", "contoso.com", true), Source::Autodiscover);
+        assert_eq!(autodiscover_source("mail.contoso.com", "contoso.com", false), Source::Autodiscover);
+        assert_eq!(autodiscover_source("autodiscover.hoster.example", "contoso.com", false), Source::AutodiscoverElsewhere);
+        assert_eq!(autodiscover_source("contoso.com.hoster.example", "contoso.com", false), Source::AutodiscoverElsewhere);
+        assert_eq!(serde_json::to_value(Source::AutodiscoverElsewhere).unwrap(), "autodiscover-elsewhere");
+    }
+
+    /// The plain-http step: a GET that carries nothing of the person's, and only a redirect to https is taken.
+    #[tokio::test]
+    async fn autodiscover_takes_a_redirect_to_https_only() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::tls::use_ring();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut t, _)) = l.accept().await {
+                let mut buf = vec![0; 8192];
+                let n = t.read(&mut buf).await.unwrap_or(0);
+                let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let to = if asked.starts_with("GET /plain") { "http://mail.contoso.com/autodiscover/autodiscover.xml" } else { "https://mail.contoso.com/autodiscover/autodiscover.xml" };
+                let _ = t.write_all(format!("HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
+                let _ = tx.send(asked);
+            }
+        });
+        let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+        let to = http_redirect(&client, &format!("http://127.0.0.1:{port}/autodiscover/autodiscover.xml")).await.unwrap();
+        assert_eq!(to.as_str(), "https://mail.contoso.com/autodiscover/autodiscover.xml");
+        assert!(http_redirect(&client, &format!("http://127.0.0.1:{port}/plain")).await.is_none());
+        for _ in 0..2 {
+            let asked = rx.recv().await.unwrap();
+            assert!(asked.starts_with("GET ") && !asked.contains('@') && !asked.to_lowercase().contains("content-length: "), "{asked}");
+        }
+    }
+
+    #[test]
     fn guesses_and_providers() {
         let (imap, smtp) = guesses("example.org");
         assert_eq!(imap[0], Found { host: "imap.example.org".into(), port: 993, security: Security::Tls });
@@ -667,9 +837,14 @@ mod tests {
         // "." (with or without the root dot written out) says no such service
         assert_eq!(pick_srv(&[r(0, 0, 0, ".")]), SrvAnswer::NotOffered);
         assert_eq!(pick_srv(&[r(0, 0, 993, "")]), SrvAnswer::NotOffered);
-        // lowest priority, then heaviest
+        // lowest priority first; among those, the draw (here: the top of the range, then the bottom)
         let recs = [r(20, 0, 993, "b.example.com."), r(10, 1, 993, "c.example.com."), r(10, 5, 9993, "A.example.com.")];
-        assert_eq!(pick_srv(&recs), SrvAnswer::At("a.example.com".into(), 9993));
+        assert_eq!(pick_srv_with(&recs, |n| n), SrvAnswer::At("a.example.com".into(), 9993));
+        assert_eq!(pick_srv_with(&recs, |_| 0), SrvAnswer::At("c.example.com".into(), 993));
+        // a real draw never picks the lower priority while a higher one is usable
+        for _ in 0..50 {
+            assert_ne!(pick_srv(&recs), SrvAnswer::At("b.example.com".into(), 993));
+        }
         // only public host names, and a port
         assert_eq!(pick_srv(&[r(0, 0, 993, "localhost."), r(1, 0, 0, "imap.example.com.")]), SrvAnswer::Nothing);
         assert_eq!(pick_srv(&[r(0, 0, 993, "10.0.0.1.")]), SrvAnswer::Nothing);
@@ -689,6 +864,29 @@ mod tests {
         // one "." and no other record: nothing said about the other way, so the later steps go on
         assert_eq!(servers_from_srv(NotOffered, Nothing, Nothing, Nothing, Nothing), FromSrv::Nothing);
         assert_eq!(servers_from_srv(Nothing, Nothing, Nothing, Nothing, Nothing), FromSrv::Nothing);
+    }
+
+    /// RFC 2782's selection: each record of a priority is picked in proportion to its weight, weight 0 only on a draw
+    /// of 0, and every record comes out once.
+    #[test]
+    fn srv_weights_as_rfc_2782_says() {
+        let r = |p, w, t: &'static str| (p, w, 1u16, t);
+        let recs = [r(1, 30, "a"), r(1, 0, "zero"), r(1, 10, "b"), r(0, 5, "first"), r(2, 0, "last")];
+        let names = |order: Vec<&(u16, u16, u16, &'static str)>| order.into_iter().map(|x| x.3).collect::<Vec<_>>();
+        // the draw walks the running sums: zero (0), a (30), b (40)
+        assert_eq!(names(srv_order(&recs, |_| 0)), ["first", "zero", "a", "b", "last"]);
+        assert_eq!(names(srv_order(&recs, |n| n)), ["first", "b", "a", "zero", "last"]);
+        let mid = |n: u32| if n == 40 { 1 } else { n };
+        assert_eq!(names(srv_order(&recs, mid)), ["first", "a", "b", "zero", "last"]);
+        // all weight 0: as likely as each other, not always the first listed
+        let zeros = [r(0, 0, "x"), r(0, 0, "y"), r(0, 0, "z")];
+        assert_eq!(names(srv_order(&zeros, |n| n)), ["z", "y", "x"]);
+        // with real random numbers, a weight-3 record comes first about three times as often as a weight-1 record
+        let pair = [r(0, 1, "light"), r(0, 3, "heavy")];
+        let heavy = (0..4000).filter(|_| srv_order(&pair, random_upto)[0].3 == "heavy").count();
+        assert!((2700..3300).contains(&heavy), "{heavy}");
+        assert!((0..1000).all(|_| random_upto(5) <= 5));
+        assert_eq!(random_upto(0), 0);
     }
 
     #[test]

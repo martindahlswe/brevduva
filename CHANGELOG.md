@@ -6,6 +6,36 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Your mail server's warnings about your filters are shown.** When the mail server saves your filters but warns
+  that something may not work as written (for example an automatic-reply interval it changes), Brevduva now shows
+  that warning under the filters instead of only saying they were saved.
+
+### Changed
+
+- **Calendars and contacts kept on another server: you decide.** When the server you enter sends calendar and
+  contacts requests on to a different server, Brevduva now shows that address and asks whether to use it, with one
+  button to go ahead. Your user name and password go there only if you say yes.
+- **Account setup tries Microsoft's settings lookup in the right order.** For domains that publish their mail
+  settings the Microsoft way, Brevduva now asks the domain itself first, then autodiscover.<domain>, then follows
+  the domain's redirect (to encrypted addresses only) and its DNS record for it. Settings that came from a server
+  outside your domain this way are shown for you to check before the account is added.
+- **Domains with several equal mail servers are spread across them.** When a domain's DNS lists more than one
+  server at the same priority, Brevduva picks among them by the share each is given, as the standard says, instead
+  of always the first.
+
+### Fixed
+
+- **Filters sign in the way the server offers.** Brevduva now reads what the filter (Sieve) server offers again
+  after the connection is encrypted and after signing in, and uses a sign-in method from its list. Servers that
+  only offer the LOGIN method now work, and a server with no password method gets a clear message instead of a
+  failed sign-in.
+- **Folders on servers that don't number their messages reliably keep syncing.** A folder whose server gives no
+  UIDVALIDITY (or 0) no longer trips up syncing. Brevduva checks that the messages it knows are still the same ones
+  before it changes anything there, and if they are not, it brings the folder up to date from scratch rather than
+  acting on the wrong messages.
+
 ## [1.3.7] - 2026-12-16
 
 ### Added

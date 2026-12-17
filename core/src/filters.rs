@@ -135,17 +135,29 @@ impl Core {
         let text = script::build_script(&cfg, &self.identity_emails(account_id).await?);
         let c = self.sieve_conn(account_id).await?;
         let _turn = self.locks.hold(format!("sieve:{account_id}")).await;
-        self.with_sieve(&c.c, async |s| {
-            // a missing extension said in plain words, before the server answers with its own error
-            if let Some(message) = script::unsupported(&text, s.extensions()) {
-                return Err(SieveError { status: 400, message });
-            }
-            s.check(&text).await?;
-            s.put(SCRIPT_NAME, &text).await?;
-            s.set_active(SCRIPT_NAME).await
-        })
-        .await?;
-        Ok(json!({ "ok": true, "script": text }))
+        let warnings = self
+            .with_sieve(&c.c, async |s| {
+                // a missing extension said in plain words, before the server answers with its own error
+                if let Some(message) = script::unsupported(&text, s.extensions()) {
+                    return Err(SieveError { status: 400, message });
+                }
+                // the server's warnings (the script is saved, but may not do all it seems to), each said once
+                let mut warnings = Vec::new();
+                for w in [s.check(&text).await?, s.put(SCRIPT_NAME, &text).await?].into_iter().flatten() {
+                    if !warnings.contains(&w) {
+                        warnings.push(w);
+                    }
+                }
+                s.set_active(SCRIPT_NAME).await?;
+                Ok(warnings)
+            })
+            .await?;
+        // the warnings only when there are some: the answer is otherwise as it always was
+        let mut out = json!({ "ok": true, "script": text });
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     }
 
     pub async fn disable_sieve(&self, account_id: &str) -> Result<Value, Error> {

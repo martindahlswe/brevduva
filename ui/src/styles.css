@@ -161,6 +161,7 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .note.success { background: color-mix(in srgb, var(--c-success) 9%, var(--c-bg)); border-color: color-mix(in srgb, var(--c-success) 35%, var(--c-bg)); }
 .note.error { background: color-mix(in srgb, var(--c-danger) 8%, var(--c-bg)); border-color: color-mix(in srgb, var(--c-danger) 38%, var(--c-bg)); }
 .note.warning { background: color-mix(in srgb, var(--c-warning) 10%, var(--c-bg)); border-color: color-mix(in srgb, var(--c-warning) 40%, var(--c-bg)); }
+.note.stack { display: grid; gap: 10px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 550; padding: 2px 9px; border-radius: 999px; background: var(--c-hover); color: var(--c-muted); white-space: nowrap; }
 /* the label of a coloured chip is that colour taken towards the text colour, so it reads at 4.5:1 on its tint in every theme */
