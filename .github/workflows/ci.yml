@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  # by hand: a check of the self-hosted runners (ops/runners/README.md) from any branch
+  workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: The Linux and Windows jobs on the self-hosted runners
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -103,17 +110,28 @@ jobs:
     # what breaks the app (its database, mail service and window come up)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    # Linux and Windows on the self-hosted runners (ops/runners/) for main when the repository's BREVDUVA_SELF_HOSTED
+    # variable is "on", or by hand; pull requests, a fork's above all, always on GitHub's (the runners refuse them too)
+    runs-on: ${{ matrix.runner && ((github.event_name == 'push' && vars.BREVDUVA_SELF_HOSTED == 'on') || (github.event_name == 'workflow_dispatch' && inputs.self_hosted)) && fromJSON(matrix.runner) || matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         # as the release: macOS arm64, Windows x64, Linux x64 on the oldest supported Ubuntu
         os: [macos-latest, ubuntu-22.04, windows-latest]
+        include:
+          - { os: ubuntu-22.04, runner: '["self-hosted", "brevduva-linux"]' }
+          - { os: windows-latest, runner: '["self-hosted", "brevduva-windows"]' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # a self-hosted runner keeps its Rust build (target/) from run to run: the next step cleans the rest
+          clean: ${{ runner.environment == 'github-hosted' }}
+      - name: Clean the checkout but for the Rust build (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: git clean -ffdx -e /target
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -121,7 +139,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Linux packages Tauri builds with, and a display to start it on
-        if: runner.os == 'Linux'
+        # the self-hosted runner has them (ops/runners/linux-setup.sh)
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
@@ -136,6 +155,8 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -w "$bin").cmd"; fi
           echo "BREVDUVA_TAURI=$bin" >> "$GITHUB_ENV"
       - name: The Rust build from main's last run (only main saves it; a pull request starts from main's)
+        # a self-hosted runner keeps its own
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -238,12 +259,17 @@ jobs:
     # NCMail's service gave the same requests, recorded in adapters/http/conformance/recorded/
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-22.04
+    # as the package job: the self-hosted Linux runner for main when BREVDUVA_SELF_HOSTED is "on", or by hand
+    runs-on: ${{ ((github.event_name == 'push' && vars.BREVDUVA_SELF_HOSTED == 'on') || (github.event_name == 'workflow_dispatch' && inputs.self_hosted)) && fromJSON('["self-hosted", "brevduva-linux"]') || 'ubuntu-22.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          clean: ${{ runner.environment == 'github-hosted' }}
+      - name: Clean the checkout but for the Rust build (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: git clean -ffdx -e /target
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -255,18 +281,24 @@ jobs:
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       - name: The Rust build from main's last run (only main saves it; a pull request starts from main's)
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: The test stack's mail servers
-        # Docker Hub now and then refuses a pull for a moment: three tries
+        # Docker Hub now and then refuses a pull for a moment: three tries. A self-hosted runner first drops what an
+        # earlier run left (its servers and their data).
         run: |
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then docker compose -f testing/docker-compose.yml down -v --remove-orphans; fi
           for i in 1 2 3; do pnpm test:up && exit 0; sleep 20; done
           exit 1
       - name: The Rust service (debug build)
         run: cargo build -p brevduva-http
       - name: The Rust service answers as NCMail did
         run: node adapters/http/conformance/compare.mjs
+      - name: Stop the test stack (self-hosted)
+        if: always() && runner.environment == 'self-hosted'
+        run: docker compose -f testing/docker-compose.yml down -v --remove-orphans
 
   passed:
     name: CI passed

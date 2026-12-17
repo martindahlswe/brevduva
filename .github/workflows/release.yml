@@ -62,7 +62,9 @@ jobs:
   package:
     name: Package (${{ matrix.os }})
     needs: draft
-    runs-on: ${{ matrix.os }}
+    # Linux and Windows on the self-hosted runners (ops/runners/) when the repository's BREVDUVA_SELF_HOSTED variable
+    # is "on"; a tag push needs write access, and the runners refuse anything but main and v* tags
+    runs-on: ${{ matrix.runner && vars.BREVDUVA_SELF_HOSTED == 'on' && fromJSON(matrix.runner) || matrix.os }}
     timeout-minutes: 75
     # the jobs given the release key wait here until the environment's required reviewer approves them (one approval
     # for all three); without protection rules set up the environment lets them through
@@ -74,11 +76,21 @@ jobs:
         # the systems 0.11 was released for (macOS arm64, Windows x64, Linux x64), which its updater looks for; Linux
         # on the oldest supported Ubuntu, so the .deb and .rpm link against libraries every supported system has
         os: [macos-latest, ubuntu-22.04, windows-latest]
+        include:
+          - { os: ubuntu-22.04, runner: '["self-hosted", "brevduva-linux"]' }
+          - { os: windows-latest, runner: '["self-hosted", "brevduva-windows"]' }
     # the release key is given only to the step that builds and signs (below), never to installs or other steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # a self-hosted runner keeps its Rust build (target/): the next step cleans the rest (release/ included,
+          # so no earlier release's files are uploaded)
+          clean: ${{ runner.environment == 'github-hosted' }}
+      - name: Clean the checkout but for the Rust build (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: git clean -ffdx -e /target
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -94,7 +106,8 @@ jobs:
           test "$HAS_SIGNING_KEY" = true || { echo "::error::no TAURI_SIGNING_PRIVATE_KEY secret (docs/releasing-tauri.md)"; exit 1; }
           test -s src-tauri/updater.pub || { echo "::error::no src-tauri/updater.pub"; exit 1; }
       - name: Linux packages Tauri builds with
-        if: runner.os == 'Linux'
+        # the self-hosted runner has them (ops/runners/linux-setup.sh)
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
