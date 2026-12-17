@@ -19,6 +19,8 @@ $Downloads = @{
   llvm   = @('https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-win64.msi', 'cd0b22824b56c238f1049d87d62e849469b1cc8e8101b594e1d96d66d12ddbac')
   cmake  = @('https://github.com/Kitware/CMake/releases/download/v4.5.1/cmake-4.5.1-windows-x86_64.msi', '0041a25845bc8c399b42d20f836616cb0b7020a8605348c089563bbc0c023356')
   gh     = @('https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.msi', '1b2c948f86d2735862ba60198e206139b8e1ddfe26e88f14d8278da8495dfa5c')
+  # Node as in .nvmrc (GitHub's runners have one too: pnpm/action-setup runs npm before setup-node)
+  node   = @('https://nodejs.org/dist/v26.14.0/node-v26.14.0-x64.msi', '15733229f9d24a1f152926ec7fe0ecde91060df53f260eef24ddcb24767237c5')
 }
 $Tmp = 'C:\ProgramData\brevduva-ci\downloads'
 New-Item -ItemType Directory -Force $Tmp | Out-Null
@@ -63,11 +65,12 @@ Invoke-Installer (Get-Checked git) '/VERYSILENT /NORESTART /NOCANCEL /SP- /SUPPR
 Add-MachinePath 'C:\Program Files\Git\bin'
 & 'C:\Program Files\Git\bin\git.exe' config --system core.longpaths true
 
-# LLVM (libclang for bindgen, clang), CMake (llama.cpp), gh (the release upload)
+# LLVM (libclang for bindgen, clang), CMake (llama.cpp), gh (the release upload), Node
 Invoke-Installer msiexec.exe "/i `"$(Get-Checked llvm)`" /qn /norestart"
 Add-MachinePath 'C:\Program Files\LLVM\bin'
 Invoke-Installer msiexec.exe "/i `"$(Get-Checked cmake)`" /qn /norestart ADD_CMAKE_TO_PATH=System"
 Invoke-Installer msiexec.exe "/i `"$(Get-Checked gh)`" /qn /norestart"
+Invoke-Installer msiexec.exe "/i `"$(Get-Checked node)`" /qn /norestart"
 
 # Rust, for the whole machine (the jobs run `rustup toolchain install stable` themselves)
 [Environment]::SetEnvironmentVariable('RUSTUP_HOME', 'C:\rust\rustup', 'Machine')
