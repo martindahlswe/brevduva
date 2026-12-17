@@ -60,6 +60,25 @@ pub fn language(text: &str) -> Lang {
     if sv > en { Lang::Sv } else { Lang::En }
 }
 
+/// A conversation's language: that of its newest three messages' own words and the newest subject.
+pub fn conversation_language(mails: &[MailText]) -> Lang {
+    let sample: String = mails.iter().rev().take(3).map(|m| own_words(&m.text)).collect::<Vec<_>>().join("\n");
+    language(&format!("{sample}\n{}", mails.last().map_or("", |m| m.subject.as_str())))
+}
+
+/// The messages with the reader's own marked as such ("From: Sam <sam@x> (the reader)"), by the address in `me`
+/// ("Name <address>" or the address alone), so the model doesn't take the reader's words for someone else's.
+pub fn mark_reader(mails: &[MailText], me: &str) -> Vec<MailText> {
+    let addr = me.rsplit_once('<').map_or(me, |(_, a)| a.trim_end_matches('>')).trim().to_lowercase();
+    mails
+        .iter()
+        .map(|m| {
+            let mine = addr.contains('@') && m.from.to_lowercase().contains(&addr);
+            MailText { from: if mine { format!("{} (the reader)", m.from) } else { m.from.clone() }, ..m.clone() }
+        })
+        .collect()
+}
+
 /// One message as the model reads it.
 #[derive(Debug, Clone, Default)]
 pub struct MailText {
@@ -191,13 +210,15 @@ pub fn conversation(mails: &[MailText], budget: usize, count: &dyn Fn(&str) -> u
 }
 
 /// A JSON string in the answer (`str`: no control characters, the usual escapes). A text (`text`) starts with a letter or a digit and has a few characters: a small model held to `str` alone may
-/// write empty or punctuation-only strings.
+/// write empty or punctuation-only strings. Whitespace (`ws`) leaves room for the indented JSON models write ("[\n    {"):
+/// with too little, a list could only be closed empty.
 const STRING: &str = r#"str ::= "\"" char* "\""
 text ::= "\"" [A-Za-z0-9\u00C0-\u024F] char{3,} "\""
 char ::= [^"\\\x7F\x00-\x1F] | "\\" ["\\/bfnrt]
-ws ::= [ \n]{0,2}"#;
+ws ::= [ \t\n]{0,24}"#;
 
-/// The summary's shape: what it's about, decisions, open questions, deadlines, and three replies.
+/// The summary's shape: what it's about, decisions, open questions, deadlines, and three replies (the app takes them
+/// away from mail nobody answers: the model can't tell it well).
 pub fn summary_grammar() -> String {
     format!(
         r#"root ::= "{{" ws "\"summary\":" ws text "," ws "\"decisions\":" ws list "," ws "\"open_questions\":" ws list "," ws "\"deadlines\":" ws list "," ws "\"replies\":" ws three ws "}}"
@@ -235,39 +256,47 @@ fn guard(lang: Lang) -> &'static str {
     }
 }
 
-/// The system and user messages for a summary with three suggested replies.
+/// The system and user messages for a summary, with three suggested replies.
 pub fn summary_prompt(lang: Lang, me: &str, conversation: &str) -> (String, User) {
     match lang {
         Lang::Sv => (
             format!(
-                "Du sammanfattar mejlkonversationer åt den som läser dem. Skriv på svenska, kort och sakligt. {}\n\
-                 Svara med JSON: \"summary\": 2–4 meningar om vem som frågade eller bad om vad; \"decisions\": beslut som fattats; \
-                 \"open_questions\": frågor som ännu inte besvarats; \"deadlines\": datum och tidsgränser som nämns; \
-                 \"replies\": tre olika korta svar som läsaren kan skicka, skrivna som färdiga mejl på svenska.",
+                "Du sammanfattar mejl åt läsaren. Skriv på svenska, kort och sakligt. {}\n\
+                 Svara med JSON:\n\
+                 \"summary\": 1–3 meningar på svenska: vem som skrev till läsaren och vad de berättar eller vill att läsaren ska göra.\n\
+                 \"decisions\": beslut som har fattats i mejlen. Oftast inga: [].\n\
+                 \"open_questions\": frågor till läsaren som inte är besvarade. [] om det inte finns några.\n\
+                 \"deadlines\": datum och tider som mejlens text nämner, och vad de gäller (inte när mejlen skickades). [] om det inte finns några.\n\
+                 \"replies\": tre korta, olika svar som läsaren kan skicka till den som skrev det senaste meddelandet, \
+                 skrivna av läsaren i jag-form på svenska.",
                 guard(lang)
             ),
             vec![
-                text("Konversationen, äldst först:\n\n"),
+                text("Mejlen, äldst först:\n\n"),
                 material(conversation),
                 text("\n---\nLäsaren är "),
                 material(me),
-                text(". Sammanfatta konversationen ovan: vem som frågade eller bad om vad, beslut, öppna frågor och tidsgränser. Skriv sedan tre korta svar från läsaren på det senaste meddelandet."),
+                text(". Sammanfatta mejlen ovan på svenska."),
             ],
         ),
         Lang::En => (
             format!(
-                "You summarize email conversations for the person reading them. Write in English, brief and factual. {}\n\
-                 Answer with JSON: \"summary\": 2-4 sentences on who asked or requested what; \"decisions\": decisions made; \
-                 \"open_questions\": questions not answered yet; \"deadlines\": dates and time limits mentioned; \
-                 \"replies\": three different short replies the reader could send, written as ready emails in English.",
+                "You summarize email for the reader. Write in English, brief and factual. {}\n\
+                 Answer with JSON:\n\
+                 \"summary\": 1-3 sentences: who wrote to the reader, and what they tell the reader or want the reader to do.\n\
+                 \"decisions\": decisions made in the emails. Usually none: [].\n\
+                 \"open_questions\": questions to the reader that are not answered yet. [] if there are none.\n\
+                 \"deadlines\": dates and times the emails' text mentions, and what they are for (not when the emails were sent). [] if there are none.\n\
+                 \"replies\": three short, different replies the reader could send to whoever wrote the latest message, \
+                 written by the reader as \"I\", in English.",
                 guard(lang)
             ),
             vec![
-                text("The conversation, oldest first:\n\n"),
+                text("The emails, oldest first:\n\n"),
                 material(conversation),
                 text("\n---\nThe reader is "),
                 material(me),
-                text(". Summarize the conversation above: who asked or requested what, decisions, open questions and deadlines. Then write three short replies from the reader to the latest message."),
+                text(". Summarize the emails above in English."),
             ],
         ),
     }
@@ -278,34 +307,38 @@ pub fn actions_prompt(lang: Lang, me: &str, today: &str, conversation: &str) -> 
     match lang {
         Lang::Sv => (
             format!(
-                "Du hittar vad läsaren av en mejlkonversation behöver göra. Skriv på svenska. {}\n\
-                 Leta efter frågor och önskemål till läsaren (\"kan du\", \"skulle du kunna\", \"glöm inte\") och det läsaren har lovat. Svara med JSON: \"actions\": en lista med det läsaren själv ombeds eller har lovat att göra, högst åtta, \
-                 vart och ett med \"task\" (en kort mening som börjar med ett verb) och \"due\" (datum ÅÅÅÅ-MM-DD om ett nämns, annars \"\"). \
-                 En tom lista om det inte finns något att göra.",
+                "Du listar vad läsaren av mejl behöver göra. Skriv på svenska. {}\n\
+                 Ta med det som andra ber läsaren om (\"kan du\", \"ta med\", \"glöm inte\", \"senast\") och det läsaren själv har lovat. \
+                 Svara med JSON: \"actions\": högst åtta saker, var och en med \"task\" (en kort mening som börjar med ett verb) och \"due\" \
+                 (datumet som ÅÅÅÅ-MM-DD om mejlet nämner ett, annars \"\"). En tom lista bara om ingen ber läsaren om något, till exempel i nyhetsbrev.\n\
+                 Exempel: \"Kan du skicka rapporten senast fredag 19 december?\" ger \
+                 {{\"actions\": [{{\"task\": \"Skicka rapporten\", \"due\": \"2026-12-19\"}}]}}",
                 guard(lang)
             ),
             vec![
-                text("Konversationen, äldst först:\n\n"),
+                text("Mejlen, äldst först:\n\n"),
                 material(conversation),
                 text("\n---\nLäsaren är "),
                 material(me),
-                text(format!(". I dag är det {today}. Vad behöver läsaren göra, enligt konversationen ovan?")),
+                text(format!(". I dag är det {today}. Vad ber mejlen ovan läsaren att göra?")),
             ],
         ),
         Lang::En => (
             format!(
-                "You find what the reader of an email conversation needs to do. Write in English. {}\n\
-                 Look for questions and requests to the reader (\"could you\", \"can you\", \"please\") and what the reader has promised. Answer with JSON: \"actions\": a list of what the reader is asked to do or has promised to do, at most eight, \
-                 each with \"task\" (a short sentence starting with a verb) and \"due\" (the date as YYYY-MM-DD if one is mentioned, else \"\"). \
-                 An empty list if there is nothing to do.",
+                "You list what the reader of an email needs to do. Write in English. {}\n\
+                 Include what others ask the reader to do (\"could you\", \"please\", \"bring\", \"by Friday\") and what the reader has promised. \
+                 Answer with JSON: \"actions\": at most eight things, each with \"task\" (a short sentence starting with a verb) and \"due\" \
+                 (the date as YYYY-MM-DD if the email names one, else \"\"). An empty list only when nobody asks the reader for anything, as in a newsletter.\n\
+                 Example: \"Could you send me the report by Friday 19 December?\" gives \
+                 {{\"actions\": [{{\"task\": \"Send the report\", \"due\": \"2026-12-19\"}}]}}",
                 guard(lang)
             ),
             vec![
-                text("The conversation, oldest first:\n\n"),
+                text("The emails, oldest first:\n\n"),
                 material(conversation),
                 text("\n---\nThe reader is "),
                 material(me),
-                text(format!(". Today is {today}. What does the reader need to do, according to the conversation above?")),
+                text(format!(". Today is {today}. What do the emails above ask the reader to do?")),
             ],
         ),
     }
@@ -403,7 +436,7 @@ mod tests {
         assert_eq!(only(&u), ["MATERIAL", "Me <me@x>"], "the mail and the reader's name are material");
         let (s, u) = summary_prompt(Lang::En, "Me", "MATERIAL");
         assert!(s.contains("Write in English") && s.contains("\"replies\""));
-        assert!(brevduva_llm::joined(&u).starts_with("The conversation, oldest first:\n\nMATERIAL"));
+        assert!(brevduva_llm::joined(&u).starts_with("The emails, oldest first:\n\nMATERIAL"));
         let (s, u) = actions_prompt(Lang::En, "Me", "2026-12-12", "M");
         assert!(s.contains("\"due\"") && brevduva_llm::joined(&u).contains("Today is 2026-12-12"));
         assert_eq!(only(&u), ["M", "Me"]);
@@ -420,5 +453,29 @@ mod tests {
             assert!(g.contains("str ::=") && g.contains("ws ::="));
             assert!(!g.contains("{{"), "format! braces are single in the result: {g}");
         }
+        // room for indented JSON ("[\n    {"): with two characters at most, a list could only be closed empty
+        assert!(STRING.contains("ws ::= [ \\t\\n]{0,24}"), "{STRING}");
+        assert!(summary_grammar().contains("three ::="), "three replies are asked for");
+    }
+
+    #[test]
+    fn the_reader_s_own_messages_are_marked() {
+        let mails = [mail("Sam Berg <Sam@Example.org>", "Mine"), mail("Lena <lena@x>", "Theirs")];
+        let marked = mark_reader(&mails, "Sam Berg <sam@example.org>");
+        assert_eq!(marked[0].from, "Sam Berg <Sam@Example.org> (the reader)");
+        assert_eq!(marked[1].from, "Lena <lena@x>");
+        assert_eq!(mark_reader(&mails, "sam@example.org")[0].from, "Sam Berg <Sam@Example.org> (the reader)");
+        assert_eq!(mark_reader(&mails, "the recipient")[0].from, "Sam Berg <Sam@Example.org>", "no address: nothing marked");
+        assert_eq!(marked[0].text, "Mine");
+    }
+
+    #[test]
+    fn a_conversation_s_language_is_its_newest_messages() {
+        let mails = [mail("A", "Hi, could you send the budget? Thanks"), mail("B", "Hej, kan du skicka budgeten till mig innan fredag? Det är bråttom. Tack och vänliga hälsningar")];
+        assert_eq!(conversation_language(&mails), Lang::Sv);
+        assert_eq!(conversation_language(&mails[..1]), Lang::En);
+        // a quoted English mail under Swedish words is Swedish
+        let quoted = [mail("E", "Hej Sam, tack för offerten. Kan ni sänka priset?\n\nOn Fri, 12 Dec 2026, Sam wrote:\n> Hi Erik, please find our offer attached and the price is fine")];
+        assert_eq!(conversation_language(&quoted), Lang::Sv);
     }
 }

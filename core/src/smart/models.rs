@@ -34,7 +34,8 @@ pub struct CatalogModel {
 }
 
 /// The models offered: Apache-2.0 multilingual instruct models from Qwen (they read and write Swedish and English),
-/// quantised to 4 bits (Q4_K_M) by Qwen themselves. Each address names the repository's commit the file was checked
+/// quantised by Qwen themselves: to 4 bits (Q4_K_M), or for Qwen3 1.7B, of which Qwen publish no smaller file, to 8
+/// bits (Q8_0). Each address names the repository's commit the file was checked
 /// at (`resolve/<commit>/`, not `resolve/main/`), so the size and SHA-256 here stay the file's whatever the repository
 /// does later.
 pub const CATALOG: &[CatalogModel] = &[
@@ -49,6 +50,18 @@ pub const CATALOG: &[CatalogModel] = &[
         page: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF",
         url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
         thinks: false,
+    },
+    CatalogModel {
+        id: "qwen3-1.7b",
+        name: "Qwen3 1.7B",
+        about: "Better Swedish and fewer mistakes, about half as fast. Best with 8 GB of memory or more.",
+        file: "Qwen3-1.7B-Q8_0.gguf",
+        size: 1_834_426_016,
+        sha256: "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a",
+        licence: "Apache-2.0",
+        page: "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF",
+        url: "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf",
+        thinks: true,
     },
     CatalogModel {
         id: "qwen3-4b",
