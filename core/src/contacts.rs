@@ -670,6 +670,10 @@ impl Core {
             let (core, col) = (self.clone(), col.clone());
             tokio::spawn(async move { core.color_to_server(&col, &c).await });
         }
+        if book && enabled.is_some() {
+            // turned off, its cards went; turned on, they come back from a full listing, not a "nothing changed"
+            self.contact_syncs.states.lock().unwrap_or_else(|p| p.into_inner()).remove(&col.id);
+        }
         if book && let Some(on) = enabled {
             // a copy that's running may still be reading this book (or not): the next one reads the books as they are now
             let (core, a) = (self.clone(), col.account.clone());

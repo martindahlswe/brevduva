@@ -282,7 +282,13 @@ impl Core {
         // asked first whether anything changed: a few hundred bytes instead of every event's ETag
         let state = client::collection_state(&c, &cal.url).await.map_err(down)?;
         let known = self.cal_syncs.states.lock().unwrap_or_else(|p| p.into_inner()).get(&cal.id).filter(|(_, at)| at.elapsed() < FULL_EVERY).map(|(s, _)| s.clone());
-        if state.is_some() && state == known {
+        // an object marked to be read again (a change the server refused, one that didn't decrypt) is read again even
+        // when the server's state is the same
+        let cid = cal.id.clone();
+        let reread: bool = self
+            .read(move |db| db.query_row("select exists(select 1 from dav_objects where collection_id = ?1 and etag = '')", [cid], |r| r.get(0)))
+            .await?;
+        if state.is_some() && state == known && !reread {
             let (id, now) = (cal.id.clone(), store::now_ms());
             self.read(move |db| db.execute("update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1", params![id, now])).await?;
             self.mark_up(&key(&cal.id));

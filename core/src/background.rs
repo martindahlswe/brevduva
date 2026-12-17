@@ -81,15 +81,23 @@ struct Live {
     mode: Arc<Mutex<&'static str>>,
     stop: Arc<Notify>,
     stopped: Arc<AtomicBool>,
+    /// Whether the connection was up before: a reconnect always catches up (mail may have come while it was down).
+    was_up: Arc<AtomicBool>,
 }
 
 impl Live {
+    /// Why a just-made connection syncs its folder: the first time, or again after it was down.
+    fn catch_up_why(&self) -> &'static str {
+        if self.was_up.swap(true, Ordering::SeqCst) { "connected (catch-up)" } else { "connected (catch-up, first)" }
+    }
+
     fn new() -> Live {
         Live {
             state: Arc::new(Mutex::new(("starting".into(), None))),
             mode: Arc::new(Mutex::new("")),
             stop: Arc::new(Notify::new()),
             stopped: Arc::new(AtomicBool::new(false)),
+            was_up: Arc::new(AtomicBool::new(false)),
         }
     }
     fn end(&self) {
@@ -319,18 +327,17 @@ impl Core {
                         continue;
                     }
                     last.insert(a.id.clone(), Instant::now());
-                    // just synced (the account was added, or its connection came up): its turn starts from now
+                    // just synced (the account was added, or its connection came up): the Inbox isn't synced again
+                    let mut inbox_fresh = false;
                     if !last_ran.contains(&a.id) {
                         last_ran.insert(a.id.clone());
-                        if let Ok(Some((inbox, _))) = core.inbox(&a.id).await
-                            && core.folder_is_fresh(&inbox.to_string(), 60).await.unwrap_or(false)
-                        {
-                            continue;
+                        if let Ok(Some((inbox, _))) = core.inbox(&a.id).await {
+                            inbox_fresh = core.folder_is_fresh(&inbox.to_string(), 60).await.unwrap_or(false);
                         }
                     }
                     let core = core.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = core.sync_account(&a.id).await {
+                        if !inbox_fresh && let Err(e) = core.sync_account(&a.id).await {
                             crate::note!("background sync failed: {e}");
                             return;
                         }
@@ -557,7 +564,7 @@ impl Core {
         if let Some(mut n) = notify {
             live.set_mode("notify");
             live.set("idle");
-            self.trigger(account_id, inbox.0, "connected (catch-up)", &live.state);
+            self.trigger(account_id, inbox.0, live.catch_up_why(), &live.state);
             loop {
                 let waited = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, n.wait(IDLE_RENEW, &live.stop)).await.map_err(|_| stale())?;
                 let waited = waited.map_err(unavailable)?;
@@ -608,7 +615,7 @@ impl Core {
         let idle = s.has("IDLE");
         live.set_mode(if idle { "idle" } else { "poll" });
         live.set(if idle { "idle" } else { "polling (server has no IDLE)" });
-        self.trigger(account_id, inbox.0, "connected (catch-up)", &live.state);
+        self.trigger(account_id, inbox.0, live.catch_up_why(), &live.state);
         if !idle {
             // the background cycle covers it; this connection only waits to be stopped
             live.ended().await;
@@ -630,7 +637,7 @@ impl Core {
         }
         live.set_mode("idle");
         live.set("idle");
-        self.trigger(account_id, fid, "connected (catch-up)", &live.state);
+        self.trigger(account_id, fid, live.catch_up_why(), &live.state);
         self.idle_on(account_id, fid, s, live, backoff).await
     }
 
@@ -685,7 +692,8 @@ impl Core {
         state.lock().unwrap_or_else(|p| p.into_inner()).1 = Some(format!("{why} @ {}", crate::store::iso(crate::store::now_ms())));
         let core = self.clone();
         let account = account_id.to_string();
-        let catch_up = why.starts_with("connected");
+        // only the first connection's catch-up is skipped after a fresh sync (the account was just added or synced)
+        let catch_up = why == "connected (catch-up, first)";
         tokio::spawn(async move {
             tokio::time::sleep(COALESCE).await;
             if catch_up && core.folder_is_fresh(&folder.to_string(), FRESH_ENOUGH).await.unwrap_or(false) {
