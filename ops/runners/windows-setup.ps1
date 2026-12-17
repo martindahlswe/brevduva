@@ -21,6 +21,8 @@ $Downloads = @{
   gh     = @('https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_windows_amd64.msi', '1b2c948f86d2735862ba60198e206139b8e1ddfe26e88f14d8278da8495dfa5c')
   # Node as in .nvmrc (GitHub's runners have one too: pnpm/action-setup runs npm before setup-node)
   node   = @('https://nodejs.org/dist/v26.14.0/node-v26.14.0-x64.msi', '15733229f9d24a1f152926ec7fe0ecde91060df53f260eef24ddcb24767237c5')
+  # 7-Zip: src-tauri/checks/bundle-contents.sh lists the NSIS installer's files with it
+  sevenzip = @('https://github.com/ip7z/7zip/releases/download/26.06/7z2606-x64.msi', '6dc822569e777d9a3ecd5ffcbc22b55600af87e6c5d9810a64e8566cf5a4af9f')
 }
 $Tmp = 'C:\ProgramData\brevduva-ci\downloads'
 New-Item -ItemType Directory -Force $Tmp | Out-Null
@@ -65,12 +67,14 @@ Invoke-Installer (Get-Checked git) '/VERYSILENT /NORESTART /NOCANCEL /SP- /SUPPR
 Add-MachinePath 'C:\Program Files\Git\bin'
 & 'C:\Program Files\Git\bin\git.exe' config --system core.longpaths true
 
-# LLVM (libclang for bindgen, clang), CMake (llama.cpp), gh (the release upload), Node
+# LLVM (libclang for bindgen, clang), CMake (llama.cpp), gh (the release upload), Node, 7-Zip
 Invoke-Installer msiexec.exe "/i `"$(Get-Checked llvm)`" /qn /norestart"
 Add-MachinePath 'C:\Program Files\LLVM\bin'
 Invoke-Installer msiexec.exe "/i `"$(Get-Checked cmake)`" /qn /norestart ADD_CMAKE_TO_PATH=System"
 Invoke-Installer msiexec.exe "/i `"$(Get-Checked gh)`" /qn /norestart"
 Invoke-Installer msiexec.exe "/i `"$(Get-Checked node)`" /qn /norestart"
+Invoke-Installer msiexec.exe "/i `"$(Get-Checked sevenzip)`" /qn /norestart"
+Add-MachinePath 'C:\Program Files\7-Zip'
 
 # Rust, for the whole machine (the jobs run `rustup toolchain install stable` themselves)
 [Environment]::SetEnvironmentVariable('RUSTUP_HOME', 'C:\rust\rustup', 'Machine')
