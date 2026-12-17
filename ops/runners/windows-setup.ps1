@@ -75,7 +75,10 @@ Invoke-Installer msiexec.exe "/i `"$(Get-Checked gh)`" /qn /norestart"
 $env:RUSTUP_HOME = 'C:\rust\rustup'; $env:CARGO_HOME = 'C:\rust\cargo'
 $rustup = Join-Path $Tmp 'rustup-init.exe'
 Invoke-WebRequest -UseBasicParsing 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' -OutFile $rustup
-$want = ((Invoke-WebRequest -UseBasicParsing 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe.sha256').Content -split '\s+')[0]
+# (served as binary/octet-stream: read from a file, not the response's Content, which would be bytes)
+Invoke-WebRequest -UseBasicParsing 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe.sha256' -OutFile "$rustup.sha256"
+$want = ((Get-Content -Raw "$rustup.sha256").Trim() -split '\s+')[0]
+if ($want -notmatch '^[0-9a-fA-F]{64}$') { throw "rustup-init: no SHA-256 in its .sha256 file" }
 if ((Get-FileHash $rustup -Algorithm SHA256).Hash -ne $want) { throw 'rustup-init: SHA-256 does not match' }
 Invoke-Installer $rustup '-y --profile minimal --default-toolchain stable --no-modify-path'
 Add-MachinePath 'C:\rust\cargo\bin'
