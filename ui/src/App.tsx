@@ -12,7 +12,7 @@ import { reloadVips, useVips, vipFolder, VIP_FOLDER } from "./vips.tsx";
 import { SearchBox, type SearchHandle } from "./SearchBox.tsx";
 import { Icon, folderIcon } from "./icons.tsx";
 import type { PaletteFolder } from "./Palette.tsx";
-import { IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
+import { EmptyState, IconButton, isTyping, Skeleton, useDialog, useToast } from "./ui.tsx";
 import { confirmDiscard } from "./settingsKit.tsx";
 import { runLastUndo } from "./undoStack.ts";
 import { getPref, setPref, usePref } from "./prefs.ts";
@@ -632,7 +632,13 @@ function MailApp() {
         </nav>
         <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize folder column")} />
         <div className="scrim" onClick={() => setNavOpen(false)} />
-        {!folder ? (
+        {loaded && accounts.length === 0 ? (
+          // setup was closed before an account was added: say so, rather than a list that never loads
+          <main className="content"><div className="content-inner no-account">
+            <EmptyState icon="mail" title={t("No mail account yet")} text={t("Add your mail account to read and send mail here. Calendars and contacts can be connected on their own, under Calendars and contacts.")}
+              action={<button className="btn primary" onClick={() => { setSettingsPage({ kind: "add" }); setView("settings"); }}>{t("Add account")}</button>} />
+          </div></main>
+        ) : !folder ? (
           <main className="content"><div className="content-inner"><Skeleton label={loaded ? t("Loading folders") : t("Loading")} lines={4} /></div></main>
         ) : (
           <MailView key={folder.id} rechecking={rechecking} focus={focus} onFocused={clearFocus} folder={folder} folders={unifiedOn || vipOn || (smartFolder && allFolders.length) ? allFolders : folders} accounts={accounts} onFolderUpdate={loadFolders} onUnseen={adjustUnseen} onCompose={openCompose} search={search} tools={viewTools} />

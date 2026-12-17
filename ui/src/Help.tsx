@@ -8,10 +8,10 @@ import { N_, t, tNode } from "./i18n.ts";
 const K = ({ children }: { children: React.ReactNode }) => <kbd>{children}</kbd>;
 type Group = { title: string; rows: [React.ReactNode, string][]; note?: string };
 
-/** A command's shortcuts as keys: alternatives side by side, a sequence as "g then i". */
+/** A command's shortcuts as keys: alternatives with "or" between them, a sequence as "g then i". */
 export function Keys({ list }: { list: string[] }) {
   return <>{list.map((k, n) => (
-    <Fragment key={k}>{n > 0 && " "}{shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && ` ${t("then")} `}{step.map((x, j) => <Fragment key={j}>{j > 0 && " "}<K>{x}</K></Fragment>)}</Fragment>)}</Fragment>
+    <Fragment key={k}>{n > 0 && <span className="keys-or">{t("or")}</span>}{shortcutKeys(k).map((step, i) => <Fragment key={i}>{i > 0 && ` ${t("then")} `}{step.map((x, j) => <Fragment key={j}>{j > 0 && " "}<K>{x}</K></Fragment>)}</Fragment>)}</Fragment>
   ))}</>;
 }
 // the groups, from the one list of commands (shortcuts.ts), with the keys as they are set now
@@ -85,9 +85,10 @@ export function Help({ onClose, views }: { onClose: () => void; views?: boolean 
   );
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal lg" role="dialog" aria-label={t("Keyboard shortcuts")}>
+      <div className="modal lg help-modal" role="dialog" aria-label={t("Keyboard shortcuts")}>
         <div className="modal-head"><b>{t("Keyboard shortcuts")}</b><span style={{ flex: 1 }} /><IconButton icon="x" label={t("Close")} hint="Esc" onClick={onClose} /></div>
-        <p className="hint help-intro">{tNode("{palette} finds any command, folder, label or person. Right-click, the menu key or {keys} opens more actions for whatever has the focus. Shortcuts can be changed in {where}.", { palette: <Keys list={map.palette ?? []} />, keys: <><kbd>Shift</kbd> <kbd>F10</kbd></>, where: settingsPath(t("Appearance and keyboard")) })}</p>
+        {/* the focus starts here (modalFocus.ts looks for [autofocus]), so the dialog opens at the top, not on the licences link at its end */}
+        <p className="hint help-intro" tabIndex={-1} ref={(e) => e?.setAttribute("autofocus", "")}>{tNode("{palette} finds any command, folder, label or person. Right-click, the menu key or {keys} opens more actions for whatever has the focus. Shortcuts can be changed in {where}.", { palette: <Keys list={map.palette ?? []} />, keys: <><kbd>Shift</kbd> <kbd>F10</kbd></>, where: settingsPath(t("Appearance and keyboard")) })}</p>
         <Cols groups={[...groupsOf(MAIL_GROUPS, map), mouse()]} />
         {views && <><div className="help-divider" /><Cols groups={groupsOf(["Calendar", "Contacts", "Tasks"], map)} /></>}
         <div className="help-divider" />

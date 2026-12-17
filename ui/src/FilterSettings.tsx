@@ -103,7 +103,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
 
   const connForm = (
     <div className="form-grid g1">
-      <div className="form-grid g3">
+      <div className="form-grid g3 servers">
         <Field label={t("Server")}><input value={conn.host} placeholder={t("Same as your IMAP server")} onChange={(e) => setConn({ ...conn, host: e.target.value })} /></Field>
         <Field label={t("Port")}><input type="number" value={conn.port} onChange={(e) => setConn({ ...conn, port: Number(e.target.value) })} /></Field>
         <Field label={t("Security")}><select value={conn.security} onChange={(e) => setConn({ ...conn, security: e.target.value })}>{SECURITY_OPTIONS.map(([v, l]) => <option key={v} value={v}>{t(l)}</option>)}</select></Field>
@@ -213,7 +213,8 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       {/* saved rules: switch them on (or off) and see the script; edits bring up the bar to save or discard them */}
       {!unsaved.dirty && (
         <div className="row">
-          {!st.oursActive && <button className="btn primary" disabled={busy} onClick={save}>{busy ? t("Saving…") : t("Switch on")}</button>}
+          {!st.oursActive && <p className="hint full">{t("Your mail server isn't using these rules or the out-of-office reply yet.")}</p>}
+          {!st.oursActive && <button className="btn primary" disabled={busy} onClick={save}>{busy ? t("Saving…") : t("Switch on filters")}</button>}
           {st.oursActive && <button className="btn" disabled={busy} onClick={switchOff}>{t("Switch off…")}</button>}
           <button className="btn link" onClick={toggleScript}>{script ? t("Hide the Sieve script") : t("Show the Sieve script")}</button>
         </div>

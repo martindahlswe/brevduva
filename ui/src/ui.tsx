@@ -178,7 +178,7 @@ export function Menu({ label, icon, items, align = "left", variant = "ghost", ic
   const choose = (it: MenuItem) => { close(); it.onClick?.(); };
   return (
     <div className="menu" ref={root}>
-      <button ref={trigger} className={`btn sm ${variant === "ghost" ? "ghost" : variant === "primary" ? "primary" : ""}${iconOnly ? " icon" : ""}`} aria-haspopup="menu" aria-expanded={open} title={title ?? label} disabled={disabled} onClick={() => setOpen(!open)}
+      <button ref={trigger} className={`btn sm ${variant === "ghost" ? "ghost" : variant === "primary" ? "primary" : ""}${iconOnly ? " icon" : ""}`} aria-haspopup="menu" aria-expanded={open} aria-label={iconOnly ? (title ?? label) : undefined} title={title ?? label} disabled={disabled} onClick={() => setOpen(!open)}
         onKeyDown={(e) => { if (!open && (e.key === "ArrowDown" || e.key === "ArrowUp")) { e.preventDefault(); setOpen(true); } }}>
         {icon && <Icon name={icon} size={14} />}{!iconOnly && label && <span>{label}</span>}{!iconOnly && <Icon name="chevronDown" size={12} />}
       </button>

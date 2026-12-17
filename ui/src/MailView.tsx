@@ -154,7 +154,7 @@ const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, m
   // in the table, a folder or account with a column of its own is not repeated among the labels
   const folderChip = showFolder && !(table && look.cols.includes("folder")), accountChip = (showAccount || (!table && look.show.account)) && !(table && look.cols.includes("account"));
   const accountName = m.accountName || look.account;
-  const places = <>{folderChip && m.folderName && <span className="folder-chip">{m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title={t("Account")}>{accountName}</span>}</>;
+  const places = <>{folderChip && m.folderName && <span className="folder-chip">{/^inbox$/i.test(m.folderName) ? t("Inbox") : m.folderName}</span>}{accountChip && accountName && <span className="folder-chip" title={t("Account")}>{accountName}</span>}</>;
   const unverified = m.unverified && <span className="unverified-tag" title={t("Your mail server could not confirm who sent this message")}>{t("Not verified")}</span>;
   const from = <span className="msg-from">{many && <span className="count" title={tn("{count} message in this conversation", "{count} messages in this conversation", m.count ?? 1)}><Icon name="thread" size={11} />{m.count}</span>}<span>{who}</span>{unverified}</span>;
   const subject = (many ? stripSubject(m.subject) : m.subject) || t("(no subject)");
@@ -1212,7 +1212,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
             </div>
           )}
           <MessageList items={items} keyOf={keyOf} rowHeight={ROW} scroller={scroller} scrollTo={scrollToRow} loadMore={loadMore} hasNext={!!next} checked={checked} wholeFolder={wholeFolder}
-            ctxKey={ctxKey} activeKey={selection?.key} threadMode={threadMode} showFolder={!!search} showAccount={isUnified} allLabels={allLabels} look={look} grouped={grouped} fns={rowFns} />
+            ctxKey={ctxKey} activeKey={selection?.key} threadMode={threadMode} showFolder={!!search} showAccount={isUnified && accounts.length > 1} allLabels={allLabels} look={look} grouped={grouped} fns={rowFns} />
           {!next && !search && !isUnified && (folder.olderOnServer ?? 0) > 0 && filter === "all" && (
             <div className="older-footer">
               <Icon name="clock" size={18} />

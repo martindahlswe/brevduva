@@ -47,6 +47,24 @@ All notable changes to Brevduva are documented here. The format follows
 - **No suggested replies to mail nobody answers.** Newsletters, list mail and messages from "no-reply" addresses get
   a summary without suggested replies. When Brevduva's sender checks say a message may be forged, the summary starts
   with a warning and suggests no replies. Summaries saved by an earlier version are made anew when you ask again.
+- **Starting without an account.** If you close account setup before adding an account, the mail view now says there
+  is no account yet and offers Add account, instead of a list that seems to load forever.
+- **"Inbox" is called Inbox.** In English the sidebar and search results showed the server's own "INBOX"; they now
+  say Inbox, as the list header already did.
+- **Invitations when no calendar is set up.** The invitation banner pointed to a settings section that only appears
+  once a calendar is connected. It now says to set up a calendar under Calendars and contacts, with a button that
+  opens it. An invitation's calendar part is listed as invite.ics instead of "attachment-1".
+- **The keyboard shortcuts list is easier to read.** It opens at the top, puts "or" between a command's other
+  shortcuts, gives descriptions room so they no longer wrap word by word, and no longer runs under its footer.
+- **Split inbox tabs fit.** At the usual window size the last tab (Screener, or Important) was cut off.
+- **Filters say what "Switch on" does.** Before your filters are in use, the page says your mail server isn't using
+  them yet, and the button reads "Switch on filters". The Security list in the filter server settings is no longer
+  cut off.
+- **Smaller fixes.** Right-clicking a message no longer selects a word of its subject. The search box's tips no longer
+  take a stop each when you press Tab. With one account, VIPs, Starred and Unread no longer show the account on every
+  row. An account named by its address shows the address once in Settings. The calendar settings say "Servers"
+  instead of "Other servers" when there is no Nextcloud above. The add-a-task field shows one focus ring, not two.
+  Icon-only menu buttons (Filter, View, Sort and others) have names for screen readers.
 
 ## [1.3.7] - 2026-12-16
 
