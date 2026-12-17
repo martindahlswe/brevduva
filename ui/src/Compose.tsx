@@ -399,7 +399,11 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           attachments: atts.filter((a) => a.id).map((a) => ({ id: a.id!, filename: a.filename, size: a.size, contentType: "" })), draftUid: draft, security: wants ? sec : undefined, readReceipt, followUp: followUp ?? undefined },
       });
       onClose();
-    } catch (e: any) { setErr(e.message?.includes("Invalid input") || e.message?.includes(serverText("Invalid input")) ? t("Check the recipients: at least one valid address is required.") : e.message); }
+    } catch (e: any) {
+      setErr(e.message?.includes("Invalid input") || e.message?.includes(serverText("Invalid input")) ? t("Check the recipients: at least one valid address is required.") : e.message);
+      // not sent: the draft is saved now, and the line beside the buttons says whether that worked
+      if (hasContent()) { dirty.current = true; void saveDraft(); }
+    }
     setBusy(false);
   };
 

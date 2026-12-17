@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::mail::compose::{self, Attachment, Outgoing, Recipient};
+use crate::mail::imap::ImapError;
 use crate::mail::{body, mdn, sanitize, smtp};
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::shared_senders::Fallback;
@@ -460,13 +461,19 @@ impl Core {
     }
 
     /// SMTP delivery, then a copy in Sent (unless the provider files one itself). `delivered` runs as soon as the server
-    /// has taken the message, before the copy is saved.
+    /// has taken the message, before the copy is saved. A copy that could not be saved doesn't make it fail (the
+    /// message went): the user is told in a note.
     pub(crate) async fn deliver(&self, account_id: &str, p: &Prepared, delivered: impl AsyncFnOnce() -> Result<(), Error>) -> Result<(), Error> {
-        self.deliver_parts(account_id, p, false, |_| std::future::ready(()), delivered).await
+        if let Some(u) = self.deliver_parts(account_id, p, false, |_| std::future::ready(()), delivered).await? {
+            self.tell_copy_not_saved(account_id, u, false);
+        }
+        Ok(())
     }
 
     /// [`Core::deliver`] in parts: the main transaction (skipped when `main_sent`: an earlier try sent it), then each
-    /// Bcc copy, `sent` told of each that went, so that a try after a failure sends only what didn't go.
+    /// Bcc copy, `sent` told of each that went, so that a try after a failure sends only what didn't go. Once all
+    /// went it is a success, also when no copy could be kept: then the copy that wasn't saved is returned, for the
+    /// caller to keep the draft and tell the user ([`Core::tell_copy_not_saved`]).
     pub(crate) async fn deliver_parts<F: Future<Output = ()>>(
         &self,
         account_id: &str,
@@ -474,7 +481,7 @@ impl Core {
         main_sent: bool,
         sent: impl Fn(Part) -> F,
         delivered: impl AsyncFnOnce() -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Unsaved>, Error> {
         let (imap, smtp_server) = self.account_servers(account_id).await?;
         if !p.to.is_empty() && !main_sent {
             let r = smtp::send(&smtp_server, &p.from, &p.to, &p.raw).await;
@@ -489,21 +496,21 @@ impl Core {
         }
         delivered().await?;
         if auto_saves_sent(&smtp_server.host) {
-            return Ok(());
+            return Ok(None);
         }
+        self.save_sent_copy(account_id, &imap, p).await
+    }
+
+    /// The copy of a message that went, in the sender address's own Sent folder or else in yours. Never fails: what
+    /// couldn't be saved is returned (the message itself went, so the send is not a failure).
+    async fn save_sent_copy(&self, account_id: &str, imap: &crate::mail::Server, p: &Prepared) -> Result<Option<Unsaved>, Error> {
         // the sender address's own place for sent mail (a shared mailbox's Sent), if it has one and may be used
         let wanted = self.sent_folder_for(account_id, &p.from).await?;
         let mut moved: Option<(String, Fallback)> = None;
         if let Some(path) = wanted {
-            match self.may_save_sent_in(account_id, &imap, &path).await {
+            match self.may_save_sent_in(account_id, imap, &path).await {
                 Ok(()) => {
-                    let saved = async {
-                        let mut s = self.imap_session(&imap).await?;
-                        let r = s.append(&path, &["\\Seen"], &p.raw).await;
-                        self.imap_done(&imap, s).await;
-                        r
-                    }
-                    .await;
+                    let saved = self.append_now(imap, &path, &["\\Seen"], &p.raw).await;
                     match saved {
                         Ok(_) => {
                             let (a, fp) = (account_id.to_string(), path.clone());
@@ -512,7 +519,7 @@ impl Core {
                             if let Some(fid) = fid {
                                 self.sync_soon(fid);
                             }
-                            return Ok(());
+                            return Ok(None);
                         }
                         Err(e) => {
                             crate::note!("a sent copy could not be saved in the sender address's folder: {e}");
@@ -528,20 +535,35 @@ impl Core {
             .read(move |c| c.query_row("select id, path from folders where account_id = ?1 and special_use = '\\Sent'", [&a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
             .await?;
         let Some((sent_id, path)) = sent else {
-            if let Some((folder, why)) = moved {
-                self.tell_sent_copy_moved(account_id, &folder, why, false);
-            }
-            return Ok(());
+            // no Sent of your own to fall back on
+            return Ok(moved.map(|(folder, why)| Unsaved { folder, reason: why.word(), error: None }));
         };
-        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
-        let r = s.append(&path, &["\\Seen"], &p.raw).await;
-        self.imap_done(&imap, s).await;
-        if let Some((folder, why)) = moved {
-            self.tell_sent_copy_moved(account_id, &folder, why, r.is_ok());
+        match self.append_now(imap, &path, &["\\Seen"], &p.raw).await {
+            Ok(_) => {
+                if let Some((folder, why)) = moved {
+                    self.tell_sent_copy_moved(account_id, &folder, why, true);
+                }
+                self.sync_soon(sent_id);
+                Ok(None)
+            }
+            Err(e) => {
+                let error = crate::sync::refused(e).to_string();
+                crate::note!("a sent message's copy could not be saved in {path}: {error}");
+                Ok(Some(match moved {
+                    Some((folder, why)) => Unsaved { folder, reason: why.word(), error: Some(error) },
+                    None => Unsaved { folder: path, reason: Fallback::Failed.word(), error: Some(error) },
+                }))
+            }
         }
-        r.map_err(crate::sync::refused)?;
-        self.sync_soon(sent_id);
-        Ok(())
+    }
+
+    /// Saves a message in `path` (APPEND) on a connection checked first, once more on a new one when it broke before
+    /// the message was sent ([`Core::imap_append`]).
+    pub(crate) async fn append_now(&self, imap: &crate::mail::Server, path: &str, flags: &[&str], raw: &[u8]) -> Result<Option<u32>, ImapError> {
+        let mut s = self.imap_session_to_save(imap).await?;
+        let r = self.imap_append(imap, &mut s, path, flags, raw).await;
+        self.imap_done(imap, s).await;
+        r
     }
 
     /// Syncs a folder in the background.
@@ -592,17 +614,35 @@ impl Core {
             let q = self.queue_outbox(account_id, &prepared, &m.subject, store::now_ms() + delay * 1000, draft_uid, follow_up).await?;
             return Ok(json!({ "ok": true, "queued": true, "outboxId": q.0, "sendAt": q.1 }));
         }
-        self.deliver(account_id, &prepared, async || {
-            if let Some(due) = follow_up {
-                self.remember_follow_up(account_id, &prepared.message_id, &m.subject, &prepared.to, store::now_ms(), due).await;
+        let went = std::sync::atomic::AtomicBool::new(false);
+        let unsaved = self
+            .deliver_parts(
+                account_id,
+                &prepared,
+                false,
+                |_| {
+                    went.store(true, std::sync::atomic::Ordering::SeqCst);
+                    std::future::ready(())
+                },
+                async || {
+                    if let Some(due) = follow_up {
+                        self.remember_follow_up(account_id, &prepared.message_id, &m.subject, &prepared.to, store::now_ms(), due).await;
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|e| not_sent(e, went.load(std::sync::atomic::Ordering::SeqCst)))?;
+        match unsaved {
+            // no copy of what was sent anywhere: the draft stays as one
+            Some(u) => self.tell_copy_not_saved(account_id, u, draft_uid.is_some()),
+            None => {
+                if let Some(uid) = draft_uid
+                    && let Err(e) = self.delete_draft(account_id, uid).await
+                {
+                    crate::note!("could not remove sent draft: {e}");
+                }
             }
-            Ok(())
-        })
-        .await?;
-        if let Some(uid) = draft_uid
-            && let Err(e) = self.delete_draft(account_id, uid).await
-        {
-            crate::note!("could not remove sent draft: {e}");
         }
         Ok(json!({ "ok": true }))
     }
@@ -670,10 +710,10 @@ impl Core {
         }
         let kept = self.kept_uidvalidity(fid).await?;
         let (imap, _) = self.account_servers(account_id).await?;
-        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
+        let mut s = self.imap_session_to_save(&imap).await.map_err(crate::sync::refused)?;
         let mid = message_id.clone();
         let r = async {
-            let appended = s.append(&path, &["\\Draft", "\\Seen"], &raw).await?;
+            let appended = self.imap_append(&imap, &mut s, &path, &["\\Draft", "\\Seen"], &raw).await?;
             let sel = s.select(&path).await?;
             let uid = match appended {
                 Some(u) => Some(u),
@@ -927,11 +967,36 @@ impl Core {
     }
 }
 
+/// The copy of a sent message that could not be kept anywhere: the folder it was meant for, why ("missing",
+/// "rights", "failed"), and the server's or connection's error when there was one.
+#[derive(Debug)]
+pub(crate) struct Unsaved {
+    pub(crate) folder: String,
+    pub(crate) reason: &'static str,
+    pub(crate) error: Option<String>,
+}
+
 /// A part of a delivery that went: the main transaction (To and Cc, or everyone), or the copy for one Bcc recipient.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Part {
     Main,
     Copy(String),
+}
+
+/// Said after a send that failed before anything went.
+pub(crate) const NOT_SENT: &str = "The message was not sent.";
+/// Said after a send that failed once some recipients had it (a Bcc copy of its own failed).
+pub(crate) const PARTLY_SENT: &str = "It went to some of the recipients, but not all: check Sent before sending it again.";
+
+/// A failed send in words that say whether the message went: nothing went (`went` false, and the outgoing server
+/// didn't leave it in doubt), or only part.
+pub(crate) fn not_sent(e: Error, went: bool) -> Error {
+    match e {
+        Error::Refused(why, m) if !m.contains(smtp::MAYBE_SENT) => {
+            Error::Refused(why, format!("{} {}", m.trim_end(), if went { PARTLY_SENT } else { NOT_SENT }))
+        }
+        e => e,
+    }
 }
 
 /// A send's result as the core's error. The outgoing server not reached with no network is waited for; but when the

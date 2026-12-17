@@ -1,20 +1,26 @@
-import { t } from "./i18n.ts";
+import { serverText, t } from "./i18n.ts";
 import { folderPath, sortFolders } from "./api.ts";
 
 /** A toast as ui.tsx shows it (kept here so this file stays free of the page's components, for the tests). */
 type ToastInput = { message: string; kind?: "info" | "error" | "success"; ttl?: number };
 
-/** The core's word that a sent message's copy couldn't go to its sender address's own Sent folder (a shared mailbox's). */
-export interface SentCopyEvent { type: "sentCopy"; accountId: string; folder: string; reason: "missing" | "rights" | "failed" | string; saved: boolean }
+/**
+ * The core's word that a sent message's copy couldn't go where it should: its sender address's own Sent folder (a
+ * shared mailbox's), when it is in yours instead (`saved`); or nowhere, with the server's or connection's `error` when
+ * there was one, and `draftKept` when the draft stays in Drafts as the copy.
+ */
+export interface SentCopyEvent { type: "sentCopy"; accountId: string; folder: string; reason: "missing" | "rights" | "failed" | string; saved: boolean; error?: string; draftKept?: boolean }
 
-/** The short note shown for it: where the copy is (your own Sent, or nowhere when you have none) and why. */
+/** The short note shown for it: that the message went, where the copy is (or that there is none, and why) and where the draft is. */
 export function sentCopyNote(e: SentCopyEvent): ToastInput {
   const why = e.reason === "missing" ? t("that folder isn't on the server")
     : e.reason === "rights" ? t("you may not add mail to that folder")
     : t("the server didn't take it");
-  return e.saved
-    ? { kind: "info", ttl: 12000, message: t("Sent. The copy is in your own Sent folder, not in {folder}: {why}.", { folder: e.folder, why }) }
-    : { kind: "info", ttl: 20000, message: t("Sent, but no copy was saved: {why} ({folder}).", { folder: e.folder, why }) };
+  if (e.saved) return { kind: "info", ttl: 12000, message: t("Sent. The copy is in your own Sent folder, not in {folder}: {why}.", { folder: e.folder, why }) };
+  const none = e.error
+    ? t("Sent, but the copy could not be saved in {folder}. {error}", { folder: e.folder, error: serverText(e.error) })
+    : t("Sent, but no copy was saved: {why} ({folder}).", { folder: e.folder, why });
+  return { kind: "info", ttl: 20000, message: e.draftKept ? `${none} ${t("Your draft stays in Drafts as a copy.")}` : none };
 }
 
 type FolderLike = { path: string; delimiter: string | null; specialUse: string | null; selectable: boolean; namespace?: string; rights?: string | null };

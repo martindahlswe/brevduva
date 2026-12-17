@@ -25,8 +25,18 @@ pub enum Event {
     /// The account's mail server asked for these words to be shown to the user (an IMAP [ALERT]): each once.
     Alert { account_id: String, text: String },
     /// A message was sent, but its copy couldn't go to the folder its sender address keeps sent mail in (`reason`:
-    /// "missing", "rights" or "failed"): it went to your own Sent (`saved`), or nowhere when you have none.
-    SentCopy { account_id: String, folder: String, reason: String, saved: bool },
+    /// "missing", "rights" or "failed"): it went to your own Sent (`saved`), or nowhere. Not saved anywhere, `error`
+    /// says why when the server or the connection failed, and `draft_kept` that its draft stays in Drafts.
+    SentCopy {
+        account_id: String,
+        folder: String,
+        reason: String,
+        saved: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        draft_kept: bool,
+    },
 }
 
 #[cfg(test)]
@@ -52,8 +62,19 @@ mod tests {
             json!({ "type": "alert", "accountId": "4", "text": "Maintenance tonight" })
         );
         assert_eq!(
-            j(Event::SentCopy { account_id: "5".into(), folder: "Shared/support/Sent".into(), reason: "rights".into(), saved: true }),
+            j(Event::SentCopy { account_id: "5".into(), folder: "Shared/support/Sent".into(), reason: "rights".into(), saved: true, error: None, draft_kept: false }),
             json!({ "type": "sentCopy", "accountId": "5", "folder": "Shared/support/Sent", "reason": "rights", "saved": true })
+        );
+        assert_eq!(
+            j(Event::SentCopy {
+                account_id: "5".into(),
+                folder: "Sent".into(),
+                reason: "failed".into(),
+                saved: false,
+                error: Some("The connection was lost.".into()),
+                draft_kept: true
+            }),
+            json!({ "type": "sentCopy", "accountId": "5", "folder": "Sent", "reason": "failed", "saved": false, "error": "The connection was lost.", "draftKept": true })
         );
     }
 }

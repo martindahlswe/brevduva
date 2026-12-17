@@ -355,18 +355,26 @@ impl Core {
                     }
                 }
             };
-            self.deliver_parts(&r.account_id, &p, r.main_sent, part_sent, async || {
-                flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                self.read(move |c| c.execute("update outbox set status = 'sent', raw = null, copies = null where id = ?1 and status = 'sending'", [id])).await?;
-                self.follow_up_sent(id).await;
-                if let Some(uid) = draft
-                    && let Err(e) = self.delete_draft(&account, uid).await
-                {
-                    crate::note!("could not remove sent draft: {e}");
+            let unsaved = self
+                .deliver_parts(&r.account_id, &p, r.main_sent, part_sent, async || {
+                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    self.read(move |c| c.execute("update outbox set status = 'sent', raw = null, copies = null where id = ?1 and status = 'sending'", [id])).await?;
+                    self.follow_up_sent(id).await;
+                    Ok(())
+                })
+                .await?;
+            match unsaved {
+                // no copy of what was sent anywhere: the draft stays as one
+                Some(u) => self.tell_copy_not_saved(&account, u, draft.is_some()),
+                None => {
+                    if let Some(uid) = draft
+                        && let Err(e) = self.delete_draft(&account, uid).await
+                    {
+                        crate::note!("could not remove sent draft: {e}");
+                    }
                 }
-                Ok(())
-            })
-            .await
+            }
+            Ok(())
         };
         let result = match tokio::time::timeout(SEND_DEADLINE, attempt).await {
             Ok(r) => r,
@@ -579,6 +587,58 @@ mod tests {
             }
         });
         (port, took, dates)
+    }
+
+    /// A message that went but whose copy the mail server didn't save (the "failed to write whole buffer" report: the
+    /// copy in Sent failed after the message was delivered) is sent: no error in the composer that would make the user
+    /// send it again. The draft stays in Drafts as the copy, and a note says both.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_that_went_is_sent_even_when_its_copy_is_not_saved() {
+        use crate::pool::tests::{SaveScript, saving_server};
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (smtp_port, took, _) = fake_smtp("").await;
+        let (imap_port, imap, _) = saving_server(SaveScript { refuse_append: true, ..Default::default() }).await;
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', ?3, 'none', 'u', ?1, '127.0.0.1', ?2, 'none', 'u', ?1, 0)",
+                params![pw, smtp_port, imap_port],
+            )?;
+            c.execute("insert into identities (id, account_id, name, email, is_default, created_at) values ('i', 'a', 'Me', 'me@x.test', 1, 0)", [])?;
+            c.execute("insert into folders (account_id, path, name, special_use) values ('a', 'Sent', 'Sent', '\\Sent'), ('a', 'Drafts', 'Drafts', '\\Drafts')", [])
+        })
+        .await
+        .unwrap();
+        let mut events = core.events();
+        let r = core.send("a", json!({ "to": ["bo@x.test"], "subject": "Report", "text": "Attached.", "draftUid": 7 })).await.unwrap();
+        assert_eq!(r, json!({ "ok": true }));
+        assert_eq!(*took.lock().unwrap(), [vec!["bo@x.test".to_string()]]);
+        let told = loop {
+            match tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("a note").unwrap() {
+                Event::SentCopy { folder, saved, error, draft_kept, .. } => break (folder, saved, error, draft_kept),
+                _ => continue,
+            }
+        };
+        assert_eq!((told.0.as_str(), told.1, told.3), ("Sent", false, true));
+        assert!(told.2.as_deref().is_some_and(|e| e.contains("internal error")), "{:?}", told.2);
+        // the draft was not deleted: nothing but the copy was asked of the mail server
+        let commands = imap.commands.lock().unwrap().clone();
+        assert!(commands.iter().all(|c| ["AUTHENTICATE", "LOGIN", "ID", "CAPABILITY", "NOOP", "APPEND", "UNSELECT", "LOGOUT"].contains(&c.as_str())), "{commands:?}");
+        assert_eq!(commands.iter().filter(|c| *c == "APPEND").count(), 1, "{commands:?}");
+    }
+
+    #[test]
+    fn a_failed_send_says_whether_it_went() {
+        use crate::compose::{NOT_SENT, PARTLY_SENT, not_sent};
+        let lost = || Error::Refused(Refusal::Lost, "The outgoing mail server could not be reached.".into());
+        assert_eq!(not_sent(lost(), false).to_string(), format!("The outgoing mail server could not be reached. {NOT_SENT}"));
+        assert_eq!(not_sent(lost(), true).to_string(), format!("The outgoing mail server could not be reached. {PARTLY_SENT}"));
+        // in doubt already: said as it is
+        let maybe = Error::Refused(Refusal::Unavailable, format!("The connection was lost. {MAYBE_SENT}"));
+        assert_eq!(not_sent(maybe, false).to_string(), format!("The connection was lost. {MAYBE_SENT}"));
     }
 
     /// A message that waited (send later) goes with the Date of when it actually went, not of when it was written; a
