@@ -912,11 +912,13 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   // dragging a selected row drags the whole selection onto a folder in the sidebar
   const dragPayload = (m: MessageItem, key: string) => {
     if (checked.has(key) && checked.size > 1 && !wholeFolder) {
+      const accts = new Set(selectedItems.map(acctOf));
       return { type: BULK, data: JSON.stringify({
         messageIds: selectedItems.filter((i) => !(threadMode && i.threadId)).map((i) => i.id),
-        threadIds: selectedItems.filter((i) => threadMode && i.threadId).map((i) => i.threadId), folderId: folder.id }) };
+        threadIds: selectedItems.filter((i) => threadMode && i.threadId).map((i) => i.threadId), folderId: folder.id }),
+        accountId: accts.size === 1 ? [...accts][0]! : null };
     }
-    return { type: MESSAGE, data: m.id };
+    return { type: MESSAGE, data: m.id, accountId: acctOf(m) };
   };
 
   // ---- keyboard ----
@@ -1031,7 +1033,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       openRow(index);
     },
     toggle: toggleRow, context: onRowContext, hover: prefetchSoon, leave: () => clearTimeout(hoverTimer.current),
-    drag: (e, m, key) => { const d = dragPayload(m, key); e.dataTransfer.setData(d.type, d.data); e.dataTransfer.effectAllowed = "move"; startMailDrag(d.type, d.data); },
+    drag: (e, m, key) => { const d = dragPayload(m, key); e.dataTransfer.setData(d.type, d.data); e.dataTransfer.effectAllowed = "move"; startMailDrag(d.type, d.data, d.accountId); },
     unsubscribe: (m) => { unsubscribeRow(m.id, dialog, toast); },
   };
   const rowFns = useMemo<RowFns>(() => ({

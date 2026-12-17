@@ -6,6 +6,16 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Drag a folder onto another to put it inside.** In the sidebar you can now drag one of your folders onto another
+  folder to make it a subfolder there, and drag it onto the account's name to bring it back to the top level. Its
+  subfolders and mail come along, filters that file into it follow it, and the message that says it moved has Undo.
+  A closed folder opens when you hold a drag over it. Inbox, Sent, Drafts, Trash and the other special folders stay
+  where they are, a folder cannot go into itself or one of its own subfolders, and folders go into Inbox, Archive or
+  your own folders but not into Drafts, Sent, Junk or Trash (use Delete folder for that). Without a mouse, the
+  folder's menu (right-click, the menu key or Shift+F10) has **Move folder to**, with the same places.
+
 ### Fixed
 
 - **Mail with an attachment no longer fails with "The connection to the mail server was lost (failed to write whole
@@ -20,6 +30,9 @@ All notable changes to Brevduva are documented here. The format follows
 - **Saving a draft or a sent copy survives a connection the server just closed.** A kept connection is checked
   before a message is saved on it, and a save cut off before the message was sent is tried once more on a new
   connection. A save cut off later is not repeated, so no copy is saved twice.
+- **Mail dragged from All inboxes is only dropped on folders of its own account.** A message from one account could
+  be dropped on another account's folder, which the mail server then refused with an unclear error. Such a folder no
+  longer takes the drop.
 
 ## [1.3.8] - 2026-12-17
 
