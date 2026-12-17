@@ -14,7 +14,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, watch};
 
-use crate::mail::imap::{Session, Term};
+use crate::mail::imap::Term;
 use crate::store::rusqlite::{self, params, params_from_iter, types::Value};
 use crate::threads::READABLE;
 use crate::{Core, Error, Event, Refusal, store};
@@ -592,7 +592,7 @@ impl Core {
         }
         let (imap, _) = self.account_servers(account).await?;
         let started = Instant::now();
-        let mut s = Session::open(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
+        let mut s = self.imap_session(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
         folders.sort_by_key(|f| std::cmp::Reverse(f.5));
         let result: Result<(), Error> = async {
             for (fid, path, _, _, window_start, _, kept) in &folders {
@@ -679,7 +679,7 @@ impl Core {
             Ok(())
         }
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         result?;
         if stale() {
             res.stopped = true; // replaced before the last folder was done: not remembered as complete
@@ -745,7 +745,7 @@ impl Core {
                 .await?;
             let (imap, _) = self.account_servers(account_id).await?;
             let started = Instant::now();
-            let mut s = Session::open(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
+            let mut s = self.imap_session(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
             let mut pairs: Vec<String> = Vec::new();
             let r: Result<(), Error> = async {
                 for (fid, path, kept) in &scope {
@@ -781,7 +781,7 @@ impl Core {
                 Ok(())
             }
             .await;
-            s.logout().await;
+            self.imap_done(&imap, s).await;
             r?;
             if partial {
                 notes.push("Searched part of the mailbox before the time limit. Narrow it with in: or this-folder scope.".into());

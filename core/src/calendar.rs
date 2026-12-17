@@ -27,6 +27,9 @@ const CALENDAR_TYPE: &str = "text/calendar; charset=utf-8";
 const BATCH: usize = 50;
 /// A copy younger than this is shown as it is.
 pub(crate) const FRESH_MS: i64 = 60_000;
+/// A calendar or address book whose sync-token or CTag says nothing changed is still listed whole this often, in case
+/// a server's token doesn't follow every change.
+pub(crate) const FULL_EVERY: Duration = Duration::from_secs(3600);
 /// How long the view waits for a copy to be brought up to date (one never made is waited for).
 pub(crate) const VIEW_WAIT: Duration = Duration::from_secs(4);
 const DAY_MS: i64 = 86_400_000;
@@ -49,6 +52,10 @@ pub(crate) struct CalSyncs {
     outboxes: Mutex<HashMap<String, (Instant, Option<String>)>>,
     /// What servers said of people's busy times lately: by address and range; None when no server knew them.
     free_busy: Mutex<HashMap<String, (Instant, Known)>>,
+    /// Each calendar's sync-token or CTag at its last full sync (client::collection_state), by calendar id, and the
+    /// invitation calendars' at their last answer check, by "answers:<account>": the same value now means nothing
+    /// changed, so nothing is listed. Kept in memory only: after a restart the first sync lists everything once.
+    pub(crate) states: Mutex<HashMap<String, (String, Instant)>>,
 }
 
 /// Someone's busy times as a server answered them; None when no server knew them.
@@ -272,6 +279,15 @@ impl Core {
         };
         // what was changed here while offline goes first
         self.replay_dav(&cal.id, &c).await.map_err(down)?;
+        // asked first whether anything changed: a few hundred bytes instead of every event's ETag
+        let state = client::collection_state(&c, &cal.url).await.map_err(down)?;
+        let known = self.cal_syncs.states.lock().unwrap_or_else(|p| p.into_inner()).get(&cal.id).filter(|(_, at)| at.elapsed() < FULL_EVERY).map(|(s, _)| s.clone());
+        if state.is_some() && state == known {
+            let (id, now) = (cal.id.clone(), store::now_ms());
+            self.read(move |db| db.execute("update dav_collections set calendar_synced_at = ?2, last_error = null where id = ?1", params![id, now])).await?;
+            self.mark_up(&key(&cal.id));
+            return Ok(());
+        }
         let remote = client::list_etags(&c, &cal.url, "calendar").await.map_err(down)?;
         let id = cal.id.clone();
         let (have, pending): (HashMap<String, String>, HashSet<String>) = self
@@ -310,6 +326,13 @@ impl Core {
             tx.commit()
         })
         .await?;
+        // the state from before the listing: a change during it shows as another state next time
+        let mut states = self.cal_syncs.states.lock().unwrap_or_else(|p| p.into_inner());
+        match state {
+            Some(s) => states.insert(cal.id.clone(), (s, Instant::now())),
+            None => states.remove(&cal.id),
+        };
+        drop(states);
         self.mark_up(&key(&cal.id));
         Ok(())
     }

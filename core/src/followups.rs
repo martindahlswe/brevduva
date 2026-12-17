@@ -14,7 +14,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::compose::In;
-use crate::mail::imap::Session;
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Event, Refusal, store};
 
@@ -302,7 +301,7 @@ impl Core {
         let kept: Option<i64> = self.read(move |c| c.query_row("select uidvalidity from folders where id = ?1", [fid], |r| r.get(0))).await.map_err(Missed::Later)?;
         let (imap, _) = self.account_servers(account_id).await.map_err(Missed::Counted)?;
         // not reachable (offline, the server down): tried again without counting
-        let mut s = Session::open(&imap).await.map_err(|e| Missed::Later(crate::sync::refused(e)))?;
+        let mut s = self.imap_session(&imap).await.map_err(|e| Missed::Later(crate::sync::refused(e)))?;
         let r = tokio::time::timeout(std::time::Duration::from_secs(60), async {
             s.select_kept(&path, crate::sync::kept_uidvalidity(kept)).await?;
             let Some(raw) = s.fetch_raw(uid as u32).await? else { return Ok(false) };
@@ -313,7 +312,7 @@ impl Core {
             Ok(true)
         })
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         match r {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return Err(Missed::Counted(Error::Refused(Refusal::NotFound, "The sent message is no longer on the mail server".into()))),

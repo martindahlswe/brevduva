@@ -217,9 +217,21 @@ fn host_of(u: &Url) -> String {
     }
 }
 
+/// One HTTP client for every request, so a connection (and its TLS handshake) is used again by the next request to
+/// the same server instead of a new one each time.
 fn client() -> reqwest::Client {
-    crate::use_ring();
-    reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default()
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            crate::use_ring();
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(2)
+                .build()
+                .unwrap_or_default()
+        })
+        .clone()
 }
 
 /// One request; redirects are followed (for /.well-known) only on the same origin (scheme, host and port).
@@ -777,6 +789,26 @@ pub async fn delete_object(c: &Creds, url: &str, etag: Option<&str>) -> Result<(
     Ok(())
 }
 
+/// What the collection says of its own state: its sync-token (RFC 6578) or else its CTag (getctag, which Apple,
+/// Nextcloud, Radicale and most others keep). Either changes whenever anything in the collection does, so the same
+/// value as at the last sync means there is nothing to fetch. None when the server keeps neither (or won't say):
+/// then the collection is listed as before.
+pub async fn collection_state(c: &Creds, collection: &str) -> Result<Option<String>, DavError> {
+    let r = request(c, collection, Request::xml("PROPFIND", "0", propfind("<d:sync-token/><cs:getctag/>"))).await?;
+    if r.status != 207 {
+        return Ok(None);
+    }
+    Ok(state_of(&r.body))
+}
+
+fn state_of(body: &str) -> Option<String> {
+    let all = multistatus(body);
+    let first = all.first()?;
+    [("sync-token", "s:"), ("getctag", "c:")]
+        .iter()
+        .find_map(|(name, mark)| Some(first.text(name)).filter(|t| !t.is_empty()).map(|t| format!("{mark}{t}")))
+}
+
 /// Every object in a collection with its ETag: what changed since the last sync is what has another ETag.
 pub async fn list_etags(c: &Creds, collection: &str, what: &str) -> Result<Vec<(String, String)>, DavError> {
     let mut req = Request::xml("PROPFIND", "1", propfind("<d:getetag/><d:resourcetype/>"));
@@ -850,6 +882,16 @@ pub async fn addressbook_multiget(c: &Creds, book: &str, urls: &[String]) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_collection_state_is_its_sync_token_else_its_ctag() {
+        let both = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:response><d:href>/cal/</d:href><d:propstat><d:prop><d:sync-token>http://x/sync/7</d:sync-token><cs:getctag>"abc"</cs:getctag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
+        assert_eq!(super::state_of(both).as_deref(), Some("s:http://x/sync/7"));
+        let ctag = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:response><d:href>/cal/</d:href><d:propstat><d:prop><cs:getctag>"abc"</cs:getctag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><d:sync-token/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"#;
+        assert_eq!(super::state_of(ctag).as_deref(), Some("c:\"abc\""));
+        let none = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>/cal/</d:href><d:propstat><d:prop><d:sync-token/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"#;
+        assert_eq!(super::state_of(none), None);
+    }
+
     use super::*;
 
     #[test]

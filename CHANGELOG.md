@@ -17,6 +17,18 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Changed
 
+- **Lighter on your mail and calendar servers.** Brevduva now keeps a signed-in connection to your mail server for
+  the next job instead of signing in again for every sync, move or flag change: an account left open signs in a few
+  times an hour instead of about fifty. The regular check that backs up instant new-mail delivery runs every 15
+  minutes while the live connection is up (every minute when it is not). Calendars and address books are asked first
+  whether anything changed, and are only listed in full when something did, at least once an hour; connections to
+  the calendar server are reused. Answers to invitations are checked the same way instead of once a minute for each
+  invitation. New mail still shows within a second, and moving or flagging mail no longer waits for a sign-in.
+- **Large mails are fetched when you open them.** Mails up to 512 KB from the last 30 days are still fetched ahead,
+  so they open at once, also offline. Mails with large attachments are fetched when opened, so a first sync no
+  longer downloads every recent attachment.
+- **Kinder to a busy server.** When the mail server says it is busy or has too many connections, Brevduva waits 5
+  minutes (up to 15) before trying again, and after the computer wakes, accounts catch up a few seconds apart.
 - **Calendars and contacts kept on another server: you decide.** When the server you enter sends calendar and
   contacts requests on to a different server, Brevduva now shows that address and asks whether to use it, with one
   button to go ahead. Your user name and password go there only if you say yes.
