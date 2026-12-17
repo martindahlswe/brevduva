@@ -96,8 +96,25 @@ enum Status {
 
 struct Response {
     status: Status,
+    /// The response code's name ("WARNINGS", "QUOTA/MAXSIZE"…), upper case; empty when there is none.
+    code: String,
+    /// The words after the code.
     text: String,
     lines: Vec<Vec<String>>,
+}
+
+/// A final OK / NO / BYE line after its first word: its response code (in parentheses, RFC 5804 section 1.3) and its
+/// words.
+fn code_and_text(rest: &[String]) -> (String, String) {
+    let mut code = String::new();
+    let mut i = 0;
+    if rest.first().is_some_and(|t| t.starts_with('(')) {
+        // the code may have arguments: up to the token that closes it
+        let end = rest.iter().position(|t| t.ends_with(')')).unwrap_or(rest.len() - 1);
+        code = rest[0].trim_start_matches('(').trim_end_matches(')').to_ascii_uppercase();
+        i = end + 1;
+    }
+    (code, rest[i.min(rest.len())..].join(" "))
 }
 
 pub struct ManageSieve {
@@ -108,10 +125,41 @@ pub struct ManageSieve {
     extensions: Vec<String>,
 }
 
+/// The values of capability `name` in a capability listing (`"SIEVE" "fileinto reject"`), split at spaces; None when
+/// the listing doesn't have it.
+fn capability(lines: &[Vec<String>], name: &str) -> Option<Vec<String>> {
+    let l = lines.iter().find(|l| l.first().is_some_and(|k| k.eq_ignore_ascii_case(name)))?;
+    Some(l.get(1).map(|v| v.split_ascii_whitespace().map(str::to_string).collect()).unwrap_or_default())
+}
+
 /// The extensions named in a capability listing.
 fn extensions_of(lines: &[Vec<String>]) -> Option<Vec<String>> {
-    let l = lines.iter().find(|l| l.first().is_some_and(|k| k.eq_ignore_ascii_case("SIEVE")))?;
-    Some(l.get(1).map(|v| v.split_ascii_whitespace().map(str::to_ascii_lowercase).collect()).unwrap_or_default())
+    capability(lines, "SIEVE").map(|x| x.iter().map(|e| e.to_ascii_lowercase()).collect())
+}
+
+/// How to sign in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mechanism {
+    Plain,
+    Login,
+}
+
+/// The way to sign in from the server's SASL capability (as it stands after STARTTLS, RFC 5804 section 2.2): PLAIN,
+/// else LOGIN. A server that lists no SASL capability, or an empty one, is tried with PLAIN, which every server
+/// that takes passwords has; one that lists only other ways can't be signed in to with a password here.
+fn mechanism(sasl: Option<&[String]>) -> Result<Mechanism, SieveError> {
+    let Some(list) = sasl.filter(|l| !l.is_empty()) else { return Ok(Mechanism::Plain) };
+    let has = |m: &str| list.iter().any(|x| x.eq_ignore_ascii_case(m));
+    if has("PLAIN") {
+        Ok(Mechanism::Plain)
+    } else if has("LOGIN") {
+        Ok(Mechanism::Login)
+    } else {
+        Err(SieveError {
+            status: 400,
+            message: format!("The Sieve server only takes sign-ins this app doesn't offer ({}). Ask your mail provider about a password sign-in for filters.", list.join(", ")),
+        })
+    }
 }
 
 /// Node's name for a connection failure ("ECONNREFUSED"), as NCMail reports it.
@@ -127,6 +175,12 @@ fn code_of(e: &std::io::Error) -> String {
         _ if e.to_string().contains("failed to lookup") || e.to_string().contains("nodename nor servname") => "ENOTFOUND".into(),
         _ => e.to_string(),
     }
+}
+
+/// One logical line of a reply: the final OK / NO / BYE (with its code and words), or another.
+enum Line {
+    Done(Status, String, String),
+    Other(Vec<String>),
 }
 
 enum Parsed {
@@ -152,27 +206,61 @@ impl ManageSieve {
         // the greeting, with the capabilities
         let hello = m.read().await?;
         m.extensions = extensions_of(&hello.lines).unwrap_or_default();
+        let mut sasl = capability(&hello.lines, "SASL");
         if c.security == Security::Starttls {
             m.cmd("STARTTLS", false).await?;
             // nothing may follow the OK before the handshake: the plain stream is taken back as it is
             let Conn::Plain(tcp) = std::mem::replace(&mut m.io, Conn::Gone) else { return Err(err("Could not secure the connection")) };
             m.io = Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?));
             m.buf.clear();
-            // the capabilities again, now over TLS (they may be more than before)
+            // the capabilities again, now over TLS: what was said before the encryption is forgotten (RFC 5804
+            // section 2.2), as it could have been changed on the way; the ways to sign in are often more now
             let hello = m.read().await?;
-            if let Some(x) = extensions_of(&hello.lines) {
-                m.extensions = x;
-            }
+            m.extensions = extensions_of(&hello.lines).unwrap_or_default();
+            sasl = capability(&hello.lines, "SASL");
         }
         if !plain_ok {
             return Err(SieveError { status: 400, message: brevduva_mail::plain_password_refused("filter (Sieve) server", &c.host) });
         }
-        let token = base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", c.username, c.password));
-        let r = m.cmd(&format!("AUTHENTICATE \"PLAIN\" \"{token}\""), true).await?;
-        if r.status != Status::Ok {
+        let ok = match mechanism(sasl.as_deref())? {
+            Mechanism::Plain => {
+                let token = base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", c.username, c.password));
+                m.cmd(&format!("AUTHENTICATE \"PLAIN\" \"{token}\""), true).await?.status == Status::Ok
+            }
+            Mechanism::Login => m.login(&c.username, &c.password).await?,
+        };
+        if !ok {
             return Err(SieveError { status: 400, message: "The mail server did not accept the login for filters".into() });
         }
+        // what the server offers may depend on who signed in: asked again (RFC 5804 section 2.4)
+        let caps = m.cmd("CAPABILITY", true).await?;
+        if caps.status == Status::Ok
+            && let Some(x) = extensions_of(&caps.lines)
+        {
+            m.extensions = x;
+        }
         Ok(m)
+    }
+
+    /// SASL LOGIN (for servers that don't offer PLAIN): the server asks for the user name and then the password, each
+    /// as a base64 string, and the client answers each with one. Whether the server took them.
+    async fn login(&mut self, user: &str, password: &str) -> Result<bool, SieveError> {
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        self.send(b"AUTHENTICATE \"LOGIN\"\r\n").await?;
+        for answer in [user, password] {
+            match self.line().await? {
+                // a challenge: the server waits for the answer
+                Line::Other(_) => self.send(format!("\"{}\"\r\n", b64(answer)).as_bytes()).await?,
+                Line::Done(status, _, _) => return Ok(status == Status::Ok),
+            }
+        }
+        loop {
+            match self.line().await? {
+                Line::Done(status, _, _) => return Ok(status == Status::Ok),
+                // a third challenge: not LOGIN as it is known; cancelled ("*"), and its refusal read
+                Line::Other(_) => self.send(b"\"*\"\r\n").await?,
+            }
+        }
     }
 
     /// One logical line (with any literals) from the buffer.
@@ -265,16 +353,32 @@ impl ManageSieve {
         let mut total = 0;
         let deadline = Instant::now() + read_deadline();
         loop {
+            let (line, used) = self.line_by(deadline).await?;
+            total += used;
+            if lines.len() >= MAX_RESPONSE_LINES || total > MAX_RESPONSE_TOTAL {
+                // the rest of this reply is still coming, so the connection can't be used for more commands
+                let e = err("The Sieve server sent more than a reply can hold");
+                self.closed = Some(e.clone());
+                return Err(e);
+            }
+            match line {
+                Line::Done(status, code, text) => return Ok(Response { status, code, text, lines }),
+                Line::Other(tokens) => lines.push(tokens),
+            }
+        }
+    }
+
+    /// The next logical line, within the read deadline.
+    async fn line(&mut self) -> Result<Line, SieveError> {
+        Ok(self.line_by(Instant::now() + read_deadline()).await?.0)
+    }
+
+    /// The next logical line, and how many bytes it took, by `deadline`.
+    async fn line_by(&mut self, deadline: Instant) -> Result<(Line, usize), SieveError> {
+        loop {
             match self.parse()? {
                 Parsed::Line(tokens, used) => {
                     self.buf.drain(..used);
-                    total += used;
-                    if lines.len() >= MAX_RESPONSE_LINES || total > MAX_RESPONSE_TOTAL {
-                        // the rest of this reply is still coming, so the connection can't be used for more commands
-                        let e = err("The Sieve server sent more than a reply can hold");
-                        self.closed = Some(e.clone());
-                        return Err(e);
-                    }
                     let first = tokens.first().map(|t| t.to_ascii_uppercase()).unwrap_or_default();
                     let status = match first.as_str() {
                         "OK" => Some(Status::Ok),
@@ -282,11 +386,16 @@ impl ManageSieve {
                         "BYE" => Some(Status::Bye),
                         _ => None,
                     };
-                    if let Some(status) = status {
-                        let text = tokens[1..].iter().filter(|t| !t.starts_with('(')).cloned().collect::<Vec<_>>().join(" ");
-                        return Ok(Response { status, text, lines });
-                    }
-                    lines.push(tokens);
+                    return Ok((
+                        match status {
+                            Some(status) => {
+                                let (code, text) = code_and_text(&tokens[1..]);
+                                Line::Done(status, code, text)
+                            }
+                            None => Line::Other(tokens),
+                        },
+                        used,
+                    ));
                 }
                 Parsed::Partial => {
                     if let Some(c) = &self.closed {
@@ -366,13 +475,15 @@ impl ManageSieve {
         format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
     }
 
-    /// The server's own syntax check: its message (line and column) when the script is wrong.
-    pub async fn check(&mut self, script: &str) -> Result<(), SieveError> {
-        self.cmd(&format!("CHECKSCRIPT {}", Self::lit(script)), false).await.map(|_| ())
+    /// The server's own syntax check: its message (line and column) when the script is wrong. A script that is right
+    /// but may not do what it seems gets the server's warnings (RFC 5804's WARNINGS), to show to the user.
+    pub async fn check(&mut self, script: &str) -> Result<Option<String>, SieveError> {
+        self.cmd(&format!("CHECKSCRIPT {}", Self::lit(script)), false).await.map(warnings)
     }
 
-    pub async fn put(&mut self, name: &str, script: &str) -> Result<(), SieveError> {
-        self.cmd(&format!("PUTSCRIPT {} {}", Self::string(name), Self::lit(script)), false).await.map(|_| ())
+    /// Saves a script; the server's warnings about it, as with [`ManageSieve::check`].
+    pub async fn put(&mut self, name: &str, script: &str) -> Result<Option<String>, SieveError> {
+        self.cmd(&format!("PUTSCRIPT {} {}", Self::string(name), Self::lit(script)), false).await.map(warnings)
     }
 
     /// Makes a script the active one; "" switches filtering off.
@@ -385,10 +496,25 @@ impl ManageSieve {
         self.cmd(&format!("DELETESCRIPT {}", Self::string(name)), false).await.map(|_| ())
     }
 
+    /// The capabilities as the server lists them now (CAPABILITY): for tests.
+    #[cfg(test)]
+    async fn capabilities(&mut self) -> Result<Vec<Vec<String>>, SieveError> {
+        Ok(self.cmd("CAPABILITY", false).await?.lines)
+    }
+
     pub async fn close(mut self) {
         let _ = tokio::time::timeout(Duration::from_secs(2), self.send(b"LOGOUT\r\n")).await;
         self.io.shutdown().await;
     }
+}
+
+/// The warnings of an OK with the WARNINGS code (RFC 5804 section 1.3): its words, or a plain sentence when it has none.
+fn warnings(r: Response) -> Option<String> {
+    // the words may come as a literal, with line breaks (Dovecot's do)
+    (r.code == "WARNINGS").then(|| {
+        let text = r.text.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        if text.is_empty() { "The server has warnings about the filters.".to_string() } else { text }
+    })
 }
 
 #[cfg(test)]
@@ -403,6 +529,98 @@ mod tests {
         ];
         assert_eq!(extensions_of(&lines).unwrap(), ["fileinto", "reject", "envelope", "body", "imap4flags"]);
         assert_eq!(extensions_of(&lines[..1]), None);
+    }
+
+    #[test]
+    fn response_codes_and_sign_in_ways() {
+        let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(code_and_text(&t(&["(WARNINGS)", "line 2: redirect may be ignored"])), ("WARNINGS".into(), "line 2: redirect may be ignored".into()));
+        assert_eq!(code_and_text(&t(&["(QUOTA/MAXSIZE)", "Script too big"])), ("QUOTA/MAXSIZE".into(), "Script too big".into()));
+        // a code with an argument (the quoted string is its own token)
+        assert_eq!(code_and_text(&t(&["(TAG", "x1", ")", "done"])), ("TAG".into(), "done".into()));
+        assert_eq!(code_and_text(&t(&["Script is valid."])), (String::new(), "Script is valid.".into()));
+        assert_eq!(code_and_text(&[]), (String::new(), String::new()));
+        let warn = |code: &str, text: &str| warnings(Response { status: Status::Ok, code: code.into(), text: text.into(), lines: Vec::new() });
+        assert_eq!(warn("WARNINGS", "line 2: x").as_deref(), Some("line 2: x"));
+        assert_eq!(warn("WARNINGS", "line 2: x\r\nline 3: y\r\n").as_deref(), Some("line 2: x line 3: y"));
+        assert_eq!(warn("WARNINGS", "").as_deref(), Some("The server has warnings about the filters."));
+        assert_eq!(warn("", "Script is valid."), None);
+
+        let list = |v: &[&str]| t(v);
+        assert_eq!(mechanism(Some(&list(&["SCRAM-SHA-256", "PLAIN", "LOGIN"]))).unwrap(), Mechanism::Plain);
+        assert_eq!(mechanism(Some(&list(&["login"]))).unwrap(), Mechanism::Login);
+        assert_eq!(mechanism(None).unwrap(), Mechanism::Plain);
+        assert_eq!(mechanism(Some(&[])).unwrap(), Mechanism::Plain);
+        let e = mechanism(Some(&list(&["GSSAPI", "OAUTHBEARER"]))).unwrap_err();
+        assert_eq!((e.status, e.message.as_str()), (400, "The Sieve server only takes sign-ins this app doesn't offer (GSSAPI, OAUTHBEARER). Ask your mail provider about a password sign-in for filters."));
+        let caps = vec![t(&["SASL", "PLAIN LOGIN"]), t(&["SIEVE", "FileInto vacation"])];
+        assert_eq!(capability(&caps, "sasl").unwrap(), ["PLAIN", "LOGIN"]);
+        assert_eq!(extensions_of(&caps).unwrap(), ["fileinto", "vacation"]);
+    }
+
+    /// A server that offers only LOGIN is signed in to with it; the capabilities are asked for again after signing
+    /// in (they may be more for the user), and a saved script's warnings come back.
+    #[tokio::test]
+    async fn signs_in_as_offered_and_reads_capabilities_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            s.write_all(b"\"IMPLEMENTATION\" \"Test\"\r\n\"SASL\" \"LOGIN\"\r\n\"SIEVE\" \"fileinto\"\r\nOK \"ready\"\r\n").await.unwrap();
+            let mut got = Vec::new();
+            let answers: [&[u8]; 6] = [
+                b"\"VXNlcm5hbWU6\"\r\n",
+                b"{12}\r\nUGFzc3dvcmQ6\r\n",
+                b"OK \"Logged in.\"\r\n",
+                b"\"IMPLEMENTATION\" \"Test\"\r\n\"SIEVE\" \"fileinto vacation\"\r\nOK \"Capability completed.\"\r\n",
+                b"OK (WARNINGS) \"line 3: the redirect may be ignored\"\r\n",
+                b"OK \"Script is valid.\"\r\n",
+            ];
+            for answer in answers {
+                // one line from the client (none of these carry a literal)
+                let mut line = Vec::new();
+                while !line.ends_with(b"\r\n") {
+                    let mut b = [0u8; 1];
+                    s.read_exact(&mut b).await.unwrap();
+                    line.push(b[0]);
+                }
+                got.extend_from_slice(&line);
+                if line.starts_with(b"PUTSCRIPT") || line.starts_with(b"CHECKSCRIPT") {
+                    // the literal's bytes
+                    let n: usize = String::from_utf8_lossy(&line).split('{').nth(1).unwrap().split('+').next().unwrap().parse().unwrap();
+                    let mut body = vec![0u8; n + 2];
+                    s.read_exact(&mut body).await.unwrap();
+                }
+                s.write_all(answer).await.unwrap();
+            }
+            String::from_utf8(got).unwrap()
+        });
+        let c = SieveConn { host: "127.0.0.1".into(), port, security: Security::None, username: "u41".into(), password: "test".into() };
+        let mut m = ManageSieve::open(&c).await.unwrap();
+        assert_eq!(m.extensions(), ["fileinto", "vacation"]);
+        assert_eq!(m.put("x", "keep;\r\n").await.unwrap().as_deref(), Some("line 3: the redirect may be ignored"));
+        assert_eq!(m.check("keep;\r\n").await.unwrap(), None);
+        let sent = server.await.unwrap();
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        assert!(sent.starts_with(&format!("AUTHENTICATE \"LOGIN\"\r\n\"{}\"\r\n\"{}\"\r\nCAPABILITY\r\nPUTSCRIPT", b64("u41"), b64("test"))), "{sent}");
+    }
+
+    /// A server that lists only ways to sign in this app doesn't have is not sent the password at all.
+    #[tokio::test]
+    async fn no_password_for_unknown_sign_in_ways() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            s.write_all(b"\"SASL\" \"GSSAPI\"\r\n\"SIEVE\" \"fileinto\"\r\nOK\r\n").await.unwrap();
+            let mut rest = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_millis(300), s.read_to_end(&mut rest)).await;
+            rest
+        });
+        let c = SieveConn { host: "127.0.0.1".into(), port, security: Security::None, username: "u41".into(), password: "test".into() };
+        let e = ManageSieve::open(&c).await.err().expect("refused");
+        assert!(e.message.contains("(GSSAPI)"), "{}", e.message);
+        assert!(server.await.unwrap().is_empty());
     }
 
     #[test]
@@ -499,6 +717,27 @@ mod live {
         m.delete(name).await.unwrap();
         assert!(!m.list().await.unwrap().iter().any(|(n, _)| n == name));
         println!("extensions: {:?}", m.extensions());
+        assert!(!m.capabilities().await.unwrap().is_empty());
+        m.close().await;
+    }
+
+    /// Dovecot's warnings reach the caller (a script it takes but corrects), and a script without any has none. The
+    /// capabilities after signing in are the signed-in ones (Dovecot adds MAXREDIRECTS then).
+    #[tokio::test]
+    #[ignore = "needs the test stack (testing/)"]
+    async fn warnings_and_capabilities_after_sign_in() {
+        let c = SieveConn { host: "127.0.0.1".into(), port: 14190, security: Security::None, username: "u42@example.test".into(), password: "test".into() };
+        let mut m = ManageSieve::open(&c).await.unwrap();
+        assert!(m.capabilities().await.unwrap().iter().any(|l| l.first().is_some_and(|k| k == "MAXREDIRECTS")));
+        let odd = "require \"vacation\";\r\nvacation :days 0 \"Away\";\r\n";
+        let w = m.check(odd).await.unwrap().expect("a warning");
+        assert!(w.starts_with("line 2: warning:") && !w.contains('\n'), "{w}");
+        let name = "brevduva-live-warnings";
+        assert!(m.put(name, odd).await.unwrap().is_some());
+        assert_eq!(m.check("keep;\r\n").await.unwrap(), None);
+        assert_eq!(m.put(name, "keep;\r\n").await.unwrap(), None);
+        m.delete(name).await.unwrap();
+        println!("warning: {w}");
         m.close().await;
     }
 }

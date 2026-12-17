@@ -49,17 +49,41 @@ fn forget_mail(c: &rusqlite::Connection, id: i64) -> rusqlite::Result<bool> {
 
 /// Before a folder's mirror is dropped or renumbered: the changes queued there and the snoozes waiting there that
 /// don't say which UIDVALIDITY their UID was learnt under get the one the mirror has until now, so they are never
-/// sent under another one (RFC 3501 / 9051 §2.3.1.1).
+/// sent under another one (RFC 3501 / 9051 §2.3.1.1). A mirror without one (its server gives none) pins them to 0,
+/// which no folder ever matches: their UIDs can't be shown to name the same messages any more.
 pub(crate) fn pin_uidvalidity(c: &rusqlite::Connection, fid: i64) -> rusqlite::Result<()> {
     c.execute(
-        "update pending_changes set uidvalidity = (select uidvalidity from folders where id = ?1) where folder_id = ?1 and uidvalidity is null",
+        "update pending_changes set uidvalidity = coalesce((select uidvalidity from folders where id = ?1), 0) where folder_id = ?1 and uidvalidity is null",
         [fid],
     )?;
     c.execute(
-        "update snoozes set uidvalidity = (select uidvalidity from folders where id = ?1) where dest_folder_id = ?1 and uidvalidity is null",
+        "update snoozes set uidvalidity = coalesce((select uidvalidity from folders where id = ?1), 0) where dest_folder_id = ?1 and uidvalidity is null",
         [fid],
     )?;
     Ok(())
+}
+
+/// How many mirrored messages of a folder without UIDVALIDITY are checked at each sync.
+const UID_CHECK_SAMPLE: usize = 50;
+
+/// Up to `n` of these UIDs (sorted), spread evenly from the first to the last.
+pub(crate) fn spread(uids: &[u32], n: usize) -> Vec<u32> {
+    if uids.len() <= n {
+        return uids.to_vec();
+    }
+    if n < 2 {
+        return uids.last().into_iter().take(n).copied().collect();
+    }
+    let mut out: Vec<u32> = (0..n).map(|i| uids[i * (uids.len() - 1) / (n - 1)]).collect();
+    out.dedup();
+    out
+}
+
+/// Whether the server's Message-IDs for some mirrored UIDs show that those UIDs name other messages now: a UID the
+/// server still has whose Message-ID (or lack of one) is not the mirror's. UIDs it no longer has are deletions, which
+/// the sync finds on its own.
+pub(crate) fn uids_name_others(mirror: &HashMap<u32, Option<String>>, server: &[(u32, Option<String>)]) -> bool {
+    server.iter().any(|(uid, id)| mirror.get(uid).is_some_and(|m| m != id))
 }
 
 /// The UIDVALIDITY kept in the database (an integer column), as the server says it.
@@ -758,7 +782,19 @@ impl Core {
         };
         let mut f = f.clone();
         let mut changed = false;
-        if f.uidvalidity.is_some_and(|v| v != i64::from(sel.uid_validity)) {
+        // 0 kept (by versions before 1.3.8) is no UIDVALIDITY at all
+        let kept = f.uidvalidity.filter(|v| *v != 0);
+        let mut renumbered = kept.is_some_and(|v| v != i64::from(sel.uid_validity));
+        // nothing to go by (the server gives no UIDVALIDITY, or sends 0, or the mirror has none): the mirror's UIDs
+        // are checked against the messages' Message-IDs, and a folder whose UIDs name other messages now is mirrored
+        // afresh as a renumbered one is
+        if !renumbered && (sel.uid_validity == 0 || kept.is_none()) {
+            renumbered = self.uids_moved(s, f.id).await?;
+            if renumbered {
+                crate::note!("folder {} has no UIDVALIDITY on the server and its UIDs name other messages now; syncing it afresh", f.id);
+            }
+        }
+        if renumbered {
             // every UID known here means nothing now: the mirror goes, and what still waits to be done with one is
             // pinned to the old UIDVALIDITY, so it's never done to whatever message has that UID now
             let fid = f.id;
@@ -905,7 +941,7 @@ impl Core {
                 };
                 let before = shown(c)?;
                 c.execute(
-                    "update folders set uidvalidity = ?2, uidnext = ?3, highestmodseq = ?4, last_synced_at = ?5, sync_error = null,
+                    "update folders set uidvalidity = nullif(?2, 0), uidnext = ?3, highestmodseq = ?4, last_synced_at = ?5, sync_error = null,
                        total = ?6, window_start = ?7, unsynced_older = ?8,
                        unseen = case when ?9 then (select count(*) from messages where folder_id = ?1 and not seen) else unseen end
                      where id = ?1",
@@ -915,6 +951,24 @@ impl Core {
             })
             .await?;
         Ok(changed || inserted > 0 || moved)
+    }
+
+    /// Whether some of the mirrored UIDs of the open folder name other messages on the server now (by their
+    /// Message-IDs, for a sample spread over the folder): for a folder whose server gives no UIDVALIDITY.
+    pub(crate) async fn uids_moved(&self, s: &mut Session, fid: i64) -> Result<bool, Error> {
+        let mirror: HashMap<u32, Option<String>> = self
+            .read(move |c| {
+                let mut q = c.prepare("select uid, message_id from messages where folder_id = ?1 and uid > 0")?;
+                q.query_map([fid], |r| Ok((r.get::<_, i64>(0)? as u32, r.get::<_, Option<String>>(1)?)))?.collect()
+            })
+            .await?;
+        if mirror.is_empty() {
+            return Ok(false);
+        }
+        let mut uids: Vec<u32> = mirror.keys().copied().collect();
+        uids.sort_unstable();
+        let server = s.fetch_message_ids(&spread(&uids, UID_CHECK_SAMPLE)).await.map_err(refused)?;
+        Ok(uids_name_others(&mirror, &server))
     }
 
     /// Fetches these messages (in the selected folder) into the mirror, newest first in chunks; a big import waits
@@ -1386,6 +1440,151 @@ mod tests {
         assert!(seen.lock().unwrap().iter().any(|c| c == "UID SEARCH UID 6:*"), "{:?}", seen.lock().unwrap());
         let next: Option<i64> = core.read(|c| c.query_row("select uidnext from folders where id = 1", [], |r| r.get(0))).await.unwrap();
         assert_eq!(next, Some(6));
+    }
+
+    #[test]
+    fn mirrored_uids_are_checked_by_message_id() {
+        let all: Vec<u32> = (1..=1000).collect();
+        let some = spread(&all, 5);
+        assert_eq!(some, [1, 250, 500, 750, 1000]);
+        assert_eq!(spread(&[3, 9], 50), [3, 9]);
+        assert_eq!(spread(&all, 1), [1000]);
+        assert!(spread(&all, 0).is_empty());
+        assert_eq!(spread(&all, UID_CHECK_SAMPLE).len(), UID_CHECK_SAMPLE);
+        let id = |s: &str| Some(s.to_string());
+        let mirror: HashMap<u32, Option<String>> = [(1, id("<a@x>")), (2, None), (3, id("<c@x>"))].into_iter().collect();
+        // the same messages (and one gone, which is a deletion): nothing moved
+        assert!(!uids_name_others(&mirror, &[(1, id("<a@x>")), (2, None)]));
+        // another message under a mirrored UID, with or without a Message-ID
+        assert!(uids_name_others(&mirror, &[(1, id("<a@x>")), (3, id("<z@x>"))]));
+        assert!(uids_name_others(&mirror, &[(2, id("<new@x>"))]));
+        assert!(uids_name_others(&mirror, &[(3, None)]));
+        // UIDs the mirror doesn't have prove nothing
+        assert!(!uids_name_others(&mirror, &[(9, id("<q@x>"))]));
+    }
+
+    /// A server that answers SELECT with `select` (its UIDVALIDITY line, if any) and FETCH of Message-IDs with
+    /// `ids`; what it was asked is logged.
+    async fn no_uidvalidity_server(select: &'static str, ids: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut io = BufReader::new(tcp);
+                    io.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+                    let mut line = String::new();
+                    while io.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let (tag, rest) = line.trim_end().split_once(' ').unwrap_or(("*", ""));
+                        let (tag, rest) = (tag.to_string(), rest.to_ascii_uppercase());
+                        log.lock().unwrap().push(rest.clone());
+                        let answer = if rest.starts_with("CAPABILITY") {
+                            format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("SELECT") {
+                            format!("* 2 EXISTS\r\n{select}* OK [UIDNEXT 7] ok\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("UID FETCH") && rest.contains("MESSAGE-ID") {
+                            format!("{ids}{tag} OK done\r\n")
+                        } else if rest.starts_with("UID SEARCH") {
+                            format!("* SEARCH 5 6\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("UID FETCH") && rest.contains("FLAGS") && !rest.contains("BODY") {
+                            format!("* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n* 2 FETCH (UID 6 FLAGS ())\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("LOGOUT") {
+                            format!("* BYE\r\n{tag} OK bye\r\n")
+                        } else {
+                            format!("{tag} OK done\r\n")
+                        };
+                        if io.get_mut().write_all(answer.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        (port, seen)
+    }
+
+    async fn core_with_inbox(port: u16, uidvalidity: &'static str) -> (tempfile::TempDir, Core) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', ?1, 'none', 'u', ?2, '127.0.0.1', 1, 'none', 'u', ?2, 0)",
+                rusqlite::params![port, pw],
+            )?;
+            c.execute_batch(&format!(
+                "insert into folders (id, account_id, path, name, special_use, uidvalidity, uidnext, selectable) values (1, 'a', 'INBOX', 'INBOX', '\\Inbox', {uidvalidity}, 7, 1);
+                 insert into messages (id, folder_id, uid, message_id, date) values (10, 1, 5, '<five@x>', 0), (11, 1, 6, '<six@x>', 0);
+                 insert into pending_changes (account_id, folder_id, uid, action, created_at) values ('a', 1, 6, 'expunge', 0);"
+            ))
+        })
+        .await
+        .unwrap();
+        (dir, core)
+    }
+
+    /// A server that gives no UIDVALIDITY (or 0): sync goes on. While the mirrored UIDs still carry the same
+    /// Message-IDs the mirror stays; the folder keeps no UIDVALIDITY (not 0).
+    #[tokio::test]
+    async fn a_folder_without_uidvalidity_syncs_and_keeps_its_mirror() {
+        let ids = "* 1 FETCH (UID 5 BODY[HEADER.FIELDS (MESSAGE-ID)] {24}\r\nMessage-ID: <five@x>\r\n\r\n)\r\n* 2 FETCH (UID 6 BODY[HEADER.FIELDS (MESSAGE-ID)] {23}\r\nMessage-ID: <six@x>\r\n\r\n)\r\n";
+        for (select, kept) in [("", "null"), ("* OK [UIDVALIDITY 0] ok\r\n", "0")] {
+            let (port, seen) = no_uidvalidity_server(select, ids).await;
+            let (_dir, core) = core_with_inbox(port, kept).await;
+            core.sync_folder("1").await.unwrap();
+            // checked before the queued deletion was sent, and again by the sync
+            let asked = seen.lock().unwrap().clone();
+            let check = asked.iter().position(|c| c.starts_with("UID FETCH 5:6 ") && c.contains("MESSAGE-ID")).expect("checked");
+            let store = asked.iter().position(|c| c.starts_with("UID STORE 6 ")).expect("sent");
+            assert!(check < store, "{asked:?}");
+            let (msgs, uv, pending): (i64, Option<i64>, Option<i64>) = core
+                .read(|c| c.query_row("select (select count(*) from messages where folder_id = 1), (select uidvalidity from folders where id = 1), (select uidvalidity from pending_changes)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))))
+                .await
+                .unwrap();
+            assert_eq!((msgs, uv, pending), (2, None, None), "{select}");
+            let left: i64 = core.read(|c| c.query_row("select count(*) from pending_changes", [], |r| r.get(0))).await.unwrap();
+            assert_eq!(left, 0);
+        }
+    }
+
+    /// Without UIDVALIDITY, a mirrored UID that names another message now makes the folder be mirrored afresh, and
+    /// the changes queued under the old numbering are set aside (pinned to 0), never sent.
+    #[tokio::test]
+    async fn a_folder_without_uidvalidity_that_was_renumbered_is_mirrored_afresh() {
+        let ids = "* 1 FETCH (UID 5 BODY[HEADER.FIELDS (MESSAGE-ID)] {24}\r\nMessage-ID: <five@x>\r\n\r\n)\r\n* 2 FETCH (UID 6 BODY[HEADER.FIELDS (MESSAGE-ID)] {25}\r\nMessage-ID: <other@x>\r\n\r\n)\r\n";
+        let (port, seen) = no_uidvalidity_server("", ids).await;
+        let (_dir, core) = core_with_inbox(port, "null").await;
+        core.sync_folder("1").await.unwrap();
+        let (old, pending): (i64, Option<i64>) = core
+            .read(|c| c.query_row("select (select count(*) from messages where id in (10, 11)), (select uidvalidity from pending_changes)", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .await
+            .unwrap();
+        // the queued deletion was not sent (its UID names another message now): given up and reported
+        assert_eq!((old, pending), (0, None));
+        assert!(!seen.lock().unwrap().iter().any(|c| c.contains("STORE") || c.contains("EXPUNGE")), "{:?}", seen.lock().unwrap());
+        let failed: i64 = core.read(|c| c.query_row("select count(*) from pending_failures", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(failed, 1);
+        // a change made before, pinned when such a folder is mirrored afresh, is set aside for good: no folder's
+        // UIDVALIDITY is 0
+        assert!(!crate::mail::mailbox::Selected { exists: 0, uid_validity: 0, uid_next: 0, highest_modseq: None }.same_uids(kept_uidvalidity(Some(0))));
+        let (_d, c2) = core_with_inbox(port, "null").await;
+        c2.read(|c| { crate::sync::pin_uidvalidity(c, 1) }).await.unwrap();
+        let pinned: Option<i64> = c2.read(|c| c.query_row("select uidvalidity from pending_changes", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(pinned, Some(0));
+        // a folder that had a real UIDVALIDITY and now gives none is renumbered as far as the mirror knows
+        let (port, _) = no_uidvalidity_server("", ids).await;
+        let (_dir, core) = core_with_inbox(port, "100").await;
+        core.sync_folder("1").await.unwrap();
+        let (msgs, failed): (i64, i64) = core.read(|c| c.query_row("select (select count(*) from messages where id in (10, 11)), (select count(*) from pending_failures)", [], |r| Ok((r.get(0)?, r.get(1)?)))).await.unwrap();
+        assert_eq!((msgs, failed), (0, 1));
     }
 
     #[test]

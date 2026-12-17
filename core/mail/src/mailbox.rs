@@ -79,8 +79,15 @@ pub struct Selected {
 impl Selected {
     /// UIDs learnt while the folder had the UIDVALIDITY `kept` still name the same messages (RFC 3501 / 9051
     /// §2.3.1.1: a UID means nothing without its UIDVALIDITY). Nothing known (`None`) has nothing to compare with.
+    /// A kept 0 is no UIDVALIDITY at all (UIDs learnt from a server that gave none, or set aside when such a folder was
+    /// found renumbered): those can never be shown to be the same, and a folder that has none now (0: the server left
+    /// it out, or sent 0) can't show that UIDs learnt under a real one still hold.
     pub fn same_uids(&self, kept: Option<u32>) -> bool {
-        kept.is_none_or(|v| v == self.uid_validity)
+        match kept {
+            None => true,
+            Some(0) => false,
+            Some(v) => v == self.uid_validity,
+        }
     }
 
     /// [`Selected::same_uids`], or the error that says the folder must be mirrored afresh.
@@ -552,6 +559,20 @@ impl Session {
             }
         }
         Ok(out)
+    }
+
+    /// The Message-ID of each of these messages (as the mirror keeps it; None for one that has none), to tell whether
+    /// their UIDs still name the same messages in a folder whose server gives no UIDVALIDITY. Messages no longer in the
+    /// folder are left out.
+    pub async fn fetch_message_ids(&mut self, uids: &[u32]) -> Result<Vec<(u32, Option<String>)>, ImapError> {
+        let blocks = self.fetch_header_fields(uids, &["Message-ID"]).await?;
+        Ok(blocks
+            .into_iter()
+            .map(|(uid, block)| {
+                let row = to_row(Fetched { uid, flags: Vec::new(), size: 0, has_attachments: false, invite: false, internal_date: Some(0), header_block: &block });
+                (uid, row.message_id)
+            })
+            .collect())
     }
 
     /// A message's whole source (without marking it read), or None when it's no longer in the folder.
@@ -1376,6 +1397,31 @@ mod tests {
         assert_eq!(s.examine_kept("Box", Some(1800000000)).await.unwrap().exists, 3);
         // nothing known yet: nothing to compare with
         assert!(s.select_kept("Box", None).await.is_ok());
+    }
+
+    /// A folder whose server leaves UIDVALIDITY out, or sends 0 (which the parser can't take), still opens; UIDs kept
+    /// under a real UIDVALIDITY, or set aside as 0, are not trusted with it.
+    #[tokio::test]
+    async fn a_folder_without_uidvalidity_opens_but_proves_nothing() {
+        let port = scripted(script(vec![
+            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDNEXT 4] ok", "{tag} OK done"]),
+            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 0] ok", "* OK [UIDNEXT 4] ok", "{tag} OK done"]),
+            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 0] ok", "{tag} OK [READ-WRITE] done"]),
+            ("SELECT Box (CONDSTORE)", vec!["* 3 EXISTS", "* OK [UIDVALIDITY 7] ok", "{tag} OK done"]),
+            (
+                "UID FETCH 1:2 (UID BODY.PEEK[HEADER.FIELDS (Message-ID)])",
+                vec!["* 1 FETCH (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {21}\r\nMessage-ID: <a@b>\r\n\r\n)", "* 2 FETCH (UID 2 BODY[HEADER.FIELDS (MESSAGE-ID)] {2}\r\n\r\n)", "{tag} OK done"],
+            ),
+        ]))
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let sel = s.select("Box").await.unwrap();
+        assert_eq!((sel.exists, sel.uid_validity, sel.uid_next), (3, 0, 4));
+        assert!(matches!(s.select_kept("Box", Some(1800000000)).await, Err(ImapError::UidsChanged(_))));
+        assert!(s.select_kept("Box", None).await.is_ok());
+        // set aside as 0: never the same again, whatever the folder says now
+        assert!(matches!(s.select_kept("Box", Some(0)).await, Err(ImapError::UidsChanged(_))));
+        assert_eq!(s.fetch_message_ids(&[1, 2]).await.unwrap(), vec![(1, Some("<a@b>".to_string())), (2, None)]);
     }
 
     /// A server without QRESYNC (or one refusing ENABLE) gets a plain CONDSTORE open.
