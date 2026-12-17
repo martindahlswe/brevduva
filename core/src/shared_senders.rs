@@ -182,7 +182,7 @@ pub(crate) enum Fallback {
 }
 
 impl Fallback {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Fallback::Missing => "missing",
             Fallback::NoRights => "rights",
@@ -368,7 +368,13 @@ impl Core {
     /// Tells the windows that a sent copy went to your own Sent (or nowhere, when you have none) instead of `folder`.
     pub(crate) fn tell_sent_copy_moved(&self, account_id: &str, folder: &str, why: Fallback, saved: bool) {
         crate::note!("a sent copy could not be saved in the sender's own folder ({}), saved in Sent: {saved}", why.word());
-        self.publish(Event::SentCopy { account_id: account_id.into(), folder: folder.into(), reason: why.word().into(), saved });
+        self.publish(Event::SentCopy { account_id: account_id.into(), folder: folder.into(), reason: why.word().into(), saved, error: None, draft_kept: false });
+    }
+
+    /// Tells the user that a message went but no copy of it could be saved (`draft_kept`: its draft stays in Drafts,
+    /// as the copy of what was sent).
+    pub(crate) fn tell_copy_not_saved(&self, account_id: &str, u: crate::compose::Unsaved, draft_kept: bool) {
+        self.publish(Event::SentCopy { account_id: account_id.into(), folder: u.folder, reason: u.reason.into(), saved: false, error: u.error, draft_kept });
     }
 }
 

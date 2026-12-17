@@ -255,5 +255,7 @@ const sv: Catalogue = {
   "the server didn't take it": "servern tog inte emot den",
   "Sent. The copy is in your own Sent folder, not in {folder}: {why}.": "Skickat. Kopian ligger i din egen Skickat-mapp, inte i {folder}: {why}.",
   "Sent, but no copy was saved: {why} ({folder}).": "Skickat, men ingen kopia sparades: {why} ({folder}).",
+  "Sent, but the copy could not be saved in {folder}. {error}": "Skickat, men kopian kunde inte sparas i {folder}. {error}",
+  "Your draft stays in Drafts as a copy.": "Ditt utkast ligger kvar i Utkast som kopia.",
 };
 export default sv;

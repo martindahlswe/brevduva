@@ -210,6 +210,9 @@ pub struct Session {
     in_flight: bool,
     /// The connection went away or was given up on (see [`ImapError::Lost`]).
     broken: bool,
+    /// The last command was handed over whole (imap-next said so). False after a break means the server can't have
+    /// all of it: see [`Session::broke_before_sent`].
+    sent_whole: bool,
     /// A folder is open (SELECT or EXAMINE went through, no UNSELECT or CLOSE since).
     pub(crate) folder_open: bool,
     /// The start of the last answer that couldn't be read, to tell whether it was a command's final answer.
@@ -428,6 +431,7 @@ impl Session {
             in_flight: false,
             broken: false,
             folder_open: false,
+            sent_whole: false,
         }
     }
 
@@ -453,6 +457,13 @@ impl Session {
             return false;
         }
         matches!(self.run_status(CommandBody::Unselect).await, Ok(Ok(_)))
+    }
+
+    /// The last command failed because the connection broke before all of it was sent: the server can't have carried
+    /// it out (it never had the end of it), so it may be sent again on another connection without being done twice.
+    /// Never true when in doubt: a command imap-next counts as sent may still have been cut off in the network.
+    pub fn broke_before_sent(&self) -> bool {
+        self.broken && !self.sent_whole
     }
 
     /// A NOOP: whether the connection still answers.
@@ -606,6 +617,7 @@ impl Session {
     async fn run_status_now(&mut self, body: CommandBody<'static>) -> Result<Result<(Vec<Data<'static>>, StatusBody<'static>), StatusBody<'static>>, ImapError> {
         let tag = self.tag();
         let handle = self.client.enqueue_command(Command { tag: tag.clone(), body });
+        self.sent_whole = false;
         let mut data = Vec::new();
         let codes_from = self.untagged_codes.len();
         // untagged answers taken so far for this command (see MAX_UNTAGGED)
@@ -633,6 +645,7 @@ impl Session {
                 }
             }
             match event {
+                Event::CommandSent { handle: h, .. } if h == handle => self.sent_whole = true,
                 Event::DataReceived { data: d } => data.push(d),
                 // opening a folder while another was open (RFC 7162 3.2.11): what came before CLOSED was about the
                 // folder left (its deletions, flag changes, counts), never about the one opened
@@ -864,11 +877,20 @@ pub async fn upgrade(tcp: TcpStream, host: &str) -> Result<tokio_rustls::TlsStre
     let config = tls::config().map_err(ImapError::Connect)?;
     let name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| ImapError::Connect(format!("\"{host}\" is not a server address.")))?;
-    let s = tokio_rustls::TlsConnector::from(config)
+    let mut s = tokio_rustls::TlsConnector::from(config)
         .connect(name, tcp)
         .await
         .map_err(|e| ImapError::Connect(tls::handshake_error(WHAT, host, &e)))?;
+    unlimited(s.get_mut().1);
     Ok(tokio_rustls::TlsStream::Client(s))
+}
+
+/// Lifts rustls's limit on what waits to be sent (64 KB by default). imap-next hands a whole command to rustls in one
+/// write, and an APPEND carries the whole message: a draft or a copy in Sent with an attachment of more than about
+/// 45 KB was more than rustls took, and the write failed as "failed to write whole buffer". imap-next sends what rustls
+/// encrypted right away, so nothing piles up without the limit.
+fn unlimited(c: &mut rustls::ClientConnection) {
+    c.set_buffer_limit(None);
 }
 
 fn lost(e: imap_next::stream::Error<imap_next::client::Error>) -> ImapError {
@@ -976,6 +998,31 @@ mod tests {
     fn words_for_refusals() {
         assert_eq!(clean("[2026-11-27 21:45:47] Mailbox is busy (0.011 + 0.000 + 0.010 secs)."), "Mailbox is busy");
         assert_eq!(plain("OVERQUOTA").unwrap(), "The mailbox is full: it is over its storage quota on the mail server.");
+    }
+
+    /// A draft or sent copy with a 152 KB attachment failed over TLS with "failed to write whole buffer": imap-next
+    /// writes a whole APPEND to rustls at once, and rustls took only 64 KB. A TLS connection made for mail takes it all.
+    #[test]
+    fn a_large_command_fits_in_tls() {
+        use std::io::Write;
+        #[allow(deprecated)]
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let config = std::sync::Arc::new(config);
+        let name = || rustls::pki_types::ServerName::try_from("mail.example.test").unwrap();
+        // an APPEND of a message with a 152 KB attachment (base64: about 210 KB)
+        let append = vec![b'A'; 210_000];
+        let mut as_it_was = rustls::ClientConnection::new(config.clone(), name()).unwrap();
+        let e = as_it_was.writer().write_all(&append).expect_err("rustls's own limit");
+        assert_eq!(e.kind(), std::io::ErrorKind::WriteZero, "{e}");
+        let mut c = rustls::ClientConnection::new(config, name()).unwrap();
+        unlimited(&mut c);
+        c.writer().write_all(&append).unwrap();
+        c.writer().write_all(&vec![b'A'; 25 * 1024 * 1024]).unwrap();
     }
 
     /// A server that answers a command with untagged lines and never the final OK made
@@ -1294,6 +1341,16 @@ mod tls_tests {
         }
     }
 
+    /// A made-up mail of about `size` bytes: a base64 "attachment" in lines of 76.
+    fn big_message(size: usize) -> Vec<u8> {
+        let mut m = b"From: a@example.test\r\nTo: b@example.test\r\nSubject: Big\r\nMIME-Version: 1.0\r\nContent-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n".to_vec();
+        while m.len() < size {
+            m.extend_from_slice(&[b'A'; 76]);
+            m.extend_from_slice(b"\r\n");
+        }
+        m
+    }
+
     #[tokio::test]
     #[ignore = "needs the TLS Dovecot of core/mail/tests/tls/run.sh"]
     async fn tls_against_dovecot() {
@@ -1325,6 +1382,17 @@ mod tls_tests {
             assert!(a.run(&["NOOP"]).await.is_ok());
             a.logout().await;
             println!("{security:?} to {host}:{port}: the ACL client signed in too");
+        }
+        // a message larger than rustls's 64 KB send buffer, as a draft or a sent copy with an attachment: saved whole
+        // (it used to fail with "failed to write whole buffer" over TLS)
+        for (port, security) in [(12993, Security::Tls), (12143, Security::Starttls)] {
+            let mut s = Session::open(&server(port, security, "localhost")).await.unwrap_or_else(|e| panic!("{security:?}: {e}"));
+            for size in [10_000, 200_000, 25 * 1024 * 1024] {
+                let raw = big_message(size);
+                let uid = s.append("INBOX", &["\\Seen"], &raw).await.unwrap_or_else(|e| panic!("{security:?}, {size} bytes: {e}"));
+                println!("{security:?}: saved a message of {} bytes (UID {uid:?})", raw.len());
+            }
+            s.logout().await;
         }
         for (port, security, host) in [(12465, Security::Tls, "localhost"), (12587, Security::Starttls, "localhost"), (12465, Security::Tls, "127.0.0.1")] {
             crate::smtp::check(&server(port, security, host)).await.unwrap_or_else(|e| panic!("SMTP {security:?} {host}: {}", e.0));
