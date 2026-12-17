@@ -35,6 +35,15 @@ All notable changes to Brevduva are documented here. The format follows
   UIDVALIDITY (or 0) no longer trips up syncing. Brevduva checks that the messages it knows are still the same ones
   before it changes anything there, and if they are not, it brings the folder up to date from scratch rather than
   acting on the wrong messages.
+- **"What do I need to do?" finds your tasks again.** With the local smart features, the list of things to do often
+  came back empty even when a mail clearly asked you for something. It now lists them, with the due date when the
+  mail gives one. A task is no longer given today's date, or a date already past, unless the mail says so.
+- **Better summaries and suggested replies.** Summaries say more clearly who wrote to you and what they want. In a
+  conversation, your own messages are marked as yours, so the summary mixes up who said what less often. Lists of
+  deadlines no longer show the day a message was sent. Mail in Swedish gets its suggested replies in Swedish.
+- **No suggested replies to mail nobody answers.** Newsletters, list mail and messages from "no-reply" addresses get
+  a summary without suggested replies. When Brevduva's sender checks say a message may be forged, the summary starts
+  with a warning and suggests no replies. Summaries saved by an earlier version are made anew when you ask again.
 
 ## [1.3.7] - 2026-12-16
 

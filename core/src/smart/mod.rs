@@ -52,7 +52,7 @@ const LOAD: Duration = Duration::from_secs(60);
 const CACHE_ROWS: i64 = 500;
 /// The prompts' and the parser's version, in the keys of the answers kept: bump it when either changes how an answer
 /// comes out, so answers kept by an earlier version are asked again rather than shown.
-const ANSWERS_VERSION: u32 = 1;
+const ANSWERS_VERSION: u32 = 2;
 
 /// Where an answer is kept: the prompts' version, what was asked, the model, and the conversation (its first and
 /// newest message and how many were read).
@@ -194,6 +194,91 @@ pub fn plain_words(question: &str) -> String {
         .take(8)
         .collect();
     words.join(" ")
+}
+
+/// What a summary or "What do I need to do?" asks the model about `mails`: the system message, the user message and
+/// the grammar of the answer (the conversation fit to the model's tokens).
+fn mail_question(model: &Model, kind: Kind, mails: &[MailText], lang: Lang, me: &str, today: &str) -> (String, prompts::User, String) {
+    let l = limits(kind);
+    let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
+    let count = |s: &str| model.count_tokens(s);
+    let mails = prompts::mark_reader(mails, me);
+    let text = prompts::conversation(&mails, budget, &count);
+    if kind == Kind::Summary {
+        let (s, u) = prompts::summary_prompt(lang, me, &text);
+        (s, u, prompts::summary_grammar())
+    } else {
+        let (s, u) = prompts::actions_prompt(lang, me, today, &text);
+        (s, u, prompts::actions_grammar())
+    }
+}
+
+/// What the app itself knows of the newest message, besides its words (the model can't tell these well).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Signals {
+    /// Mail nobody answers: a list's or a sender's bulk mail (it offers unsubscribing, and is no discussion list), or
+    /// from a no-reply address.
+    no_replies: bool,
+    /// The sender checks found it may be forged (a "bad" warning: failed DMARC or SPF, a lookalike domain, …).
+    suspect: bool,
+    /// The days the messages were sent ("2026-12-16"), oldest first.
+    sent: Vec<String>,
+    /// Whether the newest messages say "today" ("i dag"): only then is today a day something is due.
+    says_today: bool,
+}
+
+impl Signals {
+    /// What the messages themselves tell (their days, whether they say "today"), with what the headers told.
+    fn of(mails: &[MailText], no_replies: bool, suspect: bool) -> Signals {
+        let sent = mails.iter().map(|m| m.date.chars().take(10).collect()).collect();
+        let words: String = mails.iter().rev().take(3).map(|m| prompts::own_words(&m.text).to_lowercase()).collect::<Vec<_>>().join(" ");
+        let says_today = ["today", "tonight", "i dag", "idag", "i kväll", "ikväll"].iter().any(|w| words.contains(w));
+        Signals { no_replies, suspect, sent, says_today }
+    }
+}
+
+/// Whether an address says it takes no answers (noreply@, no-reply@, donotreply@, mailer-daemon@, …).
+fn no_reply_address(addr: &str) -> bool {
+    let local = addr.split('@').next().unwrap_or("").to_lowercase().replace(['-', '_', '.'], "");
+    ["noreply", "donotreply", "mailerdaemon", "postmaster"].iter().any(|w| local.starts_with(w)) || local.ends_with("noreply")
+}
+
+/// A summary fit to what the app knows: no suggested replies to mail nobody answers or that may be forged, and a
+/// summary of possibly forged mail starts by saying so, in the mail's language.
+fn fit_summary(s: &mut parse::Summary, lang: Lang, signals: &Signals) {
+    // a day a message was sent is no deadline ("2026-12-16", "2026-12-16 03:14")
+    s.deadlines.retain(|d| {
+        let d = d.trim();
+        !(d.len() <= 16 && signals.sent.iter().any(|day| !day.is_empty() && d.starts_with(day.as_str())))
+    });
+    if signals.no_replies || signals.suspect {
+        s.replies.clear();
+    }
+    if signals.suspect {
+        let warning = match lang {
+            Lang::Sv => "Varning: avsändaren kan vara förfalskad. Klicka inte på länkar och lämna inga uppgifter.",
+            Lang::En => "Warning: the sender may be forged. Don't click its links or give any details.",
+        };
+        s.summary = if s.summary.is_empty() { warning.to_string() } else { format!("{warning} {}", s.summary) };
+    }
+}
+
+/// Due days fit to what the mail says: today only when it says "today" (a small model copies today's date it's
+/// told), and never before the newest message was sent (a wrong year, or a day already gone).
+fn fit_actions(actions: &mut [parse::Action], today: &str, signals: &Signals) {
+    let today: String = today.chars().take(10).collect();
+    let newest = signals.sent.last().cloned().unwrap_or_default();
+    for a in actions.iter_mut() {
+        if a.due.as_deref().is_some_and(|d| (d == today && !signals.says_today) || (!newest.is_empty() && d < newest.as_str())) {
+            a.due = None;
+        }
+    }
+}
+
+/// The request for one kind of question, with its limits.
+fn request<'a>(kind: Kind, system: &'a str, user: &'a [brevduva_llm::Part<'a>], grammar: &'a str) -> Request<'a> {
+    let l = limits(kind);
+    Request { system, user, grammar: Some(grammar), max_tokens: l.tokens, max_prefill: PREFILL, max_time: l.time, temperature: l.temperature }
 }
 
 impl Core {
@@ -575,12 +660,16 @@ impl Core {
     }
 
     /// The messages as the model reads them, their language, the reader, and the account they are in.
-    async fn material(&self, ids: &[String]) -> Result<(Vec<MailText>, Lang, String, String), Error> {
+    async fn material(&self, ids: &[String]) -> Result<(Vec<MailText>, Lang, String, String, Signals), Error> {
         let mut mails = Vec::new();
         let mut account = String::new();
+        let (mut no_replies, mut suspect) = (false, false);
         for id in ids {
             let m = self.message(id).await?;
             account.clone_from(&m.account_id);
+            // the newest message's (the last one) is what counts
+            no_replies = (m.unsubscribe.is_some() && m.list_post.is_none()) || no_reply_address(&m.item.from_addr);
+            suspect = m.warnings.iter().any(|w| w.level == "bad");
             let addrs = |v: &Value| -> String {
                 v.as_array()
                     .map(|a| a.iter().filter_map(|x| x.get("address").and_then(Value::as_str)).collect::<Vec<_>>().join(", "))
@@ -589,10 +678,10 @@ impl Core {
             let from = if m.item.from_name.is_empty() { m.item.from_addr.clone() } else { format!("{} <{}>", m.item.from_name, m.item.from_addr) };
             mails.push(MailText { from, to: addrs(&m.to), date: m.item.date.get(..16).unwrap_or(&m.item.date).replace('T', " "), subject: m.item.subject.clone(), text: m.text });
         }
-        let sample: String = mails.iter().rev().take(3).map(|m| prompts::own_words(&m.text)).collect::<Vec<_>>().join("\n");
-        let lang = prompts::language(&format!("{sample}\n{}", mails.last().map_or("", |m| m.subject.as_str())));
+        let lang = prompts::conversation_language(&mails);
         let me = self.reader(&account).await;
-        Ok((mails, lang, me, account))
+        let signals = Signals::of(&mails, no_replies, suspect);
+        Ok((mails, lang, me, account, signals))
     }
 
     /// The model, loaded if it isn't (slow: off the async threads).
@@ -636,7 +725,6 @@ impl Core {
         }
         self.smart().uses.fetch_add(1, Ordering::SeqCst);
         let today = chrono::Local::now().format("%Y-%m-%d (%A)").to_string();
-        let l = limits(kind);
         // the mail first (it may not be there), then the model (it counts the mail's tokens)
         let read = match kind {
             Kind::Summary | Kind::Actions => {
@@ -664,23 +752,20 @@ impl Core {
         }
         let (smart, job) = (self.smart().clone(), id.to_string());
         let stop = cancel.clone();
-        let (thinks, question_owned) = (chosen.thinks, question.to_string());
+        let (thinks, question_owned, asked_on) = (chosen.thinks, question.to_string(), today.clone());
         // the prompt (counting the mail's tokens, a while on a long conversation) and the answer, off the async threads
         let out = crate::blocking(move || {
             let question = question_owned.as_str();
             // what's asked, and how the answer is read
-            let (system, mut user, grammar, lang, owner) = match read {
-                Some((mails, lang, me, owner)) => {
-                    let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
-                    let count = |s: &str| model.count_tokens(s);
-                    let text = prompts::conversation(&mails, budget, &count);
-                    let (s, u) = if kind == Kind::Summary { prompts::summary_prompt(lang, &me, &text) } else { prompts::actions_prompt(lang, &me, &today, &text) };
-                    (s, u, if kind == Kind::Summary { prompts::summary_grammar() } else { prompts::actions_grammar() }, lang, owner)
+            let (system, mut user, grammar, lang, owner, signals) = match read {
+                Some((mails, lang, me, owner, signals)) => {
+                    let (s, u, g) = mail_question(&model, kind, &mails, lang, &me, &today);
+                    (s, u, g, lang, owner, signals)
                 }
                 None => {
                     let lang = prompts::language(question);
                     let (s, u) = prompts::query_prompt(lang, &today, question);
-                    (s, u, prompts::query_grammar(), lang, String::new())
+                    (s, u, prompts::query_grammar(), lang, String::new(), Signals::default())
                 }
             };
             if thinks {
@@ -689,18 +774,18 @@ impl Core {
             if let Some(j) = lock(&smart.jobs).get_mut(&job) {
                 j.view.status = "writing";
             }
-            let req = Request { system: &system, user: &user, grammar: Some(&grammar), max_tokens: l.tokens, max_prefill: PREFILL, max_time: l.time, temperature: l.temperature };
+            let req = request(kind, &system, &user, &grammar);
             let mut progress = |n: usize| {
                 if let Some(j) = lock(&smart.jobs).get_mut(&job) {
                     j.view.tokens = n;
                 }
             };
-            model.generate(&req, &stop, &mut progress).map(|out| (out, lang, owner))
+            model.generate(&req, &stop, &mut progress).map(|out| (out, lang, owner, signals))
         })
         .await;
         // the idle timer starts whatever happened
         self.unload_when_idle();
-        let (out, lang, owner) = out?.map_err(|e| match e {
+        let (out, lang, owner, signals) = out?.map_err(|e| match e {
             brevduva_llm::LlmError::TooLong { .. } => refuse(Refusal::TooLarge, "The conversation is too long for the model."),
             brevduva_llm::LlmError::TooSlow { .. } => refuse(Refusal::Unavailable, TOO_SLOW),
             brevduva_llm::LlmError::Unsupported => refuse(Refusal::Unavailable, UNSUPPORTED),
@@ -711,15 +796,17 @@ impl Core {
         }
         crate::note!("smart: {:?} with {} prompt tokens, {} written in {:.1} s ({:?})", kind, out.prompt_tokens, out.tokens, out.elapsed.as_secs_f32(), out.stop);
         let cut = out.stop != Stop::End;
-        let lang = lang.code();
+        let code = lang.code();
         let v = match kind {
             Kind::Summary => {
-                let s = parse::summary(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
-                json!({ "summary": s, "language": lang, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+                let mut s = parse::summary(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                fit_summary(&mut s, lang, &signals);
+                json!({ "summary": s, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Actions => {
-                let a = parse::actions(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
-                json!({ "actions": a, "language": lang, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+                let mut a = parse::actions(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model's answer could not be read. Try again."))?;
+                fit_actions(&mut a, &asked_on, &signals);
+                json!({ "actions": a, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
             Kind::Query => {
                 let made = parse::query(&out.text).unwrap_or_default();
@@ -779,6 +866,56 @@ mod tests {
         assert!(core.cached(&cache_key(Kind::Summary, "m", &ids)).await.unwrap().is_none());
         core.keep(&cache_key(Kind::Summary, "m", &ids), "a", &json!({ "x": 2 })).await.unwrap();
         assert_eq!(core.cached(&cache_key(Kind::Summary, "m", &ids)).await.unwrap().unwrap()["x"], json!(2));
+    }
+
+    #[test]
+    fn knows_no_reply_addresses() {
+        for a in ["noreply@shop.example", "no-reply@x.example", "No_Reply@x", "donotreply@bank.example", "do-not-reply@x", "MAILER-DAEMON@mx", "postmaster@x", "github-noreply@x"] {
+            assert!(no_reply_address(a), "{a}");
+        }
+        for a in ["anna@x.example", "reply@x", "nora@x", "info@x"] {
+            assert!(!no_reply_address(a), "{a}");
+        }
+    }
+
+    fn mail_on(date: &str, text: &str) -> MailText {
+        MailText { from: "A <a@x>".into(), date: date.into(), text: text.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn no_replies_to_mail_nobody_answers_and_a_warning_for_forged_mail() {
+        let summary = || parse::Summary { summary: "Pay now.".into(), replies: vec!["OK".into()], ..Default::default() };
+        let mails = [mail_on("2026-12-16 03:14", "Pay")];
+        let mut s = summary();
+        fit_summary(&mut s, Lang::En, &Signals::of(&mails, false, false));
+        assert_eq!((s.summary.as_str(), s.replies.len()), ("Pay now.", 1), "an ordinary message keeps its replies");
+        let mut s = summary();
+        fit_summary(&mut s, Lang::En, &Signals::of(&mails, true, false));
+        assert_eq!((s.summary.as_str(), s.replies.len()), ("Pay now.", 0), "bulk mail: no replies");
+        let mut s = summary();
+        fit_summary(&mut s, Lang::Sv, &Signals::of(&mails, false, true));
+        assert!(s.replies.is_empty() && s.summary.starts_with("Varning: avsändaren kan vara förfalskad.") && s.summary.ends_with("Pay now."), "{}", s.summary);
+    }
+
+    #[test]
+    fn a_day_a_message_was_sent_is_no_deadline() {
+        let mails = [mail_on("2026-12-01 18:20", "a"), mail_on("2026-12-04 21:10", "b")];
+        let mut s = parse::Summary { deadlines: vec!["2026-12-04".into(), "2026-12-01 18:20".into(), "2026-12-19".into(), "2026-12-04: the references".into()], ..Default::default() };
+        fit_summary(&mut s, Lang::En, &Signals::of(&mails, false, false));
+        assert_eq!(s.deadlines, ["2026-12-19", "2026-12-04: the references"]);
+    }
+
+    #[test]
+    fn due_days_are_what_the_mail_says() {
+        let action = |due: &str| parse::Action { task: "Do it".into(), due: Some(due.into()) };
+        let dues = |text: &str| {
+            let mut a = vec![action("2026-12-17"), action("2026-12-22"), action("2026-03-01")];
+            fit_actions(&mut a, "2026-12-17 (Wednesday)", &Signals::of(&[mail_on("2026-12-16 15:22", text)], false, false));
+            a.into_iter().map(|a| a.due).collect::<Vec<_>>()
+        };
+        // today, copied from the prompt: not a due day; one gone before the mail was sent: not either
+        assert_eq!(dues("Send the budget by Monday 22 December."), [None, Some("2026-12-22".into()), None]);
+        assert_eq!(dues("Kan du skicka den i dag? Senast 22 december."), [Some("2026-12-17".into()), Some("2026-12-22".into()), None]);
     }
 
     #[test]
@@ -1050,5 +1187,66 @@ mod tests {
         let long: Vec<MailText> = (0..40).map(|i| MailText { from: format!("P{i}"), text: "Budget words and more words. ".repeat(200), ..Default::default() }).collect();
         let text = prompts::conversation(&long, BUDGET, &count);
         assert!(count(&text) <= BUDGET + 200, "{} tokens", count(&text));
+    }
+
+    /// With `BREVDUVA_TEST_MODEL` (a GGUF file) and `BREVDUVA_SMART_SET` (a JSON list of conversations:
+    /// `[{"id", "me", "mails": [{"from", "to", "date", "subject", "text"}]}]`, kept outside the repository): asks the
+    /// model for a summary and for what to do about each, as the app does, and prints the answers and timings. For
+    /// judging the answers' quality by eye.
+    #[test]
+    #[ignore = "needs a model file (BREVDUVA_TEST_MODEL) and a set of mails (BREVDUVA_SMART_SET)"]
+    fn answers_a_set_of_mails() {
+        let model = Model::load(std::path::Path::new(&std::env::var("BREVDUVA_TEST_MODEL").expect("BREVDUVA_TEST_MODEL"))).unwrap();
+        let set: Value = serde_json::from_str(&std::fs::read_to_string(std::env::var("BREVDUVA_SMART_SET").expect("BREVDUVA_SMART_SET")).unwrap()).unwrap();
+        let only = std::env::var("BREVDUVA_SMART_ONLY").ok().filter(|o| !o.is_empty());
+        let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
+        let mut report = Vec::new();
+        for case in set.as_array().unwrap() {
+            let id = s(case, "id");
+            if only.as_ref().is_some_and(|o| !o.split(',').any(|x| x == id)) {
+                continue;
+            }
+            let mails: Vec<MailText> = case["mails"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| MailText { from: s(m, "from"), to: s(m, "to"), date: s(m, "date"), subject: s(m, "subject"), text: s(m, "text") })
+                .collect();
+            let lang = prompts::conversation_language(&mails);
+            // what the headers would tell (the set has none): "bulk", "noreply" or "suspect" in the case
+            let flags = s(case, "signals");
+            let signals = Signals::of(&mails, flags.contains("bulk") || mails.last().is_some_and(|m| no_reply_address(&m.from)), flags.contains("suspect"));
+            let mut row = json!({ "id": id, "language": lang.code() });
+            for kind in [Kind::Summary, Kind::Actions] {
+                let (system, user, grammar) = mail_question(&model, kind, &mails, lang, &s(case, "me"), "2026-12-17 (Wednesday)");
+                let mut req = request(kind, &system, &user, &grammar);
+                if let Some(t) = std::env::var("BREVDUVA_SMART_TEMP").ok().and_then(|t| t.parse().ok()) {
+                    req.temperature = t;
+                }
+                let out = model.generate(&req, &AtomicBool::new(false), &mut |_| {}).unwrap();
+                if std::env::var_os("BREVDUVA_SMART_RAW").is_some() {
+                    eprintln!("--- {id} {kind:?} raw:\n{}", out.text);
+                }
+                let parsed = match kind {
+                    Kind::Summary => serde_json::to_value(parse::summary(&out.text).map(|mut x| {
+                        fit_summary(&mut x, lang, &signals);
+                        x
+                    }))
+                    .unwrap(),
+                    _ => serde_json::to_value(parse::actions(&out.text).map(|mut a| {
+                        fit_actions(&mut a, "2026-12-17 (Wednesday)", &signals);
+                        a
+                    }))
+                    .unwrap(),
+                };
+                let k = serde_json::to_value(kind).unwrap().as_str().unwrap().to_string();
+                row[k] = json!({ "answer": parsed, "prompt_tokens": out.prompt_tokens, "tokens": out.tokens, "seconds": out.elapsed.as_secs_f32(), "stop": format!("{:?}", out.stop) });
+            }
+            eprintln!("{}", serde_json::to_string_pretty(&row).unwrap());
+            report.push(row);
+        }
+        if let Ok(p) = std::env::var("BREVDUVA_SMART_OUT") {
+            std::fs::write(p, serde_json::to_string_pretty(&report).unwrap()).unwrap();
+        }
     }
 }
