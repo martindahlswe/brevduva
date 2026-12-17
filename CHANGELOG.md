@@ -6,6 +6,14 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Quiet hours show times the way you chose in Settings.** The From and to times under Notifications > Quiet hours
+  used the system's clock, so they showed AM and PM even with a 24-hour time format. They are now picked as hour and
+  minute (and AM or PM on a 12-hour clock) in the app's own time format, like every other time in Brevduva. The
+  hours you had set stay as they were. The section also has more room: "Evenings of" and "All day on" sit above
+  their days instead of squeezed beside them.
+
 ## [1.3.9] - 2026-12-17
 
 ### Added
