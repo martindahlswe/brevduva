@@ -1,6 +1,7 @@
 //! Against the test stack's Dovecot (127.0.0.1:11143, testing/): QRESYNC against the older way on a folder of a
 //! few thousand messages, and how soon new mail in a folder other than the Inbox arrives with NOTIFY and with extra
-//! IDLE connections. Run with `cargo test -p brevduva-core --lib live_sync -- --ignored --nocapture --test-threads=1`.
+//! IDLE connections, and a folder whose server gives no UIDVALIDITY (through a relay that makes it 0). Run with
+//! `cargo test -p brevduva-core --lib live_sync -- --ignored --nocapture --test-threads=1`.
 //! Each run makes its own folder for u47 and deletes it at the end.
 
 use std::time::{Duration, Instant};
@@ -240,6 +241,104 @@ async fn qresync_with_a_long_gappy_uid_list() {
     let r = r.expect("resynced, not refused");
     assert_eq!(r.vanished, uids[..2].to_vec());
     s.unselect().await;
+    let _ = s.delete_coded(&path).await;
+    s.logout().await;
+}
+
+/// Every `[UIDVALIDITY n]` in `chunk` as `[UIDVALIDITY 0]`: what a server that gives no usable UIDVALIDITY sends.
+fn zero_uidvalidity(chunk: &[u8]) -> Vec<u8> {
+    const KEY: &[u8] = b"[UIDVALIDITY ";
+    let mut out = Vec::with_capacity(chunk.len());
+    let mut i = 0;
+    while i < chunk.len() {
+        if chunk[i..].starts_with(KEY) {
+            out.extend_from_slice(KEY);
+            i += KEY.len();
+            while i < chunk.len() && chunk[i].is_ascii_digit() {
+                i += 1;
+            }
+            out.push(b'0');
+        } else {
+            out.push(chunk[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A relay to the test stack's Dovecot that turns each UIDVALIDITY it sends into 0.
+async fn relay_without_uidvalidity() -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = l.accept().await {
+            let server = tokio::net::TcpStream::connect("127.0.0.1:11143").await.unwrap();
+            let (mut cr, mut cw) = client.into_split();
+            let (mut sr, mut sw) = server.into_split();
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut cr, &mut sw).await;
+            });
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                while let Ok(n) = sr.read(&mut buf).await {
+                    if n == 0 || cw.write_all(&zero_uidvalidity(&buf[..n])).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+/// A server that gives no usable UIDVALIDITY (Dovecot through a relay that makes it 0): the folder syncs, its mirror
+/// stays from one sync to the next, and when the folder is made anew under the same name (its UIDs now naming other
+/// messages) the mirror is replaced, not mixed up.
+#[tokio::test]
+#[ignore = "needs the test stack's Dovecot"]
+async fn a_folder_without_uidvalidity() {
+    assert_eq!(zero_uidvalidity(b"* OK [UIDVALIDITY 1796982001] ok\r\n"), b"* OK [UIDVALIDITY 0] ok\r\n");
+    const ME: &str = "u49@example.test";
+    let direct = Server { host: "127.0.0.1".into(), port: 11143, security: Security::None, username: ME.into(), password: "test".into() };
+    let relay = relay_without_uidvalidity().await;
+    let path = format!("BrevduvaNoUidvalidity{}", std::process::id());
+    let mut s = Session::open(&direct).await.unwrap();
+    s.create_folder(&path).await.unwrap();
+    for i in 0..2 {
+        s.append(&path, &[], &mail(30_000 + i)).await.unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+    let srv = |port| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: ME.into(), password: "test".into() };
+    let a = core.add_account(AccountInput { name: "NoUv".into(), sender_name: Some("NoUv".into()), email: ME.into(), imap: srv(i64::from(relay)), smtp: srv(11025), sync_months: None }).await.unwrap();
+    let fid = folder_id(&core, &a.id, &path).await;
+    let id: i64 = fid.parse().unwrap();
+    let state = async |core: &Core| -> (Vec<(i64, String)>, Option<i64>) {
+        core.read(move |c| {
+            let rows = c.prepare("select id, message_id from messages where folder_id = ?1 order by uid")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+            Ok((rows, c.query_row("select uidvalidity from folders where id = ?1", [id], |r| r.get(0))?))
+        })
+        .await
+        .unwrap()
+    };
+    core.sync_folder(&fid).await.unwrap();
+    let (first, uv) = state(&core).await;
+    assert_eq!((first.len(), uv), (2, None));
+    core.sync_folder(&fid).await.unwrap();
+    assert_eq!(state(&core).await.0, first, "the mirror stays while its UIDs name the same messages");
+    // made anew: UIDs 1 and 2 are other messages now
+    s.delete_coded(&path).await.unwrap();
+    s.create_folder(&path).await.unwrap();
+    for i in 0..2 {
+        s.append(&path, &[], &mail(30_100 + i)).await.unwrap();
+    }
+    core.sync_folder(&fid).await.unwrap();
+    let (now, _) = state(&core).await;
+    assert_eq!(now.len(), 2);
+    assert!(now.iter().all(|(_, m)| m.contains("live-301")), "{now:?}");
+    println!("without UIDVALIDITY: kept {first:?}, then after the folder was made anew {now:?}");
+    core.remove_account(&a.id).await.unwrap();
     let _ = s.delete_coded(&path).await;
     s.logout().await;
 }

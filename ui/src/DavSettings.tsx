@@ -6,6 +6,7 @@ import { EmptyState, useDialog, useToast } from "./ui.tsx";
 import type { AccountSummary } from "@brevduva/shared";
 import { InvitationSettings, ReminderSettings } from "./CalendarSettings.tsx";
 import { Field, useRun } from "./settingsKit.tsx";
+import { otherServer } from "./davAddress.ts";
 import { N_, fmtNumber, serverText, t, tNode, tn } from "./i18n.ts";
 
 /**
@@ -67,8 +68,18 @@ function AddServer({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   const [url, setUrl] = useState(""), [username, setUsername] = useState(""), [password, setPassword] = useState(""), [name, setName] = useState("");
   const [hint, setHint] = useState("");
   const { run, busy, note } = useRun();
-  const submit = () => run(async () => {
-    const a = await api<DavAccount>("/dav/accounts", { method: "POST", body: JSON.stringify({ url, username, password, name: name.trim() || undefined }) });
+  // another server the one asked sends calendar and contacts requests to: the user decides whether the password goes there
+  const [elsewhere, setElsewhere] = useState<{ to: string } | null>(null);
+  const submit = (address = url) => run(async () => {
+    setElsewhere(null);
+    let a: DavAccount;
+    try {
+      a = await api<DavAccount>("/dav/accounts", { method: "POST", body: JSON.stringify({ url: address, username, password, name: name.trim() || undefined }) });
+    } catch (e: any) {
+      const to = otherServer(e?.message ?? "");
+      if (to && to !== address) { setElsewhere({ to }); return; }
+      throw e;
+    }
     toast({ kind: "success", message: t("Connected: {calendars}, {books}", { calendars: tn("{count} calendar", "{count} calendars", a.calendars.length), books: tn("{count} address book", "{count} address books", a.addressBooks.length) }) });
     onDone();
   });
@@ -79,9 +90,9 @@ function AddServer({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
       <div className="row" role="group" aria-label={t("Fill in for a provider")}>
         {PROVIDERS.map((p) => <button key={p.label} type="button" className="btn sm" aria-pressed={url === p.url} onClick={() => { setUrl(p.url); setHint(t(p.hint)); if (!name) setName(p.label); }}>{p.label}</button>)}
       </div>
-      <form className="form-grid g2" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <form className="form-grid g2" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <Field className="span-all" label={t("Server address")} hint={hint || undefined}>
-          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://dav.example.com" autoComplete="off" spellCheck={false} required />
+          <input value={url} onChange={(e) => { setUrl(e.target.value); setElsewhere(null); }} placeholder="https://dav.example.com" autoComplete="off" spellCheck={false} required />
         </Field>
         <Field label={t("User name")}><input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="off" spellCheck={false} required /></Field>
         <Field label={t("Password")} hint={t("Stored encrypted. An app password where your provider offers one.")}><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" required /></Field>
@@ -91,6 +102,15 @@ function AddServer({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
           <button type="button" className="btn" onClick={onCancel}>{t("Cancel")}</button>
         </div>
       </form>
+      {elsewhere && (
+        <div className="note warning stack" role="alert">
+          <span>{tNode("Calendar and contacts requests for this address go to another server, {address}. Use that server instead? Your user name and password will be sent to it.", { address: <b>{elsewhere.to}</b> })}</span>
+          <div className="row">
+            <button type="button" className="btn primary" disabled={busy} onClick={() => { const to = elsewhere.to; setUrl(to); submit(to); }}>{t("Use this server")}</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setElsewhere(null)}>{t("Don't use it")}</button>
+          </div>
+        </div>
+      )}
       {note}
     </section>
   );

@@ -297,6 +297,8 @@ impl Core {
             }
         };
         let mut result = Ok(());
+        // folders without UIDVALIDITY checked in this run: whether their UIDs still name the mirror's messages
+        let mut checked: HashMap<i64, bool> = HashMap::new();
         for (id, message_id, folder_id, uid, action, add, remove, dest, attempts, made_under) in list {
             // a change to a message that was itself moved while offline: where the server has it now
             let (mut fid, mut uid) = (folder_id, uid);
@@ -312,10 +314,29 @@ impl Core {
                     }
                 }
             }
-            let kept = crate::sync::kept_uidvalidity(made_under.or_else(|| uidvalidity.get(&fid).copied().flatten()));
+            // a folder's 0 (kept by versions before 1.3.8 for a server that gives none) is no UIDVALIDITY; a change's own
+            // 0 is one set aside when such a folder was found renumbered, never sent
+            let kept = crate::sync::kept_uidvalidity(made_under.or_else(|| uidvalidity.get(&fid).copied().flatten().filter(|v| *v != 0)));
             let attempt = async {
                 let path = folders.get(&fid).ok_or_else(|| ImapError::Refused("The folder no longer exists".into()))?;
-                s.select_kept(path, kept).await?;
+                let sel = s.select_kept(path, kept).await?;
+                // no UIDVALIDITY to go by (the server gives none): the folder's UIDs are checked against the mirror's
+                // Message-IDs first, once per run, so a renumbered folder gets none of these changes
+                if kept.is_none() || sel.uid_validity == 0 {
+                    let same = match checked.get(&fid) {
+                        Some(same) => *same,
+                        None => {
+                            let moved = self.uids_moved(&mut s, fid).await.map_err(|e| ImapError::Refused(e.to_string()))?;
+                            checked.insert(fid, !moved);
+                            !moved
+                        }
+                    };
+                    if !same {
+                        return Err(ImapError::UidsChanged(format!(
+                            "The folder \"{path}\" was renumbered on the mail server, so the messages Brevduva knows there may now be others. Nothing was changed. The folder is being brought up to date; try again in a moment."
+                        )));
+                    }
+                }
                 let u = uid as u32;
                 match action.as_str() {
                     "flags" => {
@@ -929,7 +950,7 @@ impl Core {
             .read(move |c| {
                 c.prepare(
                     "select id, account_id, dest_folder_id, dest_path, dest_uid, return_path,
-                       coalesce(uidvalidity, (select f.uidvalidity from folders f where f.id = dest_folder_id)) from (
+                       coalesce(uidvalidity, (select nullif(f.uidvalidity, 0) from folders f where f.id = dest_folder_id)) from (
                        select s.*, row_number() over (partition by account_id order by until, id) as n from snoozes s where until <= ?1
                      ) where n <= ?2 order by until, id limit 500",
                 )?

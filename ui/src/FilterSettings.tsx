@@ -54,6 +54,8 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
   const [base, setBase] = useState<Config | null>(null); // as saved on the server
   const [folders, setFolders] = useState<Folder[]>([]);
   const [script, setScript] = useState("");
+  // what the server warned about when the filters were last saved (they are saved, but may not do all they seem to)
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [conn, setConn] = useState({ host: "", port: 4190, security: "starttls", separate: false, username: "", password: "" });
   const { run, busy, note, setErr } = useRun();
   const connRun = useRun();
@@ -77,7 +79,8 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       if (bad) { setErr(t("The rule “{name}” is not finished: fill in every condition (a header's name has no spaces or colon), and choose the folder, label or address for each action.", { name: bad.name || t("(unnamed)") })); return; }
       if (cfg.vacation.enabled && !cfg.vacation.body.trim()) { setErr(t("Write the message for the out-of-office reply, or switch it off.")); return; }
     }
-    await run(async () => { const r = await api<{ script: string }>(`/accounts/${account.id}/sieve`, { method: "PUT", body: json(cfg) }); if (script) setScript(r.script); await load(); }, t("Saved and switched on at your mail server"));
+    setWarnings([]);
+    await run(async () => { const r = await api<{ script: string; warnings?: string[] }>(`/accounts/${account.id}/sieve`, { method: "PUT", body: json(cfg) }); setWarnings(r.warnings ?? []); if (script) setScript(r.script); await load(); }, t("Saved and switched on at your mail server"));
   };
   const switchOff = async () => {
     if (await dialog.confirm({ title: t("Switch off your filters?"), message: t("Your rules and the out-of-office reply stop running on your mail server. They are kept, so you can switch them on again."), confirmLabel: t("Switch off"), danger: true }))
@@ -201,6 +204,12 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       </section>
 
       {note}
+      {warnings.length > 0 && (
+        <div className="note warning" role="status">
+          {t("Your mail server saved the filters, but warns that they may not work as written:")}
+          <ul>{warnings.map((w, i) => <li key={i}>{serverText(w)}</li>)}</ul>
+        </div>
+      )}
       {/* saved rules: switch them on (or off) and see the script; edits bring up the bar to save or discard them */}
       {!unsaved.dirty && (
         <div className="row">

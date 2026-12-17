@@ -94,16 +94,58 @@ pub fn bare_domain(input: &str) -> Option<String> {
     (d.contains('.') && d.len() <= 253 && d.split('.').all(label) && !d.split('.').all(|l| l.chars().all(|c| c.is_ascii_digit()))).then_some(d)
 }
 
-/// The best SRV record for one service among (priority, weight, port, target): None when there is none, or when it
-/// says "." (the service is not offered there) or names no usable host.
+/// The SRV record to use for one service among (priority, weight, port, target), chosen as RFC 2782 says: lowest
+/// priority first, weighted random among records of the same priority. None when there is none, or when it says "."
+/// (the service is not offered there) or names no usable host.
 pub fn pick_srv(records: &[(u16, u16, u16, String)]) -> Option<(String, u16)> {
-    let mut recs: Vec<_> = records.iter().collect();
-    recs.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    pick_srv_with(records, random_upto)
+}
+
+fn pick_srv_with(records: &[(u16, u16, u16, String)], random: impl FnMut(u32) -> u32) -> Option<(String, u16)> {
+    let recs = srv_order(records, random);
     recs.into_iter().find_map(|(_, _, port, target)| {
         let host = target.trim_end_matches('.').to_lowercase();
         let ok = *port > 0 && host.contains('.') && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') && !host.chars().all(|c| c.is_ascii_digit() || c == '.');
         ok.then_some((host, *port))
     })
+}
+
+/// SRV records in RFC 2782's order: lowest priority first, then, within a priority, a weighted random draw over and
+/// over (a record's chance is its weight over the weights left; weight 0 only on a draw of 0, or evenly when all weigh
+/// 0). `random(n)`: a number from 0 to n, both included. As brevduva-mail's `discover::srv_order`.
+pub fn srv_order<T>(records: &[(u16, u16, u16, T)], mut random: impl FnMut(u32) -> u32) -> Vec<&(u16, u16, u16, T)> {
+    let mut by_priority: Vec<&(u16, u16, u16, T)> = records.iter().collect();
+    by_priority.sort_by_key(|r| r.0);
+    let mut out = Vec::with_capacity(records.len());
+    for group in by_priority.chunk_by(|a, b| a.0 == b.0) {
+        let mut left: Vec<_> = group.iter().filter(|r| r.1 == 0).chain(group.iter().filter(|r| r.1 != 0)).copied().collect();
+        while !left.is_empty() {
+            let sum: u32 = left.iter().map(|r| u32::from(r.1)).sum();
+            let at = if sum == 0 {
+                (random(left.len() as u32 - 1) as usize).min(left.len() - 1)
+            } else {
+                // 0 only while a weight-0 record is left (it is first): the weighted ones share 1..=sum by weight
+                let low = u32::from(left[0].1 != 0);
+                let draw = (low + random(sum - low)).min(sum);
+                let mut running = 0;
+                left.iter().position(|r| {
+                    running += u32::from(r.1);
+                    running >= draw
+                })
+                .unwrap_or(0)
+            };
+            out.push(left.remove(at));
+        }
+    }
+    out
+}
+
+fn random_upto(n: u32) -> u32 {
+    let mut b = [0u8; 8];
+    if getrandom::fill(&mut b).is_err() {
+        return 0;
+    }
+    (u64::from_le_bytes(b) % (u64::from(n) + 1)) as u32
 }
 
 /// The context path from a service's TXT records (`path=/dav/`, RFC 6764 section 4), "/" when there is none.
@@ -209,10 +251,10 @@ pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response
             if u.scheme() == "https" && next.scheme() != "https" {
                 return Err(fail(400, format!("{host} redirects to an unencrypted address, so the sign-in was stopped.")));
             }
-            // the password goes along, so only on the same origin: another host, port or scheme is another server
+            // the password goes along, so only on the same origin: another host, port or scheme is another server, and
+            // the user is asked first (the answer names it, and the app offers to use it)
             if next.origin() != u.origin() {
-                let to = if next.host_str() == u.host_str() { format!("{}://{}", next.scheme(), host_of(&next)) } else { host_of(&next) };
-                return Err(fail(400, format!("{host} sends calendar and contacts requests to {to}. Enter that address instead.")));
+                return Err(redirected_elsewhere(&u, &next));
             }
             u = next;
             continue;
@@ -226,6 +268,18 @@ pub async fn request(c: &Creds, url: &str, init: Request<'_>) -> Result<Response
         return Ok(Response { status, url: u.to_string(), etag, dav, body });
     }
     Err(fail(502, format!("{} kept redirecting.", host_of(&u))))
+}
+
+/// The refusal for a redirect to another server: where to, and the address to enter to use it (without any query or
+/// fragment, and never with a login in it).
+fn redirected_elsewhere(from: &Url, to: &Url) -> DavError {
+    let mut url = to.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    let at = if to.host_str() == from.host_str() { format!("{}://{}", to.scheme(), host_of(to)) } else { host_of(to) };
+    fail(400, format!("{} sends calendar and contacts requests to {at}. To use that server, enter {url} as the server address.", host_of(from)))
 }
 
 async fn read_body(mut r: reqwest::Response, max: usize, host: &str) -> Result<String, DavError> {
@@ -812,7 +866,17 @@ mod tests {
         // "." is "not offered here": never a server
         assert_eq!(pick_srv(&[r(0, 0, 0, ".")]), None);
         assert_eq!(pick_srv(&[r(0, 0, 443, "")]), None);
-        assert_eq!(pick_srv(&[r(10, 0, 443, "b.example.com."), r(5, 1, 443, "c.example.com."), r(5, 9, 8443, "A.Example.com.")]), Some(("a.example.com".into(), 8443)));
+        // lowest priority first, then the weighted draw (here: the top of the range, then the bottom)
+        let recs = [r(10, 0, 443, "b.example.com."), r(5, 1, 443, "c.example.com."), r(5, 9, 8443, "A.Example.com.")];
+        assert_eq!(pick_srv_with(&recs, |n| n), Some(("a.example.com".into(), 8443)));
+        assert_eq!(pick_srv_with(&recs, |_| 0), Some(("c.example.com".into(), 443)));
+        assert!((0..50).all(|_| pick_srv(&recs).is_some_and(|(h, _)| h != "b.example.com")));
+        let names = |o: Vec<&(u16, u16, u16, &'static str)>| o.into_iter().map(|x| x.3).collect::<Vec<_>>();
+        let w = [(1, 30, 1, "a"), (1, 0, 1, "zero"), (1, 10, 1, "b")];
+        assert_eq!(names(srv_order(&w, |_| 0)), ["zero", "a", "b"]);
+        assert_eq!(names(srv_order(&w, |n| n)), ["b", "a", "zero"]);
+        let heavy = (0..4000).filter(|_| srv_order(&[(0, 1, 1, "light"), (0, 3, 1, "heavy")], random_upto)[0].3 == "heavy").count();
+        assert!((2700..3300).contains(&heavy), "{heavy}");
         assert_eq!(pick_srv(&[r(0, 0, 443, "192.0.2.1.")]), None);
         assert_eq!(txt_path(&["path=/dav/".into()]), "/dav/");
         assert_eq!(txt_path(&["v=other".into(), " path=/caldav/u ".into()]), "/caldav/u");
@@ -868,7 +932,7 @@ mod tests {
         req.follow = true;
         let e = request(&c, &format!("http://127.0.0.1:{port}/.well-known/caldav"), req).await.err().expect("refused");
         assert_eq!(e.status, 400);
-        assert!(e.message.contains(&format!("127.0.0.1:{other}")), "{}", e.message);
+        assert_eq!(e.message, format!("127.0.0.1:{port} sends calendar and contacts requests to http://127.0.0.1:{other}. To use that server, enter http://127.0.0.1:{other}/dav/ as the server address."));
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(other_seen.try_recv().is_err(), "the other port was asked");
         // on the same origin the redirect is followed, password and all
@@ -879,6 +943,31 @@ mod tests {
         assert_eq!((r.status, r.url), (207, format!("http://127.0.0.1:{port}/dav/")));
         seen.recv().await.unwrap();
         assert!(seen.recv().await.unwrap().to_ascii_lowercase().contains("authorization: basic"));
+    }
+
+    #[test]
+    fn a_redirect_elsewhere_names_the_address_to_enter() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let e = redirected_elsewhere(&u("https://example.com/.well-known/caldav"), &u("https://u:p@dav.provider.example/dav/principals/?x=1#f"));
+        assert_eq!(e.message, "example.com sends calendar and contacts requests to dav.provider.example. To use that server, enter https://dav.provider.example/dav/principals/ as the server address.");
+        let e = redirected_elsewhere(&u("https://example.com/.well-known/carddav"), &u("https://example.com:8443/dav/"));
+        assert_eq!(e.message, "example.com sends calendar and contacts requests to https://example.com:8443. To use that server, enter https://example.com:8443/dav/ as the server address.");
+    }
+
+    /// Discovery stops at a /.well-known/ redirect to another server: the password goes no further, and the answer
+    /// names the address, for the user to choose.
+    #[tokio::test]
+    async fn discovery_asks_before_another_server() {
+        const DONE: &str = "HTTP/1.1 207 Multi-Status\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+        let (other, mut other_seen) = answering(|_| DONE.into()).await;
+        let moved = format!("HTTP/1.1 301 Moved\r\nlocation: http://localhost:{other}/dav/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        let (port, _) = answering(move |asked| if asked.contains("/.well-known/") { moved.clone() } else { "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into() }).await;
+        let c = Creds { username: "me".into(), password: "secret".into() };
+        let e = discover(&c, &format!("http://127.0.0.1:{port}")).await.expect_err("asks");
+        assert_eq!(e.status, 400);
+        assert!(e.message.ends_with(&format!("enter http://localhost:{other}/dav/ as the server address.")), "{}", e.message);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(other_seen.try_recv().is_err(), "the other server was asked");
     }
 
     #[test]
@@ -951,5 +1040,45 @@ END:VCALENDAR</c:calendar-data></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:
         assert_eq!((a[0].recipient.as_str(), a[0].status.as_str()), ("bo@example.org", "2.0;Success"));
         assert!(a[0].data.contains("FREEBUSY:20261214T090000Z/20261214T100000Z"));
         assert_eq!((a[1].recipient.as_str(), a[1].data.as_str()), ("nobody@example.org", ""));
+    }
+}
+
+/// Against the test stack's Radicale (127.0.0.1:15232, testing/): its own /.well-known/ redirect (same server) is
+/// followed; a /.well-known/ address elsewhere that sends requests to it is not, until its address is entered. Run with
+/// `cargo test -p brevduva-dav --lib live -- --ignored --nocapture`.
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "needs the test stack (testing/)"]
+    async fn well_known_redirects() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let c = Creds { username: "dav1".into(), password: "test".into() };
+        let found = discover(&c, "http://127.0.0.1:15232").await.unwrap();
+        assert!(found.calendar_home.starts_with("http://127.0.0.1:15232/"), "{found:?}");
+        // a server whose /.well-known/ sends requests on to Radicale under another name (localhost)
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((mut t, _)) = l.accept().await {
+                let mut buf = vec![0; 8192];
+                let n = t.read(&mut buf).await.unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let answer = "HTTP/1.1 301 Moved\r\nlocation: http://localhost:15232/\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+                let _ = t.write_all(answer.as_bytes()).await;
+            }
+        });
+        let e = discover(&c, &format!("http://127.0.0.1:{port}/.well-known/caldav")).await.expect_err("asks first");
+        println!("{}", e.message);
+        let to = e.message.split("enter ").nth(1).and_then(|r| r.split(' ').next()).unwrap().to_string();
+        assert_eq!(to, "http://localhost:15232/");
+        // the user said yes: the address offered works
+        let found = discover(&c, &to).await.unwrap();
+        assert!(found.calendar_home.starts_with("http://localhost:15232/"), "{found:?}");
+        while let Ok(asked) = rx.try_recv() {
+            assert!(asked.starts_with("PROPFIND /.well-known/caldav "), "{asked}");
+        }
     }
 }
