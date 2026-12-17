@@ -37,8 +37,11 @@ The repository is public, and a pull request's workflow could otherwise ask for 
    → "Require approval for all external contributors".
 
 The release job gets the updater signing key on these machines, so nothing but the guard's allowed jobs may ever run
-on them. Jobs run as an account without administrator rights (Linux: `runner`, in the `docker` group; Windows:
-NETWORK SERVICE).
+on them. Jobs run as an account without administrator rights (Linux: `runner`, in the `docker` group; Windows: the
+local `runner` account). On Windows that account signs in by itself at boot and the runner starts in its desktop
+session (a scheduled task), as on GitHub's runners: the app's start check needs a desktop. Its password is made at
+random on the machine, kept only in Windows' automatic sign-in setting, and never leaves it; the machine takes no
+inbound connections.
 
 Registration tokens: `create.sh` asks GitHub for one (valid one hour), writes it only into a private temporary copy
 of the setup script given to the machine as user-data, and deletes the copy. Nothing secret is in this folder.

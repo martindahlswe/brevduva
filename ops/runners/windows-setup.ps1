@@ -89,8 +89,27 @@ if ($want -notmatch '^[0-9a-fA-F]{64}$') { throw "rustup-init: no SHA-256 in its
 if ((Get-FileHash $rustup -Algorithm SHA256).Hash -ne $want) { throw 'rustup-init: SHA-256 does not match' }
 Invoke-Installer $rustup '-y --profile minimal --default-toolchain stable --no-modify-path'
 Add-MachinePath 'C:\rust\cargo\bin'
-# the jobs run as NETWORK SERVICE: they install toolchains and fill Cargo's cache
-icacls C:\rust /grant 'NT AUTHORITY\NETWORK SERVICE:(OI)(CI)M' /T /Q | Out-Null
+
+# The account the jobs run as: local, not an administrator. It signs in at boot and the runner runs in its desktop
+# session, as on GitHub's Windows runners: the app's start check needs a desktop (as a service, in session 0, the app
+# didn't quit). Its password is made here, at random, and kept only where Windows' automatic sign-in reads it.
+$bytes = New-Object byte[] 24
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$pw = [Convert]::ToBase64String($bytes) + 'aA1!'
+New-LocalUser -Name runner -Password (ConvertTo-SecureString $pw -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires -Description 'Brevduva CI runner' | Out-Null
+Add-LocalGroupMember -Group Users -Member runner
+$winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+Set-ItemProperty $winlogon -Name AutoAdminLogon -Value '1'
+Set-ItemProperty $winlogon -Name DefaultUserName -Value 'runner'
+Set-ItemProperty $winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME
+Set-ItemProperty $winlogon -Name DefaultPassword -Value $pw
+$pw = $null; $bytes = $null
+New-Item -Force 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' | Out-Null
+Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name DisableCAD -Value 1 -Type DWord
+New-Item -Force 'HKLM:\SOFTWARE\Microsoft\ServerManager' | Out-Null
+Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -Value 1 -Type DWord
+# the jobs install toolchains and fill Cargo's cache
+icacls C:\rust /grant 'runner:(OI)(CI)M' /T /Q | Out-Null
 
 # The guard: GitHub runs it before every job. Only this repository's pushes to main, its release tags and runs
 # started by hand (which need write access) get this machine; any other job (a pull request, a fork's above all) is
@@ -110,7 +129,7 @@ Write-Output "brevduva-ci runner: $($env:GITHUB_EVENT_NAME) on $($env:GITHUB_REF
 exit 0
 '@ | Set-Content -Encoding UTF8 "$GuardDir\guard.ps1"
 
-# The runner, as a service under NETWORK SERVICE, with the machine's new PATH
+# The runner, in the runner account's desktop session, with the machine's new PATH
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 $RunnerDir = 'C:\actions-runner'
 New-Item -ItemType Directory -Force $RunnerDir | Out-Null
@@ -118,14 +137,19 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory((Get-Checked runner), $RunnerDir)
 Set-Content -Encoding ASCII "$RunnerDir\.env" "ACTIONS_RUNNER_HOOK_JOB_STARTED=$GuardDir\guard.ps1"
 Push-Location $RunnerDir
-& .\config.cmd --unattended --replace --url "https://github.com/$Repo" --token $RunnerToken --name $RunnerName --labels $RunnerLabels --work _work --runasservice
+& .\config.cmd --unattended --replace --url "https://github.com/$Repo" --token $RunnerToken --name $RunnerName --labels $RunnerLabels --work _work
 if ($LASTEXITCODE -ne 0) { throw "config.cmd exited with $LASTEXITCODE" }
 Pop-Location
-# not before the restart below: a job it took now would be cut off by it (the service starts with Windows)
-Get-Service 'actions.runner.*' | Stop-Service -Force
 $RunnerToken = $null
+icacls $RunnerDir /grant 'runner:(OI)(CI)M' /T /Q | Out-Null
 # the .env (the guard) only for administrators to change
-icacls "$RunnerDir\.env" /inheritance:r /grant 'BUILTIN\Administrators:F' 'NT AUTHORITY\SYSTEM:F' 'NT AUTHORITY\NETWORK SERVICE:R' | Out-Null
+icacls "$RunnerDir\.env" /inheritance:r /grant 'BUILTIN\Administrators:F' 'NT AUTHORITY\SYSTEM:F' 'runner:R' | Out-Null
+# started when the runner account signs in (after the restart below, so no job is cut off by it), again if it stops
+$action = New-ScheduledTaskAction -Execute 'C:\Windows\System32\cmd.exe' -Argument '/c run.cmd' -WorkingDirectory $RunnerDir
+$trigger = New-ScheduledTaskTrigger -AtLogOn -User runner
+$principal = New-ScheduledTaskPrincipal -UserId runner -LogonType Interactive -RunLevel Limited
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+Register-ScheduledTask -TaskName 'brevduva-ci-runner' -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
 
 Remove-Item -Recurse -Force $Tmp
 Write-Output 'brevduva-ci-win: setup done'
