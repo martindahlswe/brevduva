@@ -11,7 +11,6 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::mail::compose::{self, Attachment, Outgoing, Recipient};
-use crate::mail::imap::Session;
 use crate::mail::{body, mdn, sanitize, smtp};
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::shared_senders::Fallback;
@@ -499,9 +498,9 @@ impl Core {
             match self.may_save_sent_in(account_id, &imap, &path).await {
                 Ok(()) => {
                     let saved = async {
-                        let mut s = Session::open(&imap).await?;
+                        let mut s = self.imap_session(&imap).await?;
                         let r = s.append(&path, &["\\Seen"], &p.raw).await;
-                        s.logout().await;
+                        self.imap_done(&imap, s).await;
                         r
                     }
                     .await;
@@ -534,9 +533,9 @@ impl Core {
             }
             return Ok(());
         };
-        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
         let r = s.append(&path, &["\\Seen"], &p.raw).await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         if let Some((folder, why)) = moved {
             self.tell_sent_copy_moved(account_id, &folder, why, r.is_ok());
         }
@@ -627,13 +626,13 @@ impl Core {
         let (fid, path) = self.drafts_folder(account_id).await?;
         let kept = self.kept_uidvalidity(fid).await?;
         let (imap, _) = self.account_servers(account_id).await?;
-        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
         let r = async {
             s.select_kept(&path, kept).await?;
             s.delete(uid).await
         }
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         self.resync_if_renumbered(&r, fid);
         r.map_err(crate::sync::refused)?;
         self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, uid])).await?;
@@ -671,7 +670,7 @@ impl Core {
         }
         let kept = self.kept_uidvalidity(fid).await?;
         let (imap, _) = self.account_servers(account_id).await?;
-        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
         let mid = message_id.clone();
         let r = async {
             let appended = s.append(&path, &["\\Draft", "\\Seen"], &raw).await?;
@@ -695,7 +694,7 @@ impl Core {
             Ok::<_, crate::mail::imap::ImapError>((uid, replaced))
         }
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         let (uid, replaced) = r.map_err(crate::sync::refused)?;
         if let Some(old) = replaces.filter(|_| replaced) {
             self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, old])).await?;

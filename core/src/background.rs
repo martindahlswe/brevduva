@@ -8,8 +8,11 @@
 //!   stops answering is dropped after its IDLE should have ended, and after the computer wakes from sleep every
 //!   connection is made afresh and each account caught up.
 //! - every 30 seconds, each account whose turn it is gets its folder list, counts and Inbox synced, then Sent and
-//!   Drafts and the folders whose new mail is announced: every 3 minutes while its connection is up, every minute
-//!   otherwise.
+//!   Drafts and the folders whose new mail is announced: every 15 minutes while its connection is up (it only backs
+//!   up what NOTIFY or IDLE already brings at once), every minute otherwise. These jobs, and every other one, use the
+//!   signed-in connections kept in pool.rs instead of signing in each time.
+//! - a server that says it is busy or has too many connections is left alone longer (5 minutes, up to 15) before the
+//!   next try; after the computer wakes, accounts reconnect a few seconds apart.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +28,7 @@ use crate::mail::notify::{Change, Notifier, Waited};
 use crate::store::rusqlite::{OptionalExtension, params};
 
 const TICK: Duration = Duration::from_secs(30);
-const HEALTHY_EVERY: Duration = Duration::from_secs(180);
+const HEALTHY_EVERY: Duration = Duration::from_secs(15 * 60);
 const DEGRADED_EVERY: Duration = Duration::from_secs(60);
 /// How often the account list is checked for watchers to start or stop.
 const RECONCILE_EVERY: Duration = Duration::from_secs(15);
@@ -43,6 +46,22 @@ const EXTRAS_EVERY: Duration = Duration::from_secs(10 * 60);
 const BUSY_DAYS: i64 = 14;
 /// Bursts of announcements are gathered into one sync.
 const COALESCE: Duration = Duration::from_millis(300);
+/// The pause before trying again a server that said it is busy or has too many connections, at least and at most.
+const BUSY_PAUSE: Duration = Duration::from_secs(5 * 60);
+const BUSY_PAUSE_MAX: Duration = Duration::from_secs(15 * 60);
+/// After waking, each further account reconnects this much later than the one before.
+const WAKE_STAGGER: Duration = Duration::from_secs(3);
+/// A catch-up sync right after a connection came up is skipped when the folder was synced this recently (seconds).
+const FRESH_ENOUGH: i64 = 15;
+
+/// Whether an error says the server is busy or turns away connections (RFC 5530's UNAVAILABLE, Dovecot's and
+/// others' connection limits): worth a long pause, not a quick retry.
+pub(crate) fn server_busy(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    ["unavailable", "too many", "maximum number of connections", "connection limit", "try again later", "server busy", "overquota"]
+        .iter()
+        .any(|w| m.contains(w))
+}
 
 pub(crate) type Watchers = Arc<Mutex<HashMap<String, Watcher>>>;
 
@@ -62,15 +81,23 @@ struct Live {
     mode: Arc<Mutex<&'static str>>,
     stop: Arc<Notify>,
     stopped: Arc<AtomicBool>,
+    /// Whether the connection was up before: a reconnect always catches up (mail may have come while it was down).
+    was_up: Arc<AtomicBool>,
 }
 
 impl Live {
+    /// Why a just-made connection syncs its folder: the first time, or again after it was down.
+    fn catch_up_why(&self) -> &'static str {
+        if self.was_up.swap(true, Ordering::SeqCst) { "connected (catch-up)" } else { "connected (catch-up, first)" }
+    }
+
     fn new() -> Live {
         Live {
             state: Arc::new(Mutex::new(("starting".into(), None))),
             mode: Arc::new(Mutex::new("")),
             stop: Arc::new(Notify::new()),
             stopped: Arc::new(AtomicBool::new(false)),
+            was_up: Arc::new(AtomicBool::new(false)),
         }
     }
     fn end(&self) {
@@ -269,6 +296,7 @@ impl Core {
         tokio::spawn(async move {
             loop {
                 core.reconcile_idle().await;
+                core.imap_sweep().await;
                 tokio::time::sleep(RECONCILE_EVERY).await;
             }
         });
@@ -289,6 +317,7 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             let mut last: HashMap<String, Instant> = HashMap::new();
+            let mut last_ran: std::collections::HashSet<String> = std::collections::HashSet::new();
             loop {
                 tokio::time::sleep(TICK).await;
                 let Ok(accounts) = core.accounts().await else { continue };
@@ -298,9 +327,17 @@ impl Core {
                         continue;
                     }
                     last.insert(a.id.clone(), Instant::now());
+                    // just synced (the account was added, or its connection came up): the Inbox isn't synced again
+                    let mut inbox_fresh = false;
+                    if !last_ran.contains(&a.id) {
+                        last_ran.insert(a.id.clone());
+                        if let Ok(Some((inbox, _))) = core.inbox(&a.id).await {
+                            inbox_fresh = core.folder_is_fresh(&inbox.to_string(), 60).await.unwrap_or(false);
+                        }
+                    }
                     let core = core.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = core.sync_account(&a.id).await {
+                        if !inbox_fresh && let Err(e) = core.sync_account(&a.id).await {
                             crate::note!("background sync failed: {e}");
                             return;
                         }
@@ -447,11 +484,15 @@ impl Core {
         for (_, mut w) in self.watchers.lock().unwrap_or_else(|p| p.into_inner()).drain() {
             w.end();
         }
+        // kept connections are likely dead too: dropped without a word, new ones are made as needed
+        self.imap_forget_all();
         self.reconcile_idle().await;
         let Ok(accounts) = self.accounts().await else { return };
-        for a in accounts {
+        for (i, a) in accounts.into_iter().enumerate() {
             let core = self.clone();
             tokio::spawn(async move {
+                // not every account at the same moment (servers that share an address see them all at once)
+                tokio::time::sleep(WAKE_STAGGER * i as u32).await;
                 if let Err(e) = core.sync_account(&a.id).await {
                     crate::note!("sync after waking failed: {e}");
                 }
@@ -492,13 +533,19 @@ impl Core {
             }
             match result {
                 Ok(()) => live.set("disconnected"),
-                Err(e) => live.set(&format!("error: {e}")),
+                Err(e) => {
+                    let said = e.to_string();
+                    if server_busy(&said) {
+                        backoff = backoff.max(BUSY_PAUSE).min(BUSY_PAUSE_MAX);
+                    }
+                    live.set(&format!("error: {said}"));
+                }
             }
             tokio::select! {
                 _ = tokio::time::sleep(backoff) => {}
                 _ = live.ended() => {}
             }
-            backoff = (backoff * 2).min(Duration::from_secs(60));
+            backoff = if backoff >= BUSY_PAUSE { (backoff * 2).min(BUSY_PAUSE_MAX) } else { (backoff * 2).min(Duration::from_secs(60)) };
         }
         live.set("stopped");
     }
@@ -517,7 +564,7 @@ impl Core {
         if let Some(mut n) = notify {
             live.set_mode("notify");
             live.set("idle");
-            self.trigger(account_id, inbox.0, "connected (catch-up)", &live.state);
+            self.trigger(account_id, inbox.0, live.catch_up_why(), &live.state);
             loop {
                 let waited = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, n.wait(IDLE_RENEW, &live.stop)).await.map_err(|_| stale())?;
                 let waited = waited.map_err(unavailable)?;
@@ -568,7 +615,7 @@ impl Core {
         let idle = s.has("IDLE");
         live.set_mode(if idle { "idle" } else { "poll" });
         live.set(if idle { "idle" } else { "polling (server has no IDLE)" });
-        self.trigger(account_id, inbox.0, "connected (catch-up)", &live.state);
+        self.trigger(account_id, inbox.0, live.catch_up_why(), &live.state);
         if !idle {
             // the background cycle covers it; this connection only waits to be stopped
             live.ended().await;
@@ -590,7 +637,7 @@ impl Core {
         }
         live.set_mode("idle");
         live.set("idle");
-        self.trigger(account_id, fid, "connected (catch-up)", &live.state);
+        self.trigger(account_id, fid, live.catch_up_why(), &live.state);
         self.idle_on(account_id, fid, s, live, backoff).await
     }
 
@@ -645,8 +692,13 @@ impl Core {
         state.lock().unwrap_or_else(|p| p.into_inner()).1 = Some(format!("{why} @ {}", crate::store::iso(crate::store::now_ms())));
         let core = self.clone();
         let account = account_id.to_string();
+        // only the first connection's catch-up is skipped after a fresh sync (the account was just added or synced)
+        let catch_up = why == "connected (catch-up, first)";
         tokio::spawn(async move {
             tokio::time::sleep(COALESCE).await;
+            if catch_up && core.folder_is_fresh(&folder.to_string(), FRESH_ENOUGH).await.unwrap_or(false) {
+                return;
+            }
             if let Err(e) = core.sync_folder(&folder.to_string()).await {
                 crate::note!("folder sync after a change failed ({account}): {e}");
             }
@@ -674,6 +726,15 @@ mod tests {
         assert!(slept(Duration::from_secs(3600), Duration::from_secs(5), tick));
         // Windows: both moved on
         assert!(slept(Duration::from_secs(3600), Duration::from_secs(3600), tick));
+    }
+
+    #[test]
+    fn a_busy_server_is_recognised() {
+        assert!(server_busy("Maximum number of connections from user+IP exceeded (mail_max_userip_connections=10)"));
+        assert!(server_busy("[UNAVAILABLE] Temporary failure, try again later"));
+        assert!(server_busy("Too many simultaneous connections. (Failure)"));
+        assert!(!server_busy("The mail server did not accept the user name and password."));
+        assert!(!server_busy("The connection to the mail server was lost (Connection reset by peer)."));
     }
 
     /// A stop that came while nothing was waiting for it (connecting, syncing) is not lost.

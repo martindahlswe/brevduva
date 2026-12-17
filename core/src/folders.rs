@@ -267,7 +267,7 @@ impl Core {
     /// The account's IMAP connection, with the account's folder changes taking turns.
     async fn folder_session(&self, account_id: &str) -> Result<(Session, crate::mail::Server), Error> {
         let (imap, _) = self.account_servers(account_id).await?;
-        let s = Session::open(&imap).await.map_err(refused)?;
+        let s = self.imap_session(&imap).await.map_err(refused)?;
         Ok((s, imap))
     }
 
@@ -357,7 +357,7 @@ impl Core {
             Ok(path)
         }
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         let path = made?;
         let row = self.folder_at(account_id, &path).await?;
         self.publish(Event::Sync { account_id: account_id.into(), folder_id: None });
@@ -431,7 +431,7 @@ impl Core {
                 Ok(to)
             }
             .await;
-            s.logout().await;
+            self.imap_done(&imap, s).await;
             r?
         };
         if to == f.path {
@@ -491,7 +491,7 @@ impl Core {
                 }
             }
             .await;
-            s.logout().await;
+            self.imap_done(&imap, s).await;
             r?
         };
         self.publish(Event::Sync { account_id: f.account_id.clone(), folder_id: None });

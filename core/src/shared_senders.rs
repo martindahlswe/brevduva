@@ -17,7 +17,6 @@ use serde_json::Value;
 
 use crate::accounts::valid_email;
 use crate::mail::acl::AclSession;
-use crate::mail::imap::Session;
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Event, Refusal};
 
@@ -282,7 +281,7 @@ impl Core {
         // otherwise mail sent from the mailbox is saved in your own Sent
         let usable = |path: &String| may_save_in(mirrored.get(path).map(|(sel, r)| (*sel, r.as_deref()))).is_ok();
         let (imap, _) = self.account_servers(account_id).await?;
-        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
         let r = async {
             let listed = s.list().await?;
             let folders: Vec<Folder> = listed
@@ -315,7 +314,7 @@ impl Core {
             Ok::<_, crate::mail::imap::ImapError>(out)
         }
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         r.map_err(crate::sync::refused)
     }
 

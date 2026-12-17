@@ -18,7 +18,6 @@ use crate::contacts::{Col, dav_refused, refuse};
 use crate::dav::client::{self, Creds, DavError, Request};
 use crate::dav::events;
 use crate::dav::invite::{self, Addr, ics, tnef::MailPeople};
-use crate::mail::imap::Session;
 use crate::mail::invite as mail_invite;
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::{Core, Error, Event, Refusal, store};
@@ -815,12 +814,31 @@ impl Core {
                 let (acc, list) = (acc.clone(), list.iter().map(|r| ImportRow { uid: r.uid.clone(), recurrence_id: r.recurrence_id.clone(), href: r.href.clone(), answer: r.answer.clone(), message_id: r.message_id }).collect::<Vec<_>>());
                 tasks.push(tokio::spawn(async move {
                     let Some(link) = core.get_link(&acc).await? else { return Ok::<(), Error>(()) };
+                    // nothing in the calendar changed since the last check: no answer can have changed either
+                    let state = client::collection_state(&link.creds, &link.calendar_url).await.ok().flatten();
+                    let k = format!("answers:{}:{}", link.account_id, link.calendar_url);
+                    let known = core
+                        .cal_syncs
+                        .states
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&k)
+                        .filter(|(_, at)| at.elapsed() < crate::calendar::FULL_EVERY)
+                        .map(|(s, _)| s.clone());
+                    if state.is_some() && state == known {
+                        return Ok(());
+                    }
                     let mine = core.invite_mine(&link).await?;
+                    let mut all_read = true;
                     for r in &list {
                         if let Err(e) = core.sync_answer(&link, r, &mine).await {
                             crate::note!("calendar answer check failed: {e}");
+                            all_read = false;
                             break;
                         }
+                    }
+                    if let Some(s) = state.filter(|_| all_read) {
+                        core.cal_syncs.states.lock().unwrap_or_else(|p| p.into_inner()).insert(k, (s, std::time::Instant::now()));
                     }
                     Ok(())
                 }));
@@ -944,10 +962,11 @@ impl Core {
             let mut left: Vec<i64> = all.clone();
             let opened = async {
                 let (imap, _) = self.account_servers(&acc).await?;
-                Session::open(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))
+                let s = self.imap_session(&imap).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.to_string()))?;
+                Ok::<_, Error>((s, imap))
             }
             .await;
-            let mut s = match opened {
+            let (mut s, imap) = match opened {
                 Ok(s) => s,
                 Err(e) => {
                     for id in left {
@@ -988,7 +1007,7 @@ impl Core {
                     left.retain(|x| *x != id);
                 }
             }
-            s.logout().await;
+            self.imap_done(&imap, s).await;
             // the mail server: every one left waits
             if let Some(e) = broke {
                 for id in left {

@@ -348,7 +348,7 @@ impl Core {
     async fn sync_account_now(&self, account_id: &str) -> Result<(), Error> {
         self.send_queued(account_id).await;
         let (imap, _) = self.account_servers(account_id).await?;
-        let mut s = Session::open(&imap).await.map_err(refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(refused)?;
         let list_changed = self.sync_folder_list(&mut s, &imap, account_id).await?;
         let inbox = self.position_where(account_id, "special_use = '\\Inbox'").await?;
         let inbox_changed = match &inbox {
@@ -356,7 +356,7 @@ impl Core {
             None => false,
         };
         self.note_alerts(account_id, &mut s);
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         if list_changed || inbox_changed {
             self.publish(Event::Sync { account_id: account_id.into(), folder_id: inbox.map(|p| p.id.to_string()) });
         }
@@ -375,7 +375,7 @@ impl Core {
         self.once(format!("all:{id}"), || async {
             self.send_queued(&id).await;
             let (imap, _) = self.account_servers(&id).await?;
-            let mut s = Session::open(&imap).await.map_err(refused)?;
+            let mut s = self.imap_session(&imap).await.map_err(refused)?;
             let list_changed = self.sync_folder_list(&mut s, &imap, &id).await?;
             let (store, account) = (self.store.clone(), id.clone());
             let folders: Vec<Position> = blocking(move || {
@@ -400,7 +400,7 @@ impl Core {
                 }
             }
             self.note_alerts(&id, &mut s);
-            s.logout().await;
+            self.imap_done(&imap, s).await;
             if list_changed {
                 self.publish(Event::Sync { account_id: id.clone(), folder_id: None });
             }
@@ -417,10 +417,10 @@ impl Core {
             let Some(p) = self.position_where_id(fid).await? else { return Ok(()) };
             self.send_queued(&p.account_id).await;
             let (imap, _) = self.account_servers(&p.account_id).await?;
-            let mut s = Session::open(&imap).await.map_err(refused)?;
+            let mut s = self.imap_session(&imap).await.map_err(refused)?;
             let changed = self.sync_folder_safe(&mut s, p.clone()).await;
             self.note_alerts(&p.account_id, &mut s);
-            s.logout().await;
+            self.imap_done(&imap, s).await;
             if changed? {
                 self.publish(Event::Sync { account_id: p.account_id.clone(), folder_id: Some(p.id.to_string()) });
             }
@@ -1058,7 +1058,7 @@ impl Core {
                 let Some(p) = self.position_where_id(fid).await? else { return Ok(()) };
                 let Some(start) = p.window_start else { return Ok(()) };
                 let (imap, _) = self.account_servers(&p.account_id).await?;
-                let mut s = Session::open(&imap).await.map_err(refused)?;
+                let mut s = self.imap_session(&imap).await.map_err(refused)?;
                 let result = async {
                     // the UIDs below are compared with the mirror's: only while they mean the same messages
                     if let Err(e) = s.select_kept(&p.path, kept_uidvalidity(p.uidvalidity)).await {
@@ -1099,7 +1099,7 @@ impl Core {
                     Ok::<(), Error>(())
                 }
                 .await;
-                s.logout().await;
+                self.imap_done(&imap, s).await;
                 result?;
                 self.publish(Event::Sync { account_id: p.account_id.clone(), folder_id: Some(fid.to_string()) });
                 Ok(())

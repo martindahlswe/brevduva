@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::compose::In;
 use crate::labels::LABEL_PREFIX;
-use crate::mail::imap::{ImapError, Session};
+use crate::mail::imap::ImapError;
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::threads::READABLE;
 use crate::{Core, Error, Event, Refusal, store};
@@ -287,7 +287,7 @@ impl Core {
             .read(move |c| c.prepare("select id, uidvalidity from folders where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
             .await?;
         let (imap, _) = self.account_servers(account).await?;
-        let mut s = match Session::open(&imap).await {
+        let mut s = match self.imap_session(&imap).await {
             Ok(s) => s,
             Err(e) => {
                 if unreachable(&e) {
@@ -425,7 +425,7 @@ impl Core {
                 }
             }
         }
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         if result.is_ok() {
             self.mark_up(account);
         }
@@ -570,7 +570,7 @@ impl Core {
         };
         let _ = at;
         let (imap, _) = self.account_servers(&account).await?;
-        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
         let mut restored = 0;
         let r = async {
             for e in &entries {
@@ -586,7 +586,7 @@ impl Core {
             Ok::<(), ImapError>(())
         }
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         r.map_err(crate::sync::refused)?;
         for e in &entries {
             if e.unsnooze {
@@ -758,9 +758,9 @@ impl Core {
                 dest = folder_by(find, String::new()).await?;
                 if dest.is_none() {
                     // first time: made on the server, then learnt about
-                    if let Ok(mut s) = Session::open(&imap).await {
+                    if let Ok(mut s) = self.imap_session(&imap).await {
                         let _ = s.create_folder("Snoozed").await;
-                        s.logout().await;
+                        self.imap_done(&imap, s).await;
                     }
                     let _ = self.sync_account(&account).await;
                     dest = folder_by(find, String::new()).await?;
@@ -817,7 +817,7 @@ impl Core {
         };
 
         let online = async {
-            let mut s = Session::open(&imap).await?;
+            let mut s = self.imap_session(&imap).await?;
             let mut touched: Vec<i64> = Vec::new();
             let mut undo: Vec<UndoEntry> = Vec::new();
             let r = async {
@@ -916,7 +916,7 @@ impl Core {
                 Ok::<(), ImapError>(())
             }
             .await;
-            s.logout().await;
+            self.imap_done(&imap, s).await;
             r.map(|_| (touched, undo))
         };
         let queued = self.online_or_queued(&account, online, queue).await?;
@@ -969,7 +969,7 @@ impl Core {
             let ids = serde_json::to_string(&list.iter().map(|r| r.0).collect::<Vec<_>>()).unwrap_or_default();
             let woke = async {
                 let (imap, _) = self.account_servers(&account).await?;
-                let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+                let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
                 let mut returned: Vec<String> = Vec::new();
                 #[allow(clippy::type_complexity)]
                 let mut groups: Vec<((String, String, Option<i64>), Vec<u32>)> = Vec::new();
@@ -999,7 +999,7 @@ impl Core {
                     Ok::<(), ImapError>(())
                 })
                 .await;
-                s.logout().await;
+                self.imap_done(&imap, s).await;
                 match r {
                     Ok(r) => r.map_err(crate::sync::refused)?,
                     Err(_) => return Err(Error::Refused(Refusal::Unavailable, "Waking snoozed messages took too long".into())),

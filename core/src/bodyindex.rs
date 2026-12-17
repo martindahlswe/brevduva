@@ -13,7 +13,6 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::mail::body;
-use crate::mail::imap::Session;
 use crate::search::IndexInfo;
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::threads::READABLE;
@@ -219,7 +218,7 @@ impl Core {
             })
             .await?;
         let started = Instant::now();
-        let mut s = Session::open(&imap).await.map_err(crate::sync::refused)?;
+        let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
         let result = async {
             for (fid, path, kept) in folders {
                 let mut cursor: Option<(i64, i64)> = None;
@@ -274,7 +273,7 @@ impl Core {
             Ok::<(), Error>(())
         }
         .await;
-        s.logout().await;
+        self.imap_done(&imap, s).await;
         result
     }
 }
