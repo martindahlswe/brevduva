@@ -9,16 +9,25 @@ export interface Dropped { messageIds: string[]; threadIds: string[]; folderId?:
 /** The drag this window started and has not ended yet: its type and data. A page in another window (or the web
  * version's browser) can start a drag with the same types and any data, so a drop counts only when it carries exactly
  * this. */
-let current: { type: string; data: string } | null = null;
+let current: { type: string; data: string; accountId?: string | null } | null = null;
 
-/** A drag of messages starts in this window. It ends (forgotten) when the drag does, wherever it was dropped. */
-export function startMailDrag(type: string, data: string) {
-  current = { type, data };
+/** A drag of messages starts in this window. It ends (forgotten) when the drag does, wherever it was dropped.
+ * `accountId`: the account the messages belong to (null: several accounts, from All inboxes). Mail is moved within an
+ * account only, so the folders of another account take no drop. */
+export function startMailDrag(type: string, data: string, accountId?: string | null) {
+  current = { type, data, accountId };
   if (typeof window !== "undefined") window.addEventListener("dragend", endMailDrag, { once: true });
 }
 
 export function endMailDrag() {
   current = null;
+}
+
+/** Whether the messages being dragged may be dropped on a folder of `accountId`: not while they come from another
+ * account, or from several. A drag that did not say where its messages are from is left to the mail server. */
+export function mailDropAllowedIn(accountId: string): boolean {
+  if (!current || current.accountId === undefined) return true;
+  return current.accountId === accountId;
 }
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);

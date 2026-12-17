@@ -2,7 +2,7 @@
 // messages and conversations.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BULK, MESSAGE, droppedMail, endMailDrag, startMailDrag } from "../ui/src/mailDrag.ts";
+import { BULK, MESSAGE, droppedMail, endMailDrag, mailDropAllowedIn, startMailDrag } from "../ui/src/mailDrag.ts";
 
 const drop = (data: Record<string, string>) => (type: string) => data[type] ?? "";
 
@@ -30,5 +30,16 @@ test("only messages and conversations are taken from a drag", () => {
   startMailDrag(BULK, JSON.stringify({ messageIds: ["7", 3], threadIds: ["t1"], folderId: "1", scope: "folder", unreadOnly: true }));
   assert.deepEqual(droppedMail(drop({ [BULK]: JSON.stringify({ messageIds: ["7", 3], threadIds: ["t1"], folderId: "1", scope: "folder", unreadOnly: true }) })),
     { messageIds: ["7"], threadIds: ["t1"], folderId: "1" });
+  endMailDrag();
+});
+
+test("messages are dropped only on folders of their own account", () => {
+  startMailDrag(MESSAGE, "9", "a1");
+  assert.equal(mailDropAllowedIn("a1"), true);
+  assert.equal(mailDropAllowedIn("a2"), false);
+  startMailDrag(BULK, JSON.stringify({ messageIds: ["1", "2"] }), null); // from several accounts (All inboxes)
+  assert.equal(mailDropAllowedIn("a1"), false);
+  startMailDrag(MESSAGE, "9"); // a drag that does not say
+  assert.equal(mailDropAllowedIn("a2"), true);
   endMailDrag();
 });

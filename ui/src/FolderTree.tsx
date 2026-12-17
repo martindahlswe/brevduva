@@ -7,7 +7,8 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import { prefetch, openingListPath } from "./cache.ts";
 import { Icon, folderIcon } from "./icons.tsx";
 import { IconButton, useDialog, useToast, type MenuItem } from "./ui.tsx";
-import { BULK, MESSAGE, droppedMail, endMailDrag } from "./mailDrag.ts";
+import { BULK, MESSAGE, droppedMail, endMailDrag, mailDropAllowedIn } from "./mailDrag.ts";
+import { FOLDER, draggingFolder, droppedFolder, endFolderDrag, inside, moveTargets, parentPath, startFolderDrag, whyNotMovable, whyNotMoveTo } from "./folderDrag.ts";
 const bulkMove = bulk;
 const SPECIAL_ORDER = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 
@@ -68,7 +69,28 @@ const isInbox = (f: Folder) => f.specialUse === "\\Inbox" || f.path.toUpperCase(
 const mayCreateIn = (f: Folder) => own(f) || (f.rights ?? "").includes("k");
 /** Renaming and deleting: not Inbox or another special folder; your own, or where the server grants "x". */
 const mayManage = (f: Folder) => !isInbox(f) && !f.specialUse && (own(f) || (f.rights ?? "").includes("x"));
-const inside = (path: string, root: string, delim: string) => path === root || (!!delim && path.startsWith(root + delim));
+
+/** A rename's or move's answer: where the folder is now, and what became of the filters that file into it. */
+interface Moved { path: string; filtersUpdated: number; filtersNotUpdated?: number; filtersPending?: boolean; filtersFailed?: boolean }
+/** The paths of the folders a folder sits in, outermost first ("A", "A/B" for "A/B/C"). */
+const ancestors = (f: Folder) => { const d = f.delimiter || "/"; const parts = f.path.split(d); return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join(d)); };
+/** The drop target meaning "the top of the account" (the account's name). */
+const TOP = "\u0000top";
+
+/** Why a folder can't go there, in words (whyNotMoveTo's reasons). */
+function moveRefusal(why: string, f: Folder, target: Folder | null): string {
+  const folder = folderName(f);
+  switch (why) {
+    case "special": return t("{folder} is a special folder and stays where it is.", { folder });
+    case "special-inside": return t("{folder} has a special folder inside it, so it stays where it is.", { folder });
+    case "itself": return t("A folder cannot be moved into itself.");
+    case "special-target": return t("Folders cannot be moved into {target}.", { target: target ? folderName(target) : "" });
+    case "taken": return target ? t("{target} already has a folder named {folder}.", { target: folderPath(target), folder }) : t("There is already a folder named {folder} at the top level.", { folder });
+    case "account": return t("Folders can only be moved within one account.");
+    case "shared": return t("A folder cannot be moved between your own folders and shared ones.");
+    default: return t("The mail server does not allow this.");
+  }
+}
 
 /** Memo: the props are stable (App keeps the same folder list and callbacks), so typing or opening a dialog does not redraw the tree. */
 export const FolderTree = memo(FolderTreeView);
@@ -85,8 +107,16 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   const [sharing, setSharing] = useState<Folder | null>(null);
   const storeKey = `ncmail.expanded.${accountId}`;
   const [open, setOpen] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(storeKey) ?? "[]")));
+  /** The folder a drag is over (its id), or TOP: the account's name, for the top level. */
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** A closed folder held under a drag opens after a moment, so a drop can reach its subfolders. */
+  const openTimer = useRef<{ key: string; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const holdOver = (key: string | null) => {
+    if (openTimer.current?.key === key) return;
+    if (openTimer.current) clearTimeout(openTimer.current.timer);
+    openTimer.current = key ? { key, timer: setTimeout(() => { openTimer.current = null; expandKeys([key]); }, 700) } : null;
+  };
   const tree = useMemo(() => buildTree(folders), [folders]);
   const toast = useToast();
   const dialog = useDialog();
@@ -141,24 +171,63 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
 
+  /** What a rename or move did to the filters that file mail into the folder; `note`: something to act on. */
+  const filterNotes = (r: Moved) => {
+    const filters = r.filtersUpdated ? tn("{count} filter now files into the new name.", "{count} filters now file into the new name.", r.filtersUpdated) : "";
+    const left = r.filtersNotUpdated ? tn("{count} filter still files into the old name, because the new folder path is too long for a filter: change it in {page}.", "{count} filters still file into the old name, because the new folder path is too long for a filter: change them in {page}.", r.filtersNotUpdated, { page: filtersPage }) : "";
+    const later = r.filtersPending ? t("Your filters that file into it are being updated to the new name.") : "";
+    const failed = r.filtersFailed ? t("Your filters could not be updated to the new name: check them in {page}.", { page: filtersPage }) : "";
+    return { notes: [filters, later, left, failed].filter(Boolean), note: !!(left || failed) };
+  };
+  /** Branches open at a folder's old path stay open at its new one. */
+  const keepOpen = (from: string, to: string, delim: string, also: string[] = []) => setOpen((cur) => {
+    const next = new Set([...[...cur].map((k) => (inside(k, from, delim) ? to + k.slice(from.length) : k)), ...also]);
+    localStorage.setItem(storeKey, JSON.stringify([...next]));
+    return next;
+  });
+
+  /** A folder moved from its menu keeps the keyboard focus at its new place (its row is drawn anew there). */
+  const focusAfter = useRef<string | null>(null);
+  useEffect(() => {
+    const id = focusAfter.current;
+    if (!id) return;
+    const el = document.querySelector<HTMLElement>(`[data-folder-id="${CSS.escape(id)}"]`);
+    if (el) { focusAfter.current = null; el.focus(); }
+  });
+
+  /** Moves a folder (with its subfolders) into `target`, or to the top of the account, with Undo. `keyboard`: chosen
+   * from its menu, so the focus follows it. */
+  const moveFolder = async (f: Folder, target: Folder | null, keyboard = false) => {
+    const why = whyNotMoveTo(f, target, folders);
+    if (why === "same") return;
+    if (why) { toast({ kind: "error", message: moveRefusal(why, f, target) }); return; }
+    const from = parentPath(f);
+    const back = from === null ? null : folders.find((x) => x.accountId === f.accountId && x.path === from);
+    try {
+      const r = await api<Moved>(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ parentId: target?.id ?? null }) });
+      if (r.path === f.path) { toast({ message: t("{folder} is already there.", { folder: folderName(f) }) }); return; } // (servers whose top is inside Inbox)
+      keepOpen(f.path, r.path, f.delimiter || "/", target ? [target.path, ...ancestors(target)] : []);
+      if (keyboard) focusAfter.current = f.id;
+      const { notes, note } = filterNotes(r);
+      const name = folderName(f);
+      // Undo moves it back where it was (not when it sat in a folder the server only implies)
+      const undo = from === null || back ? { label: t("Undo"), run: () => api<Moved>(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ parentId: back?.id ?? null }) })
+        .then((u) => { keepOpen(r.path, u.path, f.delimiter || "/"); toast({ kind: "success", message: t("Moved {folder} back.", { folder: name }) }); changed(); })
+        .catch((e: any) => toast({ kind: "error", message: e.message })) } : undefined;
+      const said = target ? t("Moved {folder} into {target}.", { folder: name, target: folderPath(target) }) : t("Moved {folder} to the top level.", { folder: name });
+      toast({ kind: note ? "info" : "success", message: [said, ...notes].join(" "), action: undo, ttl: note ? 12000 : undefined });
+      changed();
+    } catch (e: any) { toast({ kind: "error", message: e.message }); }
+  };
+
   const renameFolder = async (f: Folder) => {
     const name = await dialog.prompt({ title: t("Rename {folder}", { folder: folderName(f) }), label: t("New name"), initial: f.name, confirmLabel: t("Rename") });
     if (!name || name === f.name) return;
     try {
-      const r = await api<{ path: string; filtersUpdated: number; filtersNotUpdated?: number; filtersPending?: boolean; filtersFailed?: boolean }>(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
-      // keep open branches open under their new name
-      const delim = f.delimiter || "/";
-      setOpen((cur) => {
-        const next = new Set([...cur].map((k) => (inside(k, f.path, delim) ? r.path + k.slice(f.path.length) : k)));
-        localStorage.setItem(storeKey, JSON.stringify([...next]));
-        return next;
-      });
-      const filters = r.filtersUpdated ? tn("{count} filter now files into the new name.", "{count} filters now file into the new name.", r.filtersUpdated) : "";
-      const left = r.filtersNotUpdated ? tn("{count} filter still files into the old name, because the new folder path is too long for a filter: change it in {page}.", "{count} filters still file into the old name, because the new folder path is too long for a filter: change them in {page}.", r.filtersNotUpdated, { page: filtersPage }) : "";
-      const later = r.filtersPending ? t("Your filters that file into it are being updated to the new name.") : "";
-      const failed = r.filtersFailed ? t("Your filters could not be updated to the new name: check them in {page}.", { page: filtersPage }) : "";
-      const note = !!(left || failed);
-      toast({ kind: note ? "info" : "success", message: [t("Renamed to {name}.", { name }), filters, later, left, failed].filter(Boolean).join(" "), ttl: note ? 12000 : undefined });
+      const r = await api<Moved>(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+      keepOpen(f.path, r.path, f.delimiter || "/"); // open branches stay open under their new name
+      const { notes, note } = filterNotes(r);
+      toast({ kind: note ? "info" : "success", message: [t("Renamed to {name}.", { name }), ...notes].join(" "), ttl: note ? 12000 : undefined });
       changed();
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
@@ -222,8 +291,16 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
       if (mayManage(f)) {
         const trash = folders.find((x) => x.specialUse === "\\Trash" && own(x));
         const permanent = !own(f) || !trash || inside(f.path, trash.path, trash.delimiter || f.delimiter || "/");
-        manage.push({ label: t("Rename…"), icon: "edit", onClick: () => renameFolder(f) },
-          { label: permanent ? t("Delete forever…") : t("Delete folder…"), icon: "trash", danger: true, onClick: () => deleteFolder(f, permanent) });
+        manage.push({ label: t("Rename…"), icon: "edit", onClick: () => renameFolder(f) });
+        // the drag's twin, for the keyboard: where this folder may go
+        if (!whyNotMovable(f, folders)) {
+          const places: MenuItem[] = [
+            ...(whyNotMoveTo(f, null, folders) === null ? [{ label: t("Top level"), icon: "folder" as const, onClick: () => moveFolder(f, null, true) }] : []),
+            ...moveTargets(f, folders.filter((x) => x.accountId === f.accountId)).sort((a, b) => folderPath(a).localeCompare(folderPath(b))).map((x) => ({ label: folderPath(x), icon: folderIcon(x.specialUse), onClick: () => moveFolder(f, x, true) })),
+          ];
+          manage.push(places.length ? { label: t("Move folder to"), icon: "folderOpen", children: places, filterable: places.length > 8 } : { label: t("Move folder to"), icon: "folderOpen", disabled: true });
+        }
+        manage.push({ label: permanent ? t("Delete forever…") : t("Delete folder…"), icon: "trash", danger: true, onClick: () => deleteFolder(f, permanent) });
       }
       if (manage.length) { if (items.length) items.push({ divider: true, label: "" }); items.push(...manage); }
     }
@@ -246,23 +323,43 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     const own = f?.unseen ?? 0;
     const hidden = hasKids && !expanded ? unseenTotal(n) - own : 0; // unread inside collapsed children
     const selectable = !!f?.selectable;
+    const movable = !!f && !whyNotMovable(f, folders);
+    /** The folder being dragged may be dropped here. */
+    const folderFits = () => { const id = draggingFolder(); const g = id ? folders.find((x) => x.id === id) : null; return !!g && !!f && whyNotMoveTo(g, f, folders) === null; };
+    const mailFits = (e: React.DragEvent) => selectable && can(f, "i") && f!.id !== activeId && mailDropAllowedIn(accountId) && (e.dataTransfer.types.includes(MESSAGE) || e.dataTransfer.types.includes(BULK));
     return (
       <div key={n.key}>
         <div className={`nav-row${dropTarget === f?.id ? " drop" : ""}`} style={{ paddingLeft: depth * 14 }} onContextMenu={(e) => { const m = menuFor(n, f); if (m.length) ctx(e, m); }}>
           <button className="twisty" aria-label={expanded ? t("Collapse {folder}", { folder: f ? folderName(f) : n.name }) : t("Expand {folder}", { folder: f ? folderName(f) : n.name })} aria-expanded={hasKids ? expanded : undefined}
             style={{ visibility: hasKids ? "visible" : "hidden" }} onClick={() => toggle(n.key)}><Icon name={expanded ? "chevronDown" : "chevronRight"} size={14} /></button>
-          <button className={`nav-item${f && f.id === activeId ? " active" : ""}`} style={{ flex: 1, minWidth: 0 }}
+          <button className={`nav-item${f && f.id === activeId ? " active" : ""}`} style={{ flex: 1, minWidth: 0 }} aria-current={f && f.id === activeId ? "true" : undefined} data-folder-id={f?.id}
             onClick={() => (selectable ? onSelect(f!.id) : toggle(n.key))}
             onMouseEnter={() => { if (selectable) { clearTimeout(hoverTimer.current); hoverTimer.current = setTimeout(() => prefetch(openingListPath(f!.id)), 150); } }}
             onMouseLeave={() => clearTimeout(hoverTimer.current)}
-            onDragOver={(e) => { if (selectable && can(f, "i") && f!.id !== activeId && (e.dataTransfer.types.includes(MESSAGE) || e.dataTransfer.types.includes(BULK))) { e.preventDefault(); setDropTarget(f!.id); } }}
-            onDragLeave={() => setDropTarget((d) => (d === f?.id ? null : d))}
+            draggable={movable || undefined}
+            onDragStart={movable ? (e) => { e.dataTransfer.setData(FOLDER, f!.id); e.dataTransfer.effectAllowed = "move"; startFolderDrag(f!.id); } : undefined}
+            onDragOver={(e) => {
+              const fits = e.dataTransfer.types.includes(FOLDER) ? folderFits() : mailFits(e);
+              if (hasKids && !expanded && [FOLDER, MESSAGE, BULK].some((x) => e.dataTransfer.types.includes(x))) holdOver(n.key);
+              if (fits) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTarget(f!.id); }
+            }}
+            onDragLeave={(e) => {
+              if (e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) return; // onto its own icon or name: still over it
+              setDropTarget((d) => (d === f?.id ? null : d)); if (openTimer.current?.key === n.key) holdOver(null);
+            }}
             onDrop={async (e) => {
-              e.preventDefault(); setDropTarget(null);
+              e.preventDefault(); setDropTarget(null); holdOver(null);
+              if (e.dataTransfer.types.includes(FOLDER)) {
+                const id = droppedFolder((type) => e.dataTransfer.getData(type));
+                endFolderDrag();
+                const g = id ? folders.find((x) => x.id === id) : null;
+                if (g && f) await moveFolder(g, f);
+                return;
+              }
               // only a drag this window started, and only its messages and conversations
               const drop = droppedMail((type) => e.dataTransfer.getData(type));
               endMailDrag();
-              if (!drop || !selectable || !can(f, "i") || f!.id === activeId) return;
+              if (!drop || !selectable || !can(f, "i") || f!.id === activeId || !mailDropAllowedIn(accountId)) return;
               if (e.dataTransfer.types.includes(BULK)) {
                 const r = await bulkMove({ messageIds: drop.messageIds, threadIds: drop.threadIds, folderId: drop.folderId, action: "move", targetFolderId: f!.id }).catch((er) => { toast({ message: er.message, kind: "error" }); return null; });
                 if (r) { moved(r.affected, f!, r.undo); window.dispatchEvent(new Event("brevduva:bulkmoved")); onMoved(); }
@@ -290,8 +387,22 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
   ];
   return <>
     {heading && (
-      <div className="nav-heading-row" onContextMenu={(e) => ctx(e, newFolderMenu)}>
+      <div className={`nav-heading-row${dropTarget === TOP ? " drop" : ""}`} onContextMenu={(e) => ctx(e, newFolderMenu)}
+        onDragOver={(e) => {
+          const id = e.dataTransfer.types.includes(FOLDER) ? draggingFolder() : null;
+          const g = id ? folders.find((x) => x.id === id) : null;
+          if (g && whyNotMoveTo(g, null, folders) === null) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setDropTarget(TOP); }
+        }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as globalThis.Node | null)) setDropTarget((d) => (d === TOP ? null : d)); }}
+        onDrop={async (e) => {
+          e.preventDefault(); setDropTarget(null);
+          const id = droppedFolder((type) => e.dataTransfer.getData(type));
+          endFolderDrag();
+          const g = id ? folders.find((x) => x.id === id) : null;
+          if (g) await moveFolder(g, null);
+        }}>
         <div className="nav-heading" title={headingTitle}>{heading}</div>
+        {dropTarget === TOP && <span className="nav-drop-hint">{t("Move to the top level")}</span>}
         <IconButton icon="plus" label={t("New folder")} size={14} className="nav-heading-add" onClick={() => createFolder()} />
       </div>
     )}
