@@ -382,6 +382,7 @@ export const EXACT: Record<string, string> = {
   "Number must be greater than or equal to 0": "Talet måste vara större än eller lika med 0",
   // the smart features (core/src/smart)
   "Recommended. Good summaries in Swedish and English; quick on most computers.": "Rekommenderas. Bra sammanfattningar på svenska och engelska; snabb på de flesta datorer.",
+  "Better Swedish and fewer mistakes, about half as fast. Best with 8 GB of memory or more.": "Bättre svenska och färre fel, ungefär hälften så snabb. Bäst med 8 GB minne eller mer.",
   "Better answers, slower. Best with 16 GB of memory or more.": "Bättre svar, men långsammare. Bäst med 16 GB minne eller mer.",
   "The smallest and fastest; its summaries are rougher.": "Den minsta och snabbaste; sammanfattningarna blir grövre.",
   "The download stopped early. Press Download to go on from where it stopped.": "Hämtningen avbröts för tidigt. Tryck på Ladda ner för att fortsätta där den slutade.",

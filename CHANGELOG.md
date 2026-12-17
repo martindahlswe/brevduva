@@ -11,6 +11,9 @@ All notable changes to Brevduva are documented here. The format follows
 - **Your mail server's warnings about your filters are shown.** When the mail server saves your filters but warns
   that something may not work as written (for example an automatic-reply interval it changes), Brevduva now shows
   that warning under the filters instead of only saying they were saved.
+- **A new model choice for the smart features: Qwen3 1.7B.** In Settings › Smart features you can now download
+  Qwen3 1.7B (1.8 GB). Its summaries, replies and task lists are more accurate than the recommended model's,
+  especially in Swedish, but it takes about twice as long and needs more memory. The recommended model stays the same.
 
 ### Changed
 
@@ -35,6 +38,15 @@ All notable changes to Brevduva are documented here. The format follows
   UIDVALIDITY (or 0) no longer trips up syncing. Brevduva checks that the messages it knows are still the same ones
   before it changes anything there, and if they are not, it brings the folder up to date from scratch rather than
   acting on the wrong messages.
+- **"What do I need to do?" finds your tasks again.** With the local smart features, the list of things to do often
+  came back empty even when a mail clearly asked you for something. It now lists them, with the due date when the
+  mail gives one. A task is no longer given today's date, or a date already past, unless the mail says so.
+- **Better summaries and suggested replies.** Summaries say more clearly who wrote to you and what they want. In a
+  conversation, your own messages are marked as yours, so the summary mixes up who said what less often. Lists of
+  deadlines no longer show the day a message was sent. Mail in Swedish gets its suggested replies in Swedish.
+- **No suggested replies to mail nobody answers.** Newsletters, list mail and messages from "no-reply" addresses get
+  a summary without suggested replies. When Brevduva's sender checks say a message may be forged, the summary starts
+  with a warning and suggests no replies. Summaries saved by an earlier version are made anew when you ask again.
 
 ## [1.3.7] - 2026-12-16
 
