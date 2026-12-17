@@ -225,6 +225,9 @@ struct Signals {
     sent: Vec<String>,
     /// Whether the newest messages say "today" ("i dag"): only then is today a day something is due.
     says_today: bool,
+    /// Whether the newest messages speak of a report ("report", "rapport"): else a task to send one is the prompt's
+    /// own example, echoed.
+    says_report: bool,
 }
 
 impl Signals {
@@ -233,7 +236,8 @@ impl Signals {
         let sent = mails.iter().map(|m| m.date.chars().take(10).collect()).collect();
         let words: String = mails.iter().rev().take(3).map(|m| prompts::own_words(&m.text).to_lowercase()).collect::<Vec<_>>().join(" ");
         let says_today = ["today", "tonight", "i dag", "idag", "i kväll", "ikväll"].iter().any(|w| words.contains(w));
-        Signals { no_replies, suspect, sent, says_today }
+        let says_report = words.contains("report") || words.contains("rapport");
+        Signals { no_replies, suspect, sent, says_today, says_report }
     }
 }
 
@@ -263,9 +267,16 @@ fn fit_summary(s: &mut parse::Summary, lang: Lang, signals: &Signals) {
     }
 }
 
-/// Due days fit to what the mail says: today only when it says "today" (a small model copies today's date it's
-/// told), and never before the newest message was sent (a wrong year, or a day already gone).
-fn fit_actions(actions: &mut [parse::Action], today: &str, signals: &Signals) {
+/// Tasks fit to what the mail says: none that only echo the prompt's example (sending a report, in a mail that
+/// speaks of none); due days today only when it says "today" (a small model copies today's date it's told), and
+/// never before the newest message was sent (a wrong year, or a day already gone).
+fn fit_actions(actions: &mut Vec<parse::Action>, today: &str, signals: &Signals) {
+    if !signals.says_report {
+        actions.retain(|a| {
+            let t = a.task.to_lowercase();
+            !(t.starts_with("send the report") || t.starts_with("send me the report") || t.starts_with("skicka rapporten"))
+        });
+    }
     let today: String = today.chars().take(10).collect();
     let newest = signals.sent.last().cloned().unwrap_or_default();
     for a in actions.iter_mut() {
@@ -915,6 +926,14 @@ mod tests {
         };
         // today, copied from the prompt: not a due day; one gone before the mail was sent: not either
         assert_eq!(dues("Send the budget by Monday 22 December."), [None, Some("2026-12-22".into()), None]);
+        // the prompt's example, echoed: gone, unless the mail speaks of a report
+        let tasks = |text: &str| {
+            let mut a = vec![parse::Action { task: "Skicka rapporten".into(), due: None }, parse::Action { task: "Send the report".into(), due: None }, parse::Action { task: "Pay".into(), due: None }];
+            fit_actions(&mut a, "2026-12-17", &Signals::of(&[mail_on("2026-12-16 15:22", text)], false, false));
+            a.into_iter().map(|a| a.task).collect::<Vec<_>>()
+        };
+        assert_eq!(tasks("Weekly newsletter"), ["Pay"]);
+        assert_eq!(tasks("Kan du skicka rapporten?"), ["Skicka rapporten", "Send the report", "Pay"]);
         assert_eq!(dues("Kan du skicka den i dag? Senast 22 december."), [Some("2026-12-17".into()), Some("2026-12-22".into()), None]);
     }
 
@@ -1218,7 +1237,10 @@ mod tests {
             let signals = Signals::of(&mails, flags.contains("bulk") || mails.last().is_some_and(|m| no_reply_address(&m.from)), flags.contains("suspect"));
             let mut row = json!({ "id": id, "language": lang.code() });
             for kind in [Kind::Summary, Kind::Actions] {
-                let (system, user, grammar) = mail_question(&model, kind, &mails, lang, &s(case, "me"), "2026-12-17 (Wednesday)");
+                let (system, mut user, grammar) = mail_question(&model, kind, &mails, lang, &s(case, "me"), "2026-12-17 (Wednesday)");
+                if std::env::var_os("BREVDUVA_SMART_THINKS").is_some() {
+                    user.push(brevduva_llm::Part::text(" /no_think"));
+                }
                 let mut req = request(kind, &system, &user, &grammar);
                 if let Some(t) = std::env::var("BREVDUVA_SMART_TEMP").ok().and_then(|t| t.parse().ok()) {
                     req.temperature = t;
