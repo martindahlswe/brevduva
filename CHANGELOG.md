@@ -6,6 +6,21 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Mail with an attachment no longer fails with "The connection to the mail server was lost (failed to write whole
+  buffer)".** On an encrypted connection to the mail server (TLS or STARTTLS), saving any message larger than about
+  64 KB failed: a draft with an attachment, or the copy in Sent after sending. The mail itself had gone out, but the
+  composer showed the error and stayed open, so it looked as if nothing was sent. Messages of any size are saved now
+  (tested up to 25 MB).
+- **A message that went is shown as sent, even when its copy in Sent can't be saved.** The composer closes as for any
+  sent message, and a note says that it went, why the copy wasn't saved, and that the draft stays in Drafts as the
+  copy. When sending fails, the error now says whether the message went to no one or to only some recipients, and
+  the draft is saved right away, so the line beside the buttons says whether it is in Drafts.
+- **Saving a draft or a sent copy survives a connection the server just closed.** A kept connection is checked
+  before a message is saved on it, and a save cut off before the message was sent is tried once more on a new
+  connection. A save cut off later is not repeated, so no copy is saved twice.
+
 ## [1.3.8] - 2026-12-17
 
 ### Added

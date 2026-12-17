@@ -62,3 +62,13 @@ test("the note says where the copy is and why", () => {
     assert.equal(sentCopyNote({ ...e, reason: "failed" }).message, "Skickat. Kopian ligger i din egen Skickat-mapp, inte i Shared/sales/Sent: servern tog inte emot den.");
   } finally { setLangOverride(null); }
 });
+
+test("a message that went but whose copy couldn't be saved says so, and where the draft is", () => {
+  const e = { type: "sentCopy" as const, accountId: "a", folder: "Sent", reason: "failed", saved: false, error: "The mail server closed the connection." };
+  assert.equal(sentCopyNote(e).message, "Sent, but the copy could not be saved in Sent. The mail server closed the connection.");
+  assert.equal(sentCopyNote({ ...e, draftKept: true }).message, "Sent, but the copy could not be saved in Sent. The mail server closed the connection. Your draft stays in Drafts as a copy.");
+  setLangOverride("sv");
+  try {
+    assert.equal(sentCopyNote({ ...e, draftKept: true }).message, "Skickat, men kopian kunde inte sparas i Sent. E-postservern stängde anslutningen. Ditt utkast ligger kvar i Utkast som kopia.");
+  } finally { setLangOverride(null); }
+});
