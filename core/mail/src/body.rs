@@ -280,6 +280,12 @@ fn wrap_id(s: &str) -> String {
     if s.starts_with('<') { s.to_string() } else { format!("<{s}>") }
 }
 
+/// The name an attachment without one is shown under: a calendar part (an invitation sent the Outlook way, as one of
+/// the message's alternatives) as "invite.ics", which is what it is, anything else as "attachment-N".
+pub fn given_name(content_type: &str, idx: usize) -> String {
+    if content_type.eq_ignore_ascii_case("text/calendar") { "invite.ics".to_string() } else { format!("attachment-{}", idx + 1) }
+}
+
 /// Parses a message's source into what the reader shows.
 pub fn parse(raw: &[u8]) -> Body {
     let Some(m) = MessageParser::default().parse(raw) else {
@@ -348,7 +354,7 @@ pub fn parse(raw: &[u8]) -> Body {
         }
         attachments.push(AttachmentMeta {
             idx,
-            filename: filename.unwrap_or_else(|| format!("attachment-{}", idx + 1)),
+            filename: filename.unwrap_or_else(|| given_name(&content_type, idx)),
             content_type,
             size,
             inline,
@@ -444,6 +450,20 @@ mod tests {
         assert_eq!(h.auth_results, ["mx.example.test; dmarc=pass header.from=bank.test", "evil.test; dmarc=pass"]);
         assert!(h.from_count >= 2, "{}", h.from_count);
         assert_eq!(parse(b"From: a@bank.test\r\n\r\nhi\r\n").headers.from_count, 1);
+    }
+
+    /// An invitation sent the Outlook way has its calendar as one of the alternatives, with no file name: it is listed as
+    /// "invite.ics", not "attachment-1".
+    #[test]
+    fn a_calendar_alternative_is_named_invite_ics() {
+        let raw = "From: a@example.test\r\nSubject: Invitation\r\nMIME-Version: 1.0\r\n\
+Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
+--b\r\nContent-Type: text/plain\r\n\r\nYou are invited.\r\n\
+--b\r\nContent-Type: text/calendar; method=REQUEST\r\n\r\nBEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n--b--\r\n";
+        let b = parse(raw.as_bytes());
+        assert_eq!(b.attachments.len(), 1);
+        assert_eq!(b.attachments[0].filename, "invite.ics");
+        assert_eq!(given_name("application/pdf", 0), "attachment-1");
     }
 
     const MIXED: &str = "From: A <a@example.test>\r\nTo: b@example.test\r\nSubject: Hi\r\nMessage-ID: <m1@example.test>\r\n\

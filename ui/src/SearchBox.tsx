@@ -56,7 +56,7 @@ export function SearchBox({ ref: handle, onQuery, onEdit }: { ref?: Ref<SearchHa
         <div className="search-tips" role="group" aria-label={t("Search operators")}>
           <div className="hint search-tips-intro">{t("Search narrows with operators. Click one to add it:")}</div>
           {TIPS.map((tip) => (
-            <button key={tip.token} className="tip" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(tip.token)}>
+            <button key={tip.token} tabIndex={-1} className="tip" onMouseDown={(e) => e.preventDefault()} onClick={() => insert(tip.token)}>
               <code>{tip.token}</code><span className="hint">{t(tip.text)}</span>
             </button>
           ))}
