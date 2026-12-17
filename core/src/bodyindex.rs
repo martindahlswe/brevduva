@@ -308,7 +308,7 @@ fn text_of(raw: &[u8]) -> String {
     let names: Vec<&str> = b
         .attachments
         .iter()
-        .filter(|a| a.filename != format!("attachment-{}", a.idx + 1))
+        .filter(|a| a.filename != body::given_name(&a.content_type, a.idx)) // a name the app made up is not in the message
         .map(|a| a.filename.as_str())
         .collect();
     format!("{text} {}", names.join(" "))

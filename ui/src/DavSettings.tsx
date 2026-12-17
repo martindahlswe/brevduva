@@ -55,7 +55,8 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
       )}
       {list && <InvitationSettings accounts={accounts} version={version} />}
       {list && list.length > 0 && <ReminderSettings />}
-      <h3 className="settings-subhead">{t("Other servers")}</h3>
+      {/* "other" only when there is a Nextcloud above to be other than */}
+      <h3 className="settings-subhead">{ncAccounts.length > 0 || (nc.connected && !!list && !hasNc) ? t("Other servers") : t("Servers")}</h3>
       {others.map((a) => <AccountCard key={a.id} account={a} onChanged={reload} />)}
       {adding ? <AddServer onDone={() => { setAdding(false); reload(); }} onCancel={() => setAdding(false)} />
         : <div className="row"><button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> {t("Connect a CalDAV or CardDAV server")}</button></div>}

@@ -3,6 +3,8 @@ import type { Catalogue } from "../../i18n.ts";
 /** The app's frame: the header and sidebar, the command palette, the keyboard shortcuts (shortcuts.ts), toasts and dialogs. */
 const sv: Catalogue = {
   // ---- the header and the sidebar (App.tsx)
+  "No mail account yet": "Inget e-postkonto än",
+  "Add your mail account to read and send mail here. Calendars and contacts can be connected on their own, under Calendars and contacts.": "Lägg till ditt e-postkonto för att läsa och skicka e-post här. Kalendrar och kontakter kan anslutas för sig, under Kalendrar och kontakter.",
   "Mail": "E-post",
   "Calendar": "Kalender",
   "Contacts": "Kontakter",
@@ -95,6 +97,7 @@ const sv: Catalogue = {
   "Shortcuts can be changed in {where}": "Kortkommandon kan ändras under {where}",
   "Shortcut {keys}": "Kortkommando {keys}",
   "then": "sedan",
+  "or": "eller",
   // words the palette also finds things by, in Swedish
   "folder": "mapp",
   "label": "etikett",

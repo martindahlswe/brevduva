@@ -97,7 +97,7 @@ function AccountInvitations({ account, cals, version }: { account: AccountSummar
   return (
     <div className="invite-account">
       <h4 className="settings-subhead icon-label">
-        {account.name} <span className="hint">{account.email}</span>
+        {account.name}{account.name !== account.email && <> <span className="hint">{account.email}</span></>}
         {s.linked && s.autoImport && <span className="chip ok">{t("On")}</span>}
       </h4>
       <div className="form-grid g1">

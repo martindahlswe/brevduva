@@ -498,7 +498,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
             return (
               <div key={a.id}>
                 {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }),
-                  <span className="snav-account"><span className="snav-initial" aria-hidden="true">{(a.name || a.email).trim().charAt(0).toUpperCase()}</span>{a.name}</span>, a.email, open)}
+                  <span className="snav-account"><span className="snav-initial" aria-hidden="true">{(a.name || a.email).trim().charAt(0).toUpperCase()}</span>{a.name}</span>, a.name === a.email ? undefined : a.email, open)}
                 {open && <div className="snav-tabs">{TABS.map((x) => <div key={x.id}>{nav(page.kind === "account" && page.tab === x.id, () => onPage({ kind: "account", id: a.id, tab: x.id }), t(x.label))}</div>)}</div>}
               </div>
             );

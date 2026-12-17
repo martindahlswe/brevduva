@@ -137,12 +137,12 @@ test("plurals: one and other, in both languages, with the number as the language
   } finally { setLangOverride(null); }
 });
 
-test("folders: in English the server's own names, in Swedish the standard ones in Swedish", () => {
+test("folders: in English the server's own names (but always \"Inbox\"), in Swedish the standard ones in Swedish", () => {
   const sent = { name: "Sent Items", path: "Sent Items", delimiter: "/", specialUse: "\\Sent" };
   const inbox = { name: "INBOX", path: "INBOX", delimiter: "/", specialUse: "\\Inbox" };
   const nested = { name: "Junk", path: "INBOX.Junk", delimiter: ".", specialUse: "\\Junk" };
   assert.equal(folderName(sent), "Sent Items");
-  assert.equal(folderName(inbox), "INBOX");
+  assert.equal(folderName(inbox), "Inbox"); // most servers say INBOX: shown as the header (folderPath) says it
   assert.equal(folderPath(sent), "Sent Items");
   assert.equal(folderPath(inbox), "Inbox");
   assert.equal(folderPath(nested), "INBOX/Junk");

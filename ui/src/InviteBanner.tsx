@@ -7,6 +7,14 @@ import { meetingIn, openMeeting, placeWithout } from "./meetingLink.ts";
 import { useNc } from "./nc.ts";
 import { fmtFullDate, fmtWith } from "./format.ts";
 import { N_, serverText, t, tn } from "./i18n.ts";
+import { openSettingsWindow } from "./popout.ts";
+
+/** Settings › Calendars and contacts, where a calendar for invitations is connected or chosen; in a window of its own
+ *  from a message that has one (as MakeFilter's editor). */
+function openCalendarSettings() {
+  if (new URLSearchParams(location.search).has("message")) openSettingsWindow({ kind: "dav" });
+  else window.dispatchEvent(new CustomEvent("brevduva:open-settings", { detail: { kind: "dav" } }));
+}
 
 interface Invite {
   method: string; summary: string; start: string; end: string; allDay: boolean; location: string; status: string;
@@ -109,9 +117,10 @@ export function InviteBanner({ messageId }: { messageId: string }) {
             : inv.answer === "tentative" ? t("You answered maybe. It is in your calendar.")
             : removed ? t("You removed it from your calendar.")
             : inv.calendarName ? t("In your calendar ({calendar}) as tentative, not answered yet.", { calendar: inv.calendarName }) : t("In your calendar as tentative, not answered yet."))
-            : inv.linked ? (cancelled ? t("Not in your calendar.") : t("Not in your calendar yet.")) : t("Choose a calendar for invitations under Settings › Calendars and contacts › Invitations to add and answer them here.")}
+            : inv.linked ? (cancelled ? t("Not in your calendar.") : t("Not in your calendar yet.")) : t("Set up a calendar under Calendars and contacts to add invitations to it and answer them here.")}
         </div>
       </div>
+      {!inv.linked && !cancelled && <button className="btn sm" onClick={openCalendarSettings}>{t("Calendars and contacts…")}</button>}
       {meeting && <button className="btn sm primary" onClick={() => openTalk(meeting, toast, inv.summary)}><Icon name="video" size={14} /> {t("Join meeting")}</button>}
       {online && <button className="btn sm primary" title={online.url} onClick={() => openMeeting(online.url)}><Icon name="video" size={14} /> {t("Join meeting")}</button>}
       {canAnswer && (

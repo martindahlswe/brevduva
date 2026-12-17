@@ -95,12 +95,13 @@ const SPECIAL_NAMES: Record<string, string> = {
 };
 /** The English names servers give the standard folders: these show in the app's language; a name of the person's own stays. */
 const STANDARD = /^(inbox|sent|sent (items|messages|mail)|drafts?|archives?|junk|junk (e-?mail|mail)|spam|bulk mail|trash|deleted (items|messages))$/i;
-/** A folder's own name as shown: in Swedish the standard folders in Swedish ("Inkorg"), any other as the server names
- *  it; in English always as the server names it (as before the app spoke Swedish). */
+/** A folder's own name as shown: the Inbox always as "Inbox" (most servers call it INBOX), and in Swedish the other
+ *  standard folders in Swedish ("Skickat"); any other as the server names it. */
 export const folderName = (f: { name: string; specialUse: string | null }) => {
+  if (f.specialUse === "\\Inbox") return t("Inbox");
   if (lang() !== "sv") return f.name;
   const std = f.specialUse ? SPECIAL_NAMES[f.specialUse] : undefined;
-  return std && (f.specialUse === "\\Inbox" || STANDARD.test(f.name.trim())) ? t(std) : f.name;
+  return std && STANDARD.test(f.name.trim()) ? t(std) : f.name;
 };
 /** "Clients/Acme": a folder's full path, shown the same way whatever separator the server uses. */
 export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null }) => {
