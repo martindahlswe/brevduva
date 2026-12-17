@@ -152,7 +152,12 @@ impl Core {
                 Ok(warnings)
             })
             .await?;
-        Ok(json!({ "ok": true, "script": text, "warnings": warnings }))
+        // the warnings only when there are some: the answer is otherwise as it always was
+        let mut out = json!({ "ok": true, "script": text });
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     }
 
     pub async fn disable_sieve(&self, account_id: &str) -> Result<Value, Error> {
