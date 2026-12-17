@@ -8,6 +8,12 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Added
 
+- **Apple Intelligence as a model for the smart features, on Macs that have it.** On a Mac with Apple silicon and
+  macOS 26 or later, Settings › Smart features now offers "Apple Intelligence (on this Mac)": Apple's own model,
+  built into macOS, so there is nothing to download. Summaries, suggested replies and lists of things to do work with
+  it as with the other models. Only the model on your Mac is used: your mail is not sent to Apple or anyone else.
+  When it can't be used, Settings says why and what to do, for example to turn Apple Intelligence on in System
+  Settings. Other computers, and older macOS, work as before.
 - **Your mail server's warnings about your filters are shown.** When the mail server saves your filters but warns
   that something may not work as written (for example an automatic-reply interval it changes), Brevduva now shows
   that warning under the filters instead of only saying they were saved.

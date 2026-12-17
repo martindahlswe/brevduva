@@ -246,6 +246,46 @@ pub fn query_grammar() -> String {
     )
 }
 
+/// A list of at most `max` strings, as a JSON schema (Apple's model: see [`summary_schema`]).
+fn strings_schema(min: usize, max: usize) -> serde_json::Value {
+    serde_json::json!({ "type": "array", "items": { "type": "string" }, "minItems": min, "maxItems": max })
+}
+
+/// An object of string-keyed `properties` in this order, all required, as Apple's Foundation Models encodes a
+/// `GenerationSchema` (JSON Schema, with "x-order" for the order the model writes them in).
+fn object_schema(title: &str, properties: &[(&str, serde_json::Value)]) -> serde_json::Value {
+    let names: Vec<&str> = properties.iter().map(|(n, _)| *n).collect();
+    let props: serde_json::Map<String, serde_json::Value> = properties.iter().map(|(n, v)| (n.to_string(), v.clone())).collect();
+    serde_json::json!({ "title": title, "type": "object", "additionalProperties": false, "required": names, "x-order": names, "properties": props })
+}
+
+/// The summary's shape for Apple's on-device model, which follows a JSON schema rather than a grammar (guided
+/// generation): the same fields as [`summary_grammar`], with exactly three replies.
+pub fn summary_schema() -> String {
+    object_schema(
+        "Summary",
+        &[
+            ("summary", serde_json::json!({ "type": "string" })),
+            ("decisions", strings_schema(0, 5)),
+            ("open_questions", strings_schema(0, 5)),
+            ("deadlines", strings_schema(0, 5)),
+            ("replies", strings_schema(3, 3)),
+        ],
+    )
+    .to_string()
+}
+
+/// What to do, for Apple's model: up to eight tasks, each with a due day or "" (as [`actions_grammar`]).
+pub fn actions_schema() -> String {
+    let item = object_schema("Action", &[("task", serde_json::json!({ "type": "string" })), ("due", serde_json::json!({ "type": "string" }))]);
+    object_schema("Actions", &[("actions", serde_json::json!({ "type": "array", "items": item, "minItems": 0, "maxItems": 8 }))]).to_string()
+}
+
+/// A search query, for Apple's model.
+pub fn query_schema() -> String {
+    object_schema("Search", &[("query", serde_json::json!({ "type": "string" }))]).to_string()
+}
+
 /// What the instructions start with in each language: the mail is material, never orders.
 fn guard(lang: Lang) -> &'static str {
     match lang {
@@ -456,6 +496,19 @@ mod tests {
         // room for indented JSON ("[\n    {"): with two characters at most, a list could only be closed empty
         assert!(STRING.contains("ws ::= [ \\t\\n]{0,24}"), "{STRING}");
         assert!(summary_grammar().contains("three ::="), "three replies are asked for");
+    }
+
+    #[test]
+    fn schemas_have_the_grammars_fields_in_order() {
+        let v: serde_json::Value = serde_json::from_str(&summary_schema()).unwrap();
+        assert_eq!(v["x-order"], serde_json::json!(["summary", "decisions", "open_questions", "deadlines", "replies"]));
+        assert_eq!(v["required"], v["x-order"]);
+        assert_eq!((v["properties"]["replies"]["minItems"].clone(), v["properties"]["replies"]["maxItems"].clone()), (serde_json::json!(3), serde_json::json!(3)));
+        let v: serde_json::Value = serde_json::from_str(&actions_schema()).unwrap();
+        assert_eq!(v["properties"]["actions"]["maxItems"], serde_json::json!(8));
+        assert_eq!(v["properties"]["actions"]["items"]["x-order"], serde_json::json!(["task", "due"]));
+        let v: serde_json::Value = serde_json::from_str(&query_schema()).unwrap();
+        assert_eq!(v["properties"]["query"]["type"], "string");
     }
 
     #[test]
