@@ -4,7 +4,8 @@
 //! minutes, one answer at a time, each with a token and a time limit and a way to stop it. The page starts a job and
 //! asks how it's going (`/api/smart/jobs/:id`), so nothing waits on the model.
 //!
-//! - Nothing leaves the computer: the mail goes to the model in this process. The only network use is the model's
+//! - Nothing leaves the computer: the mail goes to the model in this process, or on a Mac with Apple Intelligence, to
+//!   Apple's on-device model (brevduva-llm's `apple`, never Private Cloud Compute). The only network use is a model's
 //!   download from Hugging Face, when the user presses Download (models.rs).
 //! - Encrypted mail is summarised too (decrypted here, as the reader shows it); the answers are kept sealed with the
 //!   data folder's key (`smart_cache`), by conversation, its newest message and the model, and go with their account.
@@ -23,6 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use brevduva_llm::apple::{self, Availability};
 use brevduva_llm::{Model, Request, Stop};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -31,7 +33,7 @@ use crate::compose::In;
 use crate::contacts::refuse;
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::{Core, Error, Refusal, store};
-use models::{CANCEL, CATALOG, DownloadState, Fetched, GO, PAUSE};
+use models::{APPLE, CANCEL, CATALOG, DownloadState, Fetched, GO, PAUSE};
 use prompts::{Lang, MailText};
 
 const ENABLED: &str = "smart_enabled";
@@ -146,6 +148,54 @@ struct Chosen {
     id: String,
     path: PathBuf,
     thinks: bool,
+    /// Apple's on-device model (no file: `path` is empty).
+    apple: bool,
+}
+
+/// The model that answers: one loaded by llama.cpp, or Apple's on-device model (the system's: nothing to load).
+#[derive(Debug, Clone)]
+enum Engine {
+    Llama(Arc<Model>),
+    Apple,
+}
+
+impl Engine {
+    /// The most tokens it reads and writes at once.
+    fn context_size(&self) -> usize {
+        match self {
+            Engine::Llama(m) => m.context_size(),
+            Engine::Apple => apple::CONTEXT,
+        }
+    }
+
+    /// How many of its tokens `text` is (for Apple's model, an estimate on the long side).
+    fn count_tokens(&self, text: &str) -> usize {
+        match self {
+            Engine::Llama(m) => m.count_tokens(text),
+            Engine::Apple => apple::count_tokens(text),
+        }
+    }
+}
+
+/// Why Apple's model can't answer, in words, with what to do about it.
+fn apple_unavailable(a: Availability) -> &'static str {
+    match a {
+        Availability::Available => "Apple Intelligence could not answer. Try again in a moment.",
+        Availability::NotHere => "Apple Intelligence is not available on this computer: it needs a Mac with Apple silicon. Choose another model in Settings › Smart features.",
+        Availability::NeedsNewerMacos => "Apple Intelligence needs macOS 26 or later. Update macOS, or choose another model in Settings › Smart features.",
+        Availability::NotEligible => "This Mac can't use Apple Intelligence. Choose another model in Settings › Smart features.",
+        Availability::TurnedOff => "Apple Intelligence is turned off. Turn it on in System Settings › Apple Intelligence & Siri, or choose another model in Settings › Smart features.",
+        Availability::NotReady => "Apple Intelligence is not ready yet: its model may still be downloading. Try again later, or choose another model in Settings › Smart features.",
+        Availability::Unavailable => "Apple Intelligence is not available right now. Try again later, or choose another model in Settings › Smart features.",
+    }
+}
+
+/// Said when Apple's model doesn't write the mail's language.
+fn apple_language(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Sv => "Apple Intelligence on this Mac doesn't write Swedish. For Swedish mail, choose one of the other models in Settings › Smart features.",
+        Lang::En => "Apple Intelligence on this Mac doesn't write English. Choose one of the other models in Settings › Smart features.",
+    }
 }
 
 /// A file's name in the cache's keys: a hash of its path, size and modification time.
@@ -171,6 +221,26 @@ struct Ask<'a> {
     /// Where its answer is kept.
     key: &'a str,
 }
+
+/// Said when Apple's model declines (its own safety checks stopped it).
+const APPLE_DECLINED: &str = "Apple Intelligence declined to answer about this conversation.";
+
+/// The same question for Apple's model: the answer's shape as a JSON schema instead of a grammar, and the time to
+/// read the mail and write together (it reads quickly).
+fn apple_ask<'a>(kind: Kind, req: &Request<'a>) -> apple::Ask<'a> {
+    let schema = match kind {
+        Kind::Summary => SUMMARY_SCHEMA.get_or_init(prompts::summary_schema),
+        Kind::Actions => ACTIONS_SCHEMA.get_or_init(prompts::actions_schema),
+        Kind::Query => QUERY_SCHEMA.get_or_init(prompts::query_schema),
+    };
+    apple::Ask { system: req.system, user: req.user, schema: Some(schema.as_str()), max_tokens: req.max_tokens, max_time: req.max_time + APPLE_READING, temperature: req.temperature }
+}
+
+static SUMMARY_SCHEMA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static ACTIONS_SCHEMA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static QUERY_SCHEMA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// Apple's model's time to read the mail, besides the time to write.
+const APPLE_READING: Duration = Duration::from_secs(30);
 
 /// Said when reading the prompt takes longer than [`PREFILL`].
 const TOO_SLOW: &str = "This computer is too slow for this model on a conversation this long: try a smaller model.";
@@ -198,7 +268,7 @@ pub fn plain_words(question: &str) -> String {
 
 /// What a summary or "What do I need to do?" asks the model about `mails`: the system message, the user message and
 /// the grammar of the answer (the conversation fit to the model's tokens).
-fn mail_question(model: &Model, kind: Kind, mails: &[MailText], lang: Lang, me: &str, today: &str) -> (String, prompts::User, String) {
+fn mail_question(model: &Engine, kind: Kind, mails: &[MailText], lang: Lang, me: &str, today: &str) -> (String, prompts::User, String) {
     let l = limits(kind);
     let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
     let count = |s: &str| model.count_tokens(s);
@@ -286,6 +356,22 @@ fn fit_actions(actions: &mut Vec<parse::Action>, today: &str, signals: &Signals)
     }
 }
 
+/// Apple's on-device model as Settings shows it: absent (`null`) where there can be none (not a Mac with Apple
+/// silicon); else whether it can answer now (`status`: [`Availability::code`]), why not in words, and whether it
+/// writes Swedish.
+fn apple_status() -> Value {
+    if !apple::platform() {
+        return Value::Null;
+    }
+    let a = apple::availability();
+    let available = a == Availability::Available;
+    json!({
+        "status": a.code(),
+        "reason": (!available).then(|| apple_unavailable(a)),
+        "swedish": available && apple::supports_language("sv"),
+    })
+}
+
 /// The request for one kind of question, with its limits.
 fn request<'a>(kind: Kind, system: &'a str, user: &'a [brevduva_llm::Part<'a>], grammar: &'a str) -> Request<'a> {
     let l = limits(kind);
@@ -320,14 +406,20 @@ impl Core {
             let Some(meta) = meta else {
                 return Err(refuse(Refusal::BadInput, "The model file chosen in Settings › Smart features is no longer there."));
             };
-            return Ok(Chosen { id: file_id(&path, &meta), path, thinks: false });
+            return Ok(Chosen { id: file_id(&path, &meta), path, thinks: false, apple: false });
+        }
+        if id == APPLE {
+            if !apple::platform() {
+                return Err(refuse(Refusal::Unavailable, apple_unavailable(Availability::NotHere)));
+            }
+            return Ok(Chosen { id, path: PathBuf::new(), thinks: false, apple: true });
         }
         let m = models::find(&id).ok_or_else(none)?;
         let path = self.models_dir().join(m.file);
         if !path.is_file() {
             return Err(refuse(Refusal::BadInput, "The model isn't downloaded yet: download it in Settings › Smart features."));
         }
-        Ok(Chosen { id, path, thinks: m.thinks })
+        Ok(Chosen { id, path, thinks: m.thinks, apple: false })
     }
 
     /// `GET /api/smart`: on or off, the models (downloaded or not), the download going on, the chosen file.
@@ -365,6 +457,7 @@ impl Core {
             "freeBytes": free,
             "loaded": loaded,
             "supported": self.cpu_ok(),
+            "apple": apple_status(),
         }))
     }
 
@@ -374,7 +467,7 @@ impl Core {
         let mut i = In::new(&input);
         let enabled = i.bool("enabled");
         let model = i.string("model");
-        if model.as_deref().is_some_and(|m| models::find(m).is_none()) {
+        if model.as_deref().is_some_and(|m| models::find(m).is_none() && !(m == APPLE && apple::platform())) {
             i.issue(&["model"], "Unknown model");
         }
         i.done()?;
@@ -695,6 +788,21 @@ impl Core {
         Ok((mails, lang, me, account, signals))
     }
 
+    /// What answers: Apple's model (if it can now), or the model file, loaded if it isn't (slow: off the async
+    /// threads).
+    async fn engine(&self, chosen: &Chosen) -> Result<Engine, Error> {
+        if chosen.apple {
+            // the file model in memory isn't needed meanwhile
+            self.unload();
+            let a = crate::blocking(apple::availability).await?;
+            if a != Availability::Available {
+                return Err(refuse(Refusal::Unavailable, apple_unavailable(a)));
+            }
+            return Ok(Engine::Apple);
+        }
+        self.model(chosen).await.map(Engine::Llama)
+    }
+
     /// The model, loaded if it isn't (slow: off the async threads).
     async fn model(&self, chosen: &Chosen) -> Result<Arc<Model>, Error> {
         if let Some(l) = lock(&self.smart().loaded).as_ref().filter(|l| l.path == chosen.path) {
@@ -754,7 +862,12 @@ impl Core {
             }
         };
         self.set_status(id, "loading");
-        let model = self.model(chosen).await?;
+        let model = self.engine(chosen).await?;
+        // Apple's model writes only some languages: said plainly, rather than an answer in another language
+        let lang = read.as_ref().map_or_else(|| prompts::language(question), |r| r.1);
+        if matches!(model, Engine::Apple) && !crate::blocking(move || apple::supports_language(lang.code())).await? {
+            return Err(refuse(Refusal::Unavailable, apple_language(lang)));
+        }
         if !self.going_on(cancel).await {
             return Ok(None);
         }
@@ -763,7 +876,7 @@ impl Core {
         }
         let (smart, job) = (self.smart().clone(), id.to_string());
         let stop = cancel.clone();
-        let (thinks, question_owned, asked_on) = (chosen.thinks, question.to_string(), today.clone());
+        let (thinks, question_owned, asked_on, lang_asked) = (chosen.thinks, question.to_string(), today.clone(), lang);
         // the prompt (counting the mail's tokens, a while on a long conversation) and the answer, off the async threads
         let out = crate::blocking(move || {
             let question = question_owned.as_str();
@@ -791,7 +904,11 @@ impl Core {
                     j.view.tokens = n;
                 }
             };
-            model.generate(&req, &stop, &mut progress).map(|out| (out, lang, owner, signals))
+            let out = match &model {
+                Engine::Llama(m) => m.generate(&req, &stop, &mut progress),
+                Engine::Apple => apple::generate(&apple_ask(kind, &req), &stop, &mut progress),
+            };
+            out.map(|out| (out, lang, owner, signals))
         })
         .await;
         // the idle timer starts whatever happened
@@ -800,6 +917,10 @@ impl Core {
             brevduva_llm::LlmError::TooLong { .. } => refuse(Refusal::TooLarge, "The conversation is too long for the model."),
             brevduva_llm::LlmError::TooSlow { .. } => refuse(Refusal::Unavailable, TOO_SLOW),
             brevduva_llm::LlmError::Unsupported => refuse(Refusal::Unavailable, UNSUPPORTED),
+            brevduva_llm::LlmError::Unavailable(_) => refuse(Refusal::Unavailable, apple_unavailable(apple::availability())),
+            brevduva_llm::LlmError::Declined(_) => refuse(Refusal::Unavailable, APPLE_DECLINED),
+            brevduva_llm::LlmError::Language(_) => refuse(Refusal::Unavailable, apple_language(lang_asked)),
+            brevduva_llm::LlmError::Busy => refuse(Refusal::Unavailable, "Apple Intelligence is busy with other requests. Try again in a moment."),
             e => refuse(Refusal::Unavailable, &format!("The model stopped: {e}")),
         })?;
         if out.stop == Stop::Cancelled {
@@ -994,6 +1115,51 @@ mod tests {
 
     async fn kept(core: &Core) -> i64 {
         core.read(|db| db.query_row("select count(*) from smart_cache", [], |r| r.get(0))).await.unwrap()
+    }
+
+    /// Apple's on-device model: a choice only on a Mac with Apple silicon, with nothing to download; when it can't
+    /// answer, a question says why and what to do.
+    #[tokio::test]
+    async fn apple_s_model_is_a_choice_only_where_it_can_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let s = core.smart_status().await.unwrap();
+        if !apple::platform() {
+            assert_eq!(s["apple"], Value::Null, "not offered");
+            assert!(core.set_smart(json!({ "model": "apple" })).await.is_err());
+            return;
+        }
+        let a = apple::availability();
+        assert_eq!(s["apple"]["status"], json!(a.code()));
+        assert_eq!(s["apple"]["reason"].is_null(), a == Availability::Available);
+        let s = core.set_smart(json!({ "enabled": true, "model": "apple" })).await.unwrap();
+        assert_eq!(s["model"], json!("apple"));
+        let chosen = core.chosen().await.unwrap();
+        assert!(chosen.apple && chosen.id == "apple", "nothing to download");
+        if a != Availability::Available {
+            let e = core.engine(&chosen).await.unwrap_err();
+            assert_eq!(e.to_string(), apple_unavailable(a), "the reason, in words");
+            let job = core.start_smart_job(json!({ "kind": "query", "question": "mail from anna" })).await.unwrap();
+            let id = job["job"]["id"].as_str().unwrap().to_string();
+            for _ in 0..200 {
+                if core.smart_job(&id).unwrap().status == "failed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let v = core.smart_job(&id).unwrap();
+            assert_eq!((v.status, v.error.as_deref()), ("failed", Some(apple_unavailable(a))));
+        }
+    }
+
+    #[test]
+    fn apple_s_model_unavailable_says_what_to_do() {
+        assert!(apple_unavailable(Availability::TurnedOff).contains("Turn it on in System Settings"));
+        assert!(apple_unavailable(Availability::NeedsNewerMacos).contains("macOS 26"));
+        for a in [Availability::NotHere, Availability::NotEligible, Availability::NotReady, Availability::Unavailable] {
+            assert!(apple_unavailable(a).to_lowercase().contains("choose another model"), "{a:?}");
+        }
+        assert!(apple_language(Lang::Sv).contains("Swedish"));
     }
 
     #[tokio::test]
@@ -1208,14 +1374,20 @@ mod tests {
         assert!(count(&text) <= BUDGET + 200, "{} tokens", count(&text));
     }
 
-    /// With `BREVDUVA_TEST_MODEL` (a GGUF file) and `BREVDUVA_SMART_SET` (a JSON list of conversations:
+    /// With `BREVDUVA_TEST_MODEL` (a GGUF file, or `apple` for Apple's on-device model) and `BREVDUVA_SMART_SET` (a JSON list of conversations:
     /// `[{"id", "me", "mails": [{"from", "to", "date", "subject", "text"}]}]`, kept outside the repository): asks the
     /// model for a summary and for what to do about each, as the app does, and prints the answers and timings. For
     /// judging the answers' quality by eye.
     #[test]
     #[ignore = "needs a model file (BREVDUVA_TEST_MODEL) and a set of mails (BREVDUVA_SMART_SET)"]
     fn answers_a_set_of_mails() {
-        let model = Model::load(std::path::Path::new(&std::env::var("BREVDUVA_TEST_MODEL").expect("BREVDUVA_TEST_MODEL"))).unwrap();
+        let path = std::env::var("BREVDUVA_TEST_MODEL").expect("BREVDUVA_TEST_MODEL");
+        let model = if path == APPLE {
+            assert_eq!(apple::availability(), Availability::Available, "Apple's model can't answer here");
+            Engine::Apple
+        } else {
+            Engine::Llama(Arc::new(Model::load(std::path::Path::new(&path)).unwrap()))
+        };
         let set: Value = serde_json::from_str(&std::fs::read_to_string(std::env::var("BREVDUVA_SMART_SET").expect("BREVDUVA_SMART_SET")).unwrap()).unwrap();
         let only = std::env::var("BREVDUVA_SMART_ONLY").ok().filter(|o| !o.is_empty());
         let s = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
@@ -1245,7 +1417,19 @@ mod tests {
                 if let Some(t) = std::env::var("BREVDUVA_SMART_TEMP").ok().and_then(|t| t.parse().ok()) {
                     req.temperature = t;
                 }
-                let out = model.generate(&req, &AtomicBool::new(false), &mut |_| {}).unwrap();
+                let out = match &model {
+                    Engine::Llama(m) => m.generate(&req, &AtomicBool::new(false), &mut |_| {}),
+                    Engine::Apple => apple::generate(&apple_ask(kind, &req), &AtomicBool::new(false), &mut |_| {}),
+                };
+                let k = serde_json::to_value(kind).unwrap().as_str().unwrap().to_string();
+                let out = match out {
+                    Ok(out) => out,
+                    Err(e) => {
+                        eprintln!("--- {id} {kind:?}: {e}");
+                        row[k] = json!({ "error": e.to_string() });
+                        continue;
+                    }
+                };
                 if std::env::var_os("BREVDUVA_SMART_RAW").is_some() {
                     eprintln!("--- {id} {kind:?} raw:\n{}", out.text);
                 }
@@ -1261,7 +1445,6 @@ mod tests {
                     }))
                     .unwrap(),
                 };
-                let k = serde_json::to_value(kind).unwrap().as_str().unwrap().to_string();
                 row[k] = json!({ "answer": parsed, "prompt_tokens": out.prompt_tokens, "tokens": out.tokens, "seconds": out.elapsed.as_secs_f32(), "stop": format!("{:?}", out.stop) });
             }
             eprintln!("{}", serde_json::to_string_pretty(&row).unwrap());
