@@ -117,6 +117,8 @@ Push-Location $RunnerDir
 & .\config.cmd --unattended --replace --url "https://github.com/$Repo" --token $RunnerToken --name $RunnerName --labels $RunnerLabels --work _work --runasservice
 if ($LASTEXITCODE -ne 0) { throw "config.cmd exited with $LASTEXITCODE" }
 Pop-Location
+# not before the restart below: a job it took now would be cut off by it (the service starts with Windows)
+Get-Service 'actions.runner.*' | Stop-Service -Force
 $RunnerToken = $null
 # the .env (the guard) only for administrators to change
 icacls "$RunnerDir\.env" /inheritance:r /grant 'BUILTIN\Administrators:F' 'NT AUTHORITY\SYSTEM:F' 'NT AUTHORITY\NETWORK SERVICE:R' | Out-Null
