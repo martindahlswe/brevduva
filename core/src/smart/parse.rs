@@ -282,9 +282,62 @@ pub fn query(text: &str) -> Option<String> {
     (!q.is_empty()).then_some(q)
 }
 
+/// The longest text writing help gives back (characters).
+pub const MAX_WRITTEN: usize = 8_000;
+
+/// A text written by writing help: the JSON's `text`, or a cut-off answer's part of it, or (a model that wrote no JSON)
+/// the answer itself without a line of its own that introduces it. Line breaks are kept (it goes into the composer as
+/// text); other control characters, and blank lines in a row, are not.
+pub fn written(text: &str) -> Option<String> {
+    let t = unwrap(text);
+    let s = match object(&t) {
+        Some(o) => o.get("text").and_then(Value::as_str).map(str::to_string),
+        None => scan_key(&t, "text").and_then(|v| v.into_iter().next()),
+    }
+    .unwrap_or_else(|| {
+        let mut lines: Vec<&str> = t.lines().collect();
+        let intro = |l: &str| {
+            let l = l.trim().to_lowercase();
+            (l.starts_with("here is") || l.starts_with("here's") || l.starts_with("här är") || l.starts_with("sure")) && l.ends_with(':')
+        };
+        if lines.first().is_some_and(|l| intro(l)) {
+            lines.remove(0);
+        }
+        lines.join("\n")
+    });
+    let mut out = String::new();
+    let mut blank = 0;
+    for line in s.replace("\r\n", "\n").lines() {
+        let line: String = line.chars().filter(|c| !c.is_control() || *c == '\t').collect::<String>().trim_end().to_string();
+        if line.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let out = out.trim().to_string();
+    let out = if out.chars().count() > MAX_WRITTEN { out.chars().take(MAX_WRITTEN).collect() } else { out };
+    (!out.is_empty()).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_was_written() {
+        assert_eq!(written(r#"{"text": "Hi Anna,\n\nThursday works.\n\n\n\nSee you"}"#).as_deref(), Some("Hi Anna,\n\nThursday works.\n\nSee you"));
+        assert_eq!(written("```json\n{\"text\": \"Hej\\u00e5\"}\n```").as_deref(), Some("Hejå"));
+        assert_eq!(written(r#"{"text": "Hi Anna, I think we could meet on Thurs"#).as_deref(), Some("Hi Anna, I think we could meet on Thurs"));
+        assert_eq!(written("Here is the shorter text:\nSee you Thursday.").as_deref(), Some("See you Thursday."));
+        assert_eq!(written("{\"text\": \"\"}"), None);
+        assert_eq!(written("  "), None);
+    }
 
     #[test]
     fn reads_a_clean_summary() {

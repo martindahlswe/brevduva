@@ -20,6 +20,8 @@ import { FOLLOW_UP_LABELS, followUpDue, type FollowUpChoice } from "./followUps.
 import { getPref } from "./prefs.ts";
 import type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
+import { useSmartReady } from "./smart.ts";
+import { WritingPanel, writingMenu, type WriteAction } from "./WritingHelp.tsx";
 
 export type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { fmtTime } from "./format.ts";
@@ -27,7 +29,7 @@ import { N_, serverText, t, useLang } from "./i18n.ts";
 import { FloatWindow, useNarrow } from "./FloatWindow.tsx";
 import { openWindow } from "./popout.ts";
 import { signaturePlain } from "./htmlSignature.ts";
-import { findPlainSignature, hasFormatting, htmlToPlainText, plainToHtml, replacePlainSignature, writtenPlain } from "./plainText.ts";
+import { findPlainSignature, hasFormatting, htmlToPlainText, plainToHtml, plainWrittenEnd, replacePlainSignature, writtenPlain } from "./plainText.ts";
 
 export interface Template { id: string; name: string; subject: string; html: string }
 /** The body without the signature block, so a template does not carry one sender's signature to another. */
@@ -347,6 +349,42 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const removeAtt = (a: Att) => { a.abort?.(); if (a.id && !kept.current?.l.atts.some((k) => k.id === a.id)) api(`/uploads/${a.id}`, { method: "DELETE" }).catch(() => {}); setAtts((cur) => cur.filter((x) => x.key !== a.key)); touch(); };
   const uploading = atts.some((a) => !a.id && !a.error);
 
+  // ---- writing help (WritingHelp.tsx): works on the selection, or on what was written above the signature and quote ----
+  const smartReady = useSmartReady();
+  type Target = { action: WriteAction; text: string; from: number; to: number; html: string };
+  const [writing, setWriting] = useState<Target | null>(null);
+  const startWriting = (action: WriteAction) => {
+    const ta = plainRef.current;
+    if (ta) {
+      const sel = ta.selectionStart !== ta.selectionEnd;
+      const from = sel ? ta.selectionStart : 0, to = sel ? ta.selectionEnd : plainWrittenEnd(ta.value);
+      setWriting({ action, text: ta.value.slice(from, to), from, to, html: ta.value });
+    } else {
+      const w = editorRef.current?.written();
+      if (!w) return;
+      setWriting({ action, text: w.text, from: w.from, to: w.to, html: editorRef.current?.getValue()?.html ?? "" });
+    }
+  };
+  const putWritten = (text: string) => {
+    const w = writing!;
+    const ta = plainRef.current;
+    // the text it worked on was changed meanwhile: the answer goes where the cursor is instead
+    if (ta) {
+      if (ta.value === w.html) {
+        // what was written keeps its blank lines before the signature or the quote
+        const tail = ta.value.slice(w.from, w.to).match(/\n*$/)?.[0] ?? "";
+        ta.setRangeText(text.trimEnd() + tail, w.from, w.to, "end");
+      } else ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
+      ta.focus(); flushBody();
+    } else {
+      const ed = editorRef.current;
+      // a blank line is kept between the text and the signature or quote below it
+      if (ed && ed.getValue()?.html === w.html) ed.replaceRange(w.from, w.to, textToHtml(text) + (w.from === 0 ? "<p></p>" : ""));
+      else ed?.insertHtml(textToHtml(text));
+    }
+    setWriting(null); touch();
+  };
+
   const recipients = parseRecipients(`${to}, ${cc}, ${bcc}`);
   const allTo = recipients.filter((r) => r.valid).map((r) => r.address).join(",");
   const wants = sec.sign || sec.encrypt;
@@ -614,6 +652,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             </div>
           )}
           {readReceipt && <div className="hint compose-note">{t("A read receipt is requested. The recipient's mail program may ask them first, or not send one.")}</div>}
+          {writing && <WritingPanel key={`${writing.action}:${writing.from}:${writing.to}`} action={writing.action} text={writing.text} replyToId={init.replyToId} onUse={putWritten} onClose={() => setWriting(null)} />}
           {err && <div className="note error">{err}</div>}
         </div>
         <div className="modal-foot">
@@ -636,6 +675,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
               { label: "", divider: true },
               { label: t("Save this message as a template…"), icon: "plus" as const, onClick: saveTemplate, disabled: !canTemplate },
             ]} />
+            {smartReady && <Menu icon="edit" iconOnly label={t("Writing help")} title={t("Writing help, on this computer: draft a reply, rewrite or translate")} items={writingMenu(!!init.replyToId, startWriting)} />}
             <button type="button" className={`btn ghost${wants ? " on" : " icon"}`} aria-pressed={secOpen || wants} onClick={() => setSecOpen(!secOpen)} title={t("Sign or encrypt this message")} aria-label={wants ? undefined : t("Security")}>
               <Icon name={sec.encrypt ? "lock" : "shield"} size={16} />{wants && <> {[sec.sign && t("Signed"), sec.encrypt && t("Encrypted")].filter(Boolean).join(" + ")}</>}
             </button>

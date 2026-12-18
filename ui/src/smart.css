@@ -21,3 +21,10 @@
 .smart-ask-btn:hover { background: var(--c-press); }
 .smart-ask-btn.on { background: var(--c-accent-soft); color: var(--c-primary); }
 .search:has(.smart-ask-btn) input { padding-right: 64px; }
+
+/* writing help in the composer (WritingHelp.tsx), and a message translated */
+.writing-panel { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--c-border); border-radius: var(--r-lg); background: var(--c-surface); display: grid; gap: 8px; }
+.writing-head { display: flex; align-items: center; gap: 8px; }
+.writing-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.writing-ask input { flex: 1; min-width: 200px; }
+.writing-text { white-space: pre-wrap; max-height: 240px; overflow: auto; padding: 8px 10px; border-radius: var(--r-sm); background: var(--c-bg); border: 1px solid var(--c-border); line-height: 1.45; }

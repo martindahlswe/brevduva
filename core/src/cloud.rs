@@ -700,6 +700,7 @@ impl Core {
             use_nextcloud: true,
             calendar_home: found.calendar_home,
             addressbook_home: found.addressbook_home,
+            subscription: false,
         };
         let (a2, now, lb) = (a.clone(), store::now_ms(), l.base.clone());
         // only while the connection it was found with is still there: the discovery can take a while, and the Nextcloud
@@ -1568,6 +1569,7 @@ mod tests {
             use_nextcloud: true,
             calendar_home: String::new(),
             addressbook_home: String::new(),
+            subscription: false,
         };
         assert_eq!(core.dav_creds(&at("https://cloud.example.invalid/nc/remote.php/dav/")).await.unwrap().password, "app-pw");
         assert_eq!(core.dav_creds(&at("https://cloud.example.invalid/nc")).await.unwrap().password, "app-pw");

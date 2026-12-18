@@ -1,7 +1,7 @@
 // The composer's plain-text helpers and formatting choices (ui/src/plainText.ts): the parts that need no browser.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findPlainSignature, fontKey, FONTS, hasFormatting, plainToHtml, quotePlain, replacePlainSignature, toHexColor, writtenPlain } from "../ui/src/plainText.ts";
+import { findPlainSignature, fontKey, FONTS, hasFormatting, plainToHtml, plainWrittenEnd, quotePlain, replacePlainSignature, toHexColor, writtenPlain } from "../ui/src/plainText.ts";
 
 test("quoted lines go one level deeper", () => {
   assert.equal(quotePlain("Hej\n\n> earlier\nBo"), "> Hej\n>\n>> earlier\n> Bo");
@@ -61,4 +61,14 @@ test("colours come back as #rrggbb", () => {
   assert.equal(toHexColor("#1f5fbf"), "#1f5fbf");
   assert.equal(toHexColor("red"), null);
   assert.equal(toHexColor(""), null);
+});
+
+test("writing help works on what was written: above the signature, the quote and its line", () => {
+  const sig = "Hej!\n\n-- \nMartin\n";
+  assert.equal(plainWrittenEnd(sig), "Hej!\n\n".length);
+  const reply = "Thanks, Thursday works.\n\nOn 8 Dec 2026, Anna wrote:\n> Shall we meet?\n";
+  assert.equal(reply.slice(0, plainWrittenEnd(reply)), "Thanks, Thursday works.\n\n");
+  const bare = "Yes.\n> quoted\n";
+  assert.equal(bare.slice(0, plainWrittenEnd(bare)), "Yes.\n");
+  assert.equal(plainWrittenEnd("Only text"), "Only text".length);
 });

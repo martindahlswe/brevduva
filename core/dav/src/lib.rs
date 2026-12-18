@@ -7,6 +7,7 @@ pub mod client;
 pub mod events;
 pub mod ical;
 pub mod invite;
+pub mod sharing;
 pub mod tasks;
 pub mod vcard;
 

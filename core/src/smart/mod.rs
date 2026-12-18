@@ -78,6 +78,7 @@ fn limits(kind: Kind) -> Limits {
         Kind::Summary => Limits { tokens: 700, time: Duration::from_secs(150), temperature: 0.3 },
         Kind::Actions => Limits { tokens: 450, time: Duration::from_secs(120), temperature: 0.1 },
         Kind::Query => Limits { tokens: 80, time: Duration::from_secs(45), temperature: 0.0 },
+        Kind::Write => Limits { tokens: 900, time: Duration::from_secs(180), temperature: 0.3 },
     }
 }
 
@@ -87,6 +88,20 @@ pub enum Kind {
     Summary,
     Actions,
     Query,
+    /// Writing help: a reply, a draft rewritten, a text translated (never kept: it goes into the composer).
+    Write,
+}
+
+/// The longest draft writing help reads (characters).
+const MAX_DRAFT: usize = 6_000;
+
+/// What writing help is asked (with [`Kind::Write`]).
+#[derive(Debug, Clone, Default)]
+struct WriteAsk {
+    action: Option<prompts::WriteAction>,
+    draft: String,
+    note: String,
+    to: String,
 }
 
 /// A job as the page sees it.
@@ -170,6 +185,7 @@ struct Ask<'a> {
     account: &'a str,
     /// Where its answer is kept.
     key: &'a str,
+    write: &'a WriteAsk,
 }
 
 /// Said when reading the prompt takes longer than [`PREFILL`].
@@ -290,6 +306,54 @@ fn fit_actions(actions: &mut Vec<parse::Action>, today: &str, signals: &Signals)
 fn request<'a>(kind: Kind, system: &'a str, user: &'a [brevduva_llm::Part<'a>], grammar: &'a str) -> Request<'a> {
     let l = limits(kind);
     Request { system, user, grammar: Some(grammar), max_tokens: l.tokens, max_prefill: PREFILL, max_time: l.time, temperature: l.temperature }
+}
+
+/// Writing help's question, checked: what to do, with what. A reply needs its conversation; a rewrite a draft; a
+/// translation a draft or a message, and a language it knows.
+fn write_ask(action: Option<&str>, ids: &[String], draft: String, note: String, to: String) -> Result<WriteAsk, Error> {
+    use prompts::WriteAction as W;
+    let action = action.and_then(W::parse).ok_or_else(|| refuse(Refusal::BadInput, "Expected reply, shorter, clearer, formal, friendly or translate."))?;
+    if draft.chars().count() > MAX_DRAFT {
+        return Err(refuse(Refusal::TooLarge, &format!("Writing help reads at most {MAX_DRAFT} characters. Select less of the text.")));
+    }
+    if note.chars().count() > 300 {
+        return Err(refuse(Refusal::BadInput, "Say what to answer in at most 300 characters."));
+    }
+    match action {
+        W::Reply if ids.is_empty() => return Err(refuse(Refusal::BadInput, "Which conversation?")),
+        W::Shorter | W::Clearer | W::Formal | W::Friendly if draft.trim().is_empty() => return Err(refuse(Refusal::BadInput, "Write something first.")),
+        W::Translate if draft.trim().is_empty() && ids.is_empty() => return Err(refuse(Refusal::BadInput, "What should be translated?")),
+        W::Translate if !prompts::TRANSLATE_TO.iter().any(|(c, _, _)| *c == to) => return Err(refuse(Refusal::BadInput, "Into which language?")),
+        _ => {}
+    }
+    Ok(WriteAsk { action: Some(action), draft, note, to })
+}
+
+/// What writing help asks the model: the system and user messages, the language written in, and whose mail it reads.
+#[allow(clippy::type_complexity)]
+fn write_question(model: &Model, w: &WriteAsk, read: Option<(Vec<MailText>, Lang, String, String, Signals)>) -> (String, prompts::User, Lang, String) {
+    use prompts::WriteAction as W;
+    let action = w.action.unwrap_or(W::Clearer);
+    let l = limits(Kind::Write);
+    let budget = BUDGET.min(model.context_size().saturating_sub(l.tokens + 1_000));
+    let count = |s: &str| model.count_tokens(s);
+    let (conversation, lang, me, owner) = match read {
+        Some((mails, lang, me, owner, _)) => {
+            // a translation reads the newest message's own text; a reply the conversation
+            let text = if action == W::Translate {
+                mails.last().map(|m| prompts::clip_to(&m.text, budget, &count)).unwrap_or_default()
+            } else {
+                prompts::conversation(&prompts::mark_reader(&mails, &me), budget, &count)
+            };
+            (text, lang, me, owner)
+        }
+        None => (String::new(), Lang::En, String::new(), String::new()),
+    };
+    // a draft's own language, else (a reply with nothing written yet) the conversation's
+    let lang = if w.draft.trim().is_empty() { lang } else { prompts::language(&w.draft) };
+    let draft = prompts::clip_to(&w.draft, budget, &count);
+    let (s, u) = prompts::write_prompt(action, lang, &me, &conversation, &draft, &w.note, &w.to);
+    (s, u, lang, owner)
 }
 
 impl Core {
@@ -542,11 +606,16 @@ impl Core {
             Some("summary") => Some(Kind::Summary),
             Some("actions") => Some(Kind::Actions),
             Some("query") => Some(Kind::Query),
+            Some("write") => Some(Kind::Write),
             _ => {
-                i.issue(&["kind"], "Expected summary, actions or query");
+                i.issue(&["kind"], "Expected summary, actions, query or write");
                 None
             }
         };
+        let action = i.string("action");
+        let draft = i.string("text").unwrap_or_default();
+        let note = i.string("instruction").unwrap_or_default();
+        let to = i.string("to").unwrap_or_default();
         let ids = i.strings("messageIds");
         let question = i.string("question").unwrap_or_default();
         let account = i.string("accountId").unwrap_or_default();
@@ -561,11 +630,11 @@ impl Core {
             Kind::Query if question.trim().is_empty() || question.chars().count() > 300 => {
                 return Err(refuse(Refusal::BadInput, "Ask a question of at most 300 characters."));
             }
-            Kind::Summary | Kind::Actions if ids.is_empty() || ids.iter().any(|x| !x.chars().all(|c| c.is_ascii_digit()) || x.is_empty()) => {
-                return Err(refuse(Refusal::BadInput, "Which messages?"));
-            }
+            Kind::Summary | Kind::Actions if ids.is_empty() => return Err(refuse(Refusal::BadInput, "Which messages?")),
+            _ if ids.iter().any(|x| !x.chars().all(|c| c.is_ascii_digit()) || x.is_empty()) => return Err(refuse(Refusal::BadInput, "Which messages?")),
             _ => {}
         }
+        let write = if kind == Kind::Write { write_ask(action.as_deref(), &ids, draft, note, to)? } else { WriteAsk::default() };
         let chosen = self.chosen().await?;
         // the newest messages count most; the conversation's first one says what it's about
         let ids: Vec<String> = if ids.len() > MAX_MESSAGES { [&ids[..1], &ids[ids.len() - (MAX_MESSAGES - 1)..]].concat() } else { ids };
@@ -574,7 +643,7 @@ impl Core {
         let limits = limits(kind);
         let max_seconds = (LOAD + PREFILL + limits.time).as_secs();
         let view = JobView { id: id.clone(), kind, status: "waiting", tokens: 0, max_tokens: limits.tokens, max_seconds, result: None, error: None };
-        if kind != Kind::Query && !refresh {
+        if matches!(kind, Kind::Summary | Kind::Actions) && !refresh {
             if let Some(v) = self.cached(&key).await? {
                 return Ok(json!({ "job": JobView { status: "done", result: Some(v), ..view } }));
             }
@@ -590,7 +659,7 @@ impl Core {
         }
         let core = self.clone();
         tokio::spawn(async move {
-            let ask = Ask { kind, chosen: &chosen, ids: &ids, question: &question, account: &account, key: &key };
+            let ask = Ask { kind, chosen: &chosen, ids: &ids, question: &question, account: &account, key: &key, write: &write };
             let r = core.run_job(&id, &ask, &cancel).await;
             let mut jobs = lock(&core.smart().jobs);
             if let Some(j) = jobs.get_mut(&id) {
@@ -729,7 +798,7 @@ impl Core {
     /// off (then it ends with `None`, loading nothing more and keeping nothing); a summary or list of actions is kept
     /// before the turn is let go, so turning off (which waits for the turn) forgets it too.
     async fn run_job(&self, id: &str, ask: &Ask<'_>, cancel: &Arc<AtomicBool>) -> Result<Option<Value>, Error> {
-        let Ask { kind, chosen, ids, question, account, key } = *ask;
+        let Ask { kind, chosen, ids, question, account, key, write } = *ask;
         let _turn = self.smart().turn.lock().await;
         if !self.going_on(cancel).await {
             return Ok(None);
@@ -738,7 +807,7 @@ impl Core {
         let today = chrono::Local::now().format("%Y-%m-%d (%A)").to_string();
         // the mail first (it may not be there), then the model (it counts the mail's tokens)
         let read = match kind {
-            Kind::Summary | Kind::Actions => {
+            Kind::Summary | Kind::Actions | Kind::Write if !ids.is_empty() => {
                 self.set_status(id, "reading");
                 let m = self.material(ids).await?;
                 if !self.going_on(cancel).await {
@@ -746,7 +815,7 @@ impl Core {
                 }
                 Some(m)
             }
-            Kind::Query => {
+            _ => {
                 if !account.is_empty() {
                     self.need_account(account).await?;
                 }
@@ -763,12 +832,16 @@ impl Core {
         }
         let (smart, job) = (self.smart().clone(), id.to_string());
         let stop = cancel.clone();
-        let (thinks, question_owned, asked_on) = (chosen.thinks, question.to_string(), today.clone());
+        let (thinks, question_owned, asked_on, write_owned) = (chosen.thinks, question.to_string(), today.clone(), write.clone());
         // the prompt (counting the mail's tokens, a while on a long conversation) and the answer, off the async threads
         let out = crate::blocking(move || {
             let question = question_owned.as_str();
             // what's asked, and how the answer is read
             let (system, mut user, grammar, lang, owner, signals) = match read {
+                _ if kind == Kind::Write => {
+                    let (s, u, lang, owner) = write_question(&model, &write_owned, read);
+                    (s, u, prompts::write_grammar(), lang, owner, Signals::default())
+                }
                 Some((mails, lang, me, owner, signals)) => {
                     let (s, u, g) = mail_question(&model, kind, &mails, lang, &me, &today);
                     (s, u, g, lang, owner, signals)
@@ -819,6 +892,11 @@ impl Core {
                 fit_actions(&mut a, &asked_on, &signals);
                 json!({ "actions": a, "language": code, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
             }
+            Kind::Write => {
+                let text = parse::written(&out.text).ok_or_else(|| refuse(Refusal::Unavailable, "The model wrote nothing. Try again."))?;
+                let language = if write.action == Some(prompts::WriteAction::Translate) { write.to.clone() } else { code.to_string() };
+                json!({ "text": text, "language": language, "cut": cut, "seconds": out.elapsed.as_secs_f32() })
+            }
             Kind::Query => {
                 let made = parse::query(&out.text).unwrap_or_default();
                 let (query, dropped) = crate::search::clean_query(&made);
@@ -837,7 +915,7 @@ impl Core {
 
     /// Keeps a summary or list of actions, unless the job was stopped or the features turned off meanwhile.
     async fn keep_if_going_on(&self, kind: Kind, key: &str, account: &str, v: &Value, cancel: &AtomicBool) {
-        if kind != Kind::Query && !account.is_empty() && self.going_on(cancel).await {
+        if matches!(kind, Kind::Summary | Kind::Actions) && !account.is_empty() && self.going_on(cancel).await {
             let _ = self.keep(key, account, v).await;
         }
     }
@@ -977,6 +1055,37 @@ mod tests {
         assert!(core.cached("summary:x:1:2:3").await.unwrap().is_none());
         core.set_smart(json!({ "enabled": false })).await.unwrap();
         assert!(core.cached("summary:x:1:2:2").await.unwrap().is_none());
+    }
+
+    #[test]
+    fn writing_help_checks_what_it_is_asked() {
+        let ids = ["5".to_string()];
+        let ok = |a: &str, ids: &[String], draft: &str, to: &str| write_ask(Some(a), ids, draft.into(), String::new(), to.into()).is_ok();
+        assert!(ok("reply", &ids, "", ""));
+        assert!(!ok("reply", &[], "Hej", ""), "a reply needs its conversation");
+        assert!(ok("shorter", &[], "A long text", ""));
+        assert!(!ok("formal", &[], "  ", ""), "nothing to rewrite");
+        assert!(ok("translate", &[], "Hej", "de"));
+        assert!(ok("translate", &ids, "", "sv"));
+        assert!(!ok("translate", &[], "Hej", "xx"), "a language it knows");
+        assert!(!ok("poem", &[], "Hej", ""));
+        assert!(matches!(write_ask(Some("clearer"), &[], "x".repeat(MAX_DRAFT + 1), String::new(), String::new()), Err(Error::Refused(Refusal::TooLarge, _))));
+    }
+
+    #[tokio::test]
+    async fn writing_help_is_off_with_the_smart_features_and_never_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let e = core.start_smart_job(json!({ "kind": "write", "action": "shorter", "text": "Hej" })).await.unwrap_err();
+        assert!(matches!(e, Error::Refused(Refusal::Forbidden, _)), "{e:?}");
+        core.set_smart(json!({ "enabled": true, "model": "qwen2.5-1.5b" })).await.unwrap();
+        assert!(core.start_smart_job(json!({ "kind": "write", "action": "shorter" })).await.is_err(), "nothing to shorten");
+        assert!(core.start_smart_job(json!({ "kind": "write", "action": "reply", "messageIds": ["1; x"] })).await.is_err());
+        let e = core.start_smart_job(json!({ "kind": "write", "action": "shorter", "text": "Hej" })).await.unwrap_err();
+        assert!(e.to_string().contains("isn't downloaded"), "checked, then the model is needed: {e}");
+        account(&core, "a").await;
+        core.keep_if_going_on(Kind::Write, "k", "a", &json!({ "text": "x" }), &AtomicBool::new(false)).await;
+        assert_eq!(kept(&core).await, 0);
     }
 
     async fn account(core: &Core, id: &str) {

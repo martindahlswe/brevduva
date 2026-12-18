@@ -937,6 +937,30 @@ textarea.code { font-family: var(--font-mono); font-size: 12px; }
 .mode-switch button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; font-size: 13px; }
 @media (max-width: 720px) { .mode-switch button { padding: 0 8px; } }
 .dav-row { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+/* a subscribed calendar: name, its address (cut short), events and when it was read */
+.sub-row { padding: 8px 0; border-bottom: 1px solid var(--c-border); flex-wrap: wrap; }
+.sub-row .shrink { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sub-row .sub-url { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
+.sub-add { margin-top: 14px; }
+/* sharing a calendar (ShareCalendar.tsx) and booking pages */
+.share-cal .modal-body { display: grid; gap: 14px; }
+.share-cal-part { display: grid; gap: 8px; }
+.share-cal-part h4, .booking h4 { margin: 0; }
+.share-row { display: flex; align-items: center; gap: 8px; }
+.share-row .shrink { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.share-row select { width: auto; }
+.share-add { display: flex; gap: 8px; }
+.share-add input { flex: 1; }
+.share-add select { width: auto; flex: 0 0 auto; }
+.share-found { display: grid; border: 1px solid var(--c-border); border-radius: var(--r-sm); overflow: hidden; }
+.share-found-row { display: flex; align-items: center; gap: 6px; padding: 6px 10px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--c-border); cursor: pointer; color: inherit; font: inherit; }
+.share-found-row:last-child { border-bottom: 0; }
+.share-found-row:hover, .share-found-row:focus-visible { background: var(--c-hover); }
+.share-links { display: grid; gap: 8px; }
+.share-link { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; }
+.share-link .hint { grid-column: 1 / -1; }
+.booking { display: grid; gap: 6px; margin-top: 8px; }
+.booking > a.btn { justify-self: start; }
 
 /* ---- windows that move and resize (FloatWindow.tsx) ---- */
 .float-backdrop { background: rgb(8 10 14 / .14); backdrop-filter: none; }

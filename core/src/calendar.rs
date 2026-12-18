@@ -270,6 +270,9 @@ impl Core {
     }
 
     async fn sync_calendar_now(&self, cal: &Col) -> Result<(), Error> {
+        if cal.account.subscription {
+            return self.sync_subscription(cal, false).await;
+        }
         let c = self.dav_creds(&cal.account).await?;
         let down = |e: DavError| {
             if dav_unreachable(&e) {
@@ -488,14 +491,15 @@ impl Core {
         let rows: Vec<(Value, Option<String>)> = self
             .read(|db| {
                 db.prepare(&format!(
-                    "select c.id, c.name, c.color, c.enabled, c.read_only, a.name, case when a.use_nextcloud then a.base_url end
+                    "select c.id, c.name, c.color, c.enabled, c.read_only, a.name, case when a.use_nextcloud then a.base_url end, a.subscription, c.sharing
                      from dav_collections c join dav_accounts a on a.id = c.dav_account_id
                      where c.kind = 'calendar' and {EVENTS} order by a.created_at, a.rowid, ulower(c.name)"
                 ))?
                 .query_map([], |r| {
                     Ok((
                         json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "color": r.get::<_, String>(2)?, "enabled": r.get::<_, bool>(3)?,
-                            "readOnly": r.get::<_, bool>(4)?, "account": r.get::<_, String>(5)? }),
+                            "readOnly": r.get::<_, bool>(4)?, "account": r.get::<_, String>(5)?, "subscription": r.get::<_, bool>(7)?,
+                            "canShare": r.get::<_, i64>(8)? & 1 != 0, "canPublish": r.get::<_, i64>(8)? & 2 != 0 }),
                         r.get::<_, Option<String>>(6)?,
                     ))
                 })?

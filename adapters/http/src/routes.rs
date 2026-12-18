@@ -318,6 +318,15 @@ pub(crate) async fn set_index(State(app): Shared, Path(id): Path<String>, Body(i
     answer(app.core.set_index(&id, input).await)
 }
 
+/// What the account keeps for reading offline.
+pub(crate) async fn offline(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.offline(&id).await)
+}
+
+pub(crate) async fn set_offline(State(app): Shared, Path(id): Path<String>, Body(input): Body<brevduva_core::reading::Offline>) -> Response {
+    answer(app.core.set_offline(&id, input).await)
+}
+
 /// The account's mail server name (whose sender checks are believed), and a suggestion when none is set.
 pub(crate) async fn authserv(State(app): Shared, Path(id): Path<String>) -> Response {
     answer(app.core.authserv(&id).await)
@@ -1404,4 +1413,55 @@ pub(crate) async fn smart_job(State(app): Shared, Path(id): Path<String>) -> Res
 
 pub(crate) async fn cancel_smart_job(State(app): Shared, Path(id): Path<String>) -> Response {
     gone(app.core.cancel_smart_job(&id))
+}
+
+/// Calendars read from a web address (subscriptions.rs).
+pub(crate) async fn subscriptions(State(app): Shared) -> Response {
+    answer(app.core.subscriptions().await)
+}
+
+pub(crate) async fn add_subscription(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.add_subscription(input).await)
+}
+
+pub(crate) async fn rename_subscription(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.rename_subscription(&id, input).await)
+}
+
+pub(crate) async fn remove_subscription(State(app): Shared, Path(id): Path<String>) -> Response {
+    match app.core.remove_subscription(&id).await {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => fail(e),
+    }
+}
+
+pub(crate) async fn refresh_subscription(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.refresh_subscription(&id).await)
+}
+
+/// Sharing a calendar, where its server offers it (core sharing.rs).
+pub(crate) async fn calendar_sharing(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.calendar_sharing(&id).await)
+}
+
+pub(crate) async fn share_calendar(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.share_calendar(&id, input).await)
+}
+
+pub(crate) async fn publish_calendar(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.publish_calendar(&id, input).await)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Search {
+    #[serde(default)]
+    q: String,
+}
+
+pub(crate) async fn calendar_sharees(State(app): Shared, Path(id): Path<String>, Query(s): Query<Search>) -> Response {
+    answer(app.core.calendar_sharees(&id, &s.q).await)
+}
+
+pub(crate) async fn booking_pages(State(app): Shared) -> Response {
+    answer(app.core.booking_pages().await)
 }

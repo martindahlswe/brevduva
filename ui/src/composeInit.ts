@@ -17,6 +17,8 @@ export interface ComposeInit {
   /** The message replied to has no HTML part (replies.ts). */
   originalPlain?: boolean;
   inReplyTo?: string; references?: string[]; attachments?: UploadedFile[];
+  /** The message answered (its id here), for writing help's "Draft a reply". */
+  replyToId?: string;
   /** UID of an existing draft in the Drafts folder being edited. */
   draftUid?: number;
   /** Start with signing / encryption switched on (for example when replying to an encrypted message). */

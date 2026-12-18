@@ -40,7 +40,7 @@ const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
   { id: "writing", label: N_("Writing"), blurb: N_("Sending, rich or plain text, read receipts you ask for, templates and signatures.") },
   { id: "privacy", label: N_("Notifications and privacy"), blurb: N_("Notifications for new mail and calendar events, quiet hours, VIPs, what is kept on this computer, and whose images load by themselves.") },
   { id: "look", label: N_("Appearance and keyboard"), blurb: N_("Theme, message list, language, dates and times, and keyboard shortcuts.") },
-  { id: "smart", label: N_("Smart features"), blurb: N_("Summaries, suggested replies, what you need to do, and search in plain words, by a language model on this computer. Off until you turn them on.") },
+  { id: "smart", label: N_("Smart features"), blurb: N_("Summaries, suggested replies, what you need to do, writing help, translation and search in plain words, by a language model on this computer. Off until you turn them on.") },
 ];
 
 const TABS: { id: AccountTab; label: string; blurb: string }[] = [
