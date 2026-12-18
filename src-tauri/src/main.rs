@@ -892,7 +892,7 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview:
                 eprintln!("[spike] download: {name} to {}", destination.display());
                 return true;
             }
-            let mut dialog = rfd::FileDialog::new().set_title("Save").set_file_name(&name);
+            let mut dialog = rfd::FileDialog::new().set_title(lang::tr("Save")).set_file_name(&name);
             if let Some(dir) = destination.parent() {
                 dialog = dialog.set_directory(dir);
             }

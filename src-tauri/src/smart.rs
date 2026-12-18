@@ -5,8 +5,8 @@
 #[tauri::command]
 pub async fn pick_model_file(webview: tauri::WebviewWindow) -> Option<String> {
     rfd::AsyncFileDialog::new()
-        .set_title("Choose a model file")
-        .add_filter("GGUF model", &["gguf"])
+        .set_title(crate::lang::tr("Choose a model file"))
+        .add_filter(crate::lang::tr("GGUF model"), &["gguf"])
         .set_parent(&webview)
         .pick_file()
         .await

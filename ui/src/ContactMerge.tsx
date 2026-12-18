@@ -3,7 +3,7 @@ import { api, avatarColor, initials } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, Skeleton, useToast } from "./ui.tsx";
 import { refreshContactPhotos } from "./contactPhotos.ts";
-import { t, tn, tNode } from "./i18n.ts";
+import { serverText, t, tn, tNode } from "./i18n.ts";
 
 /**
  * Duplicates: contacts that are likely the same person (the same email address, or the same name and a phone number in
@@ -103,7 +103,7 @@ export function MergePanel({ ids, title, onMerged, onSkip, onBack }: { ids: stri
       void refreshContactPhotos();
       const kept = used.find((c) => c.id === keep);
       toast(r.notDeleted
-        ? { kind: "error", ttl: 15000, message: tn("Merged into {name}, but {count} card could not be deleted: {error}", "Merged into {name}, but {count} cards could not be deleted: {error}", r.notDeleted, { name: kept?.name || t("one contact"), error: r.error ?? "" }) }
+        ? { kind: "error", ttl: 15000, message: tn("Merged into {name}, but {count} card could not be deleted: {error}", "Merged into {name}, but {count} cards could not be deleted: {error}", r.notDeleted, { name: kept?.name || t("one contact"), error: serverText(r.error) }) }
         : { kind: "success", message: tn("Merged {count} card into {name}", "Merged {count} cards into {name}", used.length, { name: kept?.name || t("one contact") }), action: { label: t("Undo"), run: async () => {
           try {
             await api("/addressbook/restore", { method: "POST", body: JSON.stringify({ cards: r.undo }) });

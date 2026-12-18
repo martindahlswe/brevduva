@@ -411,6 +411,16 @@ export const EXACT: Record<string, string> = {
   "That account was not found.": "Kontot hittades inte.",
   "This computer's processor can't run the language model: it needs one from about 2013 or later (with AVX2, FMA, F16C, BMI2 and SSE4.2).": "Den här datorns processor kan inte köra språkmodellen: den behöver en från ungefär 2013 eller senare (med AVX2, FMA, F16C, BMI2 och SSE4.2).",
   "This computer is too slow for this model on a conversation this long: try a smaller model.": "Den här datorn är för långsam för den här modellen med en så lång konversation: prova en mindre modell.",
+
+  // ---- texts that were still in English
+  "Check the port.": "Kontrollera porten.",
+  "The mail server doesn't accept a user name and password in a way Brevduva supports.": "E-postservern tar inte emot användarnamn och lösenord på ett sätt som Brevduva stöder.",
+  "That event is not yours: only its organizer takes answers to it.": "Händelsen är inte din: bara dess organisatör tar emot svar på den.",
+  "This repeat rule takes too long to work out.": "Det tar för lång tid att räkna ut den här upprepningsregeln.",
+  "A model is already being downloaded.": "En modell håller redan på att hämtas.",
+  "Could not write the model file.": "Det gick inte att skriva modellfilen.",
+  "The answer could not be read": "Svaret kunde inte läsas",
+  "Thunderbird's list of mail providers": "Thunderbirds lista över e-postleverantörer",
 };
 
 /** Both servers' names, for the texts that say "The {mail server} …". */
@@ -482,12 +492,12 @@ export const PATTERNS: [RegExp, string][] = [
   [/^Files can be at most (\d+) MB$/, "Filer kan vara högst $1 MB"],
   // a staging folder in the shared temp folder that someone else made, or a link (core/src/uploads.rs ready)
   [/^the attachment could not be kept: the folder (.+) is not yours alone$/, "bilagan kunde inte sparas: mappen $1 är inte bara din"],
-  [/^The last try failed: (.+)$/, "Det sista försöket misslyckades: $1"],
-  [/^A change made offline was not saved: (.+)$/, "En ändring som gjordes offline sparades inte: $1"],
+  [/^The last try failed: (.+)$/, "Det sista försöket misslyckades: $T1"],
+  [/^A change made offline was not saved: (.+)$/, "En ändring som gjordes offline sparades inte: $T1"],
   [/^Cannot encrypt: no (.+) for (.+)\. Import their (.+) under Settings > \(account\) > Encryption, or turn encryption off\.$/, "Kan inte kryptera: ingen $1 för $2. Importera deras $3 under Inställningar > (konto) > Kryptering, eller stäng av krypteringen."],
   [/^You have no valid (.+) for (.+), so this message cannot be signed\. Add one under Settings > \(account\) > Encryption\.$/, "Du har ingen giltig $1 för $2, så meddelandet kan inte signeras. Lägg till en under Inställningar > (konto) > Kryptering."],
-  [/^The people invited were not emailed: (.+)$/, "De inbjudna fick inget e-postmeddelande: $1"],
-  [/^The organizer was not emailed your answer: (.+)$/, "Organisatören fick inte ditt svar per e-post: $1"],
+  [/^The people invited were not emailed: (.+)$/, "De inbjudna fick inget e-postmeddelande: $T1"],
+  [/^The organizer was not emailed your answer: (.+)$/, "Organisatören fick inte ditt svar per e-post: $T1"],
 
   // ---- folders and messages
   [/^Inbox is a special folder and cannot be renamed\.$/, "Inkorgen är en specialmapp och kan inte byta namn."],
@@ -584,7 +594,7 @@ export const PATTERNS: [RegExp, string][] = [
   [/^The calendar server answered (.+?)\.?$/, "Kalenderservern svarade $1."],
   [/^The calendar server refused the event \((.+?)\): (.+)$/, "Kalenderservern avvisade händelsen ($1): $2"],
   [/^The contacts server answered (.+?)\.?$/, "Kontaktservern svarade $1."],
-  [/^It could not be added to your calendar: (.+)\.$/, "Den kunde inte läggas till i din kalender: $1."],
+  [/^It could not be added to your calendar: (.+)\.$/, "Den kunde inte läggas till i din kalender: $T1."],
   [/^Only the organizer \((.+)\) can change who is invited\.$/, "Bara organisatören ($1) kan ändra vilka som är inbjudna."],
   [/^This file has (\d+) events; at most (\d+) can be imported at once\.$/, "Filen har $1 händelser; högst $2 kan importeras på en gång."],
   [/^Not a repeat rule: (.+)$/, "Inte en upprepningsregel: $1"],
@@ -609,6 +619,35 @@ export const PATTERNS: [RegExp, string][] = [
   [/^The DNS records of (\S+) send calendar and contacts requests to (\S+)\. To use that server, enter (\S+) as the server address\.$/,
     "DNS-posterna för $1 skickar kalender- och kontaktförfrågningar till $2. Ange $3 som serveradress om du vill använda den servern."],
   [/^The model stopped: (.+)$/, "Modellen avbröt: $1"],
+  // ---- texts that were still in English
+  ...perServer("The {S} refused: (.+)", "{S} vägrade: $1"),
+  ...perServer("The {S} sent an answer too long to read\\.", "{S} skickade ett svar som är för långt för att läsas."),
+  ...perServer("The {S} sent answers that couldn't be read; the connection was dropped\\.", "{S} skickade svar som inte kunde läsas; anslutningen kopplades ned."),
+  ...perServer("The {S} refused to wait for new mail\\.", "{S} vägrade att vänta på ny e-post."),
+  ...perServer("The {S} (\\S+) could not be found\\.", "{S} $1 kunde inte hittas."),
+  ...perServer("The {S} (\\S+) does not offer STARTTLS\\. Choose TLS \\(port 465\\) or check the port under Security\\.", "{S} $1 erbjuder inte STARTTLS. Välj TLS (port 465) eller kontrollera porten under Säkerhet."),
+  ...perServer("\"(.+)\" is not an address the {S} can be given\\.", "\"$1\" är inte en adress som kan ges till {s}."),
+  ...perServer("The {S} (\\S+) answered the message unexpectedly \\((.+)\\)\\.", "{S} $1 svarade oväntat på meddelandet ($2)."),
+  ...perServer("The {S} (\\S+) has a certificate that isn't trusted \\((.+)\\)\\.", "{S} $1 har ett certifikat som inte är betrott ($2)."),
+  [/^Thunderbird's list of mail providers \((\S+), which takes mail for (\S+)\)$/, "Thunderbirds lista över e-postleverantörer ($1, som tar emot e-post för $2)"],
+  [/^DNS records of (\S+)$/, "DNS-posterna för $1"],
+  [/^"(.+)" is not a server address\.$/, '"$1" är inte en serveradress.'],
+  [/^TLS could not be set up: (.+)$/, "TLS kunde inte konfigureras: $1"],
+  [/^A repeat rule with (\S+) can't be written here\.$/, "En upprepningsregel med $1 kan inte skrivas här."],
+  [/^This file has more than (\d+) events; at most (\d+) can be imported at once\.$/, "Filen har fler än $1 händelser; högst $2 kan importeras på en gång."],
+  [/^The folder "(.+)" was renumbered on the mail server, so the messages Brevduva knows there may now be others\. Nothing was changed\. The folder is being brought up to date; try again in a moment\.$/,
+    'Mappen "$1" har numrerats om på e-postservern, så meddelandena Brevduva känner till där kan nu vara andra. Inget ändrades. Mappen uppdateras; försök igen om en stund.'],
+  [/^A folder name cannot contain "(.+)"\. Create the folder inside another one instead\.$/, 'Ett mappnamn kan inte innehålla "$1". Skapa mappen inuti en annan mapp i stället.'],
+  [/^"(.+)" is read-only, so invitations cannot be added to it\.$/, '"$1" är skrivskyddad, så inbjudningar kan inte läggas till i den.'],
+  [/^The address book "(.+)" is switched off under Settings > Calendars and contacts\.$/, 'Adressboken "$1" är avstängd under Inställningar > Kalendrar och kontakter.'],
+  [/^The address book "(.+)" is read-only\.$/, 'Adressboken "$1" är skrivskyddad.'],
+  [/^"(.+)" is read-only\.$/, '"$1" är skrivskyddad.'],
+  [/^"(.+)" is not a single email address$/, '"$1" är inte en enda e-postadress'],
+  [/^"(.+)" is larger than (\d+) MB\.$/, '"$1" är större än $2 MB.'],
+  [/^"(.+)" no longer exists\.$/, '"$1" finns inte längre.'],
+  [/^The signature cannot be trusted: (.+)\.$/, "Det går inte att lita på signaturen: $1."],
+  [/^The certificate for "(.+)" contains no email address, so it cannot be matched to a sender or a recipient\.$/, 'Certifikatet för "$1" innehåller ingen e-postadress, så det kan inte kopplas till en avsändare eller en mottagare.'],
+  [/^The signature is correct, but the certificate was issued by "(.+)", which your system does not trust, and you have not added it to your contacts\.$/, 'Signaturen är korrekt, men certifikatet utfärdades av "$1", som ditt system inte litar på, och du har inte lagt till det bland dina kontakter.'],
   [/^That model file is too large for this computer's memory: the file is (.+) and the computer has (.+)\.$/, "Modellfilen är för stor för datorns minne: filen är $1 och datorn har $2."],
 ];
 
@@ -620,7 +659,11 @@ function one(s: string): string | null {
   if (e !== undefined) return e;
   const said = SAID.exec(s);
   if (said) return `${one(said[1]!) ?? said[1]} (E-postservern svarade: ${said[2]})`;
-  for (const [re, sv] of PATTERNS) if (re.test(s)) return s.replace(re, sv);
+  for (const [re, sv] of PATTERNS) {
+    const m = re.exec(s);
+    // $1 is what was caught, as it came; $T1 is caught text that is itself the service's words ("The last try failed: …")
+    if (m) return sv.replace(/\$(T?)(\d)/g, (_, tr: string, n: string) => (tr ? serverSv(m[+n] ?? "") : m[+n] ?? ""));
+  }
   return null;
 }
 
@@ -628,8 +671,20 @@ function one(s: string): string | null {
 export function serverSv(text: string): string {
   const whole = one(text.trim());
   if (whole !== null) return whole;
-  // sentence by sentence: "The SMTP server x did not confirm the message in time. It may have been delivered: …"
+  // sentence by sentence: "The SMTP server x did not confirm the message in time. It may have been delivered: …". From
+  // each sentence, the longest run of sentences that is known as a whole ("Brevduva tried for a day and gave up." and
+  // then "The last try failed: The outgoing mail server x refused the connection on port 587. Check the port.").
   const sentences = text.trim().split(/(?<=[.!?])\s+/);
   if (sentences.length < 2) return text;
-  return sentences.map((s) => one(s) ?? s).join(" ");
+  const out: string[] = [];
+  for (let i = 0; i < sentences.length;) {
+    let done = false;
+    for (let j = Math.min(sentences.length, i + 8); j > i; j--) {
+      if (j - i === sentences.length) continue; // the whole text: tried above
+      const s = one(sentences.slice(i, j).join(" "));
+      if (s !== null) { out.push(s); i = j; done = true; break; }
+    }
+    if (!done) out.push(sentences[i++]!);
+  }
+  return out.join(" ");
 }

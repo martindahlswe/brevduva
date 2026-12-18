@@ -975,7 +975,7 @@ function OnlineMeetingSection({ m }: { m: OnlineMeeting }) {
       {m.passcode && <div className="cal-fact cal-pw"><Icon name="lock" size={15} /><span>{tNode("Passcode {code}", { code: <code>{m.passcode}</code> })}</span>
         <IconButton icon="copy" label={t("Copy the passcode")} onClick={() => { copy(m.passcode!, t("the passcode")); }} /></div>}
       {m.dialIn && <div className="cal-fact"><Icon name="phone" size={15} /><span>{m.dialIn.number}<br />
-        <span className="hint">{m.dialIn.label} {m.dialIn.code}</span></span></div>}
+        <span className="hint">{t(m.dialIn.label)} {m.dialIn.code}</span></span></div>}
     </section>
   );
 }

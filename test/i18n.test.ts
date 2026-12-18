@@ -192,3 +192,79 @@ test("the service's words: whole texts, patterns and sentence by sentence; Engli
     for (const [re] of PATTERNS) assert.ok(re.source.startsWith("^") && re.source.endsWith("$"), `${re} is anchored`);
   } finally { setLangOverride(null); }
 });
+
+const ROOT = new URL("../", import.meta.url).pathname;
+function rustFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n);
+    if (["target", "tests", "conformance", "bin"].includes(n)) return [];
+    return statSync(p).isDirectory() ? rustFiles(p) : n.endsWith(".rs") ? [p] : [];
+  });
+}
+/** The source without its tests (the `#[cfg(test)] mod tests` at the end of a file). */
+const withoutTests = (src: string) => { const at = src.search(/#\[cfg\(test\)\]\s*mod tests/); return at < 0 ? src : src.slice(0, at); };
+/** A Rust string literal's text: its escapes (\", \n, \u{201c}) as the text has them. */
+const rustText = (s: string) => s.replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, h: string) => String.fromCodePoint(parseInt(h, 16))).replace(/\\n/g, "\n").replace(/\\(.)/g, "$1");
+
+test("the desktop app's own words (menus, tray, notifications, dialogs) are all in its Swedish list", () => {
+  const lang = readFileSync(join(ROOT, "src-tauri/src/lang.rs"), "utf8");
+  const keys = new Set([...lang.matchAll(/^\s*"((?:[^"\\]|\\.)*)" => "/gm)].map((m) => rustText(m[1]!)));
+  const missing: string[] = [];
+  for (const f of rustFiles(join(ROOT, "src-tauri/src"))) {
+    const src = withoutTests(readFileSync(f, "utf8"));
+    const where = (i: number) => `${f.slice(ROOT.length)}:${src.slice(0, i).split("\n").length}`;
+    for (const m of src.matchAll(/\b(?:tr|trf|tr2|system)\(\s*"((?:[^"\\]|\\.)*)"/g)) if (!keys.has(rustText(m[1]!))) missing.push(`${where(m.index!)}  ${m[1]}`);
+    // a system dialog's words written straight in, without tr
+    for (const m of src.matchAll(/\.(?:set_title|set_description|add_filter)\(\s*"((?:[^"\\]|\\.)*)"/g)) missing.push(`${where(m.index!)}  ${m[1]} (not passed through tr)`);
+  }
+  assert.deepEqual(missing, []);
+});
+
+/**
+ * What the core writes for people in English (its refusals, connection problems, sync notes) has a Swedish version in
+ * svServer.ts. Read from the Rust sources: each string literal that looks like a sentence, with any {name} in it filled in
+ * with a few likely values (a host, a number, nothing, the server's name). Left out, on purpose: what is written for
+ * others or for the code (mail sent to people, text posted to Nextcloud, crash reports, the model's prompts, SQL,
+ * headers), the Windows time zone names, the bench's made-up mail, and the request checks' and parsers' own wording
+ * (kept as NCMail and the libraries it used write them, and never seen when the app sends what it should).
+ */
+test("every message the core writes for people has a Swedish version", () => {
+  const SKIP_FILES = /(tzdb|seed|crash|prompts|encryption|cloud|live_shared|live_sync|followups|mime|der)\.rs$|core\/mail\/src\/compose\.rs$|core\/src\/calendar\.rs:1509/;
+  const SKIP_TEXT = /^(Invalid|Too (small|big|few)|Expected|Cannot read|Malformed|Misformed|Error during parsing|Could not extract|Empty parameter|Missing parameter|For (MONTHLY|WEEKLY)|Same occurrence|ASN\.1|Node\(|Updated invitation|On \{when\}|Varning|Mejlen|Texten|Qwen|The emails|The text of the emails|Warning: the sender|Network is unreachable|No route to host|Name or service|Temporary failure|The events come over)|^[A-Z][A-Za-z-]+: |^\(/;
+  const fills = ["x.example", "12", "", "do this", "rename", "delete"];
+  const servers = ["mail server", "outgoing mail server", "calendar"];
+  const untranslated: string[] = [];
+  setLangOverride("sv");
+  try {
+    for (const dir of ["core", "adapters"]) for (const f of rustFiles(join(ROOT, dir))) {
+      const name = f.slice(ROOT.length);
+      if (SKIP_FILES.test(name)) continue;
+      withoutTests(readFileSync(f, "utf8")).split("\n").forEach((line, i) => {
+        if (/^\s*\/\/|note!|eprintln!|println!|log::|tracing|debug!|info!|warn!|panic!|\.expect\(|assert|unreachable!/.test(line)) return;
+        for (const m of line.matchAll(/"((?:[^"\\]|\\.)*)"/g)) {
+          const v = rustText(m[1]!);
+          if (!/^[A-Z“"]/.test(v) || v.split(" ").length < 3 || !/[a-z]{3}/.test(v) || SKIP_TEXT.test(v)) continue;
+          if (/^[A-Z]{2,} /.test(v) && !/^(IMAP|SMTP|TLS|DNS) /.test(v)) continue; // a command to a server
+          const ok = servers.some((sv) => fills.some((x) => {
+            const s = v.replace(/\{WHAT\}/g, sv).replace(/\{what\}/g, x === "do this" ? x : sv).replace(/\{[^}]*\}/g, (p) => (/port|max|count|mb/i.test(p) ? "12" : x)).replace(/ {2,}/g, " ");
+            return serverText(s) !== s;
+          }));
+          if (!ok) untranslated.push(`${name}:${i + 1}  ${v}`);
+        }
+      });
+    }
+  } finally { setLangOverride(null); }
+  assert.ok(untranslated.length === 0, `${untranslated.length} texts have no Swedish in ui/src/locales/svServer.ts:\n${untranslated.join("\n")}`);
+});
+
+test("a text that wraps another of the service's texts has both in Swedish", () => {
+  setLangOverride("sv");
+  try {
+    assert.equal(serverText("Brevduva tried for a day and gave up. The last try failed: The outgoing mail server smtp.example.com refused the connection on port 587. Check the port."),
+      "Brevduva försökte i ett dygn och gav upp. Det sista försöket misslyckades: Den utgående e-postservern smtp.example.com vägrade anslutningen på port 587. Kontrollera porten.");
+    assert.equal(serverText("A change made offline was not saved: That folder does not exist on the mail server."),
+      "En ändring som gjordes offline sparades inte: Den mappen finns inte på e-postservern.");
+    // the server's own words stay as they came
+    assert.equal(serverText("The last try failed: 554 no thanks"), "Det sista försöket misslyckades: 554 no thanks");
+  } finally { setLangOverride(null); }
+});
