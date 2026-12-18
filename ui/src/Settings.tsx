@@ -10,7 +10,7 @@ import { IdentityEditor } from "./IdentityEditor.tsx";
 import { IndexSettings } from "./IndexSettings.tsx";
 import { AuthservSettings } from "./AuthservSettings.tsx";
 import { SecuritySettings } from "./SecuritySettings.tsx";
-import { NextcloudSettings } from "./NextcloudSettings.tsx";
+import { AccountNextcloud, NextcloudSettings } from "./NextcloudSettings.tsx";
 import { DavSettings } from "./DavSettings.tsx";
 import { LabelSettings } from "./LabelSettings.tsx";
 import { FilterSettings, type FilterDraft } from "./FilterSettings.tsx";
@@ -460,7 +460,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     title = t(pref.label); blurb = t(pref.blurb);
     panel = pref.id === "reading" ? <Reading /> : pref.id === "writing" ? <Writing accounts={accounts} onPage={onPage} /> : pref.id === "privacy" ? <Privacy accounts={accounts} /> : pref.id === "smart" ? <SmartSettings /> : <Look />;
   }
-  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = t("Your connection to Nextcloud, and what Mail uses it for."); panel = <NextcloudSettings onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
+  if (page.kind === "nextcloud") { title = "Nextcloud"; blurb = t("Your connection to Nextcloud, and what Mail uses it for."); panel = <NextcloudSettings accounts={accounts} onCalendars={() => onPage({ kind: "dav" })} talk={desktop?.talkApps ? <TalkAppSetting /> : null} />; }
   if (page.kind === "dav") { title = t("Calendars and contacts"); blurb = t("Calendars for the calendar and for invitations, and address books for recipient suggestions: your Nextcloud's, or any CalDAV and CardDAV server's."); panel = <DavSettings accounts={accounts} />; }
   if (page.kind === "add") {
     title = t("Add an account"); blurb = t("Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.");
@@ -472,6 +472,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
       <div className="stack">
         <AccountForm key={`d-${account.id}`} mode="details" account={account} onDone={() => onChanged()} />
         <AccountForm key={`s-${account.id}`} mode="servers" account={account} onDone={() => onChanged()} />
+        <AccountNextcloud key={`n-${account.id}`} account={account} />
         <AuthservSettings key={`a-${account.id}`} account={account} />
         <RemoveAccount account={account} onRemoved={onRemoved} />
       </div>
@@ -483,7 +484,8 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
   }
 
   const section = pref ? t("Preferences") : page.kind === "nextcloud" || page.kind === "dav" ? t("Connections") : t("Accounts");
-  const ncSub = !ncState.available ? t("Not set up") : !ncState.connected ? t("Not connected") : ncState.valid === false ? t("Needs reconnecting") : t("Connected as {user}", { user: ncState.user });
+  const ncSub = !ncState.available ? t("Not set up") : !ncState.connected ? t("Not connected") : ncState.connections.some((c) => c.valid === false) ? t("Needs reconnecting")
+    : ncState.connections.length > 1 ? t("{count} connected", { count: ncState.connections.length }) : t("Connected as {user}", { user: ncState.user });
   return (
     <div className="settings">
       <nav className="settings-nav" aria-label={t("Settings")}>

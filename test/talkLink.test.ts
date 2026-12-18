@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mayManageConversation } from "../ui/src/talkLink.ts";
+import { isTalkLink, mayManageConversation, talkLinkIn } from "../ui/src/talkLink.ts";
 
 /** The calendar offers to delete or change a Talk conversation with an event only when Talk made it for an event. */
 
@@ -16,7 +16,6 @@ test("only a conversation made for an event is deleted or changed with it", () =
   assert.equal(mayManageConversation(null, "delete"), false);
 });
 
-import { talkLinkIn } from "../ui/src/talkLink.ts";
 
 /** Talk links are found in event text as before: only on your own Nextcloud, ending at the conversation (or message). */
 test("a Talk link is found in event text, on your own Nextcloud only", () => {
@@ -38,4 +37,13 @@ test("crafted event text does not keep the Talk link search busy", () => {
   const start = performance.now();
   for (const t of texts) assert.equal(talkLinkIn(base, t), null);
   assert.ok(performance.now() - start < 500, `${performance.now() - start} ms`);
+});
+
+test("with several Nextclouds, a Talk link on any of them is the user's own", () => {
+  const bases = ["https://cloud.example.com", "https://nc.other.example/sub"];
+  assert.equal(talkLinkIn(bases, "Join https://nc.other.example/sub/call/abc123"), "https://nc.other.example/sub/call/abc123");
+  assert.equal(talkLinkIn(bases, "https://cloud.example.com/call/xyz12"), "https://cloud.example.com/call/xyz12");
+  assert.equal(talkLinkIn(bases, "https://nc.other.example/call/abc123"), null);
+  assert.equal(talkLinkIn([], "https://cloud.example.com/call/xyz12"), null);
+  assert.ok(isTalkLink("https://nc.other.example/sub/call/abc123", bases));
 });

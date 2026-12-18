@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
-import { useNc } from "./nc.ts";
+import { ncAt, ncName, useNc } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, useDialog, useToast } from "./ui.tsx";
 import type { AccountSummary } from "@brevduva/shared";
@@ -33,30 +33,32 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
   const { run, busy, note, setErr } = useRun();
   const load = () => api<DavAccount[]>("/dav/accounts").then((l) => { setList(l); setVersion((v) => v + 1); });
   useEffect(() => { load().catch((e) => setErr(e.message)); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const hasNc = list?.some((a) => a.useNextcloud);
   const reload = () => { load().catch((e) => setErr(e.message)); };
+  // each connected Nextcloud whose calendars and contacts are not used yet
+  const unused = list ? nc.connections.filter((c) => !list.some((a) => a.useNextcloud && ncAt(nc, a.url)?.id === c.id)) : [];
+  const many = nc.connections.length > 1;
 
-  const connectNextcloud = () => run(async () => { await api("/dav/accounts", { method: "POST", body: JSON.stringify({ useNextcloud: true }) }); await load(); }, t("Your Nextcloud calendars and contacts are connected"));
+  const connectNextcloud = (id: string, main: boolean) => run(async () => { await api("/dav/accounts", { method: "POST", body: JSON.stringify({ useNextcloud: true, ...(main ? {} : { nextcloud: id }) }) }); await load(); }, t("Your Nextcloud calendars and contacts are connected"));
 
   const ncAccounts = list?.filter((a) => a.useNextcloud) ?? [], others = list?.filter((a) => !a.useNextcloud) ?? [];
   return (
     <div className="stack">
       {note}
-      {ncAccounts.map((a) => <AccountCard key={a.id} account={a} onChanged={reload} />)}
-      {nc.connected && list && !hasNc && (
-        <section className="card">
-          <h3>{t("Your Nextcloud")}</h3>
-          <p className="hint">{tNode("Use the calendars and contacts of {user} at {url}, through the connection you already have. No password needed.", { user: <b>{nc.user}</b>, url: nc.baseUrl })}</p>
-          <div className="row"><button className="btn primary" disabled={busy} onClick={connectNextcloud}><Icon name="cloud" size={16} /> {t("Use my Nextcloud calendars and contacts")}</button></div>
+      {ncAccounts.map((a) => <AccountCard key={a.id} account={a} host={many ? ncAt(nc, a.url)?.host : undefined} onChanged={reload} />)}
+      {unused.map((c) => (
+        <section key={c.id} className="card">
+          <h3>{many ? ncName(c) : t("Your Nextcloud")}</h3>
+          <p className="hint">{tNode("Use the calendars and contacts of {user} at {url}, through the connection you already have. No password needed.", { user: <b>{c.user}</b>, url: c.baseUrl })}</p>
+          <div className="row"><button className="btn primary" disabled={busy} onClick={() => connectNextcloud(c.id, c.main)}><Icon name="cloud" size={16} /> {many ? t("Use its calendars and contacts") : t("Use my Nextcloud calendars and contacts")}</button></div>
         </section>
-      )}
+      ))}
       {list && list.length === 0 && !nc.connected && !adding && (
         <EmptyState small icon="calendar" title={t("Nothing connected yet")} text={t("Connect a calendar server to see your calendars next to your mail, and an address book to get its people suggested when you write.")} />
       )}
       {list && <InvitationSettings accounts={accounts} version={version} />}
       {list && list.length > 0 && <ReminderSettings />}
       {/* "other" only when there is a Nextcloud above to be other than */}
-      <h3 className="settings-subhead">{ncAccounts.length > 0 || (nc.connected && !!list && !hasNc) ? t("Other servers") : t("Servers")}</h3>
+      <h3 className="settings-subhead">{ncAccounts.length > 0 || unused.length > 0 ? t("Other servers") : t("Servers")}</h3>
       {others.map((a) => <AccountCard key={a.id} account={a} onChanged={reload} />)}
       {adding ? <AddServer onDone={() => { setAdding(false); reload(); }} onCancel={() => setAdding(false)} />
         : <div className="row"><button className="btn" onClick={() => setAdding(true)}><Icon name="plus" size={16} /> {t("Connect a CalDAV or CardDAV server")}</button></div>}
@@ -117,7 +119,7 @@ function AddServer({ onDone, onCancel }: { onDone: () => void; onCancel: () => v
   );
 }
 
-function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged: () => void }) {
+function AccountCard({ account: a, host, onChanged }: { account: DavAccount; host?: string; onChanged: () => void }) {
   const toast = useToast();
   const dialog = useDialog();
   const { run: run0, busy, note } = useRun();
@@ -136,7 +138,7 @@ function AccountCard({ account: a, onChanged }: { account: DavAccount; onChanged
       <div className="row spread">
         <div className="shrink">
           <h3>{a.name}</h3>
-          <span className="hint sm">{a.useNextcloud ? t("Your Nextcloud connection ({user})", { user: a.username }) : `${a.username} · ${a.url}`}</span>
+          <span className="hint sm">{a.useNextcloud ? `${t("Your Nextcloud connection ({user})", { user: a.username })}${host ? ` · ${host}` : ""}` : `${a.username} · ${a.url}`}</span>
         </div>
         <div className="row">
           <button className="btn sm" disabled={busy} onClick={refresh}><Icon name="refresh" size={14} /> {t("Refresh")}</button>

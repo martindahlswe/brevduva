@@ -233,11 +233,11 @@ fn is_empty(f: &ContactFields) -> bool {
 impl Core {
     pub(crate) async fn dav_creds(&self, a: &DavAccount) -> Result<Creds, Error> {
         if a.use_nextcloud {
-            return match self.nc_link().await? {
-                // only for an account on the connected Nextcloud: one left from another never gets this password
-                Some(l) if crate::cloud::under_link(&a.base_url, &l.base) => Ok(Creds { username: l.username, password: l.password }),
-                Some(_) => Err(refuse(Refusal::BadInput, "This calendar was connected through a Nextcloud you are no longer connected to. Remove it under Settings > Calendars and contacts.")),
-                None => Err(refuse(Refusal::BadInput, "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud.")),
+            // only through the connection to the Nextcloud the account is on: one left from another never gets its password
+            return match self.conn_at(&a.base_url).await? {
+                Some(c) => Ok(Creds { username: c.link.username, password: c.link.password }),
+                None if self.nc_conns().await?.is_empty() => Err(refuse(Refusal::BadInput, "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud.")),
+                None => Err(refuse(Refusal::BadInput, "This calendar was connected through a Nextcloud you are no longer connected to. Remove it under Settings > Calendars and contacts.")),
             };
         }
         let password = match &a.password_enc {
@@ -469,9 +469,9 @@ impl Core {
     /// login that's an address.
     pub(crate) async fn my_addresses(&self, extra: Vec<String>) -> Result<Vec<String>, Error> {
         let mine: Vec<String> = self.read(|c| c.prepare("select lower(email) from identities")?.query_map([], |r| r.get(0))?.collect()).await?;
-        let nc = self.nc_email().await;
+        let nc = self.nc_emails().await;
         let mut out: Vec<String> = Vec::new();
-        for e in mine.into_iter().chain(std::iter::once(nc).chain(extra).filter(|x| x.contains('@')).map(|x| x.to_lowercase())) {
+        for e in mine.into_iter().chain(nc.into_iter().chain(extra).filter(|x| x.contains('@')).map(|x| x.to_lowercase())) {
             if !out.contains(&e) {
                 out.push(e);
             }
@@ -538,16 +538,23 @@ impl Core {
         let username = text(&mut i, "username", 256);
         let password = text(&mut i, "password", 1024);
         let use_nextcloud = i.bool("useNextcloud").unwrap_or(false);
+        // which Nextcloud's (a connection's id): the main one when none is named
+        let nextcloud = i.string("nextcloud").filter(|s| !s.is_empty());
         i.done()?;
         let n: i64 = self.read(|c| c.query_row("select count(*) from dav_accounts", [], |r| r.get(0))).await?;
         if n >= MAX_ACCOUNTS {
             return Err(refuse(Refusal::Conflict, "You can connect at most 20 calendar and contacts servers."));
         }
         if use_nextcloud {
-            if self.nc_link().await?.is_none() {
+            let conns = self.nc_conns().await?;
+            let known = match &nextcloud {
+                Some(n) => conns.iter().any(|c| &c.id == n),
+                None => conns.iter().any(|c| c.main),
+            };
+            if !known {
                 return Err(refuse(Refusal::BadInput, crate::cloud::NO_LINK));
             }
-            let Some(id) = self.connect_nextcloud_dav().await? else {
+            let Some(id) = self.connect_nextcloud_dav(nextcloud.as_deref()).await? else {
                 return Err(refuse(Refusal::Conflict, "Your Nextcloud is already connected here."));
             };
             if let Some(n) = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {

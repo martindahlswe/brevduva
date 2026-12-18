@@ -6,6 +6,18 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **More than one Nextcloud.** Under Settings > Nextcloud, "Add another Nextcloud…" connects a second one (or more)
+  with the same sign-in in your browser. Each one gets a card with its name, address and the mail accounts that use
+  it, and can be renamed, made the main one or disconnected. Each mail account uses one Nextcloud for attaching and
+  saving files, Talk, "Add to contacts" and turning mail into tasks or events: the main one, unless you choose another
+  under the account's Account and servers (a Nextcloud on the account's own domain is suggested there). The Files
+  picker opens on the account's Nextcloud and can switch to another. Calendars and contacts can come from every
+  Nextcloud, and Talk meeting links on any of them are recognised. With one Nextcloud everything looks as before.
+  The database gets a list of Nextcloud connections and a choice per mail account; your existing connection moves into
+  the list as the main one, so going back to 1.4 afterwards is not possible.
+
 ## [1.4.0] - 2026-12-18
 
 ### Added

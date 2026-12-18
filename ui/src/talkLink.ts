@@ -23,8 +23,12 @@ function* links(text: string): Generator<string> {
   }
 }
 
-/** The link is on the Nextcloud at `base` (same origin, inside its path). */
-function onNextcloud(link: string, base: string): boolean {
+/** The user's Nextcloud addresses: one, or each connected one. */
+export type Bases = string | readonly string[];
+
+/** The link is on the Nextcloud at `base` (same origin, inside its path), or on one of several. */
+function onNextcloud(link: string, base: Bases): boolean {
+  if (typeof base !== "string") return base.some((b) => onNextcloud(link, b));
   if (!base) return false;
   try {
     const u = new URL(link), b = new URL(base);
@@ -32,8 +36,8 @@ function onNextcloud(link: string, base: string): boolean {
   } catch { return false; }
 }
 
-/** The first Talk conversation link on the user's Nextcloud (at `base`) in a text (a location, a description), or null. */
-export function talkLinkIn(base: string, ...texts: (string | null | undefined)[]): string | null {
+/** The first Talk conversation link on the user's Nextcloud (at `base`, or any of several) in a text (a location, a description), or null. */
+export function talkLinkIn(base: Bases, ...texts: (string | null | undefined)[]): string | null {
   for (const t of texts) for (const l of t ? links(t) : []) if (onNextcloud(l, base)) return l;
   return null;
 }
@@ -46,4 +50,4 @@ export function mayManageConversation(room: { eventRoom?: boolean; canDelete?: b
   return !!room?.eventRoom && !!(what === "delete" ? room.canDelete : room.canModerate);
 }
 /** Exactly a Talk conversation link on the user's Nextcloud (for links clicked in a message). */
-export const isTalkLink = (href: string, base: string) => talkLinkIn(base, href) === href.replace(/\/$/, "");
+export const isTalkLink = (href: string, base: Bases) => talkLinkIn(base, href) === href.replace(/\/$/, "");

@@ -1192,8 +1192,8 @@ pub(crate) async fn nextcloud_status(State(app): Shared) -> Response {
     answer(app.core.nextcloud_status().await)
 }
 
-pub(crate) async fn nextcloud_connect(State(app): Shared) -> Response {
-    answer(app.core.nextcloud_connect().await)
+pub(crate) async fn nextcloud_connect(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_connect(input).await)
 }
 
 pub(crate) async fn nextcloud_poll(State(app): Shared, Body(input): JsonBody) -> Response {
@@ -1204,17 +1204,38 @@ pub(crate) async fn nextcloud_connect_password(State(app): Shared, Body(input): 
     answer(app.core.nextcloud_connect_password(input).await)
 }
 
-pub(crate) async fn nextcloud_disconnect(State(app): Shared) -> Response {
-    gone(app.core.nextcloud_disconnect().await)
+/// Which Nextcloud a request is for (a connection's id); the main one when none is named.
+#[derive(Deserialize)]
+pub(crate) struct NcQuery {
+    nc: Option<String>,
+}
+
+impl NcQuery {
+    fn nc(&self) -> Option<&str> {
+        self.nc.as_deref().filter(|s| !s.is_empty())
+    }
+}
+
+pub(crate) async fn nextcloud_disconnect(State(app): Shared, Query(q): Query<NcQuery>) -> Response {
+    gone(app.core.nextcloud_disconnect(q.nc()).await)
+}
+
+pub(crate) async fn nextcloud_change(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.nextcloud_change(&id, input).await)
+}
+
+pub(crate) async fn set_account_nextcloud(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_account_nextcloud(&id, input).await)
 }
 
 #[derive(Deserialize)]
 pub(crate) struct PathQuery {
     path: Option<String>,
+    nc: Option<String>,
 }
 
 pub(crate) async fn nextcloud_files(State(app): Shared, Query(q): Query<PathQuery>) -> Response {
-    answer(app.core.nextcloud_files(q.path.as_deref()).await)
+    answer(app.core.nextcloud_files(q.path.as_deref(), q.nc.as_deref().filter(|s| !s.is_empty())).await)
 }
 
 pub(crate) async fn nextcloud_attach(State(app): Shared, Body(input): JsonBody) -> Response {
@@ -1225,37 +1246,38 @@ pub(crate) async fn save_to_nextcloud(State(app): Shared, Path((id, idx)): Path<
     answer(app.core.save_to_nextcloud(&id, &idx, input).await)
 }
 
-pub(crate) async fn nextcloud_integrations(State(app): Shared) -> Response {
-    answer(app.core.nextcloud_integrations().await)
+pub(crate) async fn nextcloud_integrations(State(app): Shared, Query(q): Query<NcQuery>) -> Response {
+    answer(app.core.nextcloud_integrations(q.nc()).await)
 }
 
 #[derive(Deserialize)]
 pub(crate) struct KindQuery {
     kind: Option<String>,
+    nc: Option<String>,
 }
 
 pub(crate) async fn nextcloud_calendars(State(app): Shared, Query(q): Query<KindQuery>) -> Response {
-    answer(app.core.nextcloud_calendars(q.kind.as_deref()).await)
+    answer(app.core.nextcloud_calendars(q.kind.as_deref(), q.nc.as_deref().filter(|s| !s.is_empty())).await)
 }
 
-pub(crate) async fn talk_rooms(State(app): Shared) -> Response {
-    answer(app.core.talk_rooms().await)
+pub(crate) async fn talk_rooms(State(app): Shared, Query(q): Query<NcQuery>) -> Response {
+    answer(app.core.talk_rooms(q.nc()).await)
 }
 
 pub(crate) async fn talk_meeting(State(app): Shared, Body(input): JsonBody) -> Response {
     answer(app.core.talk_meeting(input).await)
 }
 
-pub(crate) async fn talk_meeting_get(State(app): Shared, Path(token): Path<String>) -> Response {
-    answer(app.core.talk_meeting_get(&token).await)
+pub(crate) async fn talk_meeting_get(State(app): Shared, Path(token): Path<String>, Query(q): Query<NcQuery>) -> Response {
+    answer(app.core.talk_meeting_get(&token, q.nc()).await)
 }
 
-pub(crate) async fn talk_meeting_change(State(app): Shared, Path(token): Path<String>, Body(input): JsonBody) -> Response {
-    answer(app.core.talk_meeting_change(&token, input).await)
+pub(crate) async fn talk_meeting_change(State(app): Shared, Path(token): Path<String>, Query(q): Query<NcQuery>, Body(input): JsonBody) -> Response {
+    answer(app.core.talk_meeting_change(&token, input, q.nc()).await)
 }
 
-pub(crate) async fn talk_meeting_delete(State(app): Shared, Path(token): Path<String>) -> Response {
-    answer(app.core.talk_meeting_delete(&token).await)
+pub(crate) async fn talk_meeting_delete(State(app): Shared, Path(token): Path<String>, Query(q): Query<NcQuery>) -> Response {
+    answer(app.core.talk_meeting_delete(&token, q.nc()).await)
 }
 
 pub(crate) async fn filter_hints(State(app): Shared, Path(id): Path<String>) -> Response {

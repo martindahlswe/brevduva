@@ -1,6 +1,6 @@
 import type { MenuBarState } from "./embed.ts";
 import { meetingIn } from "./meetingLink.ts";
-import { talkLinkIn } from "./talkLink.ts";
+import { type Bases, talkLinkIn } from "./talkLink.ts";
 import { t } from "./i18n.ts";
 
 /**
@@ -25,7 +25,7 @@ export function menuBarRange(now: Date) {
 }
 
 /** The meeting an event can be joined at: Talk first (as in the calendar, when an event has both), then Teams or Meet. */
-export function joinable(e: Pick<BarEvent, "location" | "description">, ncBase: string): { talk: string } | { url: string; name: string } | null {
+export function joinable(e: Pick<BarEvent, "location" | "description">, ncBase: Bases): { talk: string } | { url: string; name: string } | null {
   const talk = talkLinkIn(ncBase, e.location, e.description);
   if (talk) return { talk };
   const m = meetingIn(e.location, e.description);
@@ -39,7 +39,7 @@ export function isoLocal(d: Date) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${off >= 0 ? "+" : "-"}${p(off / 60)}:${p(off % 60)}`;
 }
 
-export function menuBarState(accounts: BarAccount[], inboxes: BarFolder[], events: BarEvent[], ncBase: string, now: Date): MenuBarState {
+export function menuBarState(accounts: BarAccount[], inboxes: BarFolder[], events: BarEvent[], ncBase: Bases, now: Date): MenuBarState {
   const mail = accounts.map((a) => ({
     accountId: a.id,
     name: a.name || a.email, // as the folder list heads it

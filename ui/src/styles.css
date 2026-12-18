@@ -806,6 +806,17 @@ body.resizing iframe { pointer-events: none; }
 .spin .icon { animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .brand-icon { width: 28px; height: 28px; border-radius: 8px; display: block; }
+/* Settings > Nextcloud with several: name and Main chip, the host under them, the status to the right; wraps, never overlaps */
+.nc-conn-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px 16px; flex-wrap: wrap; }
+.nc-conn-head h3 { margin-bottom: 2px; }
+.nc-conn-host { overflow-wrap: anywhere; }
+.nc-conn .chips.nc-conn-accounts { margin-top: 0; }
+.nc-add-q { margin: 4px 0 2px; }
+.nc-add-accounts { gap: 8px; }
+.nc-add-account { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; overflow-wrap: anywhere; }
+.nc-suggest { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; }
+.nc-suggest .btn { flex: none; }
+.nc-server { width: auto; max-width: 45%; margin-left: 12px; padding-top: 4px; padding-bottom: 4px; font-size: 13px; }
 .nc-crumbs { padding: 8px 16px; border-bottom: 1px solid var(--c-border); display: flex; flex-wrap: wrap; gap: 2px; align-items: center; }
 .nc-list { flex: 1; overflow-y: auto; min-height: 220px; }
 .nc-row { display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px; }

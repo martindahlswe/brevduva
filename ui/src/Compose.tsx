@@ -12,7 +12,7 @@ import { IconButton, useDialog, useToast } from "./ui.tsx";
 import { settingsPath } from "./wording.ts";
 import { hintFor } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
-import { useNc } from "./nc.ts";
+import { ncField, ncOfAccount, useNc, type NcConn } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
 import { Menu } from "./ui.tsx";
@@ -304,10 +304,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         .catch((e) => setAtts((cur) => cur.map((a) => (a.key === key ? { ...a, error: e.message, abort: undefined } : a))));
     }
   };
-  const attachFromNc = async (paths: string[]) => {
+  // the Nextcloud of the account written from (Files opens there; another can be chosen when there are several)
+  const ncConn = ncOfAccount(nc, sender?.account.id);
+  const attachFromNc = async (paths: string[], from: NcConn | null) => {
     setPicker(false);
     try {
-      const ups = await api<UploadedFile[]>("/nextcloud/files/attach", { method: "POST", body: JSON.stringify({ paths }) });
+      const ups = await api<UploadedFile[]>("/nextcloud/files/attach", { method: "POST", body: JSON.stringify({ paths, ...ncField(from) }) });
       setAtts((cur) => [...cur, ...ups.map((u) => ({ key: `a${++attSeq}`, id: u.id, filename: u.filename, size: u.size, progress: 1 }))]); touch();
     } catch (e: any) { setErr(e.message); }
   };
@@ -316,7 +318,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   useEffect(() => {
     if (ncStarted.current || !init.ncFiles?.length) return;
     ncStarted.current = true;
-    attachFromNc(init.ncFiles);
+    attachFromNc(init.ncFiles, null);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // templates: reusable messages, inserted where the cursor is
   const [templates, setTemplates] = useState<Template[] | null>(null);
@@ -519,7 +521,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     <>
         {pickFollowUp && <PickTime title={t("Remind me if no reply by")} onPick={(d) => { setPickFollowUp(false); setFollowUp(d.toISOString()); }} onClose={() => setPickFollowUp(false)} />}
         {pickSend && <PickTime title={t("Send at")} onPick={(d) => { setPickSend(false); send(false, d); }} onClose={() => setPickSend(false)} />}
-        {picker && <NcFilePicker mode="files" title={t("Attach from Nextcloud")} onPick={attachFromNc} onClose={() => setPicker(false)} />}
+        {picker && <NcFilePicker mode="files" conn={ncConn} title={t("Attach from Nextcloud")} onPick={attachFromNc} onClose={() => setPicker(false)} />}
         {dragging && <div className="drop-overlay"><Icon name="upload" size={28} />{t("Drop files to attach, or drop pictures on the text to put them in it")}</div>}
         <div className="modal-head" data-tauri-drag-region={solo ? "deep" : undefined}>
           <b>{subject.trim() || t("New message")}</b>
@@ -627,7 +629,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
             {/* attaching | how the message is written and protected: icons, each named in its tooltip */}
             <button type="button" className="btn ghost icon" title={t("Attach files (or drop them here)")} aria-label={t("Attach files")} onClick={() => fileInput.current?.click()}><Icon name="paperclip" size={16} /></button>
             <input ref={fileInput} type="file" multiple hidden tabIndex={-1} onChange={(e) => { attach(e.target.files); e.target.value = ""; }} />
-            {nc.connected && <button type="button" className="btn ghost icon" title={t("Attach from Nextcloud…")} aria-label={t("Attach from Nextcloud…")} onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
+            {nc.connections.length > 0 && <button type="button" className="btn ghost icon" title={t("Attach from Nextcloud…")} aria-label={t("Attach from Nextcloud…")} onClick={() => setPicker(true)}><Icon name="cloud" size={16} /></button>}
             <Menu icon="file" iconOnly label={t("Templates")} title={t("Templates: insert one, or save this message as one")} filterable items={[
               ...(templates ?? []).map((tpl) => ({ label: tpl.name, onClick: () => applyTemplate(tpl) })),
               ...(templates && templates.length === 0 ? [{ label: t("No templates yet"), disabled: true }] : []),

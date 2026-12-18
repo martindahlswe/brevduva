@@ -4,7 +4,7 @@ import { Icon } from "./icons.tsx";
 import { useToast } from "./ui.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
 import { meetingIn, openMeeting, placeWithout } from "./meetingLink.ts";
-import { useNc } from "./nc.ts";
+import { ncBaseUrls, useNc } from "./nc.ts";
 import { fmtFullDate, fmtWith } from "./format.ts";
 import { N_, serverText, t, tn } from "./i18n.ts";
 import { openSettingsWindow } from "./popout.ts";
@@ -76,7 +76,7 @@ export function InviteBanner({ messageId }: { messageId: string }) {
   useEffect(() => { load(); const h = () => load(); window.addEventListener("brevduva:refresh", h); return () => window.removeEventListener("brevduva:refresh", h); }, [messageId]);
   if (!inv) return null;
   const cancelled = inv.method === "CANCEL" || inv.status === "CANCELLED";
-  const meeting = cancelled ? null : talkLinkIn(nc.baseUrl, inv.location, inv.description); // a Talk meeting on the user's own Nextcloud
+  const meeting = cancelled ? null : talkLinkIn(ncBaseUrls(nc), inv.location, inv.description); // a Talk meeting on the user's own Nextcloud
   const online = cancelled || meeting ? null : meetingIn(inv.location, inv.description); // or a Teams or Google Meet one
   const place = meeting && inv.location.trim() === meeting ? t("Talk meeting") : online ? [placeWithout(inv.location, online), online.short].filter(Boolean).join(" · ") : inv.location;
   const add = async () => {

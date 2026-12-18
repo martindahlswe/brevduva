@@ -369,7 +369,7 @@ impl Core {
         }))
     }
 
-    async fn account_exists(&self, id: &str) -> Result<bool, Error> {
+    pub(crate) async fn account_exists(&self, id: &str) -> Result<bool, Error> {
         let i = id.to_string();
         self.read(move |c| c.query_row("select exists (select 1 from accounts where id = ?1)", [i], |r| r.get(0))).await
     }
@@ -426,13 +426,11 @@ impl Core {
         if let Some(c) = collection {
             return self.collection_link(account_id, &c, auto_import, false).await;
         }
-        // the Nextcloud connection, looked up now: its address is always the one under Settings
+        // the connection to the Nextcloud the calendar is on, looked up now: a calendar chosen on a Nextcloud connected
+        // before is given no connection's password
         if use_connection {
-            let Some(nl) = self.nc_link().await? else { return Ok(None) };
-            // a calendar chosen on a Nextcloud connected before is not given this connection's password
-            if !same_origin(&href, &nl.base) {
-                return Ok(None);
-            }
+            let Some(conn) = self.nc_conns().await?.into_iter().find(|c| same_origin(&href, &c.link.base)) else { return Ok(None) };
+            let nl = conn.link;
             return Ok(Some(Link {
                 account_id: account_id.into(),
                 sched_home: href.clone(),
@@ -474,9 +472,9 @@ impl Core {
     async fn my_emails(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let a = account_id.to_string();
         let all: Vec<String> = self.read(move |c| c.prepare("select email from identities where account_id = ?1 and email <> ''")?.query_map([a], |r| r.get(0))?.collect()).await?;
-        let nc = if self.account_exists(account_id).await? { self.nc_email().await } else { String::new() };
+        let nc = if self.account_exists(account_id).await? { self.nc_emails().await } else { Vec::new() };
         let mut out: Vec<String> = Vec::new();
-        for e in all.into_iter().map(|e| e.to_lowercase()).chain(Some(nc).filter(|n| !n.is_empty())) {
+        for e in all.into_iter().map(|e| e.to_lowercase()).chain(nc.into_iter().map(|n| n.to_lowercase())) {
             if !out.contains(&e) {
                 out.push(e);
             }
@@ -1633,6 +1631,7 @@ mod tests {
     async fn an_invitation_calendar_gets_a_password_only_on_the_server_it_belongs_to() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        core.set_setting(crate::settings::NEXTCLOUD_URL, Some("https://new.example.invalid")).await.unwrap();
         let (now, link_pw, own_pw) = (store::now_ms(), core.secrets.seal("app-pw").unwrap(), core.secrets.seal("own-pw").unwrap());
         core.read(move |c| {
             c.execute_batch(&format!(
@@ -1641,7 +1640,7 @@ mod tests {
                    ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', {now}),
                    ('b', 'B', 'b@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', {now}),
                    ('c', 'C', 'c@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', {now});
-                 insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://new.example.invalid', 'me', '{link_pw}');
+                 insert into nextcloud_links (id, base_url, username, password_enc) values ('n1', 'https://new.example.invalid', 'me', '{link_pw}');
                  insert into calendar_links (account_id, calendar_href, use_connection, auto_import, created_at) values
                    ('a', 'https://old.example.invalid/remote.php/dav/calendars/me/personal/', 1, 1, {now}),
                    ('b', 'https://new.example.invalid/remote.php/dav/calendars/me/personal/', 1, 0, {now});
@@ -1658,7 +1657,7 @@ mod tests {
         // nor a saved password with a calendar on another server than the one it was entered for
         assert!(core.get_link("c").await.unwrap().is_none());
         // disconnecting resets the calendars reached through the connection; one with adding switched off stays off
-        core.nextcloud_disconnect().await.unwrap();
+        core.nextcloud_disconnect(None).await.unwrap();
         let left: Vec<(String, String, bool)> = core
             .read(|c| c.prepare("select account_id, calendar_href, auto_import from calendar_links where use_connection = 1 order by account_id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
             .await

@@ -582,6 +582,22 @@ const MIGRATIONS: &[&str] = &[
     // anyone). Mail mirrored before counts as confirmed, as it did.
     "alter table messages add column unverified integer not null default 0;
      alter table accounts add column senders_checked integer not null default 0;",
+    // 32 (1.5.0, more than one Nextcloud): the connections to Nextcloud, each with the address it was made with, the
+    // user, the app password (sealed like account passwords) and a name of the user's choosing ('' until named). The
+    // main one is the one at the Nextcloud address under Settings; the one there was is copied over (nextcloud_link is
+    // left as it was, unused). And the Nextcloud a mail account uses for Files, Talk and the like: null for the main
+    // one, 'none' for none, or a connection's id.
+    "create table nextcloud_links (
+       id text primary key,
+       base_url text not null unique,
+       username text not null,
+       password_enc text not null,
+       label text not null default '',
+       created_at integer not null default 0
+     ) strict;
+     insert into nextcloud_links (id, base_url, username, password_enc)
+       select lower(hex(randomblob(8))), base_url, username, password_enc from nextcloud_link;
+     alter table accounts add column nextcloud_id text;",
 ];
 
 pub(crate) const fn latest() -> i64 {
@@ -648,5 +664,25 @@ mod tests {
         let kept: (i64, Option<i64>) = c.query_row("select dest_uid, uidvalidity from snoozes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (40, None));
         assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), latest());
+    }
+
+    /// The Nextcloud connected before 32 is kept, as the first of the list; mail accounts use the main one until set.
+    #[test]
+    fn the_nextcloud_connection_moves_to_the_list() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        c.create_collation("text", crate::text_order).unwrap();
+        let before = 31;
+        for sql in &MIGRATIONS[..before] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.pragma_update(None, "user_version", before as i64).unwrap();
+        c.execute_batch("insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://cloud.example.com', 'me', 'sealed');").unwrap();
+        run(&mut c).unwrap();
+        let kept: (String, String, String, String, usize) = c
+            .query_row("select base_url, username, password_enc, label, length(id) from nextcloud_links", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap();
+        assert_eq!(kept, ("https://cloud.example.com".into(), "me".into(), "sealed".into(), String::new(), 16));
+        let set: i64 = c.query_row("select count(*) from pragma_table_info('accounts') where name = 'nextcloud_id'", [], |r| r.get(0)).unwrap();
+        assert_eq!(set, 1);
     }
 }
