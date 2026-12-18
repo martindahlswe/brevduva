@@ -53,7 +53,7 @@
 :root[data-ncmail-theme="macos"] .list-scroll { border-top: .5px solid var(--mac-hairline); }
 
 /* the message list: rows inset, selection filled with the accent colour */
-:root[data-ncmail-theme="macos"] .msg-row { border-bottom: 0; padding: 1px 8px; box-sizing: border-box; }
+:root[data-ncmail-theme="macos"] .msg-row { border-bottom: 0; padding: 1px 8px; box-sizing: border-box; --row-inset: 8px; }
 :root[data-ncmail-theme="macos"] .msg-row .msg { border-radius: 8px; }
 :root[data-ncmail-theme="macos"] .msg-row:hover .msg { background: transparent; }
 :root[data-ncmail-theme="macos"] .msg-row .msg.active::before { display: none; }

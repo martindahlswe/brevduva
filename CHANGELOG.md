@@ -35,6 +35,11 @@ All notable changes to Brevduva are documented here. The format follows
   messages about folders, address books, calendars and certificates. Also translated: the dial-in label of Teams
   meetings, file dialogs, the tray's events without a title, and the day and month names in reminders. A test now
   fails if a text the app shows has no Swedish version.
+- **The checkbox for selecting messages is no longer cut off.** With the macOS, GNOME or KDE look, the message
+  list's rows sit a little in from the edge, but the selection checkbox did not move with them, so its white circle
+  hung over the rounded edge of the open message. The checkbox now moves in with the row. Without sender pictures,
+  and in the Compact and Table layouts, it is now a plain checkbox without the white circle behind it, which also
+  stops it covering the dot that marks unread mail.
 
 ## [1.3.9] - 2026-12-17
 
