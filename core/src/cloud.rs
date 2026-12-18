@@ -303,7 +303,7 @@ impl Core {
     }
 
     /// What a mail account's Nextcloud is set to: None for the main one, `none`, or a connection's id.
-    async fn account_nc(&self, account_id: &str) -> Result<Option<String>, Error> {
+    pub(crate) async fn account_nc(&self, account_id: &str) -> Result<Option<String>, Error> {
         let a = account_id.to_string();
         Ok(self.read(move |c| c.query_row("select nextcloud_id from accounts where id = ?1", [a], |r| r.get::<_, Option<String>>(0)).optional()).await?.flatten())
     }
@@ -311,13 +311,18 @@ impl Core {
     /// The Nextcloud a mail account uses: the one it is set to, or the main one (also when the one it was set to is gone);
     /// None when it is set to none or there is none.
     pub(crate) async fn link_for_account(&self, account_id: &str) -> Result<Option<Link>, Error> {
+        Ok(self.conn_for_account(account_id).await?.map(|c| c.link))
+    }
+
+    /// The connection a mail account uses, as `link_for_account` finds it.
+    pub(crate) async fn conn_for_account(&self, account_id: &str) -> Result<Option<Conn>, Error> {
         let set = self.account_nc(account_id).await?;
         if set.as_deref() == Some(NO_NEXTCLOUD_FOR_ACCOUNT) {
             return Ok(None);
         }
         let conns = self.nc_conns().await?;
         let chosen = set.and_then(|id| conns.iter().find(|c| c.id == id).cloned());
-        Ok(chosen.or_else(|| conns.into_iter().find(|c| c.main)).map(|c| c.link))
+        Ok(chosen.or_else(|| conns.into_iter().find(|c| c.main)))
     }
 
     /// The connection a request names, else the one of the mail account it is about.
