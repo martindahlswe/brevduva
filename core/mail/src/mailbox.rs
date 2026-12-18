@@ -128,17 +128,22 @@ fn uid_set(uids: &[u32]) -> SequenceSet {
 }
 
 impl Session {
-    /// The namespaces' prefixes and delimiters: (personal, other users', shared).
-    async fn namespaces(&mut self) -> Vec<(String, Option<char>, Namespace)> {
+    /// The namespaces' prefixes and delimiters: other users' and shared ones, and the prefix of your own folders
+    /// ("" when the server has none, or doesn't say).
+    async fn namespaces(&mut self) -> (Vec<(String, Option<char>, Namespace)>, String) {
         if !self.has("NAMESPACE") {
-            return Vec::new();
+            return (Vec::new(), String::new());
         }
-        let Ok((data, _)) = self.run(CommandBody::Namespace).await else { return Vec::new() };
+        let Ok((data, _)) = self.run(CommandBody::Namespace).await else { return (Vec::new(), String::new()) };
         let mut out = Vec::new();
+        let mut own = String::new();
         for d in data {
-            if let Data::Namespace { other, shared, .. } = d {
+            if let Data::Namespace { personal, other, shared } = d {
                 // prefixes are folder names, so in modified UTF-7 (RFC 2342 §5): decoded, as the paths they're
                 // compared with are
+                if let Some(n) = personal.first() {
+                    own = prefix(&n.prefix);
+                }
                 for n in other {
                     out.push((prefix(&n.prefix), n.delimiter.map(|c| c.inner()), Namespace::Other(None)));
                 }
@@ -147,12 +152,18 @@ impl Session {
                 }
             }
         }
-        out
+        (out, own)
     }
 
     /// Every folder, with its role and namespace (LIST "" "*").
     pub async fn list(&mut self) -> Result<Vec<Listed>, ImapError> {
-        let namespaces = self.namespaces().await;
+        Ok(self.list_with_prefix().await?.0)
+    }
+
+    /// Every folder (as [`Session::list`]), and the prefix your own folders sit under: "INBOX." on servers that keep
+    /// every folder inside Inbox (Courier, Cyrus and many hosting setups), else "".
+    pub async fn list_with_prefix(&mut self) -> Result<(Vec<Listed>, String), ImapError> {
+        let (namespaces, own_prefix) = self.namespaces().await;
         let (data, _) = self
             .run(CommandBody::List {
                 reference: Mailbox::try_from("").expect("an empty reference"),
@@ -188,7 +199,7 @@ impl Session {
         // sent here, so a plain LIST carries none of them
         let ext = self.has("SPECIAL-USE");
         let roles = special_use::resolve(ext, &entries);
-        Ok(rows
+        Ok((rows
             .into_iter()
             .zip(roles)
             .map(|((path, name, delimiter, flags), role)| {
@@ -206,7 +217,7 @@ impl Session {
                 let flagged = special_use::flagged(ext, &flags);
                 Listed { path, name, delimiter, selectable, special_use, namespace, flagged }
             })
-            .collect())
+            .collect(), own_prefix))
     }
 
     /// Each folder's counts, asked all at once (pipelined STATUS). A folder the server refuses is left out.
@@ -1162,6 +1173,46 @@ mod tests {
         assert_eq!(s.select(&archive.path).await.unwrap().exists, 1);
         let counts = s.counts(std::slice::from_ref(&odd.path)).await.unwrap();
         assert_eq!(counts.get(&odd.path).map(|c| c.messages), Some(2));
+    }
+
+    /// A Courier or Cyrus style server keeps every folder under "INBOX." (Dovecot with `prefix = INBOX.`, recorded):
+    /// the special folders are found under it, the prefix comes along for the folder list, and the folders' names are
+    /// the last part only.
+    #[tokio::test]
+    async fn folders_under_an_inbox_prefix() {
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK in"]),
+            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 NAMESPACE SPECIAL-USE", "{tag} OK done"]),
+            ("NAMESPACE", vec![r#"* NAMESPACE (("INBOX." ".")) NIL NIL"#, "{tag} OK"]),
+            (
+                "LIST \"\" *",
+                vec![
+                    r#"* LIST (\HasChildren) "." INBOX"#,
+                    r#"* LIST (\HasNoChildren \Drafts) "." INBOX.Drafts"#,
+                    r#"* LIST (\HasNoChildren \Sent) "." INBOX.Sent"#,
+                    r#"* LIST (\HasNoChildren \Trash) "." INBOX.Trash"#,
+                    r#"* LIST (\HasNoChildren \Junk) "." INBOX.Junk"#,
+                    r#"* LIST (\HasNoChildren \Archive) "." INBOX.Archive"#,
+                    r#"* LIST (\HasChildren) "." INBOX.Customers"#,
+                    r#"* LIST (\HasNoChildren) "." INBOX.Customers.Acme"#,
+                    r#"* LIST (\HasNoChildren) "." "INBOX.Kunder &AOUA5AD2-""#,
+                    "{tag} OK",
+                ],
+            ),
+        ])
+        .await;
+        let mut s = Session::open(&server(port)).await.unwrap();
+        let (list, prefix) = s.list_with_prefix().await.unwrap();
+        assert_eq!(prefix, "INBOX.");
+        let get = |p: &str| list.iter().find(|f| f.path == p).unwrap_or_else(|| panic!("{p} in {list:?}"));
+        assert_eq!(get("INBOX").special_use, Some("\\Inbox"));
+        for (path, role) in [("INBOX.Drafts", "\\Drafts"), ("INBOX.Sent", "\\Sent"), ("INBOX.Trash", "\\Trash"), ("INBOX.Junk", "\\Junk"), ("INBOX.Archive", "\\Archive")] {
+            assert_eq!(get(path).special_use, Some(role), "{path}");
+            assert_eq!(get(path).namespace, Namespace::Personal);
+        }
+        assert_eq!(get("INBOX.Customers.Acme").name, "Acme");
+        assert_eq!(get("INBOX.Kunder åäö").name, "Kunder åäö");
+        assert_eq!(get("INBOX.Kunder åäö").namespace, Namespace::Personal);
     }
 
     /// Dovecot 2.3's answer after 2 of 10 messages were deleted and 2 changed flags (recorded).

@@ -161,6 +161,11 @@ pub struct Folder {
     pub namespace: String,
     pub shared_owner: Option<String>,
     pub rights: Option<String>,
+    /// The prefix the server keeps your own folders under ("INBOX." on Courier, Cyrus and many hosting setups): the
+    /// folder list's top level, so "INBOX.Projects" is shown as "Projects" at the top, not inside Inbox. Only on your
+    /// own folders that sit under it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 }
 
 /// How far back the first sync goes, and what's still only on the server.
@@ -194,7 +199,31 @@ fn folder(r: &rusqlite::Row) -> rusqlite::Result<Folder> {
         namespace: r.get("namespace")?,
         shared_owner: r.get("shared_owner")?,
         rights: r.get("rights")?,
+        prefix: None,
     })
+}
+
+/// The settings key of the prefix an account's own folders sit under (see [`Folder::prefix`]).
+pub(crate) fn prefix_key(account_id: &str) -> String {
+    format!("folder-prefix:{account_id}")
+}
+
+/// The prefix an account's own folders sit under, as its last folder-list sync found it ("" or none: no prefix).
+fn own_prefix(c: &rusqlite::Connection, account_id: &str) -> rusqlite::Result<Option<String>> {
+    Ok(c.query_row("select value from settings where key = ?1", [prefix_key(account_id)], |r| r.get::<_, String>(0))
+        .optional()?
+        .filter(|p| !p.is_empty()))
+}
+
+/// Marks the folders that sit under their account's prefix with it.
+fn with_prefix(f: &mut Folder, prefix: Option<&str>) {
+    if let Some(p) = prefix
+        && f.namespace == "personal"
+        && f.path.len() > p.len()
+        && f.path.starts_with(p)
+    {
+        f.prefix = Some(p.to_string());
+    }
 }
 
 fn sql(e: rusqlite::Error) -> Error {
@@ -267,7 +296,10 @@ impl Core {
                        and not ((f.unavailable_at is not null or f.open_refused_at is not null) and f.namespace <> 'personal'
                                 and not exists (select 1 from messages m where m.folder_id = f.id))",
                 )?;
-                q.query_map([&id], folder)?.collect()
+                let prefix = own_prefix(c, &id)?;
+                let mut all: Vec<Folder> = q.query_map([&id], folder)?.collect::<rusqlite::Result<_>>()?;
+                all.iter_mut().for_each(|f| with_prefix(f, prefix.as_deref()));
+                Ok(all)
             })
         })
         .await?
@@ -298,9 +330,16 @@ impl Core {
     /// One folder.
     pub async fn folder(&self, id: &str) -> Result<Folder, Error> {
         let (store, fid) = (self.store.clone(), id.parse::<i64>().unwrap_or(-1));
-        let f = blocking(move || store.with(|c| c.query_row("select * from folders where id = ?1", [fid], folder).optional()))
-            .await?
-            .map_err(sql)?;
+        let f = blocking(move || {
+            store.with(|c| -> rusqlite::Result<Option<Folder>> {
+                let Some(mut f) = c.query_row("select * from folders where id = ?1", [fid], folder).optional()? else { return Ok(None) };
+                let prefix = own_prefix(c, &f.account_id)?;
+                with_prefix(&mut f, prefix.as_deref());
+                Ok(Some(f))
+            })
+        })
+        .await?
+        .map_err(sql)?;
         let mut f = f.ok_or_else(|| Error::Refused(Refusal::NotFound, "Folder not found".into()))?;
         self.folder_state(&mut f);
         Ok(f)
@@ -478,7 +517,7 @@ impl Core {
     /// once); those the server refuses counts for, or refuses to open, are marked so the list can leave them out.
     /// Returns whether anything the list shows changed.
     pub(crate) async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
-        let listed = s.list().await.map_err(refused)?;
+        let (listed, own_prefix) = s.list_with_prefix().await.map_err(refused)?;
         let acl = s.has("ACL");
         let now = now_ms();
         // what's known of someone else's folders: one that won't open isn't asked about, nor one in quarantine
@@ -562,6 +601,16 @@ impl Core {
                     "update accounts set supports_acl = ?2 where id = ?1 and supports_acl is not ?2",
                     params![account_id, acl],
                 )? > 0;
+                // where the top of your own folders is (the folder list draws its tree from it)
+                changed |= if own_prefix.is_empty() {
+                    tx.execute("delete from settings where key = ?1", [prefix_key(&account_id)])?
+                } else {
+                    tx.execute(
+                        "insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value
+                           where value is not excluded.value",
+                        params![prefix_key(&account_id), own_prefix],
+                    )?
+                } > 0;
                 let mut seen = HashSet::new();
                 for f in &listed {
                     seen.insert(f.path.clone());
@@ -1440,6 +1489,90 @@ mod tests {
         assert!(seen.lock().unwrap().iter().any(|c| c == "UID SEARCH UID 6:*"), "{:?}", seen.lock().unwrap());
         let next: Option<i64> = core.read(|c| c.query_row("select uidnext from folders where id = 1", [], |r| r.get(0))).await.unwrap();
         assert_eq!(next, Some(6));
+    }
+
+    /// A server that keeps every folder under "INBOX." (Courier, Cyrus, Dovecot with `prefix = INBOX.`): the folder
+    /// list sync keeps the prefix, the folders under it carry it (the folder list draws them at the top, not inside
+    /// Inbox), and it goes when the server no longer has one or the account is removed.
+    #[tokio::test]
+    async fn the_prefix_of_your_own_folders_is_kept_and_given_out() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let personal = Arc::new(Mutex::new(r#"(("INBOX." "."))"#.to_string()));
+        let ns = personal.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let ns = ns.clone();
+                tokio::spawn(async move {
+                    let mut io = BufReader::new(tcp);
+                    io.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+                    let mut line = String::new();
+                    while io.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let (tag, rest) = line.trim_end().split_once(' ').unwrap_or(("*", ""));
+                        let (tag, rest) = (tag.to_string(), rest.to_ascii_uppercase());
+                        let answer = if rest.starts_with("CAPABILITY") {
+                            format!("* CAPABILITY IMAP4rev1 NAMESPACE SPECIAL-USE\r\n{tag} OK done\r\n")
+                        } else if rest.starts_with("NAMESPACE") {
+                            format!("* NAMESPACE {} NIL NIL\r\n{tag} OK done\r\n", ns.lock().unwrap())
+                        } else if rest.starts_with("LIST") {
+                            format!(
+                                "* LIST (\\HasChildren) \".\" INBOX\r\n* LIST (\\HasNoChildren \\Sent) \".\" INBOX.Sent\r\n\
+                                 * LIST (\\HasChildren) \".\" INBOX.Projects\r\n* LIST (\\HasNoChildren) \".\" INBOX.Projects.Acme\r\n{tag} OK done\r\n"
+                            )
+                        } else if rest.starts_with("LOGOUT") {
+                            format!("* BYE\r\n{tag} OK bye\r\n")
+                        } else {
+                            format!("{tag} OK done\r\n")
+                        };
+                        if io.get_mut().write_all(answer.as_bytes()).await.is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let pw = core.secrets.seal("pw").unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@x.test', '127.0.0.1', ?1, 'none', 'u', ?2, '127.0.0.1', 1, 'none', 'u', ?2, 0)",
+                rusqlite::params![port, pw],
+            )
+        })
+        .await
+        .unwrap();
+        let list = async || {
+            let (imap, _) = core.account_servers("a").await.unwrap();
+            let mut s = Session::open(&imap).await.unwrap();
+            core.sync_folder_list(&mut s, &imap, "a").await.unwrap();
+            s.logout().await;
+            core.folders("a").await.unwrap()
+        };
+        let folders = list().await;
+        let prefix = |path: &str| folders.iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path}")).prefix.clone();
+        assert_eq!(prefix("INBOX"), None);
+        assert_eq!(prefix("INBOX.Sent"), Some("INBOX.".into()));
+        assert_eq!(prefix("INBOX.Projects"), Some("INBOX.".into()));
+        assert_eq!(prefix("INBOX.Projects.Acme"), Some("INBOX.".into()));
+        let acme = folders.iter().find(|f| f.path == "INBOX.Projects.Acme").unwrap();
+        assert_eq!(core.folder(&acme.id).await.unwrap().prefix.as_deref(), Some("INBOX."));
+        assert_eq!(serde_json::to_value(acme).unwrap()["prefix"], "INBOX.");
+        // a server with no prefix (any more): none is given, and the folder list's JSON is as before
+        *personal.lock().unwrap() = r#"(("" "."))"#.to_string();
+        let folders = list().await;
+        assert!(folders.iter().all(|f| f.prefix.is_none()));
+        assert!(serde_json::to_value(&folders[0]).unwrap().get("prefix").is_none());
+        *personal.lock().unwrap() = r#"(("INBOX." "."))"#.to_string();
+        list().await;
+        core.remove_account("a").await.unwrap();
+        let left: i64 = core.read(|c| c.query_row("select count(*) from settings where key like 'folder-prefix:%'", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

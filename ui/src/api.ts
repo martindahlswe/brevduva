@@ -1,5 +1,6 @@
 import { fmtMediumDate, fmtShortDate, fmtTime } from "./format.ts";
 import { N_, fmtNumber, lang, serverText, t } from "./i18n.ts";
+import { ownPath } from "./folderDrag.ts";
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   // Only declare JSON when there is a body: Fastify rejects an empty body with a JSON content-type.
   const headers = init?.body != null ? { "content-type": "application/json" } : undefined;
@@ -26,6 +27,9 @@ export interface Folder {
   namespace?: "personal" | "other" | "shared"; sharedOwner?: string | null;
   /** IMAP rights in a shared folder (RFC 4314), null when everything is allowed. */
   rights?: string | null;
+  /** The prefix the server keeps your own folders under ("INBOX." on Courier, Cyrus and many hosting setups), on the
+   * folders that sit under it: the top of the folder list, so "INBOX.Projects" is "Projects" at the top. */
+  prefix?: string;
 }
 /** Whether a folder allows these IMAP rights: w = flags, s = read state, i = add mail, t+e = delete/move away, k = subfolders. */
 export const can = (f: { rights?: string | null } | null | undefined, rights: string) => !f?.rights || [...rights].every((r) => f.rights!.includes(r));
@@ -106,16 +110,16 @@ export const folderName = (f: { name: string; specialUse: string | null }) => {
   return std && STANDARD.test(f.name.trim()) ? t(std) : f.name;
 };
 /** "Clients/Acme": a folder's full path, shown the same way whatever separator the server uses. */
-export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null }) => {
+export const folderPath = (f: { path: string; delimiter: string | null; specialUse: string | null; prefix?: string }) => {
   if (f.specialUse === "\\Inbox") return t("Inbox");
-  const parts = f.path.split(f.delimiter || "/").filter(Boolean);
+  const parts = ownPath(f).split(f.delimiter || "/").filter(Boolean);
   if (lang() === "sv" && parts.length === 1 && f.specialUse && SPECIAL_NAMES[f.specialUse] && STANDARD.test(parts[0]!)) return t(SPECIAL_NAMES[f.specialUse]!);
   return parts.join("/");
 };
 const SPECIAL = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
 /** Folders in the order people expect: the standard ones first, then the rest by path, so subfolders sit under their parents. */
 const folderCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" }); // (one collator: localeCompare with options builds a new one per comparison)
-export const sortFolders = <T extends { path: string; delimiter: string | null; specialUse: string | null }>(list: T[]) =>
+export const sortFolders = <T extends { path: string; delimiter: string | null; specialUse: string | null; prefix?: string }>(list: T[]) =>
   list.map((f) => { const r = SPECIAL.indexOf(f.specialUse ?? ""); return { f, r: r < 0 ? 99 : r, p: folderPath(f) }; })
     .sort((a, b) => a.r - b.r || folderCollator.compare(a.p, b.p)).map((x) => x.f);
 

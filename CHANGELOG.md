@@ -51,6 +51,21 @@ All notable changes to Brevduva are documented here. The format follows
   hung over the rounded edge of the open message. The checkbox now moves in with the row. Without sender pictures,
   and in the Compact and Table layouts, it is now a plain checkbox without the white circle behind it, which also
   stops it covering the dot that marks unread mail.
+- **Folders on servers that keep them all under "INBOX." are at the top level.** Some mail servers (Courier, Cyrus and
+  many web hosts) keep every folder inside Inbox, as "INBOX.Projects". The sidebar showed all your folders tucked
+  under Inbox, a folder made at the top level or dragged onto the account's name appeared inside Inbox, and paths read
+  "INBOX/Projects". Your folders now sit at the top level beside Inbox, as other mail apps show them, and paths read
+  "Projects" in the sidebar, the Move to and Copy to menus, the toasts and the filter folder choices. Creating,
+  renaming, nesting, moving back to the top level, deleting and Undo all work there. Since a folder put in Inbox
+  would land at the top level on these servers, Inbox is not offered as a place to move or create folders.
+- **New mail shows up at once again after you make, rename or delete a folder.** With Dovecot, used by many mail
+  hosts, new mail in a folder could take up to 30 seconds to appear after a folder had been made, renamed or
+  deleted (by Brevduva or another mail app), and also after ten quiet minutes. Brevduva asked the server again on the
+  same connection to report changes, and Dovecot then only reported them every 30 seconds. It now asks on a fresh
+  connection, and new mail appears within about a second.
+- **New mail in a folder with å, ä or ö in its name no longer makes Brevduva check every folder.** Dovecot names such
+  a folder differently in its "new mail" notices, so Brevduva didn't recognise it and went through the whole folder
+  list instead of only that folder (which also set off the 30-second delay above).
 
 ## [1.3.9] - 2026-12-17
 
