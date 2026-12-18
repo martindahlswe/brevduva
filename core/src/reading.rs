@@ -92,6 +92,9 @@ pub struct MessageView {
     pub references: Vec<String>,
     pub reply_to: Vec<crate::mail::body::Address>,
     pub delivered_to: Vec<String>,
+    /// Someone else's address a server forwarded this from to you (an Exchange forwarding rule, say).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarded_from: Option<String>,
     pub unsubscribe: Option<listunsub::Offer>,
     pub list_post: Option<String>,
     pub receipt_to: Option<String>,
@@ -175,6 +178,14 @@ fn too_large() -> Error {
 
 pub(crate) fn bound(id: i64) -> Vec<u8> {
     format!("body:{id}").into_bytes()
+}
+
+/// Whom a forwarded message was forwarded from, for the reader: only someone else's address. One of your own (an alias
+/// that forwards to you, your own rule) or the sender's (mail passed on again by whoever wrote it) says nothing new.
+fn forwarded_from(h: &body::BodyHeaders, own: &[String], from_addr: &str) -> Option<String> {
+    let a = h.forwarded_for.as_deref()?;
+    let mine = own.iter().any(|o| o == a) || h.delivered_to.iter().any(|d| d == a);
+    (!mine && !a.eq_ignore_ascii_case(from_addr)).then(|| a.to_string())
 }
 
 fn domain_of(addr: &str) -> String {
@@ -473,6 +484,7 @@ impl Core {
             h.list_post = if doubtful { None } else { h.list_post }.or(outer.list_post);
             h.secure = outer.secure;
             h.receipt = outer.receipt;
+            h.forwarded_for = outer.forwarded_for;
             b.body = body::Body { html: parsed.html, text: parsed.text, attachments: parsed.attachments, headers: h };
             security = Some(sec);
         }
@@ -525,6 +537,7 @@ impl Core {
             references: h.references.clone(),
             reply_to: h.reply_to.clone(),
             delivered_to: h.delivered_to.clone(),
+            forwarded_from: forwarded_from(h, &own, &m.from_addr),
             unsubscribe,
             list_post: h.list_post.clone(),
             receipt_to,
@@ -1062,6 +1075,24 @@ fn cut_utf16(s: &str, units: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forwarded_from_is_shown_only_for_someone_elses_address() {
+        let h = |fwd: Option<&str>, delivered: &[&str]| body::BodyHeaders {
+            forwarded_for: fwd.map(str::to_string),
+            delivered_to: delivered.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        };
+        let own = vec!["me@example.test".to_string(), "alias@example.test".to_string()];
+        // another mailbox's rule (Exchange) or a generic server forwarding: shown
+        assert_eq!(forwarded_from(&h(Some("anna@corp.example"), &["me@example.test"]), &own, "erik@corp.example").as_deref(), Some("anna@corp.example"));
+        // nothing forwarded (a Bcc, a list): nothing
+        assert_eq!(forwarded_from(&h(None, &["me@example.test"]), &own, "erik@corp.example"), None);
+        // your own alias, or an address delivered to you, or the sender passing it on again: nothing
+        assert_eq!(forwarded_from(&h(Some("alias@example.test"), &[]), &own, "erik@corp.example"), None);
+        assert_eq!(forwarded_from(&h(Some("box@example.test"), &["box@example.test"]), &own, "erik@corp.example"), None);
+        assert_eq!(forwarded_from(&h(Some("erik@corp.example"), &[]), &own, "Erik@Corp.example"), None);
+    }
 
     /// The receiving server believed is the account's own mail server (by its host name, as such servers write their
     /// authserv-id): its result counts, a sender-written one doesn't, and the verdict is worked out at reading time.
