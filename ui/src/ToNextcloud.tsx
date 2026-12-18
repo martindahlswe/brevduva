@@ -6,6 +6,8 @@ import { N_, t } from "./i18n.ts";
 import { TimePicker } from "./TimePicker.tsx";
 import { ncField, ncParam, type NcConn } from "./nc.ts";
 
+/** The sender's own Talk conversation when there is none yet (Talk starts it when the message is shared to it). */
+const DIRECT = "@direct";
 const TITLE: Record<ToKind, string> = { task: N_("Create a task"), event: N_("Create an event"), talk: N_("Share to Talk") };
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -13,7 +15,7 @@ const localTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 /** Turn a message into a task or an event, or share it to a Talk conversation, in `conn` (the message's account's Nextcloud). */
 export function ToNextcloud({ kind, message, conn, onDone, onClose }: { kind: ToKind; message: MessageFull; conn?: NcConn | null; onDone: (text: string, openUrl?: string) => void; onClose: () => void }) {
-  const [targets, setTargets] = useState<{ id: string; name: string }[] | null>(null);
+  const [targets, setTargets] = useState<{ id: string; name: string; direct?: boolean }[] | null>(null);
   const [target, setTarget] = useState("");
   const [title, setTitle] = useState(message.subject || "");
   const [note, setNote] = useState("");
@@ -30,7 +32,9 @@ export function ToNextcloud({ kind, message, conn, onDone, onClose }: { kind: To
 
   useEffect(() => {
     const load = kind === "talk"
-      ? api<{ token: string; name: string }[]>(`/nextcloud/talk/rooms${ncParam(conn)}`).then((r) => r.map((x) => ({ id: x.token, name: x.name })))
+      // the sender's own conversation first (DIRECT when there is none yet: sharing to it starts it)
+      ? api<{ token: string; name: string; direct?: boolean }[]>(`/nextcloud/talk/rooms?email=${encodeURIComponent(message.fromAddr)}${ncParam(conn, "&")}`)
+        .then((r) => r.map((x) => ({ id: x.token || DIRECT, name: x.direct ? t("{name} (direct conversation)", { name: x.name }) : x.name, direct: x.direct })))
       : api<{ url: string; name: string }[]>(`/nextcloud/calendars?kind=${kind === "task" ? "tasks" : "events"}${ncParam(conn, "&")}`).then((r) => r.map((x) => ({ id: x.url, name: x.name })));
     load.then((list) => { setTargets(list); setTarget(list[0]?.id ?? ""); }).catch((e) => { setErr(e.message); setTargets([]); });
   }, [kind, conn?.id]);
@@ -52,7 +56,7 @@ export function ToNextcloud({ kind, message, conn, onDone, onClose }: { kind: To
         const r = await api<{ calendar: string }>(`/messages/${message.id}/event`, { method: "POST", body: JSON.stringify({ calendar: target, title, note, location, allDay, start, end, ...ncField(conn) }) });
         onDone(t("Event added to {calendar}", { calendar: r.calendar }));
       } else {
-        const r = await api<{ conversation: string; url?: string }>(`/messages/${message.id}/talk`, { method: "POST", body: JSON.stringify({ token: target, note, includeText, ...ncField(conn) }) });
+        const r = await api<{ conversation: string; url?: string }>(`/messages/${message.id}/talk`, { method: "POST", body: JSON.stringify({ ...(target === DIRECT ? { email: message.fromAddr } : { token: target }), note, includeText, ...ncField(conn) }) });
         onDone(t("Shared to {conversation}", { conversation: r.conversation }), r.url); // "Open chat" opens the conversation at the shared message
       }
     } catch (e: any) { setErr(e.message); setBusy(false); }
@@ -70,6 +74,7 @@ export function ToNextcloud({ kind, message, conn, onDone, onClose }: { kind: To
           ) : (
             <label className="field"><span className="field-label">{label}</span>
               <select aria-label={label} value={target} onChange={(e) => setTarget(e.target.value)}>{targets.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>
+              {target === DIRECT && <span className="field-hint">{t("Talk starts the conversation if you have none yet.")}</span>}
             </label>
           )}
           {kind !== "talk" && <label className="field"><span className="field-label">{t("Title")}</span><input aria-label={t("Title")} value={title} onChange={(e) => setTitle(e.target.value)} autoFocus /></label>}

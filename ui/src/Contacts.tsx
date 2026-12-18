@@ -16,6 +16,10 @@ import { DuplicateList, MergePanel, dupKey, type DupSet } from "./ContactMerge.t
 import { contactKey } from "./contactKeys.ts";
 import { addVips, isVip, removeVips, useVips } from "./vips.tsx";
 import { N_, fmtNumber, intlLocale, lang, serverText, t, tn } from "./i18n.ts";
+import { useNc } from "./nc.ts";
+import { useIntegrations } from "./integrations.ts";
+import { messageInTalk, usePerson } from "./people.ts";
+import { StatusDot, WithStatus, showsStatus, statusWords } from "./PersonStatus.tsx";
 
 /**
  * Contacts: the people in the address books connected under Settings > Calendars and contacts (Nextcloud or any CardDAV
@@ -76,8 +80,10 @@ const exportVcf = (what: { book: string } | { ids: string[] }) => {
 /** A contact's photo in the list, or initials on a colour. */
 function RowAvatar({ r }: { r: Pick<Row, "id" | "name" | "emails" | "photo"> }) {
   const [broken, setBroken] = useState(false);
-  if (r.photo && !broken) return <img className="avatar sm" src={contactPhotoUrl(r.id, r.photo)} alt="" aria-hidden loading="lazy" onError={() => setBroken(true)} />;
-  return <span className="avatar sm" style={{ background: avatarColor(r.emails[0] || r.name) }} aria-hidden>{initials(r.name || r.emails[0] || "?")}</span>;
+  // with the person's Nextcloud status (the main Nextcloud's), asked once the row is on screen
+  return <WithStatus email={r.emails[0]} conn={null}>{r.photo && !broken
+    ? <img className="avatar sm" src={contactPhotoUrl(r.id, r.photo)} alt="" aria-hidden loading="lazy" onError={() => setBroken(true)} />
+    : <span className="avatar sm" style={{ background: avatarColor(r.emails[0] || r.name) }} aria-hidden>{initials(r.name || r.emails[0] || "?")}</span>}</WithStatus>;
 }
 const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(u) ? `https://${u}` : null);
 
@@ -694,20 +700,28 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
 function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, groups, onGroup }: { card: Card; book?: Book; onBack: () => void; onCompose: (to: string) => void; onEdit: () => void; onDelete: () => void; onExport: () => void; groups: Group[]; onGroup: (g: Group) => void }) {
   const hint = useHints(); // re-rendered when Settings changes a shortcut
   const sub = [card.title, card.org].filter(Boolean).join(", ");
+  const toast = useToast();
+  // their account on the main Nextcloud, if they have one there: Message in Talk, and their status
+  const nc = useNc();
+  const talk = useIntegrations(nc.connected, null)?.talk;
+  const email = card.emails[0]?.value;
+  const person = usePerson(email, null, { status: true });
   return (
     <div className="con-card">
       <IconButton icon="left" label={t("Back to the list")} className="con-back" onClick={onBack} />
       <header className="con-head">
-        {card.photo ? <img className="con-photo" src={card.photo} alt="" /> : <span className="avatar con-photo" style={{ background: avatarColor(card.emails[0]?.value || card.name) }} aria-hidden>{initials(card.name || "?")}</span>}
+        <span className="av-wrap">{card.photo ? <img className="con-photo" src={card.photo} alt="" /> : <span className="avatar con-photo" style={{ background: avatarColor(card.emails[0]?.value || card.name) }} aria-hidden>{initials(card.name || "?")}</span>}<StatusDot status={person?.status} /></span>
         <div className="con-head-text">
           <h1 className="con-name">{card.name || t("No name")}</h1>
           {card.nickname && <div className="hint">“{card.nickname}”</div>}
           {sub && <div className="con-sub">{sub}</div>}
+          {showsStatus(person?.status) && <div className="con-sub status-line"><StatusDot status={person.status} /> {statusWords(person.status)}</div>}
           {book && <div className="hint con-book-name">{book.readOnly ? t("{name} (read-only)", { name: book.name }) : book.name}</div>}
         </div>
       </header>
       <div className="con-actions">
         {card.emails[0] && <button className="btn primary con-write" title={withHint(t("Write to them"), hint("conWrite"))} onClick={() => onCompose(recipientOf(card.name, card.emails[0]!.value))}><Icon name="mail" size={15} /> <span>{t("Write to {name}", { name: card.name || card.emails[0].value })}</span></button>}
+        {talk && person && email && <button className="btn" title={t("Open your Talk conversation with them, or start one")} onClick={() => messageInTalk(email, null, toast)}><Icon name="chat" size={15} /> {t("Message in Talk")}</button>}
         <VipStar card={card} />
         {!card.readOnly && <button className="btn" title={withHint(t("Edit"), hint("conEdit"))} onClick={onEdit}><Icon name="edit" size={15} /> {t("Edit")}</button>}
         <button className="btn" title={t("Download this contact as a .vcf file")} onClick={onExport}><Icon name="download" size={15} /> {t("Export")}</button>

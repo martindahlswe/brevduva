@@ -288,5 +288,8 @@ const sv: Catalogue = {
   // printing (mailDoc.ts)
   "Date": "Datum",
   "Cc": "Kopia",
+  "Message {who} in Talk": "Chatta med {who} i Talk",
+  "{name} (direct conversation)": "{name} (direktkonversation)",
+  "Talk starts the conversation if you have none yet.": "Talk startar konversationen om ni inte har någon än.",
 };
 export default sv;

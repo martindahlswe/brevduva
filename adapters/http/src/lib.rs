@@ -199,6 +199,8 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/nextcloud/integrations", get(routes::nextcloud_integrations))
         .route("/api/nextcloud/calendars", get(routes::nextcloud_calendars))
         .route("/api/nextcloud/talk/rooms", get(routes::talk_rooms))
+        .route("/api/nextcloud/talk/direct", post(routes::talk_direct))
+        .route("/api/nextcloud/people", get(routes::nextcloud_people))
         .route("/api/nextcloud/talk/meeting", post(routes::talk_meeting))
         .route("/api/nextcloud/talk/meeting/{token}", get(routes::talk_meeting_get).patch(routes::talk_meeting_change).delete(routes::talk_meeting_delete))
         .route("/api/nextcloud/contacts/known", get(routes::nextcloud_contact_known))

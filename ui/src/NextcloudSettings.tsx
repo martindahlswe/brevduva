@@ -7,6 +7,7 @@ import { useDialog, useToast } from "./ui.tsx";
 import { desktop } from "./embed.ts";
 import { Field, useRun } from "./settingsKit.tsx";
 import { t, tNode } from "./i18n.ts";
+import { usePref } from "./prefs.ts";
 
 /** Sign in to a Nextcloud with its login flow (or an app password typed in): the main one, one connected before, or a new one. */
 type Target = { id?: string; url?: string };
@@ -66,6 +67,7 @@ function SignIn({ s, target, label }: { s: ReturnType<typeof useSignIn>; target:
  * the page is as it always was, with a quiet "Add another Nextcloud…" at the bottom; with more, each is a card of its own.
  */
 export function NextcloudSettings({ accounts, onCalendars, talk }: { accounts: AccountSummary[]; onCalendars: () => void; talk: React.ReactNode }) {
+  const [showStatus, setShowStatus] = usePref("ncStatus");
   const nc = useNc();
   const toast = useToast();
   const dialog = useDialog();
@@ -113,8 +115,13 @@ export function NextcloudSettings({ accounts, onCalendars, talk }: { accounts: A
           <dt><Icon name="calendar" size={16} /> {t("Calendars and contacts")}</dt>
           <dd>{t("Your Nextcloud calendars next to your mail and for invitations, and your contacts as recipient suggestions (and “Add to contacts”).")}{" "}
             <button className="btn link inline" onClick={onCalendars}>{t("Choose calendars and address books")}</button></dd>
-          <dt><Icon name="video" size={16} /> Talk</dt><dd>{t("Join meeting links in mail and invitations.")}</dd>
+          <dt><Icon name="video" size={16} /> Talk</dt><dd>{t("Join meeting links in mail and invitations, sharing a mail to a conversation, and Message in Talk for people on your Nextcloud.")}</dd>
         </dl>
+        <label className="check-row">
+          <input type="checkbox" checked={showStatus} onChange={(e) => setShowStatus(e.target.checked)} />
+          <span><b>{t("Show people's status from Nextcloud")}</b>
+            <span className="field-hint">{t("A dot on the picture of people who have an account on your Nextcloud (online, away, do not disturb), and their status message on their contact card. Their own Nextcloud settings decide what you see.")}</span></span>
+        </label>
         {many && <p className="hint">{t("Each mail account uses one Nextcloud for Files, Talk and “Add to contacts”: the main one, unless you choose another under the account's Account and servers. Calendars and contacts come from every Nextcloud.")}</p>}
       </section>}
       {talk}

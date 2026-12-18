@@ -330,5 +330,13 @@ const sv: Catalogue = {
   "Done {date}": "Klar {date}",
   "Open the message": "Öppna meddelandet",
   "Overdue · {when}": "Försenad · {when}",
+  "Message in Talk": "Chatta i Talk",
+  "Open your Talk conversation with them, or start one": "Öppna er konversation i Talk, eller starta en",
+  "Online": "Online",
+  "Away": "Borta",
+  "Do not disturb": "Stör ej",
+  "Busy": "Upptagen",
+  "Offline": "Offline",
+  "until {time}": "till {time}",
 };
 export default sv;
