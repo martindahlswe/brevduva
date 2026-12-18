@@ -30,6 +30,8 @@ pub struct AclSession {
     pub(crate) next_tag: u32,
     /// What the server supports after signing in, once asked ([`AclSession::capabilities`]).
     capabilities: Option<Vec<String>>,
+    /// COMPRESS DEFLATE went through: both ways are deflated.
+    compressed: bool,
 }
 
 /// One answer line, with its literals put in place (as quoted strings would be).
@@ -113,6 +115,8 @@ impl AclSession {
             if !plain_ok {
                 return Err(ImapError::Refused(crate::plain_password_refused(WHAT, &server.host)));
             }
+            // what the server supports once signed in: from the OK to the sign-in where it says (RFC 9051 §7.1.2)
+            s.capabilities = None;
             let mut outcome = Ok(());
             if how == crate::imap::SignIn::Plain {
                 outcome = s.authenticate_plain(&server.username, &server.password, caps.iter().any(|c| c == "SASL-IR")).await?;
@@ -126,11 +130,34 @@ impl AclSession {
                 return Err(crate::imap::login_refused(&code, &text));
             }
         }
-        Ok(s)
+        s.compress().await
+    }
+
+    /// COMPRESS DEFLATE (RFC 4978) where the server lists COMPRESS=DEFLATE after signing in, as
+    /// [`crate::imap::Session`] does: from the server's OK on both ways are deflated. A refusal changes nothing.
+    async fn compress(mut self) -> Result<AclSession, ImapError> {
+        if self.compressed || !self.capabilities().await?.iter().any(|c| c == "COMPRESS=DEFLATE") {
+            return Ok(self);
+        }
+        match self.run(&["COMPRESS", "DEFLATE"]).await {
+            Ok(_) => {}
+            Err(ImapError::Refused(_)) => return Ok(self),
+            Err(e) => return Err(e),
+        }
+        let AclSession { io, next_tag, capabilities, .. } = self;
+        // anything already read past the OK is compressed
+        let already = io.buffer().to_vec();
+        let deflated: Box<dyn Io> = Box::new(crate::wire::Deflate::new(io.into_inner(), &already));
+        Ok(AclSession { io: BufReader::new(deflated), next_tag, capabilities, compressed: true })
+    }
+
+    /// Whether this connection is compressed (COMPRESS DEFLATE went through).
+    pub fn compressed(&self) -> bool {
+        self.compressed
     }
 
     fn wrap(io: Box<dyn Io>) -> AclSession {
-        AclSession { io: BufReader::new(io), next_tag: 1, capabilities: None }
+        AclSession { io: BufReader::new(io), next_tag: 1, capabilities: None, compressed: false }
     }
 
     /// AUTHENTICATE PLAIN (RFC 4616), in the command itself where the server lists SASL-IR (RFC 4959). A refusal is
@@ -153,6 +180,7 @@ impl AclSession {
                 continue;
             }
             if let Some(rest) = l.0.strip_prefix(&format!("{tag} ")) {
+                self.note_capabilities(&l.0);
                 return Ok(match outcome_of(rest) {
                     Ok(()) => Ok(()),
                     Err((code, text)) => Err((rest.get(..3).is_some_and(|w| w.eq_ignore_ascii_case("BAD")), code, text)),
@@ -170,7 +198,14 @@ impl AclSession {
         io.flush().await.map_err(lost)
     }
 
-    /// What the server supports now (asked once, after signing in), upper case.
+    /// Capabilities a final answer lists (`C1 OK [CAPABILITY ...] Logged in`) are the ones the server has from then on.
+    fn note_capabilities(&mut self, tagged: &str) {
+        if let Some(caps) = capabilities_in(tagged) {
+            self.capabilities = Some(caps);
+        }
+    }
+
+    /// What the server supports now (asked once, after signing in, unless the sign-in's OK said), upper case.
     pub(crate) async fn capabilities(&mut self) -> Result<Vec<String>, ImapError> {
         if let Some(c) = &self.capabilities {
             return Ok(c.clone());
@@ -238,7 +273,7 @@ impl AclSession {
             }
             if let Some(at) = c.windows(2).position(|w| w == b"\r\n") {
                 pending.extend_from_slice(&c[..at + 2]);
-                self.io.get_mut().write_all(&pending).await.map_err(lost)?;
+                self.send(&pending).await?;
                 pending.clear();
                 let go = self.line().await?;
                 if !go.0.starts_with('+') {
@@ -256,6 +291,7 @@ impl AclSession {
         loop {
             let l = self.line().await?;
             if let Some(rest) = l.0.strip_prefix(&format!("{tag} ")) {
+                self.note_capabilities(&l.0);
                 return Ok(outcome_of(rest).map(|()| data));
             }
             if l.0.starts_with('*') {
@@ -461,19 +497,25 @@ mod tests {
     #[tokio::test]
     async fn plain_sign_in() {
         use crate::scripted::{scripted_from, server};
-        let port = scripted_from("* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready", vec![("AUTHENTICATE PLAIN AHUAcA==", vec!["{tag} OK in"]), ("NOOP", vec!["{tag} OK"])]).await;
+        let port = scripted_from("* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready", vec![("AUTHENTICATE PLAIN AHUAcA==", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"]), ("NOOP", vec!["{tag} OK"])]).await;
         let mut a = AclSession::open(&server(port)).await.unwrap();
         assert!(a.run(&["NOOP"]).await.is_ok());
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN] ready",
-            vec![("AUTHENTICATE PLAIN", vec!["+ "]), ("=AHUAcA==", vec!["{tag} OK in"]), ("NOOP", vec!["{tag} OK"])],
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["+ "]),
+                ("=AHUAcA==", vec!["{tag} OK in"]),
+                // no capabilities in the OK: asked for, to know whether to compress
+                ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1", "{tag} OK"]),
+                ("NOOP", vec!["{tag} OK"]),
+            ],
         )
         .await;
         let mut a = AclSession::open(&server(port)).await.unwrap();
         assert!(a.run(&["NOOP"]).await.is_ok());
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
-            vec![("AUTHENTICATE PLAIN", vec!["{tag} BAD what?"]), ("LOGIN u p", vec!["{tag} OK in"])],
+            vec![("AUTHENTICATE PLAIN", vec!["{tag} BAD what?"]), ("LOGIN u p", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"])],
         )
         .await;
         assert!(AclSession::open(&server(port)).await.is_ok());
@@ -483,6 +525,21 @@ mod tests {
         )
         .await;
         assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password"));
+    }
+
+    /// A server that lists COMPRESS=DEFLATE but refuses it leaves the connection as it was: the next command goes
+    /// uncompressed and is answered.
+    #[tokio::test]
+    async fn refused_compression_goes_on_uncompressed() {
+        use crate::scripted::{scripted, server};
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 COMPRESS=DEFLATE] in"]),
+            ("COMPRESS DEFLATE", vec!["{tag} NO not now"]),
+            ("NOOP", vec!["{tag} OK"]),
+        ])
+        .await;
+        let mut a = AclSession::open(&server(port)).await.unwrap();
+        assert!(a.run(&["NOOP"]).await.is_ok());
     }
 
     /// RFC 2086 servers' "c" and "d" count as the RFC 4314 rights they stood for; next to the newer letters they
@@ -505,9 +562,9 @@ mod tests {
         use crate::scripted::scripted;
         let port = scripted(vec![
             ("LOGIN", vec!["{tag} OK in"]),
+            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 ACL", "{tag} OK"]),
             ("MYRIGHTS Shared/team", vec!["* MYRIGHTS Shared/team lrswicd", "{tag} OK"]),
             ("GETACL Shared/team", vec!["* ACL Shared/team anna lrswicda bob lrs", "{tag} OK"]),
-            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 ACL", "{tag} OK"]),
             ("SETACL Shared/team carl lrswipd", vec!["{tag} OK"]),
         ])
         .await;
