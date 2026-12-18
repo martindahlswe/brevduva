@@ -24,7 +24,8 @@ export type MenuBarAction =
   | { kind: "new-event" }; // New event, in Calendar
 type DesktopBridge = {
   onNavigate: (fn: (open: unknown) => void) => void; ready: () => void;
-  openTalk?: (url: string) => Promise<{ app: "hubbub" | "talk" | "web" | null; copied?: boolean }>;
+  /** opens a Talk conversation link in Hubbub, Nextcloud Talk or the browser (`pick`: what the person chose when asked); `ask`: both apps are there, so ask and call again */
+  openTalk?: (url: string, pick?: { app: "hubbub" | "talk" | "web"; remember: boolean }) => Promise<{ app?: "hubbub" | "talk" | "web" | null; copied?: boolean; ask?: boolean }>;
   talkApps?: () => Promise<{ hubbub: boolean; talk: string | null; choice: "hubbub" | "talk" | "web" | null } | null>;
   setTalkApp?: (app: "hubbub" | "talk" | "web" | null) => Promise<void>;
   /** The window as it was opened: native chrome (the macOS theme on a Mac, the GNOME theme on Linux), the system accent colour, the platform. */

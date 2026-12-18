@@ -48,9 +48,9 @@ tempfile = { workspace = true }
 security-framework = "3"
 window-vibrancy = "0.8"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSSet", "NSError", "NSGeometry", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSUserDefaults", "NSString", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSBundle", "NSArray", "NSSet", "NSError", "NSGeometry", "NSURL", "block2"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSImage", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace", "NSImage", "NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSWorkspace"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKPreferences"] }
 block2 = "0.6"
 
@@ -65,7 +65,7 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 [target.'cfg(windows)'.dependencies]
 # new-mail notifications (toasts) whose click opens a brevduva: link, the default mail app's registration and the
 # accent colour (UISettings); the version webview2-com uses
-windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "UI_ViewManagement", "Foundation_Collections", "Win32_UI_Shell", "Win32_System_Com", "Win32_Security_Credentials"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "UI_Notifications", "UI_ViewManagement", "Foundation_Collections", "Win32_UI_Shell", "Win32_System_Com", "Win32_Security_Credentials", "Win32_System_Registry"] }
 # WebView2 itself, for its right-click menu (trim_context_menu); the version wry uses
 webview2-com = "0.39"
 

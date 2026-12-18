@@ -6,6 +6,17 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Talk meetings and chats open in Hubbub or Nextcloud Talk again.** Since the move to Tauri (0.12.0) Join meeting,
+  "Open chat" and Talk links in mail always opened in the browser, and Settings › Nextcloud said neither app was
+  installed even when one was. Brevduva again finds Hubbub (which opens at the conversation itself) and the Nextcloud
+  Talk desktop app. Nextcloud Talk still can't be opened at a conversation by another app, so Brevduva starts it (or
+  brings it forward) and copies the conversation's link to paste into any chat there; where the link can't be copied
+  (Linux without wl-copy, xclip or xsel), the message has a Copy link button. With both apps installed Brevduva asks
+  which one, with "Always use this app"; the choice can be changed under Settings › Nextcloud. With neither, Talk
+  opens in the browser as before.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added

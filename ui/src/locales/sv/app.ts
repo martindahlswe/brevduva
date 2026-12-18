@@ -246,6 +246,11 @@ const sv: Catalogue = {
   "PIN": "PIN-kod",
   "Nextcloud Talk is starting. It cannot be opened at a conversation by other apps, so the link to “{name}” is copied: paste it into any chat there and click it, or search for the conversation.": "Nextcloud Talk startar. Andra appar kan inte öppna det vid en viss konversation, så länken till ”{name}” har kopierats: klistra in den i valfri chatt där och klicka på den, eller sök efter konversationen.",
   "Nextcloud Talk is starting. It cannot be opened at a conversation by other apps, so the link is copied: paste it into any chat there and click it, or search for the conversation.": "Nextcloud Talk startar. Andra appar kan inte öppna det vid en viss konversation, så länken har kopierats: klistra in den i valfri chatt där och klicka på den, eller sök efter konversationen.",
+  "Nextcloud Talk is starting. It cannot be opened at a conversation by other apps: copy the link, paste it into any chat there and click it, or search for the conversation.": "Nextcloud Talk startar. Andra appar kan inte öppna det vid en viss konversation: kopiera länken, klistra in den i valfri chatt där och klicka på den, eller sök efter konversationen.",
+  "Open this conversation in…": "Öppna konversationen i…",
+  "Both Hubbub and Nextcloud Talk are on this computer. Nextcloud Talk cannot be opened at a conversation by other apps: it starts, and the conversation's link is copied.": "Både Hubbub och Nextcloud Talk finns på den här datorn. Nextcloud Talk kan inte öppnas direkt i en konversation av andra appar: den startar, och konversationens länk kopieras.",
+  "Always use this app": "Använd alltid den här appen",
+  "Change it under Settings › Nextcloud.": "Ändra det under Inställningar › Nextcloud.",
   // crash reports (CrashReport.tsx)
   "Something went wrong": "Något gick fel",
   "This window ran into a problem. A report was saved on this computer; nothing was sent.": "Det här fönstret stötte på ett problem. En rapport sparades på den här datorn; inget skickades.",
