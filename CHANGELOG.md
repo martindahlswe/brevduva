@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-18
+
 ### Added
 
 - **More than one Nextcloud.** Under Settings > Nextcloud, "Add another Nextcloud…" connects a second one (or more)
@@ -1223,7 +1225,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.0
 [1.4.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.4.0
 [1.3.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.9
 [1.3.8]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.8
