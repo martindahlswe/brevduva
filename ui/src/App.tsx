@@ -20,7 +20,7 @@ import { installKeys, useActions, useHints } from "./commands.ts";
 import { CrashNotice } from "./CrashReport.tsx";
 import { Resizer } from "./Resizer.tsx";
 import { desktop, onDesktop, tellDesktopReady } from "./embed.ts";
-import { ncBaseUrl } from "./nc.ts";
+import { ncBaseUrls } from "./nc.ts";
 import { inOutbox, retryLabel, type ScheduledItem } from "./outbox.ts";
 import { Help, Palette, Scheduled, WaitingReply } from "./modals.tsx";
 import { refreshFollowUps, useFollowUps } from "./followUps.ts";
@@ -497,7 +497,7 @@ function MailApp() {
     }
     if (!e) { toast({ kind: "error", message: t("That event could not be found. It may have been moved or deleted.") }); return; }
     if (join) {
-      const j = joinable(e, ncBaseUrl());
+      const j = joinable(e, ncBaseUrls());
       if (!j) toast({ kind: "error", message: t("“{title}” has no meeting link.", { title: e.title }) });
       else if ("talk" in j) openTalk(j.talk, toast, e.title);
       else openMeeting(j.url);

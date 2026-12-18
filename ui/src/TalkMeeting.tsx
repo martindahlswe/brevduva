@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
+import { ncParam, type NcConn } from "./nc.ts";
 import { Icon } from "./icons.tsx";
 import { IconButton, Skeleton, useDialog, useToast } from "./ui.tsx";
 import type { TalkOptions } from "./integrations.ts";
@@ -58,15 +59,16 @@ export function newPassword(): string {
 }
 
 /** A meeting's settings as Talk has them; undefined while loading, null when Talk cannot say (not in it, gone, Talk off). */
-export function useMeetingInfo(token: string | null, enabled: boolean): MeetingInfo | null | undefined {
+export function useMeetingInfo(token: string | null, enabled: boolean, conn?: NcConn | null): MeetingInfo | null | undefined {
   const [info, setInfo] = useState<MeetingInfo | null | undefined>(undefined);
+  const q = ncParam(conn);
   useEffect(() => {
     if (!token || !enabled) { setInfo(undefined); return; }
     let live = true;
     setInfo(undefined);
-    api<MeetingInfo>(`/nextcloud/talk/meeting/${token}`).then((i) => live && setInfo(i)).catch(() => live && setInfo(null));
+    api<MeetingInfo>(`/nextcloud/talk/meeting/${token}${q}`).then((i) => live && setInfo(i)).catch(() => live && setInfo(null));
     return () => { live = false; };
-  }, [token, enabled]);
+  }, [token, enabled, q]);
   return info;
 }
 

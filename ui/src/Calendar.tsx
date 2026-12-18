@@ -11,7 +11,7 @@ import { useContextMenu } from "./ContextMenu.tsx";
 import { openTalk, talkLinkIn } from "./talk.ts";
 import { mayManageConversation } from "./talkLink.ts";
 import { meetingIn, notesWithout, openMeeting, placeWithout, type OnlineMeeting } from "./meetingLink.ts";
-import { useNc } from "./nc.ts";
+import { ncAt, ncBaseUrls, ncField, ncParam, useNc } from "./nc.ts";
 import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
@@ -33,7 +33,8 @@ import { TimePicker } from "./TimePicker.tsx";
  * back there, so they stay in step with every other calendar app.
  */
 
-export interface CalInfo { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string }
+/** `nextcloudId`: the connection a calendar on a connected Nextcloud is reached through, else null. */
+export interface CalInfo { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string; nextcloudId?: string | null }
 export interface CalEvent {
   id: string; calendarId: string; color: string; readOnly: boolean; uid: string; recurrenceId: string;
   title: string; start: string; end: string; allDay: boolean; location: string; description: string; status: string;
@@ -208,9 +209,10 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     // its Talk meeting, when you may delete that: the same question as "Remove meeting…" in the editor, asked before anything
     // goes (not for one occurrence of a series still using it). Only a conversation made for an event is offered: the
     // event's text can link to any conversation, and whoever wrote the text may not be the one who may delete it.
-    const meeting = e.myStatus == null ? talkLinkIn(nc.baseUrl, e.location, e.description) : null;
+    const meeting = e.myStatus == null ? talkLinkIn(ncBaseUrls(nc), e.location, e.description) : null;
     const token = meeting && talkToken(meeting);
-    const room = token ? api<MeetingInfo>(`/nextcloud/talk/meeting/${token}`).catch(() => null) : Promise.resolve(null);
+    const mq = ncParam(meeting ? ncAt(nc, meeting) : null);
+    const room = token ? api<MeetingInfo>(`/nextcloud/talk/meeting/${token}${mq}`).catch(() => null) : Promise.resolve(null);
     let scope: Scope = "series";
     if (e.recurring) {
       const c = await dialog.choose<Scope>({ title: t("Delete “{title}”?", { title: e.title }), message: t("It repeats."), choices: [{ value: "occurrence", label: t("Only this one") },
@@ -232,7 +234,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
       if (r?.invitationError) toast({ kind: "error", ttl: 15000, message: serverText(r.invitationError) });
       loadEvents();
     } catch (err: any) { toast({ kind: "error", message: err.message }); return; }
-    if (dropRoom) await api(`/nextcloud/talk/meeting/${token}`, { method: "DELETE" }).then(() => toast({ kind: "success", message: t("Talk conversation deleted") }), (err: any) => toast({ kind: "error", message: err.message }));
+    if (dropRoom) await api(`/nextcloud/talk/meeting/${token}${mq}`, { method: "DELETE" }).then(() => toast({ kind: "success", message: t("Talk conversation deleted") }), (err: any) => toast({ kind: "error", message: err.message }));
   };
   const answer = async (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => {
     setSelected({ ...e, myStatus: a });
@@ -347,7 +349,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   }, [ask?.n, calendars]); // eslint-disable-line react-hooks/exhaustive-deps
   const ctx = useContextMenu();
   const eventMenu = (e: CalEvent): MenuItem[] => {
-    const meeting = talkLinkIn(nc.baseUrl, e.location, e.description);
+    const meeting = talkLinkIn(ncBaseUrls(nc), e.location, e.description);
     const online = meeting ? null : meetingIn(e.location, e.description); // Talk first, when an event has both
     const live = e.status !== "CANCELLED";
     const others = [...new Set([e.organizer, ...e.attendees.map((a) => a.email)].filter(Boolean))];
@@ -384,16 +386,16 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return null;
     return events.filter((e) => {
-      const url = talkLinkIn(nc.baseUrl, e.location, e.description), online = url ? null : meetingIn(e.location, e.description);
+      const url = talkLinkIn(ncBaseUrls(nc), e.location, e.description), online = url ? null : meetingIn(e.location, e.description);
       const hay = `${e.title} ${placeWithout(placeOnly(e.location, url), online)} ${notesWithout(notesOnly(e.description, url), online)}`.toLowerCase();
       return words.every((w) => hay.includes(w));
     });
-  }, [q, events, nc.baseUrl]);
+  }, [q, events, ncBaseUrls(nc).join(" ")]);
   /** The events with an online meeting (a camera on their chips, saying which), and their place without it. */
   const meetIds = useMemo(() => {
     const out: Meetings = new Map();
     for (const e of events) {
-      if (talkLinkIn(nc.baseUrl, e.location, e.description)) { out.set(e.id, { title: t("Talk meeting"), place: "" }); continue; }
+      if (talkLinkIn(ncBaseUrls(nc), e.location, e.description)) { out.set(e.id, { title: t("Talk meeting"), place: "" }); continue; }
       const m = meetingIn(e.location, e.description);
       if (m) out.set(e.id, { title: m.short, place: placeWithout(e.location, m) });
     }
@@ -883,10 +885,12 @@ const ANSWERS: { value: "ACCEPTED" | "TENTATIVE" | "DECLINED"; label: string }[]
 function EventPanel({ event: e, calendar, onClose, onEdit, onDelete, onExport, onAnswer }: { event: CalEvent; calendar?: CalInfo; onClose: () => void; onEdit: () => void; onDelete: () => void; onExport: () => void; onAnswer: (e: CalEvent, a: "ACCEPTED" | "TENTATIVE" | "DECLINED") => void }) {
   const hint = useHints(); // re-rendered when Settings changes a shortcut
   const toast = useToast();
-  const meeting = talkLinkIn(useNc().baseUrl, e.location, e.description); // a Talk meeting on the user's own Nextcloud
+  const meeting = talkLinkIn(ncBaseUrls(useNc()), e.location, e.description); // a Talk meeting on one of the user's own Nextclouds
   const live = meeting && e.status !== "CANCELLED" ? meeting : null;
-  const ig = useIntegrations(true);
-  const info = useMeetingInfo(live && talkToken(live), !!ig?.talk); // nothing shown when Talk cannot say
+  const nc = useNc();
+  const conn = live ? ncAt(nc, live) : null; // the Nextcloud the meeting is on
+  const ig = useIntegrations(true, conn);
+  const info = useMeetingInfo(live && talkToken(live), !!ig?.talk, conn); // nothing shown when Talk cannot say
   const password = meeting ? passwordIn(e.description) : null;
   // a Teams or Google Meet meeting, when there is no Talk one
   const online = meeting ? null : meetingIn(e.location, e.description);
@@ -1014,7 +1018,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
   const askConversation = useAskAboutConversation();
   const nc = useNc();
   // the event's Talk meeting: shown as the meeting (Location), its link and password kept out of the fields and written back on Save
-  const origMeeting = event ? talkLinkIn(nc.baseUrl, event.location, event.description) : null;
+  const origMeeting = event ? talkLinkIn(ncBaseUrls(nc), event.location, event.description) : null;
   const knownPassword = origMeeting && event ? passwordIn(event.description) : null;
   const [d, setD] = useState<Draft>(() => event ? draftOf(event, origMeeting) : { title: "", allDay: false, startDate: ymd(new Date()), startTime: "09:00", endDate: ymd(new Date()), endTime: "10:00", repeat: "none", rrule: "", location: "", description: "", calendarId: calendars[0]?.id ?? "", timeZone: myZone(), reminder: null, ...init });
   const [first] = useState(d); // the zone and reminder as they were: sent only when changed here
@@ -1059,13 +1063,16 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
 
   // a Talk meeting: offered for new events and for your own (not for one you were only invited to). A new one is made only when
   // the event is saved, so Cancel leaves nothing behind in Talk.
-  const ig = useIntegrations(true);
+  // on the Nextcloud the meeting is on; a new one on the Nextcloud of the event's calendar (the main one for a calendar elsewhere)
+  const [removed, setRemoved] = useState(false);
+  const meeting = removed ? null : origMeeting;
+  const calConn = nc.connections.find((c) => c.id === calendars.find((k) => k.id === d.calendarId)?.nextcloudId) ?? null;
+  const meetConn = meeting ? ncAt(nc, meeting) : calConn;
+  const ig = useIntegrations(true, meetConn);
   const topts = ig?.talkOptions ?? null;
   const mine = !event || event.myStatus == null;
   const mayTalk = !!ig?.talk && mine;
-  const [removed, setRemoved] = useState(false);
-  const meeting = removed ? null : origMeeting;
-  const info: MeetingInfo | null | undefined = useMeetingInfo(meeting && talkToken(meeting), !!ig?.talk);
+  const info: MeetingInfo | null | undefined = useMeetingInfo(meeting && talkToken(meeting), !!ig?.talk, meetConn);
   const loadingInfo = !!meeting && !!ig?.talk && info === undefined;
   const [plan, setPlan] = useState<MeetingOpts | null>(null); // a new meeting, made on Save
   const [edit, setEdit] = useState<MeetingOpts | null>(null); // changes to the meeting there is, when you moderate it
@@ -1124,7 +1131,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
       if (plan) {
         const when = d.allDay ? fmtLongDay(parseDay(d.startDate)) : `${fmtLongDay(new Date(start))}, ${fmtTimeRange(new Date(start), new Date(end))}`;
         const r = await api<{ token: string; url: string }>("/nextcloud/talk/meeting", { method: "POST", body: JSON.stringify({
-          name, public: plan.public, password: plan.public ? plan.password ?? "" : "", lobby: plan.lobby && !d.allDay, start: startUnix, end: endUnix, description: `${name}: ${when}`,
+          ...ncField(calConn), name, public: plan.public, password: plan.public ? plan.password ?? "" : "", lobby: plan.lobby && !d.allDay, start: startUnix, end: endUnix, description: `${name}: ${when}`,
         }) });
         made = r.token;
         url = r.url;
@@ -1138,7 +1145,7 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
         if (edit.public && edit.password === null && info.hasPassword) patch.password = "";
         if (edit.lobby !== info.lobby) patch.lobby = edit.lobby;
         if (edit.lobby && startUnix && startUnix !== info.lobbyTimer) patch.start = startUnix;
-        if (Object.keys(patch).length) await api(`/nextcloud/talk/meeting/${info.token}`, { method: "PATCH", body: JSON.stringify(patch) });
+        if (Object.keys(patch).length) await api(`/nextcloud/talk/meeting/${info.token}${ncParam(meetConn)}`, { method: "PATCH", body: JSON.stringify(patch) });
         // an old password no longer opens the meeting
         if (!edit.public || edit.password === null) password = null;
         else if (typeof edit.password === "string") password = edit.password;
@@ -1149,13 +1156,13 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
         ? await api<{ queued?: boolean; invitationError?: string }>(`/calendar/event?id=${encodeURIComponent(event.id)}`, { method: "PATCH", body: JSON.stringify({ ...body, scope: event.recurring ? scope : "series", occurrenceStart: event.start }) })
         : await api<{ queued?: boolean; invitationError?: string }>("/calendar/events", { method: "POST", body: JSON.stringify({ ...body, calendarId: d.calendarId }) });
       made = null;
-      if (dropRoom) await api(`/nextcloud/talk/meeting/${dropRoom}`, { method: "DELETE" }).catch((e: any) => toast({ kind: "error", message: t("The Talk conversation is still there: {error}", { error: e.message }) }));
+      if (dropRoom) await api(`/nextcloud/talk/meeting/${dropRoom}${ncParam(origMeeting ? ncAt(nc, origMeeting) : null)}`, { method: "DELETE" }).catch((e: any) => toast({ kind: "error", message: t("The Talk conversation is still there: {error}", { error: e.message }) }));
       toast({ kind: "success", message: r.queued ? t("Saved here; it goes to the calendar server when it can be reached") : event ? t("Event saved") : t("Event added") });
       if (r.invitationError) toast({ kind: "error", ttl: 15000, message: serverText(r.invitationError) });
       onSaved();
     } catch (e: any) {
       // the event was not saved: the meeting made for it goes again
-      if (made) await api(`/nextcloud/talk/meeting/${made}`, { method: "DELETE" }).catch(() => {});
+      if (made) await api(`/nextcloud/talk/meeting/${made}${ncParam(calConn)}`, { method: "DELETE" }).catch(() => {});
       setErr(e.message);
     }
     setBusy(false);

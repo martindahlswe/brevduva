@@ -4,14 +4,15 @@ import { IconButton } from "./ui.tsx";
 import type { ToKind } from "./integrations.ts";
 import { N_, t } from "./i18n.ts";
 import { TimePicker } from "./TimePicker.tsx";
+import { ncField, ncParam, type NcConn } from "./nc.ts";
 
 const TITLE: Record<ToKind, string> = { task: N_("Create a task"), event: N_("Create an event"), talk: N_("Share to Talk") };
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const localTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
-/** Turn a message into a task or an event, or share it to a Talk conversation. */
-export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; message: MessageFull; onDone: (text: string, openUrl?: string) => void; onClose: () => void }) {
+/** Turn a message into a task or an event, or share it to a Talk conversation, in `conn` (the message's account's Nextcloud). */
+export function ToNextcloud({ kind, message, conn, onDone, onClose }: { kind: ToKind; message: MessageFull; conn?: NcConn | null; onDone: (text: string, openUrl?: string) => void; onClose: () => void }) {
   const [targets, setTargets] = useState<{ id: string; name: string }[] | null>(null);
   const [target, setTarget] = useState("");
   const [title, setTitle] = useState(message.subject || "");
@@ -29,10 +30,10 @@ export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; 
 
   useEffect(() => {
     const load = kind === "talk"
-      ? api<{ token: string; name: string }[]>("/nextcloud/talk/rooms").then((r) => r.map((x) => ({ id: x.token, name: x.name })))
-      : api<{ url: string; name: string }[]>(`/nextcloud/calendars?kind=${kind === "task" ? "tasks" : "events"}`).then((r) => r.map((x) => ({ id: x.url, name: x.name })));
+      ? api<{ token: string; name: string }[]>(`/nextcloud/talk/rooms${ncParam(conn)}`).then((r) => r.map((x) => ({ id: x.token, name: x.name })))
+      : api<{ url: string; name: string }[]>(`/nextcloud/calendars?kind=${kind === "task" ? "tasks" : "events"}${ncParam(conn, "&")}`).then((r) => r.map((x) => ({ id: x.url, name: x.name })));
     load.then((list) => { setTargets(list); setTarget(list[0]?.id ?? ""); }).catch((e) => { setErr(e.message); setTargets([]); });
-  }, [kind]);
+  }, [kind, conn?.id]);
   useEffect(() => {
     const h = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); e.preventDefault(); onClose(); } };
     window.addEventListener("keydown", h, true);
@@ -43,15 +44,15 @@ export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; 
     setBusy(true); setErr("");
     try {
       if (kind === "task") {
-        const r = await api<{ list: string }>(`/messages/${message.id}/task`, { method: "POST", body: JSON.stringify({ list: target, title, note, ...(due ? { due } : {}) }) });
+        const r = await api<{ list: string }>(`/messages/${message.id}/task`, { method: "POST", body: JSON.stringify({ list: target, title, note, ...(due ? { due } : {}), ...ncField(conn) }) });
         onDone(t("Task added to {list}", { list: r.list }));
       } else if (kind === "event") {
         const start = allDay ? startDay : new Date(`${startDay}T${startTime}`).toISOString();
         const end = allDay ? startDay : new Date(`${startDay}T${endTime}`).toISOString();
-        const r = await api<{ calendar: string }>(`/messages/${message.id}/event`, { method: "POST", body: JSON.stringify({ calendar: target, title, note, location, allDay, start, end }) });
+        const r = await api<{ calendar: string }>(`/messages/${message.id}/event`, { method: "POST", body: JSON.stringify({ calendar: target, title, note, location, allDay, start, end, ...ncField(conn) }) });
         onDone(t("Event added to {calendar}", { calendar: r.calendar }));
       } else {
-        const r = await api<{ conversation: string; url?: string }>(`/messages/${message.id}/talk`, { method: "POST", body: JSON.stringify({ token: target, note, includeText }) });
+        const r = await api<{ conversation: string; url?: string }>(`/messages/${message.id}/talk`, { method: "POST", body: JSON.stringify({ token: target, note, includeText, ...ncField(conn) }) });
         onDone(t("Shared to {conversation}", { conversation: r.conversation }), r.url); // "Open chat" opens the conversation at the shared message
       }
     } catch (e: any) { setErr(e.message); setBusy(false); }

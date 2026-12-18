@@ -270,7 +270,7 @@ impl Core {
         let changed = url != self.nextcloud().await?.url;
         self.set_setting(NEXTCLOUD_URL, Some(&url)).await?;
         if changed {
-            self.nextcloud_disconnect().await?;
+            self.nextcloud_disconnect_main().await?;
         }
         Ok(Nextcloud { url, name: Some(name) })
     }
@@ -312,10 +312,18 @@ impl Core {
         self.quick_compose().await
     }
 
-    /// Forgets the Nextcloud address and the connection to it.
+    /// Forgets the Nextcloud address and the connection to it. When other Nextclouds are connected, the first of them
+    /// becomes the main one (its address the one here).
     pub async fn forget_nextcloud(&self) -> Result<(), Error> {
-        self.nextcloud_disconnect().await?;
-        self.set_setting(NEXTCLOUD_URL, None).await
+        self.nextcloud_disconnect(None).await?;
+        let conns = self.nc_conns().await?;
+        if conns.iter().any(|c| c.main) {
+            return Ok(());
+        }
+        match conns.first() {
+            Some(c) => self.set_setting(NEXTCLOUD_URL, Some(c.link.base.trim_end_matches('/'))).await,
+            None => self.set_setting(NEXTCLOUD_URL, None).await,
+        }
     }
 }
 

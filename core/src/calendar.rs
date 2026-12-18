@@ -482,21 +482,35 @@ impl Core {
 
     // ---- the calendar view ----
 
-    /// `GET /api/calendar/calendars`
+    /// `GET /api/calendar/calendars`; `nextcloudId`: the connection a calendar on a connected Nextcloud is reached through
+    /// (its id), else null.
     pub async fn calendars(&self) -> Result<Value, Error> {
-        let rows: Vec<Value> = self
+        let rows: Vec<(Value, Option<String>)> = self
             .read(|db| {
                 db.prepare(&format!(
-                    "select c.id, c.name, c.color, c.enabled, c.read_only, a.name from dav_collections c join dav_accounts a on a.id = c.dav_account_id
+                    "select c.id, c.name, c.color, c.enabled, c.read_only, a.name, case when a.use_nextcloud then a.base_url end
+                     from dav_collections c join dav_accounts a on a.id = c.dav_account_id
                      where c.kind = 'calendar' and {EVENTS} order by a.created_at, a.rowid, ulower(c.name)"
                 ))?
                 .query_map([], |r| {
-                    Ok(json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "color": r.get::<_, String>(2)?, "enabled": r.get::<_, bool>(3)?,
-                        "readOnly": r.get::<_, bool>(4)?, "account": r.get::<_, String>(5)? }))
+                    Ok((
+                        json!({ "id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "color": r.get::<_, String>(2)?, "enabled": r.get::<_, bool>(3)?,
+                            "readOnly": r.get::<_, bool>(4)?, "account": r.get::<_, String>(5)? }),
+                        r.get::<_, Option<String>>(6)?,
+                    ))
                 })?
                 .collect()
             })
             .await?;
+        let conns = self.nc_conns().await?;
+        let rows = rows
+            .into_iter()
+            .map(|(mut v, url)| {
+                let nc = url.and_then(|u| conns.iter().find(|c| crate::cloud::under_link(&u, &c.link.base)).map(|c| c.id.clone()));
+                v["nextcloudId"] = json!(nc);
+                v
+            })
+            .collect();
         Ok(Value::Array(rows))
     }
 

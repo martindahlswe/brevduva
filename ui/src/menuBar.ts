@@ -4,7 +4,7 @@ import type { Folder } from "./api.ts";
 import { load as cload } from "./cache.ts";
 import type { CalEvent } from "./Calendar.tsx";
 import { desktop, type MenuBarAction, type MenuBarState } from "./embed.ts";
-import { useNc } from "./nc.ts";
+import { ncBaseUrls, useNc } from "./nc.ts";
 import { menuBarRange, menuBarState } from "./menuBarState.ts";
 
 /**
@@ -33,8 +33,8 @@ async function fetchEvents(): Promise<CalEvent[]> {
 export function useMenuBar(accounts: AccountSummary[], loaded: boolean, current: Folder[]): MenuBarFeed {
   const on = !!desktop?.setMenuBar;
   const nc = useNc();
-  const data = useRef({ inboxes: new Map<string, { f: Folder; at: number }>(), events: null as CalEvent[] | null, accounts, current, currentAt: 0, base: nc.baseUrl, loaded });
-  data.current.accounts = accounts; data.current.current = current; data.current.base = nc.baseUrl; data.current.loaded = loaded;
+  const data = useRef({ inboxes: new Map<string, { f: Folder; at: number }>(), events: null as CalEvent[] | null, accounts, current, currentAt: 0, base: ncBaseUrls(nc), loaded });
+  data.current.accounts = accounts; data.current.current = current; data.current.base = ncBaseUrls(nc); data.current.loaded = loaded;
   const sent = useRef({ json: "", at: 0 });
   const send = useRef(() => {});
   send.current = () => {
@@ -98,7 +98,7 @@ export function useMenuBar(accounts: AccountSummary[], loaded: boolean, current:
       desktop?.setMenuBar?.(null); sent.current = { json: "", at: 0 }; // signed out (the page shows no mail any more)
     };
   }, [on]);
-  useEffect(() => { if (on) send.current(); }, [on, nc.baseUrl]);
+  useEffect(() => { if (on) send.current(); }, [on, ncBaseUrls(nc).join(" ")]);
 
   return useRef<MenuBarFeed>({
     event: async (id) => {

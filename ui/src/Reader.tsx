@@ -14,7 +14,7 @@ import { SecurityBanner } from "./SecurityBanner.tsx";
 import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
-import { isKnownContact, ncBaseUrl, setKnownContact, useNc } from "./nc.ts";
+import { isKnownContact, ncBaseUrls, ncField, ncOfAccount, setKnownContact, useNc, type NcConn } from "./nc.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
@@ -97,7 +97,7 @@ function AutoFrame({ doc, recolorWith, sheet, onCannotRecolor }: { doc: string; 
         d?.addEventListener("click", async (e) => {
           const link = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
           // a Talk conversation on the user's own Nextcloud (a meeting link in the mail): in the Talk app chosen in the desktop app, else Talk on the web
-          if (link && !link.hasAttribute("data-ncmail-warn") && isTalkLink(link.href, ncBaseUrl())) { e.preventDefault(); openTalk(link.href, toast); return; }
+          if (link && !link.hasAttribute("data-ncmail-warn") && isTalkLink(link.href, ncBaseUrls())) { e.preventDefault(); openTalk(link.href, toast); return; }
           const a = (e.target as Element | null)?.closest?.("a[data-ncmail-warn]") as HTMLAnchorElement | null;
           if (!a) return;
           e.preventDefault();
@@ -146,8 +146,10 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const [details, setDetails] = useState(false);
   const nc = useNc();
   const vips = useVips();
-  // other Nextcloud apps (Tasks, Calendar, Talk), offered only when the Nextcloud has them
-  const integrations = useIntegrations(nc.connected);
+  // the Nextcloud of this message's account (none when it is set to none), and its other apps (Tasks, Calendar, Talk),
+  // offered only when that Nextcloud has them
+  const ncConn = ncOfAccount(nc, folder.accountId);
+  const integrations = useIntegrations(!!ncConn, ncConn);
   const ctxMenu = useContextMenu();
   const [showSource, setShowSource] = useState(false);
   const [makeFilter, setMakeFilter] = useState(false);
@@ -162,7 +164,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   const prefs = useReaderPrefs();
   const [receiptDone, setReceiptDone] = useState(false);
   useEffect(() => { setUnsubscribed(false); setReceiptDone(false); }, [m?.id]);
-  useEffect(() => { setKnown(null); if (expanded && m?.fromAddr && nc.connected) isKnownContact(m.fromAddr).then(setKnown).catch(() => {}); }, [expanded, m?.id, nc.connected]);
+  useEffect(() => { setKnown(null); if (expanded && m?.fromAddr && ncConn) isKnownContact(m.fromAddr).then(setKnown).catch(() => {}); }, [expanded, m?.id, !!ncConn]);
   useEffect(() => setSeen(item.seen), [item.seen]);
 
   useEffect(() => {
@@ -256,13 +258,13 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       toast({ message: t("Could not update the message: {error}", { error: e.message }), kind: "error" });
     }
   };
-  const saveToNc = async (folderPath: string) => {
+  const saveToNc = async (folderPath: string, to: NcConn | null) => {
     const pick = savePick!; setSavePick(null);
-    try { const r = await api<{ saved: string[] }>(`/messages/${m.id}/attachments/${pick.idx}/save-to-nextcloud`, { method: "POST", body: JSON.stringify({ folder: folderPath }) }); toast({ kind: "success", message: t("Saved to Nextcloud: {files}", { files: r.saved.join(", ") }) }); }
+    try { const r = await api<{ saved: string[] }>(`/messages/${m.id}/attachments/${pick.idx}/save-to-nextcloud`, { method: "POST", body: JSON.stringify({ folder: folderPath, ...ncField(to) }) }); toast({ kind: "success", message: t("Saved to Nextcloud: {files}", { files: r.saved.join(", ") }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const addContact = async () => {
-    try { await api("/nextcloud/contacts", { method: "POST", body: JSON.stringify({ name: m.fromName, email: m.fromAddr }) }); setKnown(true); setKnownContact(m.fromAddr); toast({ kind: "success", message: t("Added {who} to your Nextcloud contacts", { who: m.fromName || m.fromAddr }) }); }
+    try { await api("/nextcloud/contacts", { method: "POST", body: JSON.stringify({ name: m.fromName, email: m.fromAddr, ...ncField(ncConn) }) }); setKnown(true); setKnownContact(m.fromAddr); toast({ kind: "success", message: t("Added {who} to your Nextcloud contacts", { who: m.fromName || m.fromAddr }) }); }
     catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
   const isDraft = folder.specialUse === "\\Drafts";
@@ -280,7 +282,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
       { divider: true, label: "" },
       { label: t("Find messages from {who}", { who }), icon: "search", onClick: () => find(`from:${p.address}`) },
       { label: t("Find messages to {who}", { who }), icon: "search", onClick: () => find(`to:${p.address}`) },
-      ...(sender && nc.connected && known === false ? [{ label: t("Add to contacts"), icon: "user" as const, onClick: addContact }] : []),
+      ...(sender && ncConn && known === false ? [{ label: t("Add to contacts"), icon: "user" as const, onClick: addContact }] : []),
       vipMenuItem(vips, p, (message, error) => toast({ message, kind: error ? "error" : "success" })),
     ];
   };
@@ -469,25 +471,25 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         {pickSnooze && <PickTime title={t("Snooze until")} onPick={(d) => { setPickSnooze(false); snooze(d); }} onClose={() => setPickSnooze(false)} />}
         {showSource && <SourceModal messageId={m.id} onClose={() => setShowSource(false)} />}
         {makeFilter && <MakeFilter messageId={m.id} onClose={() => setMakeFilter(false)} />}
-        {toNc && <ToNextcloud kind={toNc} message={m} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: t("Open chat"), run: () => openTalk(open, toast) } } : {}) }); }} />}
-        {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={nc.connected ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> {t("Save to Nextcloud…")}</button> : undefined} />}
-        {savePick && <NcFilePicker mode="folder" title={t("Save {name} to Nextcloud", { name: savePick.label })} onPick={(p) => saveToNc(p[0]!)} onClose={() => setSavePick(null)} />}
+        {toNc && <ToNextcloud kind={toNc} message={m} conn={ncConn} onClose={() => setToNc(null)} onDone={(text, open) => { setToNc(null); toast({ kind: "success", message: text, ...(open ? { ttl: 10000, action: { label: t("Open chat"), run: () => openTalk(open, toast) } } : {}) }); }} />}
+        {preview !== null && <AttachmentPreview messageId={m.id} items={m.attachments.filter((x) => canPreview(x.contentType))} start={preview} onClose={() => setPreview(null)} extra={!!ncConn ? (a) => <button className="btn sm ghost" onClick={() => { setPreview(null); setSavePick({ idx: String(a.idx), label: a.filename }); }}><Icon name="cloud" size={14} /> {t("Save to Nextcloud…")}</button> : undefined} />}
+        {savePick && <NcFilePicker mode="folder" conn={ncConn} title={t("Save {name} to Nextcloud", { name: savePick.label })} onPick={(p, to) => saveToNc(p[0]!, to)} onClose={() => setSavePick(null)} />}
         {m.attachments.length > 0 && (
           <div className="attachments">
             {m.attachments.map((a) => (
               <span key={a.idx} className="att-chip" onContextMenu={(e) => ctxMenu(e, [
                 ...(canPreview(a.contentType) ? [{ label: t("Preview"), icon: "search" as const, onClick: () => setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)) }] : []),
                 { label: t("Download"), icon: "download", onClick: () => { window.location.href = `/api/messages/${m.id}/attachments/${a.idx}`; } },
-                ...(nc.connected ? [{ label: t("Save to Nextcloud…"), icon: "cloud" as const, onClick: () => setSavePick({ idx: String(a.idx), label: a.filename }) }] : []),
+                ...(ncConn ? [{ label: t("Save to Nextcloud…"), icon: "cloud" as const, onClick: () => setSavePick({ idx: String(a.idx), label: a.filename }) }] : []),
                 { label: t("Copy file name"), icon: "copy", onClick: () => { navigator.clipboard.writeText(a.filename); toast({ message: t("Copied {text}", { text: a.filename }) }); } },
               ])}>
                 {canPreview(a.contentType)
                   ? <a href={`/api/messages/${m.id}/attachments/${a.idx}`} title={t("Preview")} onClick={(e) => { e.preventDefault(); setPreview(m.attachments.filter((x) => canPreview(x.contentType)).findIndex((x) => x.idx === a.idx)); }}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>
                   : <a href={`/api/messages/${m.id}/attachments/${a.idx}`}><Icon name="paperclip" size={14} /> {a.filename} <span className="hint">{fmtSize(a.size)}</span></a>}
-                {nc.connected && <IconButton icon="cloud" size={14} label={t("Save {name} to Nextcloud…", { name: a.filename })} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })} />}
+                {!!ncConn && <IconButton icon="cloud" size={14} label={t("Save {name} to Nextcloud…", { name: a.filename })} onClick={() => setSavePick({ idx: String(a.idx), label: a.filename })} />}
               </span>
             ))}
-            {nc.connected && m.attachments.length > 1 && <button className="btn sm ghost" onClick={() => setSavePick({ idx: "all", label: t("all attachments") })}><Icon name="cloud" size={14} /> {t("Save all to Nextcloud…")}</button>}
+            {!!ncConn && m.attachments.length > 1 && <button className="btn sm ghost" onClick={() => setSavePick({ idx: "all", label: t("all attachments") })}><Icon name="cloud" size={14} /> {t("Save all to Nextcloud…")}</button>}
           </div>
         )}
       </div>
