@@ -5,7 +5,7 @@
 # with 7-Zip) and fails on a PostgreSQL program or library, or a Node binary.
 #   bash src-tauri/checks/bundle-contents.sh [bundle folder]
 set -euo pipefail
-bundle=${1:-target/release/bundle}
+bundle=${1:-${CARGO_TARGET_DIR:-target}/release/bundle}
 # a path part that is PostgreSQL's (its folder, programs or client library) or Node's binary
 bad='(^|[/\\])(postgres(ql)?|pg_ctl|initdb|libpq[^/\\]*|node|node\.exe)([/\\]|$)'
 found=0 checked=0
