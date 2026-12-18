@@ -232,7 +232,18 @@ export const EXACT: Record<string, string> = {
   "Not a shortcut: use Ctrl, Alt, ⌘ or the Windows key, with one other key": "Inte ett kortkommando: använd Ctrl, Alt, ⌘ eller Windows-tangenten med en annan tangent",
 
   // ---- filters (Sieve)
+  "Your filters were changed in Nextcloud Mail after you opened them here.": "Dina filter ändrades i Nextcloud Mail efter att du öppnade dem här.",
+  "Only the app's own filters can be saved through Nextcloud.": "Bara appens egna filter kan sparas via Nextcloud.",
+  "Save the filters to switch them on.": "Spara filtren för att slå på dem.",
+  "The mail server did not accept the filters.": "E-postservern godtog inte filtren.",
+  "Your Nextcloud's administrator sets up filters for this account. Ask them to switch Sieve on.": "Administratören för din Nextcloud ställer in filter för det här kontot. Be hen slå på Sieve.",
+  "Nextcloud Mail doesn't have this account.": "Nextcloud Mail har inte det här kontot.",
+  "Nextcloud Mail listed an account without an id.": "Nextcloud Mail listade ett konto utan id.",
+  "Filters go through Nextcloud, but Nextcloud is not connected.": "Filtren går via Nextcloud, men Nextcloud är inte anslutet.",
+  "Nextcloud Mail can't manage filters for this account.": "Nextcloud Mail kan inte hantera filter för det här kontot.",
   "Could not reach the Sieve server": "Kunde inte nå Sieve-servern",
+  "Lost the connection": "Anslutningen bröts",
+  "Nextcloud Mail could not connect to the mail server's Sieve service. Set it up in Nextcloud Mail: the account's settings › Sieve filter server.": "Nextcloud Mail kunde inte ansluta till e-postserverns Sieve-tjänst. Ställ in det i Nextcloud Mail: kontots inställningar › Sieve-filterserver.",
   "The Sieve server did not answer": "Sieve-servern svarade inte",
   "The Sieve server took too long to answer": "Sieve-servern tog för lång tid att svara",
   "The Sieve server sent a malformed literal": "Sieve-servern skickade ett felaktigt svar",
@@ -562,6 +573,10 @@ export const PATTERNS: [RegExp, string][] = [
 
   // ---- Sieve
   [/^Could not reach the Sieve server on (.+) \((.+)\)$/, "Kunde inte nå Sieve-servern på $1 ($2)"],
+  [/^Could not reach Nextcloud: (.+)$/, "Kunde inte nå Nextcloud: $1"],
+  [/^Nextcloud Mail answered (\d+) \((.+)\)\.$/, "Nextcloud Mail svarade $1 ($2)."],
+  [/^Nextcloud Mail answered (\d+)\.$/, "Nextcloud Mail svarade $1."],
+  [/^Nextcloud Mail could not switch on filters: (.+)\. Set it up in Nextcloud Mail: the account's settings › Sieve filter server\.$/, "Nextcloud Mail kunde inte slå på filter: $1. Ställ in det i Nextcloud Mail: kontots inställningar › Sieve-filterserver."],
   [/^Lost the connection to the Sieve server \((.+)\)$/, "Anslutningen till Sieve-servern bröts ($1)"],
   [/^The Sieve server refused (.+)$/, "Sieve-servern avvisade $1"],
 

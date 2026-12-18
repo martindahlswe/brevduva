@@ -17,6 +17,16 @@ All notable changes to Brevduva are documented here. The format follows
   Nextcloud, and Talk meeting links on any of them are recognised. With one Nextcloud everything looks as before.
   The database gets a list of Nextcloud connections and a choice per mail account; your existing connection moves into
   the list as the main one, so going back to 1.4 afterwards is not possible.
+- **Filters through Nextcloud when the mail server's filter service is blocked.** Some networks don't let Brevduva
+  reach the mail server's Sieve service (port 4190), while your Nextcloud can. If Nextcloud Mail has the same
+  account with filters (Sieve) switched on, Brevduva now reads and saves your filters and out-of-office reply through
+  it, and Settings › Filters says so with "Filters go through your Nextcloud". The filters still run on your mail
+  server. Brevduva tries the direct way first and uses Nextcloud only when the mail server can't be reached; under
+  Connection to the Sieve service you can choose "Only directly" or "Only through Nextcloud" instead. Filters and
+  out-of-office replies you made in Nextcloud Mail itself are kept. If the filters were changed in Nextcloud Mail
+  after you opened them here, nothing is overwritten: you choose to see their version or save yours. When Sieve is
+  switched off for the account in Nextcloud Mail, Settings offers to switch it on, with the login Nextcloud Mail
+  already has. Your mail password is never sent to Nextcloud. Needs the Mail app in your Nextcloud.
 
 ## [1.4.0] - 2026-12-18
 

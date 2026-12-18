@@ -79,6 +79,8 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/accounts/{id}/sieve", get(routes::sieve).put(routes::set_sieve))
         .route("/api/accounts/{id}/sieve/disable", post(routes::disable_sieve))
         .route("/api/accounts/{id}/sieve/connection", put(routes::set_sieve_connection))
+        .route("/api/accounts/{id}/sieve/route", put(routes::set_sieve_route))
+        .route("/api/accounts/{id}/sieve/nextcloud", post(routes::enable_nc_sieve))
         .route("/api/accounts/{id}/sieve/script", get(routes::sieve_script))
         // files of up to 30 MB, as NCMail allows (base64 in JSON)
         .route("/api/accounts/{id}/keys/import", post(routes::import_keys).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))

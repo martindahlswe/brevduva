@@ -1114,6 +1114,14 @@ pub(crate) async fn set_sieve_connection(State(app): Shared, Path(id): Path<Stri
     answer(app.core.set_sieve_connection(&id, input).await)
 }
 
+pub(crate) async fn set_sieve_route(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+    answer(app.core.set_sieve_route(&id, input).await)
+}
+
+pub(crate) async fn enable_nc_sieve(State(app): Shared, Path(id): Path<String>) -> Response {
+    answer(app.core.enable_nc_sieve(&id).await)
+}
+
 pub(crate) async fn sieve_script(State(app): Shared, Path(id): Path<String>) -> Response {
     answer(app.core.sieve_script(&id).await)
 }

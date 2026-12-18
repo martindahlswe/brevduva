@@ -5,8 +5,9 @@ import { load as cload } from "./cache.ts";
 import { useLabels } from "./labels.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, Skeleton, useDialog } from "./ui.tsx";
-import { Field, SECURITY_OPTIONS, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
+import { Field, SECURITY_OPTIONS, SaveBar, useRun, useSaved, useUnsaved } from "./settingsKit.tsx";
 import { N_, serverText, t, tNode, tn } from "./i18n.ts";
+import { fmtTime } from "./format.ts";
 
 type Cond = { field: string; op: string; value: string; header?: string };
 /** A rule to add, made from a message ("Make a filter from this message"); `n` tells one request from the next. */
@@ -14,7 +15,10 @@ export interface FilterDraft { n: number; name: string; match: "all" | "any"; co
 type Act = { type: string; value: string };
 interface Rule { id: string; name: string; enabled: boolean; match: "all" | "any"; conditions: Cond[]; actions: Act[] }
 interface Config { vacation: { enabled: boolean; subject: string; body: string; days: number; from?: string; to?: string }; rules: Rule[] }
-interface State { available: boolean; error?: string; connection: { host: string; port: number; security: string; separate: boolean; username: string }; config?: Config; oursActive?: boolean; hasOurs?: boolean; otherActive?: string; ownAddresses?: string[]; body?: boolean }
+/** Nextcloud Mail, for filters when the mail server's Sieve service can't be reached from here. */
+interface Nc { state?: "ok" | "sieve-off" | "no-account" | "not-connected" | "no-mail-app" | "failed" | "unknown"; host?: string; url?: string; error?: string; directError?: string; provisioned?: boolean; version?: string; ncFilters?: number; ncVacation?: boolean }
+type Route = "auto" | "direct" | "nextcloud";
+interface State { via?: "direct" | "nextcloud" | "none"; route?: Route; nc?: Nc; available: boolean; error?: string; connection: { host: string; port: number; security: string; separate: boolean; username: string }; config?: Config; oursActive?: boolean; hasOurs?: boolean; otherActive?: string; ownAddresses?: string[]; body?: boolean }
 
 // the second of each pair is shown, with t()
 const FIELDS: [string, string][] = [["from", N_("From")], ["to", N_("To")], ["cc", N_("Cc")], ["subject", N_("Subject")], ["list-id", N_("Mailing list")], ["header", N_("Other header…")], ["body", N_("Message text")], ["size", N_("Size")]];
@@ -46,6 +50,58 @@ function changes(cfg: Config | null, base: Config | null): { dirty: boolean; wha
     : { dirty: true, what: t("the filters"), message: t("You changed the filters but haven't saved them.") };
 }
 
+/** The filters as last loaded, per account: shown (and not changeable) while offline. */
+const cacheKey = (id: string) => `brevduva.filters.${id}`;
+const CHANGED = "Your filters were changed in Nextcloud Mail after you opened them here.";
+const openNcMail = (nc?: Nc) => { if (nc?.url) window.open(`${nc.url}/index.php/apps/mail/`, "_blank", "noopener"); };
+
+/** Where the filters are read and saved: a line at the top when it is through Nextcloud. */
+function RouteLine({ st }: { st: State }) {
+  if (st.via !== "nextcloud" || !st.nc) return null;
+  return (
+    <div className="note">
+      <div className="icon-label"><Icon name="cloud" size={16} /><b>{t("Filters go through your Nextcloud")}</b>{st.nc.host && <span className="chip on">{st.nc.host}</span>}</div>
+      <p className="hint">{st.route === "nextcloud"
+        ? t("Brevduva reads and saves your filters through Nextcloud Mail, as chosen under Connection to the Sieve service. They still run on your mail server, also while Brevduva is closed.")
+        : t("This computer can't reach your mail server's filter service (Sieve, port {port}), so Brevduva reads and saves your filters through Nextcloud Mail. They still run on your mail server, also while Brevduva is closed.", { port: st.connection.port })}</p>
+    </div>
+  );
+}
+
+/** When the filters can't be reached: what Nextcloud could do, and the one step that would make it work. */
+function NcHelp({ st, busy, onEnable, onRetry }: { st: State; busy: boolean; onEnable: () => void; onRetry: () => void }) {
+  const nc = st.nc;
+  if (!nc?.state || nc.state === "ok" || nc.state === "unknown") return null;
+  const open = nc.url ? <button className="btn" onClick={() => openNcMail(nc)}><Icon name="link" size={14} /> {t("Open Nextcloud Mail")}</button> : null;
+  const body = nc.state === "sieve-off" ? <>
+      <p>{tNode("Nextcloud Mail on {host} has this account, but filters (Sieve) are switched off for it there.", { host: <b>{nc.host}</b> })}</p>
+      {nc.provisioned
+        ? <p className="hint">{t("Your Nextcloud's administrator sets up filters for this account. Ask them to switch Sieve on.")}</p>
+        : <p className="hint">{t("Switch them on and Brevduva will manage your filters through Nextcloud. Nextcloud Mail then connects to the mail server's Sieve service with the login it already has for this account.")}</p>}
+      <div className="row">{!nc.provisioned && <button className="btn primary" disabled={busy} onClick={onEnable}>{busy ? t("Switching on…") : t("Switch on filters in Nextcloud Mail")}</button>}{open}</div>
+      {!nc.provisioned && <p className="field-hint">{t("Or do it yourself in Nextcloud Mail: the account's settings › Sieve filter server.")}</p>}
+    </> : nc.state === "no-account" ? <>
+      <p>{tNode("Nextcloud Mail on {host} doesn't have this account.", { host: <b>{nc.host}</b> })}</p>
+      <p className="hint">{t("Add this account in Nextcloud Mail and switch on its Sieve filter server there; Brevduva can then manage your filters through Nextcloud.")}</p>
+      <div className="row">{open}<button className="btn" disabled={busy} onClick={onRetry}>{t("Try again")}</button></div>
+    </> : nc.state === "not-connected" ? <>
+      <p>{t("If your Nextcloud has the Mail app and can reach your mail server, Brevduva can manage your filters through it instead.")}</p>
+      <div className="row"><button className="btn primary" onClick={() => window.dispatchEvent(new CustomEvent("brevduva:open-settings", { detail: { kind: "nextcloud" } }))}>{t("Connect Nextcloud")}</button></div>
+    </> : nc.state === "no-mail-app" ? <>
+      <p>{tNode("{host} doesn't have the Mail app, so filters can't go through it either.", { host: <b>{nc.host}</b> })}</p>
+      <p className="hint">{t("Ask whoever runs your Nextcloud to install Mail, or use a network that reaches your mail server.")}</p>
+    </> : <>
+      <p>{nc.error ? serverText(nc.error) : t("Nextcloud could not be reached.")}</p>
+      <div className="row"><button className="btn" disabled={busy} onClick={onRetry}>{t("Try again")}</button></div>
+    </>;
+  return (
+    <div className="note stack">
+      <div className="icon-label"><Icon name="cloud" size={16} /><b>{t("Through Nextcloud")}</b></div>
+      {body}
+    </div>
+  );
+}
+
 export function FilterSettings({ account, draft }: { account: AccountSummary; draft?: FilterDraft }) {
   const dialog = useDialog();
   const { labels } = useLabels(account.id);
@@ -56,31 +112,61 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
   const [script, setScript] = useState("");
   // what the server warned about when the filters were last saved (they are saved, but may not do all they seem to)
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [offline, setOffline] = useState<string | null>(null); // when the filters shown were loaded, while offline
+  const [conflict, setConflict] = useState(false);
+  const ncRun = useRun();
   const [conn, setConn] = useState({ host: "", port: 4190, security: "starttls", separate: false, username: "", password: "" });
   const { run, busy, note, setErr } = useRun();
+  const saved = useSaved();
   const connRun = useRun();
   const unsaved = changes(cfg, base);
   useUnsaved(unsaved.dirty, unsaved.what, unsaved.message);
 
   const load = async () => {
     const s = await api<State>(`/accounts/${account.id}/sieve`);
+    // offline (or Nextcloud and the mail server out of reach): the filters as last loaded, to look at
+    if (!s.available && !navigator.onLine) {
+      try {
+        const kept = JSON.parse(localStorage.getItem(cacheKey(account.id)) ?? "null") as { at: string; st: State } | null;
+        if (kept?.st?.config) { setSt(kept.st); setCfg(kept.st.config); setBase(kept.st.config); setOffline(kept.at); return; }
+      } catch { /* nothing kept */ }
+    }
+    setOffline(null); setConflict(false);
+    if (s.available && s.config) { try { localStorage.setItem(cacheKey(account.id), JSON.stringify({ at: new Date().toISOString(), st: s })); } catch { /* full */ } }
     setSt(s);
     setConn({ host: s.connection.host, port: s.connection.port, security: s.connection.security, separate: s.connection.separate, username: s.connection.username, password: "" });
     if (s.config) { setCfg(s.config); setBase(s.config); }
   };
   useEffect(() => {
+    const again = () => { load().catch(() => {}); };
+    window.addEventListener("online", again);
+    return () => window.removeEventListener("online", again);
+  }, [account.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
     load().catch((e) => setErr(e.message));
     cload<Folder[]>(`/accounts/${account.id}/folders`).then(setFolders).catch(() => {}); // the folder list only fills the "Move to folder" choices
   }, [account.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const save = async () => {
+  const save = async (over = false) => {
     if (cfg) {
       const bad = cfg.rules.find((r) => r.enabled && (r.conditions.some((c) => (c.op !== "exists" && !c.value.trim()) || (c.field === "header" && !HEADER_NAME.test(c.header ?? ""))) || r.actions.some((a) => (a.type === "move" || a.type === "label" || a.type === "forward") && !a.value.trim())));
       if (bad) { setErr(t("The rule “{name}” is not finished: fill in every condition (a header's name has no spaces or colon), and choose the folder, label or address for each action.", { name: bad.name || t("(unnamed)") })); return; }
       if (cfg.vacation.enabled && !cfg.vacation.body.trim()) { setErr(t("Write the message for the out-of-office reply, or switch it off.")); return; }
     }
-    setWarnings([]);
-    await run(async () => { const r = await api<{ script: string; warnings?: string[] }>(`/accounts/${account.id}/sieve`, { method: "PUT", body: json(cfg) }); setWarnings(r.warnings ?? []); if (script) setScript(r.script); await load(); }, t("Saved and switched on at your mail server"));
+    setWarnings([]); setConflict(false);
+    // through Nextcloud: saved only over the filters loaded here, unless the person chose to save over changes made there
+    const body = st?.via === "nextcloud" && !over ? { ...cfg, version: st.nc?.version } : cfg;
+    let clash = false;
+    const ok = await run(async () => {
+      try {
+        const r = await api<{ script: string; warnings?: string[] }>(`/accounts/${account.id}/sieve`, { method: "PUT", body: json(body) });
+        setWarnings(r.warnings ?? []); if (script) setScript(r.script); await load();
+      } catch (e) {
+        if (e instanceof Error && e.message === serverText(CHANGED)) { clash = true; setConflict(true); return; }
+        throw e;
+      }
+    });
+    if (ok && !clash) saved(st?.via === "nextcloud" ? t("Saved through Nextcloud and switched on at your mail server") : t("Saved and switched on at your mail server"));
   };
   const switchOff = async () => {
     if (await dialog.confirm({ title: t("Switch off your filters?"), message: t("Your rules and the out-of-office reply stop running on your mail server. They are kept, so you can switch them on again."), confirmLabel: t("Switch off"), danger: true }))
@@ -91,6 +177,12 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
     await api(`/accounts/${account.id}/sieve/connection`, { method: "PUT", body: json({ host: conn.host, port: conn.port, security: conn.security, useImapLogin: !conn.separate, username: conn.username, password: conn.password || undefined }) });
     setConn((c) => ({ ...c, password: "" })); await load();
   }, t("Connection saved"));
+  const setRoute = (route: Route) => connRun.run(async () => {
+    await api(`/accounts/${account.id}/sieve/route`, { method: "PUT", body: json({ route }) });
+    await load();
+  });
+  const enableNc = () => ncRun.run(async () => { await api(`/accounts/${account.id}/sieve/nextcloud`, { method: "POST" }); await load(); }, t("Filters are switched on in Nextcloud Mail"));
+  const retry = () => ncRun.run(load);
   // a rule made from a message: added (unsaved) to the end of the list, once, and shown
   const drafted = useRef(0);
   useEffect(() => {
@@ -101,8 +193,14 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
   }, [draft, cfg]);
   if (!st) return note ?? <Skeleton label={t("Connecting to your mail server…")} lines={4} />;
 
+  const route = st.route ?? "auto";
   const connForm = (
     <div className="form-grid g1">
+      <Field group label={t("Reach the filters")}>
+        <label className="check-row"><input type="radio" name="sieve-route" checked={route === "auto"} disabled={connRun.busy} onChange={() => setRoute("auto")} /><span>{t("Automatically")} <span className="field-hint">{t("Directly on the mail server; through Nextcloud Mail when the mail server can't be reached from here.")}</span></span></label>
+        <label className="check-row"><input type="radio" name="sieve-route" checked={route === "direct"} disabled={connRun.busy} onChange={() => setRoute("direct")} /><span>{t("Only directly")}</span></label>
+        <label className="check-row"><input type="radio" name="sieve-route" checked={route === "nextcloud"} disabled={connRun.busy} onChange={() => setRoute("nextcloud")} /><span>{t("Only through Nextcloud")} {st.nc?.host && <span className="field-hint">{t("Nextcloud Mail on {host}.", { host: st.nc.host })}</span>}</span></label>
+      </Field>
       <div className="form-grid g3 servers">
         <Field label={t("Server")}><input value={conn.host} placeholder={t("Same as your IMAP server")} onChange={(e) => setConn({ ...conn, host: e.target.value })} /></Field>
         <Field label={t("Port")}><input type="number" value={conn.port} onChange={(e) => setConn({ ...conn, port: Number(e.target.value) })} /></Field>
@@ -124,9 +222,17 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
     <div className="stack"><section className="card">
       <h3>{t("Filters are not available")}</h3>
       <p className="hint">{t("Filters and the out-of-office reply run on your mail server, using its Sieve service (ManageSieve, usually port 4190).")} {serverText(st.error)}</p>
-      {connForm}
-      <div><button className="btn" disabled={connRun.busy} onClick={saveConn}>{t("Try again")}</button></div>
-      {connRun.note}
+      <NcHelp st={st} busy={ncRun.busy} onEnable={enableNc} onRetry={retry} />
+      {ncRun.note}
+      {st.nc?.state && !["ok", "unknown"].includes(st.nc.state) ? (
+        <details className="manual"><summary><Icon name="chevronRight" size={14} />{t("Connection to the Sieve service")}</summary>
+          <div className="stack">{connForm}<div><button className="btn" disabled={connRun.busy} onClick={saveConn}>{t("Try again")}</button></div>{connRun.note}</div>
+        </details>
+      ) : <>
+        {connForm}
+        <div><button className="btn" disabled={connRun.busy} onClick={saveConn}>{t("Try again")}</button></div>
+        {connRun.note}
+      </>}
     </section></div>
   );
 
@@ -137,7 +243,13 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
 
   return (
     <div className="stack">
-      {st.otherActive && <div className="note warning">{tNode("Another filter script, {script}, is active on your mail server. Saving here switches it off and uses the rules below instead.", { script: <b>{st.otherActive}</b> })}</div>}
+      <RouteLine st={st} />
+      {offline && <div className="note warning icon-label"><Icon name="alert" size={16} /><span>{t("You're offline. These are your filters as they were at {time}; you can change them again once you're back online.", { time: fmtTime(new Date(offline)) })}</span></div>}
+      {st.via === "nextcloud" && st.nc?.ncVacation && <div className="note warning">{t("Nextcloud Mail's own out-of-office reply is also switched on for this account. Switch one of them off, or senders may get two replies.")}</div>}
+      {st.via === "nextcloud" && !!st.nc?.ncFilters && <p className="hint">{tn("Nextcloud Mail has {count} filter of its own for this account. It is kept, and runs after the rules here.", "Nextcloud Mail has {count} filters of its own for this account. They are kept, and run after the rules here.", st.nc.ncFilters)}</p>}
+      {st.otherActive && (st.via === "nextcloud"
+        ? <div className="note warning">{t("Your mail server's active filter script has rules that weren't made in Brevduva. Saving here replaces them with the rules below; Nextcloud Mail's own filters and out-of-office reply are kept.")}</div>
+        : <div className="note warning">{tNode("Another filter script, {script}, is active on your mail server. Saving here switches it off and uses the rules below instead.", { script: <b>{st.otherActive}</b> })}</div>)}
       <section className="card">
         <h3 className="icon-label">{t("Out of office")} {v.enabled && <span className="chip ok">{t("On")}</span>}</h3>
         <label className="check-row"><input type="checkbox" checked={v.enabled} onChange={(e) => setCfg({ ...cfg, vacation: { ...v, enabled: e.target.checked } })} /><span><b>{t("Reply automatically to people who write to me")}</b><span className="field-hint">{t("Each sender gets one reply every few days, and mailing lists and automated mail are skipped. It keeps working while this app is closed.")}</span></span></label>
@@ -204,6 +316,12 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       </section>
 
       {note}
+      {conflict && (
+        <div className="note warning stack" role="alert">
+          <span>{t("Your filters were changed in Nextcloud Mail after you opened them here. Nothing was saved.")}</span>
+          <div className="row"><button className="btn" disabled={busy} onClick={() => { setConflict(false); setErr(""); run(load); }}>{t("Show the changed filters")}</button><button className="btn danger" disabled={busy} onClick={() => save(true)}>{t("Save mine over them")}</button></div>
+        </div>
+      )}
       {warnings.length > 0 && (
         <div className="note warning" role="status">
           {t("Your mail server saved the filters, but warns that they may not work as written:")}
@@ -211,25 +329,25 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
         </div>
       )}
       {/* saved rules: switch them on (or off) and see the script; edits bring up the bar to save or discard them */}
-      {!unsaved.dirty && (
+      {!unsaved.dirty && !offline && (
         <div className="row">
           {!st.oursActive && <p className="hint full">{t("Your mail server isn't using these rules or the out-of-office reply yet.")}</p>}
-          {!st.oursActive && <button className="btn primary" disabled={busy} onClick={save}>{busy ? t("Saving…") : t("Switch on filters")}</button>}
+          {!st.oursActive && <button className="btn primary" disabled={busy} onClick={() => save()}>{busy ? t("Saving…") : t("Switch on filters")}</button>}
           {st.oursActive && <button className="btn" disabled={busy} onClick={switchOff}>{t("Switch off…")}</button>}
           <button className="btn link" onClick={toggleScript}>{script ? t("Hide the Sieve script") : t("Show the Sieve script")}</button>
         </div>
       )}
       {script && <pre className="source card">{script}</pre>}
       <details className="manual">
-        <summary><Icon name="chevronRight" size={14} />{t("Connection to the Sieve service")}</summary>
+        <summary><Icon name="chevronRight" size={14} />{t("Connection to the Sieve service")}<span className="field-hint summary-aside">{st.via === "nextcloud" ? t("through Nextcloud ({host})", { host: st.nc?.host ?? "" }) : t("directly ({server})", { server: `${st.connection.host}:${st.connection.port}` })}</span></summary>
         <div className="stack">
           {connForm}
           <div><button className="btn sm" disabled={connRun.busy} onClick={saveConn}>{t("Save connection")}</button></div>
           {connRun.note}
         </div>
       </details>
-      {unsaved.dirty && (
-        <SaveBar busy={busy} onDiscard={() => { setCfg(base); setErr(""); }} onSave={save}
+      {unsaved.dirty && !offline && (
+        <SaveBar busy={busy} onDiscard={() => { setCfg(base); setErr(""); setConflict(false); }} onSave={() => save()}
           saveLabel={st.oursActive ? t("Save") : t("Save and switch on")} />
       )}
     </div>

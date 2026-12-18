@@ -506,6 +506,7 @@ html:root .time-picker select { padding: 0 26px 0 10px; font-variant-numeric: ta
 .manual > summary::marker { content: ""; }
 .manual > summary::before, .manual[open] > summary::before { content: none; }
 .manual > summary .icon { transition: transform .15s; }
+.manual > summary .summary-aside { display: inline; font-weight: 400; margin-left: 4px; }
 .manual[open] > summary { margin-bottom: 10px; color: var(--c-text); }
 .manual[open] > summary .icon { transform: rotate(90deg); }
 .lookup-line { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--c-muted); }
