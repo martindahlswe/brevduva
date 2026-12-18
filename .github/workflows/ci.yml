@@ -130,9 +130,18 @@ jobs:
       - name: Rust and Tauri's command-line tool
         shell: bash
         run: |
-          # rustup's usual folder when the machine's PATH leaves it out (a self-hosted runner can lose it on an update)
+          # rustup when the machine's PATH leaves it out (a self-hosted runner can lose it on an update): its usual
+          # folders first, else installed for this user as on GitHub's runners
           if ! command -v rustup >/dev/null && [ "$RUNNER_OS" != Windows ]; then
-            d="${CARGO_HOME:-$HOME/.cargo}/bin"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
+            for d in "${CARGO_HOME:-$HOME/.cargo}/bin" /opt/homebrew/opt/rustup/bin /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$d/rustup" ]; then break; fi; d=
+            done
+            if [ -z "$d" ]; then
+              echo "rustup not found: installing it"
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+              d="${CARGO_HOME:-$HOME/.cargo}/bin"
+            fi
+            echo "rustup from $d"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
           fi
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
@@ -258,9 +267,18 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Rust
         run: |
-          # rustup's usual folder when the machine's PATH leaves it out (a self-hosted runner can lose it on an update)
+          # rustup when the machine's PATH leaves it out (a self-hosted runner can lose it on an update): its usual
+          # folders first, else installed for this user as on GitHub's runners
           if ! command -v rustup >/dev/null && [ "$RUNNER_OS" != Windows ]; then
-            d="${CARGO_HOME:-$HOME/.cargo}/bin"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
+            for d in "${CARGO_HOME:-$HOME/.cargo}/bin" /opt/homebrew/opt/rustup/bin /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$d/rustup" ]; then break; fi; d=
+            done
+            if [ -z "$d" ]; then
+              echo "rustup not found: installing it"
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+              d="${CARGO_HOME:-$HOME/.cargo}/bin"
+            fi
+            echo "rustup from $d"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
           fi
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
