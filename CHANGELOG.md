@@ -11,6 +11,13 @@ All notable changes to Brevduva are documented here. The format follows
 - **More columns can be resized.** Drag the divider beside the calendar list, the event panel, the task lists, a
   task's details, the address books, the contact list and the list in Settings to make them wider or narrower, as you
   already could for the folders and the message list. Each width is remembered; double-click a divider to put it back.
+- **The reader says when mail was forwarded to you from another address.** When another mailbox of yours passes its
+  mail on to the address you read in Brevduva (an Office 365 forwarding rule, say), a quiet line under the sender now
+  reads "Forwarded to you from name@other.example · replies go from you@example.com", so you can tell why the sender
+  wrote to a different address and which of your addresses a reply goes out from. It is told from what the
+  forwarding server writes in the message (Resent-From, Exchange's rule header, X-Forwarded-For), so mailing lists,
+  copies sent to you as Bcc and your own aliases don't get the line. Messages you have opened before get it the next
+  time you open them.
 
 ### Changed
 
@@ -20,6 +27,10 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Fixed
 
+- **Mail forwarded by an Office 365 rule is filed as mail from people.** Exchange marks every message a forwarding
+  rule passes on as automatically generated, so with the split inbox on, a colleague's mail forwarded from your other
+  mailbox was put with the notifications. Such mail is now sorted by its other headers, as if it had come straight
+  to you. Mail Brevduva fetched before keeps the tab it was given.
 - **Quiet hours show times the way you chose in Settings.** The From and to times under Notifications > Quiet hours
   used the system's clock, so they showed AM and PM even with a 24-hour time format. They are now picked as hour and
   minute (and AM or PM on a 12-hour clock) in the app's own time format, like every other time in Brevduva. The

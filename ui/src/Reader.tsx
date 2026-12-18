@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { load as cload, peek, patchCached } from "./cache.ts";
-import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit } from "./replies.ts";
+import { replyInit, forwardInit, forwardAsAttachmentInit, replyToListInit, senderFor } from "./replies.ts";
 import { allowImagesFrom, imagesAllowedFor, useReaderPrefs } from "./readerPrefs.ts";
 import { useIntegrations, type ToKind } from "./integrations.ts";
 import { api, can, folderPath, sortFolders, escapeHtml, fmtAddr, fmtSize, stripSubject, textToHtml, type BulkAction, type Folder, type MessageFull, type MessageItem } from "./api.ts";
@@ -423,6 +423,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
                 {known === false && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); addContact(); }}>{t("Add to contacts")}</button></>}
                 {m.unsubscribe && !unsubscribed && <>{" · "}<button className="btn link" onClick={(e) => { e.stopPropagation(); unsubscribe(); }}>{t("Unsubscribe")}</button></>}
               </div>
+              {m.forwardedFrom && <ForwardedLine from={m.forwardedFrom} replyFrom={senderFor(m, c.accounts, folder.accountId, folder).identity?.email} />}
               {(m.labels ?? []).length > 0 && <div className="reader-labels">{(m.labels ?? []).map((slug) => { const l = allLabels.find((x) => x.slug === slug); return <span key={slug} className="label-chip" style={labelChipStyle(l)}>{l?.name ?? slug}</span>; })}</div>}
               {details && (
                 <div className="sender-meta reader-details">
@@ -491,6 +492,17 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         )}
       </div>
     </article>
+  );
+}
+
+/** A server passed this on to you from someone else's address (your other mailbox's forwarding rule, say): from where,
+ *  and which of your addresses a reply goes out from, since it isn't the one the sender wrote to. */
+function ForwardedLine({ from, replyFrom }: { from: string; replyFrom?: string }) {
+  return (
+    <div className="sender-meta forwarded-line">
+      <Icon name="forward" size={12} /> {t("Forwarded to you from {address}", { address: from })}
+      {replyFrom && replyFrom.toLowerCase() !== from.toLowerCase() && <> · {t("replies go from {address}", { address: replyFrom })}</>}
+    </div>
   );
 }
 

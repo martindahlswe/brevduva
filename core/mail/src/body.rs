@@ -15,7 +15,7 @@ use crate::listunsub::{Unsubscribe, parse_list_post, parse_unsubscribe};
 use crate::mdn::{ReceiptRequest, parse_receipt_request};
 
 /// Bumped when the cached headers gain something; older cached bodies are parsed again.
-pub const HEADERS_VERSION: u32 = 7;
+pub const HEADERS_VERSION: u32 = 8;
 
 /// Pictures written into the HTML, in bytes, at most (a small message could name one picture thousands of times).
 const INLINE_BUDGET: usize = 20 * 1024 * 1024;
@@ -72,6 +72,9 @@ pub struct BodyHeaders {
     /// Signed or encrypted (S/MIME or OpenPGP): which kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secure: Option<String>,
+    /// A server forwarded or redirected this message here from this address ([`forwarded_for`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarded_for: Option<String>,
 }
 
 /// What a message's source parses into.
@@ -246,6 +249,20 @@ pub fn recipients_in_headers(block: &[u8]) -> (Vec<String>, Vec<String>) {
     (collect(&["delivered-to", "x-original-to", "envelope-to"]), collect(&["to", "cc"]))
 }
 
+/// The address a server forwarded or redirected this message from, when its headers say so: the newest Resent-From
+/// (RFC 5322 §3.6.6, which Exchange adds when a mailbox rule or forwarding passes a message on), else
+/// X-MS-Exchange-Inbox-Rules-Loop (the mailbox whose rule sent it), else X-Forwarded-For (Gmail and others put the
+/// forwarding address first). Mailing lists pass mail on too, but say so with List-Id: none for them. Whether the
+/// address is someone else's (not one of your own) is for the reader to tell.
+pub fn forwarded_for(lines: &[(String, String)]) -> Option<String> {
+    if header_values(lines, "list-id").iter().any(|v| !v.is_empty()) {
+        return None;
+    }
+    ["resent-from", "x-ms-exchange-inbox-rules-loop", "x-forwarded-for"]
+        .iter()
+        .find_map(|key| header_values(lines, key).iter().find_map(|v| emails_in(v).into_iter().next()))
+}
+
 /// The addresses in a header value, wherever they are (Delivered-To and the like are written in many ways).
 fn emails_in(v: &str) -> Vec<String> {
     v.split(|c: char| c.is_whitespace() || "<>\"',;".contains(c))
@@ -400,6 +417,7 @@ pub fn parse(raw: &[u8]) -> Body {
         received_spf,
         from_count: rh.all("From").map(|h| h.value().as_address().map_or(0, |a| a.mailboxes().count())).sum(),
         secure,
+        forwarded_for: forwarded_for(&lines),
     };
     Body { html: if html.is_empty() { None } else { Some(html) }, text: text.join("\n"), attachments, headers }
 }
@@ -429,6 +447,34 @@ pub fn attachments(raw: &[u8], which: Option<usize>) -> Option<Vec<Attachment>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn forwarded(head: &str) -> Option<String> {
+        parse(format!("{head}From: Erik Holm <erik@corp.example>\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nHello\r\n").as_bytes()).headers.forwarded_for
+    }
+
+    #[test]
+    fn a_server_forwarding_names_whom_it_came_from() {
+        // an Exchange mailbox rule redirecting to an outside address
+        let exchange = "Delivered-To: me@example.test\r\nTo: Sara <sara@partner.example>, Anna Lind <anna@corp.example>\r\n\
+            X-MS-Exchange-Inbox-Rules-Loop: anna@corp.example\r\nResent-From: <Anna@Corp.example>\r\nauto-submitted: auto-generated\r\n\
+            x-ms-exchange-generated-message-source: Mailbox Rules Agent\r\n";
+        assert_eq!(forwarded(exchange).as_deref(), Some("anna@corp.example"));
+        // only the rule's own header
+        assert_eq!(forwarded("X-MS-Exchange-Inbox-Rules-Loop: anna@corp.example\r\n").as_deref(), Some("anna@corp.example"));
+        // a generic server (Gmail-style): the original destination first
+        assert_eq!(forwarded("X-Forwarded-To: me@example.test\r\nX-Forwarded-For: jonas@old.example me@example.test\r\nTo: jonas@old.example\r\n").as_deref(), Some("jonas@old.example"));
+        // forwarded twice: the newest Resent-From (the topmost) is the hop that reached you
+        assert_eq!(forwarded("Resent-From: second@b.example\r\nResent-From: first@a.example\r\n").as_deref(), Some("second@b.example"));
+    }
+
+    #[test]
+    fn lists_and_plain_copies_are_not_forwards() {
+        // a mailing list passes mail on too, and says so
+        assert_eq!(forwarded("Resent-From: <dev@lists.example>\r\nList-Id: Developers <dev.lists.example>\r\nTo: dev@lists.example\r\n"), None);
+        // a Bcc (or an alias, a Sieve redirect) leaves no forwarding mark
+        assert_eq!(forwarded("Delivered-To: me@example.test\r\nTo: orders@shop.example\r\n"), None);
+        assert_eq!(forwarded("Return-Path: <SRS0=abc=XY=corp.example=erik@fwd.example>\r\nTo: other@corp.example\r\n"), None);
+    }
 
     #[test]
     fn recipients_from_a_header_block() {
