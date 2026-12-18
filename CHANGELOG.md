@@ -18,7 +18,8 @@ All notable changes to Brevduva are documented here. The format follows
   (optionally saying what you want to answer), make the text shorter, correct and clarify it, make it more formal or
   friendlier, or translate it. It works on the selected text, or on what you wrote above the signature. The model's
   text is shown first; nothing goes into the message until you choose "Use this". Messages get "Translate…" in their
-  More menu. Everything runs on this computer, like the summaries.
+  More menu. Everything runs on this computer, like the summaries. How good the text is depends on the model you
+  chose: the small default model writes good English, but its Swedish is rough, so read and correct it before sending.
 - **Sharing calendars, where the calendar server offers it.** On a Nextcloud (or another server that says it allows
   it), a calendar's menu has "Share…": share it with people and groups on the same server, each able to view or edit
   it, and publish it as a public read-only link, with its web page, an address to subscribe to and code to embed it.
