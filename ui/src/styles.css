@@ -192,7 +192,18 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .notify-folders summary::-webkit-details-marker { display: none; }
 .notify-folders[open] { flex-basis: 100%; }
 .notify-folders .check-sub { margin-left: 0; }
-.notify-quiet .seg { margin: 4px 0; }
+/* quiet hours: room between the times, the days and their labels, which sit above their rows */
+.notify-quiet { gap: 18px; margin-top: 14px; }
+.notify-quiet > div > .field-label { display: block; margin-bottom: 6px; }
+.notify-quiet .seg { margin: 0 0 6px; }
+.notify-quiet-times { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.notify-quiet-times .field-label { font-weight: 400; font-size: inherit; line-height: 1; }
+/* a time of day as hour, minute and AM/PM, in the app's time format (TimePicker.tsx) */
+.time-picker { display: inline-flex; align-items: center; gap: 4px; }
+html:root .time-picker select { padding: 0 26px 0 10px; font-variant-numeric: tabular-nums; }
+.time-picker-sep { color: var(--c-muted); }
+/* a field holding one: as wide as the picker, so a row wraps it onto its own line instead of squeezing it */
+.field.time-field, .task-due-row .field.time-field { flex: 0 0 auto; min-width: 0; }
 
 /* menus & toasts */
 .menu { position: relative; display: inline-flex; }

@@ -9,6 +9,7 @@ import { fmtShortDate, fmtTime } from "./format.ts";
 import { dueDay, dueLabel as dueLabelOf, priorityName, taskOrder } from "./extras.ts";
 import "./tasks.css";
 import { N_, fmtNumber, serverText, t, tn } from "./i18n.ts";
+import { TimePicker } from "./TimePicker.tsx";
 
 /**
  * Tasks: the task lists of your Nextcloud (Tasks) or any CalDAV server, next to Mail, Calendar and Contacts. The lists
@@ -269,8 +270,8 @@ function TaskDetail({ task, list, onChange, onDelete, onClose, onOpenMessage }: 
       <div className="row task-due-row">
         <label className="field"><span className="field-label">{t("Due")}</span>
           <input type="date" value={dueDate} disabled={ro} onChange={(e) => { setDueDate(e.target.value); saveDue(e.target.value, dueTime); }} /></label>
-        <label className="field"><span className="field-label">{t("Time")} <span className="field-hint">{t("(optional)")}</span></span>
-          <input type="time" value={dueTime} disabled={ro || !dueDate} onChange={(e) => { setDueTime(e.target.value); saveDue(dueDate, e.target.value); }} /></label>
+        <label className="field time-field"><span className="field-label">{t("Time")} <span className="field-hint">{t("(optional)")}</span></span>
+          <TimePicker label={t("Due time")} optional value={dueTime} disabled={ro || !dueDate} onChange={(v) => { setDueTime(v); saveDue(dueDate, v); }} /></label>
         <label className="field"><span className="field-label">{t("Priority")}</span>
           <select value={PRIORITIES.some(([p]) => p === task.priority) ? task.priority : task.priority <= 4 ? 1 : task.priority === 5 ? 5 : 9} disabled={ro} onChange={(e) => onChange({ priority: Number(e.target.value) })}>
             {PRIORITIES.map(([p, n]) => <option key={p} value={p}>{t(n)}</option>)}

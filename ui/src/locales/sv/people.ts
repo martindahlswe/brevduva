@@ -318,6 +318,7 @@ const sv: Catalogue = {
   "Title": "Titel",
   "Due": "Förfaller",
   "Time": "Tid",
+  "Due time": "Förfallotid",
   "(optional)": "(valfritt)",
   "Priority": "Prioritet",
   "None": "Ingen",

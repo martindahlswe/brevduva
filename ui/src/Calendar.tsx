@@ -24,6 +24,7 @@ import { keyedDebounce } from "./debounce.ts";
 import { daysBetween, mayDrag, moveBody, moveByDays, moveDates, moveTimed, othersOf, snap, type MoveScope } from "./calendarDrag.ts";
 import { setLastUndo } from "./undoStack.ts";
 import { N_, serverText, t, tn, tNode, useLang } from "./i18n.ts";
+import { TimePicker } from "./TimePicker.tsx";
 
 /**
  * The calendar: the events of the calendars connected under Settings > Calendars and contacts (Nextcloud or any CalDAV server),
@@ -1166,10 +1167,10 @@ function EventEditor({ event, init, calendars, onClose, onSaved }: { event?: Cal
           <div className="cal-when">
             <label className="field"><span className="field-label">{t("Starts")}</span>
               <span className="cal-dt"><input type="date" value={d.startDate} onChange={(e) => { const v = e.target.value; set({ startDate: v, ...(d.endDate < v ? { endDate: v } : {}) }); }} required />
-                {!d.allDay && <input type="time" value={d.startTime} onChange={(e) => set({ startTime: e.target.value })} required />}</span></label>
+                {!d.allDay && <TimePicker label={t("Start time")} value={d.startTime} onChange={(startTime) => set({ startTime })} />}</span></label>
             <label className="field"><span className="field-label">{t("Ends")}</span>
               <span className="cal-dt"><input type="date" value={d.endDate} min={d.startDate} onChange={(e) => set({ endDate: e.target.value })} required />
-                {!d.allDay && <input type="time" value={d.endTime} onChange={(e) => set({ endTime: e.target.value })} required />}</span></label>
+                {!d.allDay && <TimePicker label={t("End time")} value={d.endTime} onChange={(endTime) => set({ endTime })} />}</span></label>
           </div>
           <div className="form-grid g2">
             <label className="field"><span className="field-label">{t("Repeats")}</span>

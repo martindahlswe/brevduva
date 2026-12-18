@@ -62,6 +62,12 @@ export const fmtTimeRange = (a: Date, b: Date) => {
 export const fmtHour = (h: number) => dtf(uses12h() ? { hour: "numeric" } : TIME).format(new Date(2000, 0, 1, h));
 /** Whether the chosen convention uses a 12-hour clock. */
 export const uses12h = () => dtf(TIME).resolvedOptions().hour12 === true;
+/** The words for before and after noon on the chosen 12-hour clock: ["AM", "PM"] in English. */
+export const dayPeriods = (): [string, string] => {
+  const f = dtf({ hour: "numeric", hourCycle: "h12" });
+  const word = (h: number) => f.formatToParts(new Date(2000, 0, 1, h)).find((p) => p.type === "dayPeriod")?.value ?? (h < 12 ? "AM" : "PM");
+  return [word(9), word(21)];
+};
 /** "Monday 7 December 2026" or "Monday, December 7, 2026". */
 export const fmtLongDay = (d: Date) => dtf({ weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(d);
 /** "December 2026". */
