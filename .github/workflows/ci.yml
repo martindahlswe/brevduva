@@ -130,6 +130,19 @@ jobs:
       - name: Rust and Tauri's command-line tool
         shell: bash
         run: |
+          # rustup when the machine's PATH leaves it out (a self-hosted runner can lose it on an update): its usual
+          # folders first, else installed for this user as on GitHub's runners
+          if ! command -v rustup >/dev/null && [ "$RUNNER_OS" != Windows ]; then
+            for d in "${CARGO_HOME:-$HOME/.cargo}/bin" /opt/homebrew/opt/rustup/bin /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$d/rustup" ]; then break; fi; d=
+            done
+            if [ -z "$d" ]; then
+              echo "rustup not found: installing it"
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+              d="${CARGO_HOME:-$HOME/.cargo}/bin"
+            fi
+            echo "rustup from $d"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
+          fi
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.13.0
@@ -141,6 +154,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Cargo's bin folder holds rustup itself: cleaning it before a save deletes rustup on a machine kept between jobs
+          cache-bin: "false"
       - run: pnpm build
       - name: The packages (unsigned, with the checks' hooks of the bench feature, so the start check uses this build)
         shell: bash
@@ -254,12 +269,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Rust
         run: |
+          # rustup when the machine's PATH leaves it out (a self-hosted runner can lose it on an update): its usual
+          # folders first, else installed for this user as on GitHub's runners
+          if ! command -v rustup >/dev/null && [ "$RUNNER_OS" != Windows ]; then
+            for d in "${CARGO_HOME:-$HOME/.cargo}/bin" /opt/homebrew/opt/rustup/bin /opt/homebrew/bin /usr/local/bin; do
+              if [ -x "$d/rustup" ]; then break; fi; d=
+            done
+            if [ -z "$d" ]; then
+              echo "rustup not found: installing it"
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+              d="${CARGO_HOME:-$HOME/.cargo}/bin"
+            fi
+            echo "rustup from $d"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
+          fi
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
       - name: The Rust build from main's last run (only main saves it; a pull request starts from main's)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Cargo's bin folder holds rustup itself: cleaning it before a save deletes rustup on a machine kept between jobs
+          cache-bin: "false"
       - name: The test stack's mail servers
         # Docker Hub now and then refuses a pull for a moment: three tries
         run: |

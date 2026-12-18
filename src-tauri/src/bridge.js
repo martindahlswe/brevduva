@@ -134,9 +134,9 @@
     value: Object.freeze({
       onNavigate: (fn) => listen("brevduva:navigate", fn),
       ready: () => { invoke("bridge_ready"); },
-      openTalk: (url) => invoke("open_talk", { url }),
+      openTalk: (url, pick) => invoke("open_talk", { url, pick: pick?.app ?? null, remember: !!pick?.remember }),
       talkApps: () => invoke("talk_apps"),
-      setTalkApp: (app) => invoke("set_talk_app", { app }),
+      setTalkApp: (app) => invoke("set_talk_app", { choice: app ?? null }),
       native: __NATIVE__,
       setNativeLook: (on) => { invoke("set_native_look", { on: !!on }); },
       onAccent: (fn) => listen("brevduva:accent", fn),

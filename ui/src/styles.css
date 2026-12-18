@@ -554,6 +554,9 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 .dialog-foot .dialog-cancel-apart { margin-right: auto; }
 .dialog-message { color: var(--c-muted); line-height: 1.45; white-space: pre-line; }
 .dialog-foot { justify-content: flex-end; flex-wrap: wrap; }
+/* "Open this conversation in…" (TalkAppAsk.tsx): one full-width button per app */
+.talk-choice { display: grid; gap: 8px; margin-top: 4px; }
+.talk-choice .btn { justify-content: flex-start; }
 .from-row, .rcpt-row { display: grid; grid-template-columns: 56px 1fr; align-items: center; gap: 8px; }
 .from-row > .hint, .rcpt-row > .hint { font-size: 13px; }
 .rcpt-row.top { align-items: start; } .rcpt-row.top > .hint { padding-top: 8px; }

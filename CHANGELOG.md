@@ -29,6 +29,19 @@ All notable changes to Brevduva are documented here. The format follows
   card: keep the last 30 days (as before), 3 months, a year or all synced mail, and whether messages with large attachments
   are kept too.
 
+## [1.5.1] - 2026-12-18
+
+### Fixed
+
+- **Talk meetings and chats open in Hubbub or Nextcloud Talk again.** Since the move to Tauri (0.12.0) Join meeting,
+  "Open chat" and Talk links in mail always opened in the browser, and Settings › Nextcloud said neither app was
+  installed even when one was. Brevduva again finds Hubbub (which opens at the conversation itself) and the Nextcloud
+  Talk desktop app. Nextcloud Talk still can't be opened at a conversation by another app, so Brevduva starts it (or
+  brings it forward) and copies the conversation's link to paste into any chat there; where the link can't be copied
+  (Linux without wl-copy, xclip or xsel), the message has a Copy link button. With both apps installed Brevduva asks
+  which one, with "Always use this app"; the choice can be changed under Settings › Nextcloud. With neither, Talk
+  opens in the browser as before.
+
 ## [1.5.0] - 2026-12-18
 
 ### Added
@@ -1248,7 +1261,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.1
 [1.5.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.0
 [1.4.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.4.0
 [1.3.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.9

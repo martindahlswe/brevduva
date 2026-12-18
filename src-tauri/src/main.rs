@@ -26,6 +26,7 @@ mod safestorage;
 mod service;
 mod smart;
 mod spotlight;
+mod talkapps;
 mod tray;
 mod updater;
 
@@ -349,26 +350,59 @@ fn spike_log(webview: tauri::WebviewWindow, msg: String) {
     }
 }
 
-/// Phase 1 ports talk.ts (Hubbub, Nextcloud Talk); the spike opens the link in the browser.
+/// A Talk conversation link (a meeting, a chat a mail was shared to): opened in Hubbub, Nextcloud Talk or the browser
+/// (talkapps.rs). `app` is what the person picked when asked, `remember` whether that sticks. The answer is
+/// `{ app, copied? }`, or `{ ask: true }` when both apps are installed and nothing says which: the page asks, then calls
+/// again with the pick.
 #[tauri::command]
-fn open_talk(url: String) -> Value {
-    match Url::parse(&url) {
-        Ok(u) if u.scheme() == "https" => {
-            let _ = open::that_detached(u.as_str());
-            json!({ "app": "web" })
+async fn open_talk(app: AppHandle, url: String, pick: Option<String>, remember: Option<bool>) -> Result<Value, String> {
+    let Some(link) = talkapps::talk_url(&url) else { return Ok(json!({ "app": Value::Null })) };
+    let picked = pick.as_deref().and_then(talkapps::TalkApp::parse);
+    tauri::async_runtime::spawn_blocking(move || {
+        let apps = talkapps::detect();
+        let saved = saved_talk_app(&app);
+        match talkapps::decide(&apps, saved, picked) {
+            talkapps::Decision::Ask => Ok(json!({ "ask": true })),
+            talkapps::Decision::Open(chosen) => {
+                if remember == Some(true) && picked == Some(chosen) {
+                    write_config(&app, "talkApp", json!(chosen.name()));
+                }
+                talkapps::open_in(chosen, &link, &apps)
+            }
         }
-        _ => json!({ "app": Value::Null }),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-fn talk_apps() -> Value {
-    json!({ "hubbub": false, "talk": Value::Null, "choice": Value::Null })
+fn saved_talk_app(app: &AppHandle) -> Option<talkapps::TalkApp> {
+    read_config(app)["talkApp"].as_str().and_then(talkapps::TalkApp::parse)
 }
 
+/// Which apps are installed, and the one saved (Settings > Nextcloud > Nextcloud Talk).
 #[tauri::command]
-fn set_talk_app(app: Option<String>) {
-    let _ = app;
+async fn talk_apps(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let apps = talkapps::detect();
+        json!({ "hubbub": apps.hubbub, "talk": apps.talk, "choice": saved_talk_app(&app).map(talkapps::TalkApp::name) })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Saves where conversations open; none (null, or anything else) asks again.
+#[tauri::command]
+fn set_talk_app(app: AppHandle, choice: Option<String>) {
+    let chosen = choice.as_deref().and_then(talkapps::TalkApp::parse);
+    update_config(&app, |config| {
+        match chosen {
+            Some(a) => config["talkApp"] = json!(a.name()),
+            None => {
+                config.as_object_mut().map(|o| o.remove("talkApp"));
+            }
+        }
+        true
+    });
 }
 
 #[tauri::command]
