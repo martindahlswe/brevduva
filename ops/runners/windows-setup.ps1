@@ -104,9 +104,11 @@ Set-ItemProperty $winlogon -Name DefaultUserName -Value 'runner'
 Set-ItemProperty $winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME
 Set-ItemProperty $winlogon -Name DefaultPassword -Value $pw
 $pw = $null; $bytes = $null
-New-Item -Force 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' | Out-Null
+# (New-Item -Force would empty a key that is there: only make the ones missing)
+foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System', 'HKLM:\SOFTWARE\Microsoft\ServerManager') {
+  if (-not (Test-Path $k)) { New-Item $k | Out-Null }
+}
 Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name DisableCAD -Value 1 -Type DWord
-New-Item -Force 'HKLM:\SOFTWARE\Microsoft\ServerManager' | Out-Null
 Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Name DoNotOpenServerManagerAtLogon -Value 1 -Type DWord
 # the jobs install toolchains and fill Cargo's cache
 icacls C:\rust /grant 'runner:(OI)(CI)M' /T /Q | Out-Null
