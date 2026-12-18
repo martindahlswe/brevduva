@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-18
+
 ### Fixed
 
 - **Talk meetings and chats open in Hubbub or Nextcloud Talk again.** Since the move to Tauri (0.12.0) Join meeting,
@@ -1236,7 +1238,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.1
 [1.5.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.0
 [1.4.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.4.0
 [1.3.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.9

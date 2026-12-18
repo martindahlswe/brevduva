@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.11.1",
