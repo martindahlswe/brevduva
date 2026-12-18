@@ -507,7 +507,14 @@ impl Core {
     /// unknown id is already gone.
     pub async fn remove_account(&self, id: &str) -> Result<(), Error> {
         let (store, id) = (self.store.clone(), id.to_string());
-        blocking(move || store.with(|c| c.execute("delete from accounts where id = ?1", [&id]))).await?.map_err(store::StoreError::from)?;
+        blocking(move || {
+            store.with(|c| {
+                c.execute("delete from settings where key = ?1", [crate::sync::prefix_key(&id)])?;
+                c.execute("delete from accounts where id = ?1", [&id])
+            })
+        })
+        .await?
+        .map_err(store::StoreError::from)?;
         self.reconcile_idle().await;
         // its mail leaves Spotlight too
         self.spotlight_wake().notify_one();

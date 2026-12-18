@@ -121,6 +121,8 @@ pub enum Waited {
 pub struct Notifier {
     s: AclSession,
     filter: String,
+    /// Where it signed in: [`Notifier::refresh`] signs in again.
+    server: Server,
 }
 
 /// The change a line announces, if any.
@@ -132,7 +134,15 @@ pub fn change_of(line: &str) -> Option<Change> {
     match w.get(1).map(|x| x.to_ascii_uppercase()).as_deref() {
         Some("STATUS") => {
             let name = w.get(2)?;
-            Some(Change::Folder(if name.eq_ignore_ascii_case("INBOX") { "INBOX".into() } else { utf7::decode(name) }))
+            // Dovecot 2.3 names a folder with letters such as å, ä, ö in its plain UTF-8 here (a literal), not in the
+            // modified UTF-7 that LIST uses: that is already the name Brevduva keeps
+            Some(Change::Folder(if name.eq_ignore_ascii_case("INBOX") {
+                "INBOX".into()
+            } else if name.is_ascii() {
+                utf7::decode(name)
+            } else {
+                name.clone()
+            }))
         }
         Some("LIST") | Some("LSUB") => Some(Change::Folders),
         Some("OK") | Some("NO") if w.get(2).is_some_and(|c| c.eq_ignore_ascii_case("[NOTIFICATIONOVERFLOW]")) => Some(Change::Overflow),
@@ -172,7 +182,7 @@ impl Notifier {
         }
         for filter in filters(&shared) {
             match s.run(&[&filter]).await {
-                Ok(_) => return Ok(Some(Notifier { s, filter })),
+                Ok(_) => return Ok(Some(Notifier { s, filter, server: server.clone() })),
                 Err(ImapError::Refused(_)) => continue,
                 Err(e) => return Err(e),
             }
@@ -181,9 +191,17 @@ impl Notifier {
         Ok(None)
     }
 
-    /// Sets NOTIFY again: folders made since the last time are watched too.
+    /// Sets NOTIFY again, on a new connection: folders made since the last time are watched too. Not on this one:
+    /// Dovecot 2.3 takes a second NOTIFY SET on a connection, but from then on tells of new mail only at its own
+    /// 30-second check, not at once.
     pub async fn refresh(&mut self) -> Result<(), ImapError> {
-        self.s.run(&[&self.filter]).await.map(|_| ())
+        match Notifier::open(&self.server).await? {
+            Some(n) => {
+                std::mem::replace(self, n).logout().await;
+                Ok(())
+            }
+            None => Err(ImapError::Refused(format!("The {WHAT} no longer announces changes (NOTIFY)."))),
+        }
     }
 
     /// How changes are being asked for (for the status line): "personal" or "subscribed".
@@ -292,6 +310,9 @@ mod tests {
         assert_eq!(change_of("* STATUS inbox (MESSAGES 1)"), Some(Change::Folder("INBOX".into())));
         assert_eq!(change_of("* STATUS \"Lists/Rust users\" (MESSAGES 3)"), Some(Change::Folder("Lists/Rust users".into())));
         assert_eq!(change_of("* STATUS Kvitton/R&AOQ-kningar (MESSAGES 3)"), Some(Change::Folder("Kvitton/Räkningar".into())));
+        // Dovecot 2.3 sends a name with å, ä, ö as a literal in plain UTF-8 (`* STATUS {19}`), which the line client
+        // puts in the line: it is the folder's name as kept, not decoded again
+        assert_eq!(change_of("* STATUS \"INBOX.Kunder åäö\" (MESSAGES 1 UIDNEXT 2 UNSEEN 1)"), Some(Change::Folder("INBOX.Kunder åäö".into())));
         assert_eq!(change_of("* LIST () \"/\" NewFolder"), Some(Change::Folders));
         assert_eq!(change_of("* OK Still here"), None);
         // the server had too many changes to announce and stopped (RFC 5465 §5.8)
@@ -322,23 +343,33 @@ mod tests {
         assert!(filters(&ns)[0].ends_with(r#"(subtree ("Delade mappar &AOQ-") (MessageNew MessageExpunge FlagChange))"#), "{}", filters(&ns)[0]);
     }
 
-    /// After an overflow the wait reports it, so every folder is caught up and NOTIFY set again.
+    /// After an overflow the wait reports it, so every folder is caught up and NOTIFY set again: on a new connection
+    /// (Dovecot 2.3 announces late after a second NOTIFY SET on one), the old one signed out.
     #[tokio::test]
-    async fn an_overflow_is_reported() {
-        let port = scripted(vec![
+    async fn an_overflow_is_reported_and_notify_set_on_a_new_connection() {
+        let first = vec![
             ("LOGIN", vec!["{tag} OK in"]),
             ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE NOTIFY", "{tag} OK done"]),
             ("NOTIFY SET (personal (MessageNew MessageExpunge FlagChange MailboxName", vec!["{tag} OK set"]),
             ("IDLE", vec!["+ idling", "* STATUS Archive (MESSAGES 2)", "* OK [NOTIFICATIONOVERFLOW] Too many events"]),
             ("DONE", vec!["{tag} OK Idle completed"]),
-            ("NOTIFY SET (personal", vec!["{tag} OK set"]),
-        ])
-        .await;
+            ("LOGOUT", vec!["* BYE", "{tag} OK"]),
+        ];
+        let second = vec![
+            ("LOGIN", vec!["{tag} OK in"]),
+            ("CAPABILITY", vec!["* CAPABILITY IMAP4rev1 IDLE NOTIFY", "{tag} OK done"]),
+            ("NOTIFY SET (personal (MessageNew MessageExpunge FlagChange MailboxName", vec!["{tag} OK set"]),
+            ("IDLE", vec!["+ idling", "* STATUS Projects (MESSAGES 1)"]),
+            ("DONE", vec!["{tag} OK Idle completed"]),
+        ];
+        let port = crate::scripted::scripted_each("* OK [CAPABILITY IMAP4rev1] ready", vec![first, second]).await;
         let mut n = Notifier::open(&server(port)).await.unwrap().expect("NOTIFY");
         let stop = tokio::sync::Notify::new();
         let w = n.wait(Duration::from_secs(5), &stop).await.unwrap();
         assert!(matches!(&w, Waited::Changed(c) if c.contains(&Change::Overflow)), "{w:?}");
         n.refresh().await.unwrap();
+        let w = n.wait(Duration::from_secs(5), &stop).await.unwrap();
+        assert_eq!(w, Waited::Changed(vec![Change::Folder("Projects".into())]));
     }
 
     /// The test stack's Dovecot: NOTIFY with the shared namespaces is accepted.
@@ -453,18 +484,22 @@ mod live {
         assert!(sent.lock().unwrap().iter().any(|l| l.contains(" AUTHENTICATE PLAIN ")));
         println!("NOTIFY set with: {}", n.filter);
         let stop = tokio::sync::Notify::new();
-        let add = async {
+        let add = || async {
             tokio::time::sleep(Duration::from_millis(300)).await;
             let mut a = crate::imap::Session::open(&server).await.unwrap();
             let msg = b"From: a@example.test\r\nTo: u52@example.test\r\nSubject: notify check\r\nMessage-ID: <notify-check@example.test>\r\n\r\nhello\r\n";
             a.append("INBOX", &[], msg).await.unwrap();
             a.logout().await;
         };
-        let (w, ()) = tokio::join!(n.wait(Duration::from_secs(10), &stop), add);
+        let (w, ()) = tokio::join!(n.wait(Duration::from_secs(10), &stop), add());
         let w = w.unwrap();
         println!("heard: {w:?}");
         assert!(matches!(&w, Waited::Changed(c) if c.contains(&Change::Folder("INBOX".into()))), "{w:?}");
+        // NOTIFY set again (as after a folder is made): the next message is still heard at once, not at Dovecot's
+        // 30-second check
         n.refresh().await.unwrap();
+        let (w, ()) = tokio::join!(n.wait(Duration::from_secs(5), &stop), add());
+        assert!(matches!(&w.unwrap(), Waited::Changed(c) if c.contains(&Change::Folder("INBOX".into()))));
         n.logout().await;
     }
 }

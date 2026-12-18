@@ -146,12 +146,17 @@ test("folders: in English the server's own names (but always \"Inbox\"), in Swed
   assert.equal(folderPath(sent), "Sent Items");
   assert.equal(folderPath(inbox), "Inbox");
   assert.equal(folderPath(nested), "INBOX/Junk");
+  // on a server that keeps every folder under "INBOX." the prefix is the top, not part of the path
+  const underPrefix = { name: "Acme", path: "INBOX.Customers.Acme", delimiter: ".", specialUse: null, prefix: "INBOX." };
+  assert.equal(folderPath(underPrefix), "Customers/Acme");
+  assert.equal(folderPath({ ...nested, prefix: "INBOX." }), "Junk");
   setLangOverride("sv");
   try {
     assert.equal(folderName(sent), t("Sent"));
     assert.notEqual(folderName(sent), "Sent Items");
     assert.equal(folderName(inbox), t("Inbox"));
     assert.equal(folderPath(sent), t("Sent"));
+    assert.equal(folderPath({ ...nested, prefix: "INBOX." }), t("Junk"));
     assert.equal(folderName({ ...sent, name: "Mina skickade" }), "Mina skickade");
   } finally { setLangOverride(null); }
 });

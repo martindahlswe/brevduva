@@ -102,3 +102,32 @@ test("a drop counts only for this window's own folder drag", () => {
   endFolderDrag();
   assert.equal(droppedFolder((t) => (t === FOLDER ? work.id : "")), null);
 });
+
+test("a server that keeps every folder under \"INBOX.\" (Courier, Cyrus): the prefix is the top level", () => {
+  const p = (path: string, more: Partial<MovableFolder> = {}): MovableFolder =>
+    f(path, { delimiter: ".", name: path.split(".").pop()!, prefix: "INBOX.", accountId: "c1", ...more });
+  const pInbox = f("INBOX", { delimiter: ".", specialUse: "\\Inbox", name: "INBOX", accountId: "c1" });
+  const pTrash = p("INBOX.Trash", { specialUse: "\\Trash" });
+  const pArchive = p("INBOX.Archive", { specialUse: "\\Archive" });
+  const pCustomers = p("INBOX.Customers");
+  const pAcme = p("INBOX.Customers.Acme");
+  const pBeta = p("INBOX.Beta");
+  const list = [pInbox, pTrash, pArchive, pCustomers, pAcme, pBeta];
+  // a folder right under the prefix is at the top, not inside Inbox
+  assert.equal(parentPath(pCustomers), null);
+  assert.equal(parentPath(pAcme), "INBOX.Customers");
+  assert.equal(whyNotMoveTo(pCustomers, null, list), "same");
+  assert.equal(whyNotMoveTo(pAcme, null, list), null);
+  assert.equal(whyNotMoveTo(pBeta, pCustomers, list), null);
+  assert.equal(whyNotMoveTo(pBeta, pArchive, list), null);
+  // a folder put in Inbox would land at the top, so Inbox is not offered as a place of its own
+  assert.equal(whyNotMoveTo(pAcme, pInbox, list), "special-target");
+  assert.ok(!moveTargets(pAcme, list).some((x) => x.path === "INBOX"));
+  // a name already at the top is taken there
+  const pAcmeTop = p("INBOX.Acme");
+  assert.equal(whyNotMoveTo(pAcme, null, [...list, pAcmeTop]), "taken");
+  // a server whose Inbox does hold folders ("INBOX/Work", no prefix) keeps Inbox as a place
+  const work2 = f("INBOX/Work", { accountId: "c2" }), inbox2 = f("INBOX", { specialUse: "\\Inbox", name: "INBOX", accountId: "c2" });
+  assert.equal(parentPath(work2), "INBOX");
+  assert.equal(whyNotMoveTo(f("Other", { accountId: "c2" }), inbox2, [inbox2, work2]), null);
+});

@@ -9,44 +9,10 @@ import { Icon, folderIcon } from "./icons.tsx";
 import { IconButton, useDialog, useToast, type MenuItem } from "./ui.tsx";
 import { BULK, MESSAGE, droppedMail, endMailDrag, mailDropAllowedIn } from "./mailDrag.ts";
 import { FOLDER, draggingFolder, droppedFolder, endFolderDrag, inside, moveTargets, parentPath, startFolderDrag, whyNotMovable, whyNotMoveTo } from "./folderDrag.ts";
+import { buildTree, type Node } from "./folderNodes.ts";
 const bulkMove = bulk;
-const SPECIAL_ORDER = ["\\Inbox", "\\Drafts", "\\Sent", "\\Archive", "\\Junk", "\\Trash"];
-
-interface Node { key: string; name: string; folder?: Folder; children: Node[] }
-
-const byName = (a: Node, b: Node) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-// other people's folders ("Shared with you") come last
-const rank = (n: Node) => { if (isShared(n.folder)) return 200; const i = SPECIAL_ORDER.indexOf(n.folder?.specialUse ?? ""); return i < 0 ? 99 : i; };
-
 /** The "g then …" shortcut of each special folder, shown in its menu. */
 const GO_HINT: Record<string, string> = { "\\Inbox": "g i", "\\Sent": "g s", "\\Drafts": "g d", "\\Archive": "g a", "\\Trash": "g t", "\\Junk": "g j" };
-
-/** Folder paths ("Clients/Acme", "INBOX.Projects.X") -> tree. Missing intermediate folders become plain containers. */
-export function buildTree(folders: Folder[]): Node[] {
-  const roots: Node[] = [];
-  const index = new Map<string, Node>();
-  const nodeFor = (key: string, name: string, parent: Node | null) => {
-    let n = index.get(key);
-    if (!n) { n = { key, name, children: [] }; index.set(key, n); (parent ? parent.children : roots).push(n); }
-    return n;
-  };
-  for (const f of folders) {
-    const delim = f.delimiter || "/";
-    const parts = f.path.split(delim).filter(Boolean);
-    // Special-use folders (Sent, Drafts, ...) stay top-level even on servers that nest them under INBOX.
-    const topLevel = f.specialUse && f.specialUse !== "\\Inbox";
-    if (topLevel || parts.length <= 1) { nodeFor(f.path, topLevel ? f.name : parts[0] ?? f.name, null).folder = f; continue; }
-    let parent: Node | null = null;
-    parts.forEach((part, i) => { parent = nodeFor(parts.slice(0, i + 1).join(delim), part, parent); });
-    parent!.folder = f;
-  }
-  const sort = (list: Node[], top: boolean) => {
-    list.sort((a, b) => (top ? rank(a) - rank(b) : 0) || byName(a, b));
-    list.forEach((n) => sort(n.children, false));
-  };
-  sort(roots, true);
-  return roots;
-}
 
 /** The top of someone else's folders: "Shared with you" for other users' folders, "Public folders" for a public namespace. */
 const rootLabel = (f: Folder | undefined, selectable: boolean) =>
@@ -73,7 +39,7 @@ const mayManage = (f: Folder) => !isInbox(f) && !f.specialUse && (own(f) || (f.r
 /** A rename's or move's answer: where the folder is now, and what became of the filters that file into it. */
 interface Moved { path: string; filtersUpdated: number; filtersNotUpdated?: number; filtersPending?: boolean; filtersFailed?: boolean }
 /** The paths of the folders a folder sits in, outermost first ("A", "A/B" for "A/B/C"). */
-const ancestors = (f: Folder) => { const d = f.delimiter || "/"; const parts = f.path.split(d); return parts.slice(1).map((_, i) => parts.slice(0, i + 1).join(d)); };
+const ancestors = (f: Folder) => { const out: string[] = []; for (let p = parentPath(f); p !== null; p = parentPath({ ...f, path: p })) out.unshift(p); return out; };
 /** The drop target meaning "the top of the account" (the account's name). */
 const TOP = "\u0000top";
 
@@ -251,9 +217,9 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
       if (gone) { const inbox = folders.find(isInbox); if (inbox) onSelect(inbox.id); }
       const filters = r.filtersStillUsing ? tn("A filter still files mail into it and would create it again: change it in {page}.", "{count} filters still file mail into it and would create it again: change them in {page}.", r.filtersStillUsing, { page: filtersPage }) : "";
       // Undo puts it back where it was, under its old name
-      const cut = f.path.lastIndexOf(delim);
-      const parent = cut < 0 ? null : folders.find((x) => x.path === f.path.slice(0, cut));
-      const undo = r.movedToTrash && (cut < 0 || parent) ? { label: t("Undo"), run: () => api(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name: f.name, parentId: parent?.id ?? null }) })
+      const from = parentPath(f);
+      const parent = from === null ? null : folders.find((x) => x.accountId === f.accountId && x.path === from);
+      const undo = r.movedToTrash && (from === null || parent) ? { label: t("Undo"), run: () => api(`/folders/${f.id}`, { method: "PATCH", body: JSON.stringify({ name: f.name, parentId: parent?.id ?? null }) })
         .then(() => { toast({ kind: "success", message: t("Restored {folder}", { folder: name }) }); changed(); }).catch((e: any) => toast({ kind: "error", message: e.message })) } : undefined;
       toast({ kind: r.filtersStillUsing ? "info" : "success", message: [r.movedToTrash ? t("Moved {folder} to Trash.", { folder: name }) : t("Deleted {folder}.", { folder: name }), filters].filter(Boolean).join(" "), action: undo, ttl: r.filtersStillUsing ? 12000 : undefined });
       changed();
@@ -287,7 +253,8 @@ function FolderTreeView({ folders, accountId, activeId, onSelect, onMoved, canSh
     // making, renaming and deleting folders, where the server allows it
     if (f && !(isShared(f) && !f.selectable && !(f.rights ?? "").includes("k"))) {
       const manage: MenuItem[] = [];
-      if (mayCreateIn(f)) manage.push({ label: t("New folder inside…"), icon: "plus", onClick: () => createFolder(f) });
+      // (not in Inbox where it is the top of your own folders: a folder made there would land at the top)
+      if (mayCreateIn(f) && !(isInbox(f) && folders.some((x) => x.prefix === f.path + (f.delimiter || "/")))) manage.push({ label: t("New folder inside…"), icon: "plus", onClick: () => createFolder(f) });
       if (mayManage(f)) {
         const trash = folders.find((x) => x.specialUse === "\\Trash" && own(x));
         const permanent = !own(f) || !trash || inside(f.path, trash.path, trash.delimiter || f.delimiter || "/");
