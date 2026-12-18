@@ -248,7 +248,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     if (failed.length) {
       const list = failed.slice(0, 5).map((f) => f.row.name || f.row.emails[0] || t("No name")).join(", ");
       const names = failed.length > 5 ? t("{list} and more", { list }) : list;
-      toast({ kind: "error", ttl: 15000, message: `${tn("{count} contact could not be changed: {names}.", "{count} contacts could not be changed: {names}.", failed.length, { names })} ${failed[0]!.error}` });
+      toast({ kind: "error", ttl: 15000, message: `${tn("{count} contact could not be changed: {names}.", "{count} contacts could not be changed: {names}.", failed.length, { names })} ${serverText(failed[0]!.error)}` });
     }
     return done;
   };

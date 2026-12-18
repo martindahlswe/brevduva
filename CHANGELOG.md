@@ -29,6 +29,12 @@ All notable changes to Brevduva are documented here. The format follows
   when you make an event from a message, and a task's due time had the same problem: they used the system's clock
   instead of the time format chosen in Settings. They now use the same hour and minute choices as quiet hours. A
   task's time can still be left empty with "–".
+- **Swedish: texts that were still in English are now translated.** With Brevduva in Swedish, some messages still
+  came in English. For example, the outbox said "The outgoing mail server … refused the connection on port 587. Check
+  the port." after a message could not be sent. Now these are in Swedish too: connection and security errors, and
+  messages about folders, address books, calendars and certificates. Also translated: the dial-in label of Teams
+  meetings, file dialogs, the tray's events without a title, and the day and month names in reminders. A test now
+  fails if a text the app shows has no Swedish version.
 
 ## [1.3.9] - 2026-12-17
 

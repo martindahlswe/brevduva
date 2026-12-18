@@ -282,7 +282,7 @@ mod mac {
             let set: Allocated<AnyObject> = msg_send![set_class, alloc];
             let set: Option<Retained<AnyObject>> = msg_send![set, initWithItemContentType: &*kind];
             let set = set.ok_or("could not make an attribute set")?;
-            let subject = if i.subject.trim().is_empty() { "(no subject)" } else { i.subject.as_str() };
+            let subject = if i.subject.trim().is_empty() { crate::lang::tr("(no subject)") } else { i.subject.as_str() };
             let subject = NSString::from_str(subject);
             let _: () = msg_send![&*set, setTitle: &*subject];
             let _: () = msg_send![&*set, setDisplayName: &*subject];
