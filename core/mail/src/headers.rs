@@ -12,7 +12,7 @@ pub const MAX_MSGID_BYTES: usize = 500;
 const MAX_REFS: usize = 100;
 const MAX_SEARCH_BYTES: usize = 16_000;
 
-/// The header fields fetched for the mirror (four tell the kind of mail, [`crate::category::FIELDS`]; the receiving
+/// The header fields fetched for the mirror (six tell the kind of mail, [`crate::category::FIELDS`]; the receiving
 /// server's Authentication-Results tell whether the sender's domain was confirmed, for the Screener and conversations).
 pub const FIELDS: &[&str] = &[
     "DATE",
@@ -27,6 +27,8 @@ pub const FIELDS: &[&str] = &[
     "LIST-UNSUBSCRIBE",
     "PRECEDENCE",
     "AUTO-SUBMITTED",
+    "RESENT-FROM",
+    "X-MS-EXCHANGE-GENERATED-MESSAGE-SOURCE",
     "AUTHENTICATION-RESULTS",
 ];
 /// At most this many Authentication-Results values are kept of one message (the receiving server's is the topmost).

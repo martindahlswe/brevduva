@@ -830,6 +830,8 @@ body.resizing iframe { pointer-events: none; }
 .label-chip { display: inline-block; margin-right: 4px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; background: var(--c-press); color: var(--c-text); white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; flex-shrink: 0; }
 /* (a label's own colour and its readable text come inline, from labels.ts; this is for a label that is not known) */
 .reader-labels { margin-top: 4px; }
+.forwarded-line { margin-top: 2px; }
+.forwarded-line svg { vertical-align: -2px; }
 .reader-details { margin-top: 4px; }
 .reader-loading { padding: 24px; }
 .reader-empty .empty-state { border: 0; background: none; }

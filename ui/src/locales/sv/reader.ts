@@ -71,6 +71,8 @@ const sv: Catalogue = {
   "Sender checks:": "Avsändarkontroller:",
   "n/a": "saknas",
   "Reply-To:": "Svar till:",
+  "Forwarded to you from {address}": "Vidarebefordrat till dig från {address}",
+  "replies go from {address}": "svar skickas från {address}",
   "Remote images were removed: this encrypted message is not signed by the sender, so they are never loaded.": "Externa bilder har tagits bort: det här krypterade meddelandet är inte signerat av avsändaren, så de läses aldrig in.",
   "Read receipt": "Läskvitto",
   "{who} asked to be told when you read this.": "{who} vill få veta när du har läst det här.",

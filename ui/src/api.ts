@@ -67,6 +67,8 @@ export interface MessageFull extends MessageItem {
   folderId: string; to: Addr[]; cc: Addr[]; messageId: string | null; references: string[]; replyTo: Addr[];
   /** Your addresses the server delivered it to (Delivered-To, X-Original-To). */
   deliveredTo?: string[];
+  /** Someone else's address a server forwarded this from to you (an Exchange forwarding rule, say). */
+  forwardedFrom?: string;
   /** How to leave the mailing list this came from: the service posts for you (one-click), mails the list, or you open its page. */
   unsubscribe?: { method: "one-click" | "mail" | "link"; target: string } | null;
   /** The mailing list's posting address (List-Post), for "Reply to list". */
