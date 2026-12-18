@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::cloud::NO_NEXTCLOUD_FOR_ACCOUNT;
 use crate::nextcloud::link::{self, Answer, Ask, Link};
 use crate::sieve::managesieve::SieveError;
 use crate::sieve::script::SCRIPT_NAME;
@@ -51,6 +52,10 @@ pub(crate) enum NcFound {
     Ready(NcSieve),
     /// No Nextcloud connection.
     NotConnected,
+    /// The mail account is set to use no Nextcloud (Settings > the account > Account and servers): no fallback.
+    NoneChosen,
+    /// The account's Nextcloud no longer takes the app's sign-in (it was signed out there, or the app password removed).
+    Revoked,
     /// The Nextcloud has no Mail app (or one too old for this).
     NoMailApp,
     /// Nextcloud Mail doesn't have this account.
@@ -66,6 +71,8 @@ impl NcFound {
         match self {
             NcFound::Ready(_) => "ok",
             NcFound::NotConnected => "not-connected",
+            NcFound::NoneChosen => "none-chosen",
+            NcFound::Revoked => "revoked",
             NcFound::NoMailApp => "no-mail-app",
             NcFound::NoAccount => "no-account",
             NcFound::SieveOff { .. } => "sieve-off",
@@ -90,7 +97,9 @@ async fn call(l: &Link, method: &str, path: &str, body: Option<&Value>) -> Resul
         ask = ask.header("content-type", "application/json").body(b.to_string());
     }
     link::fetch(l, &app_url(l, path), ask).await.map_err(|e| {
-        if e.status == 400 {
+        if e.revoked {
+            Error::Refused(Refusal::Forbidden, REVOKED.into())
+        } else if e.status == 400 {
             Error::Refused(Refusal::BadInput, e.message)
         } else {
             Error::Refused(Refusal::Unavailable, format!("Could not reach Nextcloud: {}", e.message))
@@ -362,17 +371,26 @@ impl NcSession {
 }
 
 const CHANGED: &str = "Your filters were changed in Nextcloud Mail after you opened them here.";
+/// When the account's Nextcloud refuses the app password.
+pub(crate) const REVOKED: &str = "Your Nextcloud no longer accepts Brevduva's sign-in. Sign in to it again under Settings > Nextcloud.";
 
 impl Core {
-    /// What Nextcloud can do for this account's filters. The Nextcloud Mail account found is remembered.
+    /// What Nextcloud can do for this account's filters: the Nextcloud this mail account uses (its own, or the main one;
+    /// none when it is set to none). The Nextcloud Mail account found is remembered.
     pub(crate) async fn nc_sieve(&self, account_id: &str) -> NcFound {
-        let link = match self.nc_link().await {
-            Ok(Some(l)) => l,
-            Ok(None) => return NcFound::NotConnected,
+        let link = match self.conn_for_account(account_id).await {
+            Ok(Some(c)) => c.link,
+            Ok(None) => {
+                return match self.account_nc(account_id).await {
+                    Ok(Some(n)) if n == NO_NEXTCLOUD_FOR_ACCOUNT => NcFound::NoneChosen,
+                    _ => NcFound::NotConnected,
+                };
+            }
             Err(e) => return NcFound::Failed(e.to_string()),
         };
         let a = match call(&link, "GET", "/api/accounts", None).await {
             Ok(a) => a,
+            Err(Error::Refused(Refusal::Forbidden, m)) if m == REVOKED => return NcFound::Revoked,
             Err(e) => return NcFound::Failed(e.to_string()),
         };
         if a.status == 404 {
@@ -414,6 +432,8 @@ impl Core {
             }
             NcFound::SieveOff { nc, .. } => nc,
             NcFound::Failed(m) => return Err(Error::Refused(Refusal::Unavailable, m)),
+            NcFound::Revoked => return Err(Error::Refused(Refusal::Forbidden, REVOKED.into())),
+            NcFound::NotConnected | NcFound::NoneChosen => return Err(Error::Refused(Refusal::BadInput, "This mail account uses no Nextcloud.".into())),
             _ => return Err(Error::Refused(Refusal::BadInput, "Nextcloud Mail doesn't have this account.".into())),
         };
         let a = call(&nc.link, "GET", "/api/accounts", None).await?;
@@ -531,16 +551,26 @@ mod tests {
         let a = core.add_account(AccountInput { name: "Live".into(), sender_name: Some("Live".into()), email: user.clone(), imap: s(11143), smtp: s(11025), sync_months: None }).await.unwrap().id;
         let id = a.clone();
         core.read(move |c| c.execute("insert into sieve_settings (account_id, host, port, security, username, password_enc) values (?1, '127.0.0.1', 1, 'none', '', null)", [id])).await.unwrap();
-        core.set_setting(crate::settings::NEXTCLOUD_URL, Some(&base)).await.unwrap();
+        // the main Nextcloud is one that doesn't answer; the mail account uses a second one, the real one
+        let dead = "http://127.0.0.1:1";
+        core.set_setting(crate::settings::NEXTCLOUD_URL, Some(dead)).await.unwrap();
         let (b, u, enc) = (base.clone(), nc_user.clone(), core.secrets.seal(&nc_pw).unwrap());
-        core.read(move |c| c.execute("insert into nextcloud_link (id, base_url, username, password_enc) values (1, ?1, ?2, ?3)", params![b, u, enc])).await.unwrap();
+        let enc2 = enc.clone();
+        core.read(move |c| {
+            c.execute("insert into nextcloud_links (id, base_url, username, password_enc) values ('main', ?1, 'x', ?2)", params![dead, enc2])?;
+            c.execute("insert into nextcloud_links (id, base_url, username, password_enc, label, created_at) values ('live', ?1, ?2, ?3, 'Work cloud', 1)", params![b, u, enc])
+        })
+        .await
+        .unwrap();
+        core.set_account_nextcloud(&a, json!({ "nextcloud": "live" })).await.unwrap();
         let NcFound::Ready(nc) = core.nc_sieve(&a).await else { panic!("Nextcloud Mail has the account, with Sieve on") };
         let (_, before) = nc.active().await.unwrap();
         let theirs = split(&before);
 
-        // the closed port: through Nextcloud, and remembered
+        // the closed port: through the account's own Nextcloud, and remembered
         let st = core.sieve(&a).await.unwrap();
         assert_eq!((st["available"].as_bool(), st["via"].as_str()), (Some(true), Some("nextcloud")), "{st}");
+        assert_eq!((st["nc"]["name"].as_str(), st["nc"]["main"].as_bool()), (Some("Work cloud"), Some(false)), "{st}");
         assert!(core.fell_back_recently(&a).await);
         let rule = json!({ "vacation": { "enabled": false, "subject": "", "body": "", "days": 7 }, "rules": [
             { "id": "r1", "name": "Live NC", "enabled": true, "match": "all", "conditions": [{ "field": "subject", "op": "contains", "value": "nc-live" }], "actions": [{ "type": "move", "value": "Live NC" }] }
@@ -578,6 +608,20 @@ mod tests {
         let st = core.sieve(&a).await.unwrap();
         assert_eq!((st["available"].as_bool(), st["nc"]["state"].as_str()), (Some(false), Some("ok")), "{st}");
         core.set_sieve_route(&a, json!({ "route": "auto" })).await.unwrap();
+
+        // set to no Nextcloud: no way through one, and no fallback
+        core.set_account_nextcloud(&a, json!({ "nextcloud": "none" })).await.unwrap();
+        core.forget_fallback(&a).await;
+        let st = core.sieve(&a).await.unwrap();
+        assert_eq!((st["available"].as_bool(), st["via"].as_str(), st["nc"]["state"].as_str()), (Some(false), Some("none"), Some("none-chosen")), "{st}");
+        core.set_account_nextcloud(&a, json!({ "nextcloud": "live" })).await.unwrap();
+
+        // its app password no longer taken there: said plainly
+        let wrong = core.secrets.seal("not-the-app-password").unwrap();
+        core.read(move |c| c.execute("update nextcloud_links set password_enc = ?1 where id = 'live'", [wrong])).await.unwrap();
+        let st = core.sieve(&a).await.unwrap();
+        assert_eq!((st["available"].as_bool(), st["nc"]["state"].as_str()), (Some(false), Some("revoked")), "{st}");
+        assert!(matches!(core.set_sieve(&a, rule.clone()).await, Err(Error::Refused(_, m)) if m == REVOKED));
 
         // the script as it was
         nc.put(&before).await.unwrap();

@@ -16,7 +16,7 @@ type Act = { type: string; value: string };
 interface Rule { id: string; name: string; enabled: boolean; match: "all" | "any"; conditions: Cond[]; actions: Act[] }
 interface Config { vacation: { enabled: boolean; subject: string; body: string; days: number; from?: string; to?: string }; rules: Rule[] }
 /** Nextcloud Mail, for filters when the mail server's Sieve service can't be reached from here. */
-interface Nc { state?: "ok" | "sieve-off" | "no-account" | "not-connected" | "no-mail-app" | "failed" | "unknown"; host?: string; url?: string; error?: string; directError?: string; provisioned?: boolean; version?: string; ncFilters?: number; ncVacation?: boolean }
+interface Nc { state?: "ok" | "sieve-off" | "no-account" | "not-connected" | "none-chosen" | "revoked" | "no-mail-app" | "failed" | "unknown"; host?: string; url?: string; name?: string; main?: boolean; error?: string; directError?: string; provisioned?: boolean; version?: string; ncFilters?: number; ncVacation?: boolean }
 type Route = "auto" | "direct" | "nextcloud";
 interface State { via?: "direct" | "nextcloud" | "none"; route?: Route; nc?: Nc; available: boolean; error?: string; connection: { host: string; port: number; security: string; separate: boolean; username: string }; config?: Config; oursActive?: boolean; hasOurs?: boolean; otherActive?: string; ownAddresses?: string[]; body?: boolean }
 
@@ -53,6 +53,9 @@ function changes(cfg: Config | null, base: Config | null): { dirty: boolean; wha
 /** The filters as last loaded, per account: shown (and not changeable) while offline. */
 const cacheKey = (id: string) => `brevduva.filters.${id}`;
 const CHANGED = "Your filters were changed in Nextcloud Mail after you opened them here.";
+const openSettings = (detail: object) => window.dispatchEvent(new CustomEvent("brevduva:open-settings", { detail }));
+/** What the account's Nextcloud is called: its name under Settings > Nextcloud, else its host. */
+const ncName = (nc?: Nc) => nc?.name || nc?.host || "";
 const openNcMail = (nc?: Nc) => { if (nc?.url) window.open(`${nc.url}/index.php/apps/mail/`, "_blank", "noopener"); };
 
 /** Where the filters are read and saved: a line at the top when it is through Nextcloud. */
@@ -60,7 +63,7 @@ function RouteLine({ st }: { st: State }) {
   if (st.via !== "nextcloud" || !st.nc) return null;
   return (
     <div className="note">
-      <div className="icon-label"><Icon name="cloud" size={16} /><b>{t("Filters go through your Nextcloud")}</b>{st.nc.host && <span className="chip on">{st.nc.host}</span>}</div>
+      <div className="icon-label"><Icon name="cloud" size={16} /><b>{t("Filters go through your Nextcloud")}</b>{ncName(st.nc) && <span className="chip on">{ncName(st.nc)}</span>}</div>
       <p className="hint">{st.route === "nextcloud"
         ? t("Brevduva reads and saves your filters through Nextcloud Mail, as chosen under Connection to the Sieve service. They still run on your mail server, also while Brevduva is closed.")
         : t("This computer can't reach your mail server's filter service (Sieve, port {port}), so Brevduva reads and saves your filters through Nextcloud Mail. They still run on your mail server, also while Brevduva is closed.", { port: st.connection.port })}</p>
@@ -69,7 +72,7 @@ function RouteLine({ st }: { st: State }) {
 }
 
 /** When the filters can't be reached: what Nextcloud could do, and the one step that would make it work. */
-function NcHelp({ st, busy, onEnable, onRetry }: { st: State; busy: boolean; onEnable: () => void; onRetry: () => void }) {
+function NcHelp({ st, accountId, busy, onEnable, onRetry }: { st: State; accountId: string; busy: boolean; onEnable: () => void; onRetry: () => void }) {
   const nc = st.nc;
   if (!nc?.state || nc.state === "ok" || nc.state === "unknown") return null;
   const open = nc.url ? <button className="btn" onClick={() => openNcMail(nc)}><Icon name="link" size={14} /> {t("Open Nextcloud Mail")}</button> : null;
@@ -86,7 +89,15 @@ function NcHelp({ st, busy, onEnable, onRetry }: { st: State; busy: boolean; onE
       <div className="row">{open}<button className="btn" disabled={busy} onClick={onRetry}>{t("Try again")}</button></div>
     </> : nc.state === "not-connected" ? <>
       <p>{t("If your Nextcloud has the Mail app and can reach your mail server, Brevduva can manage your filters through it instead.")}</p>
-      <div className="row"><button className="btn primary" onClick={() => window.dispatchEvent(new CustomEvent("brevduva:open-settings", { detail: { kind: "nextcloud" } }))}>{t("Connect Nextcloud")}</button></div>
+      <div className="row"><button className="btn primary" onClick={() => openSettings({ kind: "nextcloud" })}>{t("Connect Nextcloud")}</button></div>
+    </> : nc.state === "none-chosen" ? <>
+      <p>{t("This mail account is set to use no Nextcloud, so filters can't go through one.")}</p>
+      <p className="hint">{t("If one of your Nextclouds has this account in Nextcloud Mail, choose it for the account and Brevduva can manage your filters through it.")}</p>
+      <div className="row"><button className="btn" onClick={() => openSettings({ kind: "account", id: accountId, tab: "account" })}>{t("Choose a Nextcloud for this account")}</button></div>
+    </> : nc.state === "revoked" ? <>
+      <p>{tNode("{name} no longer accepts Brevduva's sign-in, so filters can't go through it.", { name: <b>{ncName(nc)}</b> })}</p>
+      <p className="hint">{t("It was signed out there, or its app password was removed. Sign in to it again and filters can go through it.")}</p>
+      <div className="row"><button className="btn primary" onClick={() => openSettings({ kind: "nextcloud" })}>{t("Sign in again")}</button></div>
     </> : nc.state === "no-mail-app" ? <>
       <p>{tNode("{host} doesn't have the Mail app, so filters can't go through it either.", { host: <b>{nc.host}</b> })}</p>
       <p className="hint">{t("Ask whoever runs your Nextcloud to install Mail, or use a network that reaches your mail server.")}</p>
@@ -199,7 +210,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       <Field group label={t("Reach the filters")}>
         <label className="check-row"><input type="radio" name="sieve-route" checked={route === "auto"} disabled={connRun.busy} onChange={() => setRoute("auto")} /><span>{t("Automatically")} <span className="field-hint">{t("Directly on the mail server; through Nextcloud Mail when the mail server can't be reached from here.")}</span></span></label>
         <label className="check-row"><input type="radio" name="sieve-route" checked={route === "direct"} disabled={connRun.busy} onChange={() => setRoute("direct")} /><span>{t("Only directly")}</span></label>
-        <label className="check-row"><input type="radio" name="sieve-route" checked={route === "nextcloud"} disabled={connRun.busy} onChange={() => setRoute("nextcloud")} /><span>{t("Only through Nextcloud")} {st.nc?.host && <span className="field-hint">{t("Nextcloud Mail on {host}.", { host: st.nc.host })}</span>}</span></label>
+        <label className="check-row"><input type="radio" name="sieve-route" checked={route === "nextcloud"} disabled={connRun.busy} onChange={() => setRoute("nextcloud")} /><span>{t("Only through Nextcloud")} {st.nc?.host && <span className="field-hint">{st.nc.main === false ? t("Nextcloud Mail in {name}, this account's Nextcloud.", { name: ncName(st.nc) }) : t("Nextcloud Mail on {host}.", { host: st.nc.host })}</span>}</span></label>
       </Field>
       <div className="form-grid g3 servers">
         <Field label={t("Server")}><input value={conn.host} placeholder={t("Same as your IMAP server")} onChange={(e) => setConn({ ...conn, host: e.target.value })} /></Field>
@@ -222,7 +233,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
     <div className="stack"><section className="card">
       <h3>{t("Filters are not available")}</h3>
       <p className="hint">{t("Filters and the out-of-office reply run on your mail server, using its Sieve service (ManageSieve, usually port 4190).")} {serverText(st.error)}</p>
-      <NcHelp st={st} busy={ncRun.busy} onEnable={enableNc} onRetry={retry} />
+      <NcHelp st={st} accountId={account.id} busy={ncRun.busy} onEnable={enableNc} onRetry={retry} />
       {ncRun.note}
       {st.nc?.state && !["ok", "unknown"].includes(st.nc.state) ? (
         <details className="manual"><summary><Icon name="chevronRight" size={14} />{t("Connection to the Sieve service")}</summary>
@@ -339,7 +350,7 @@ export function FilterSettings({ account, draft }: { account: AccountSummary; dr
       )}
       {script && <pre className="source card">{script}</pre>}
       <details className="manual">
-        <summary><Icon name="chevronRight" size={14} />{t("Connection to the Sieve service")}<span className="field-hint summary-aside">{st.via === "nextcloud" ? t("through Nextcloud ({host})", { host: st.nc?.host ?? "" }) : t("directly ({server})", { server: `${st.connection.host}:${st.connection.port}` })}</span></summary>
+        <summary><Icon name="chevronRight" size={14} />{t("Connection to the Sieve service")}<span className="field-hint summary-aside">{st.via === "nextcloud" ? t("through Nextcloud ({host})", { host: ncName(st.nc) }) : t("directly ({server})", { server: `${st.connection.host}:${st.connection.port}` })}</span></summary>
         <div className="stack">
           {connForm}
           <div><button className="btn sm" disabled={connRun.busy} onClick={saveConn}>{t("Save connection")}</button></div>

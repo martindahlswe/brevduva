@@ -184,11 +184,15 @@ impl Core {
             "host": c.c.host, "port": c.c.port, "security": c.c.security.as_str(), "separate": c.separate,
             "username": if c.separate { c.c.username.clone() } else { String::new() },
         });
-        let base = self.nextcloud().await.map(|n| n.url).unwrap_or_default();
+        // the Nextcloud this mail account uses (its own, or the main one), named as under Settings > Nextcloud
+        let conn = self.conn_for_account(account_id).await.ok().flatten();
+        let base = conn.as_ref().map(|c| c.link.base.trim_end_matches('/').to_string()).unwrap_or_default();
         let host = url::Url::parse(&base).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+        let name = conn.as_ref().map(|c| c.label.clone()).filter(|l| !l.is_empty()).unwrap_or_else(|| host.clone());
+        let main = conn.as_ref().is_none_or(|c| c.main);
         let reached = self.reach_sieve(account_id, &c, &route, None, true).await;
         let nc_info = |r: &Reached, extra: Value| {
-            let mut v = json!({ "host": host, "url": base, "state": r.nc.as_ref().map(NcFound::state).unwrap_or("unknown") });
+            let mut v = json!({ "host": host, "url": base, "name": name, "main": main, "state": r.nc.as_ref().map(NcFound::state).unwrap_or("unknown") });
             if let Some(NcFound::Failed(m)) = &r.nc {
                 v["error"] = json!(m);
             }
@@ -239,7 +243,7 @@ impl Core {
                 "active": active, "oursActive": active == SCRIPT_NAME, "hasOurs": ours,
                 "otherActive": if !active.is_empty() && active != SCRIPT_NAME { active.clone() } else { String::new() },
                 "ownAddresses": self.identity_emails(account_id).await?,
-                "route": route, "via": via, "nc": if via == "nextcloud" { nc_info(&r, extra) } else { json!({ "host": host, "url": base }) },
+                "route": route, "via": via, "nc": if via == "nextcloud" { nc_info(&r, extra) } else { json!({ "host": host, "url": base, "name": name, "main": main }) },
             })),
             Err(e) => Ok(json!({ "available": false, "error": e.message, "connection": connection, "route": route, "via": "none", "nc": nc_info(&r, json!({})) })),
         }
@@ -324,7 +328,7 @@ impl Core {
         let _ = self.read(move |c| c.execute("insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value", [key, now])).await;
     }
 
-    async fn forget_fallback(&self, account_id: &str) {
+    pub(crate) async fn forget_fallback(&self, account_id: &str) {
         let key = fallback_key(account_id);
         let _ = self.read(move |c| c.execute("delete from settings where key = ?1", [key])).await;
     }
@@ -488,8 +492,11 @@ impl Core {
                 let why = match (r.direct_error, r.nc) {
                     (Some(d), Some(NcFound::Failed(m))) if m.is_empty() => d,
                     (_, Some(NcFound::Failed(m))) => m,
+                    // the way that was meant to work no longer takes the sign-in: that, not that the other way failed
+                    (_, Some(NcFound::Revoked)) => filters_nc::REVOKED.into(),
                     (Some(d), _) => d,
                     (None, Some(NcFound::NotConnected)) => "Filters go through Nextcloud, but Nextcloud is not connected.".into(),
+                    (None, Some(NcFound::NoneChosen)) => "Filters go through Nextcloud, but this mail account uses no Nextcloud.".into(),
                     (None, Some(_)) => "Nextcloud Mail can't manage filters for this account.".into(),
                     (None, None) => "Could not reach the Sieve server".into(),
                 };
