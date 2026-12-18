@@ -51,6 +51,12 @@ function Add-MachinePath($dir) {
   if (($path -split ';') -notcontains $dir) { [Environment]::SetEnvironmentVariable('Path', "$path;$dir", 'Machine') }
 }
 
+# Microsoft Defender: don't scan the runner's folders (the checkout and its build output)
+# or the Rust toolchain. Scanning every file the build writes made a Windows build
+# about 10 minutes slower than on GitHub's machines, which skip it too. Defender stays
+# on for everything else.
+Add-MpPreference -ExclusionPath 'C:\actions-runner', 'C:\rust'
+
 # Long paths (node_modules, Cargo's build folders)
 Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem -Name LongPathsEnabled -Value 1
 

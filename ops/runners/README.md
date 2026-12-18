@@ -41,7 +41,9 @@ on them. Jobs run as an account without administrator rights (Linux: `runner`, i
 local `runner` account). On Windows that account signs in by itself at boot and the runner starts in its desktop
 session (a scheduled task), as on GitHub's runners: the app's start check needs a desktop. Its password is made at
 random on the machine, kept only in Windows' automatic sign-in setting, and never leaves it; the machine takes no
-inbound connections.
+inbound connections. Microsoft Defender doesn't scan `C:\actions-runner` (the checkout and its build) or
+`C:\rust` (the Rust toolchain), which roughly doubled a Windows build's time; it stays on for the rest of the
+machine.
 
 Registration tokens: `create.sh` asks GitHub for one (valid one hour), writes it only into a private temporary copy
 of the setup script given to the machine as user-data, and deletes the copy. Nothing secret is in this folder.
