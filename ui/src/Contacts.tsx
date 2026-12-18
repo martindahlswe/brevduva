@@ -1,3 +1,4 @@
+import { Resizer } from "./Resizer.tsx";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useHints } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
@@ -559,6 +560,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">{t("Calendars and contacts")}</span></button>
         </div>
       </nav>
+      <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize address book column")} />
       <main className="con-main" aria-label={t("Contacts")}>
         {books && books.length === 0 ? (
           <div className="cal-empty">
@@ -638,6 +640,7 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
               </div>
               )}
             </section>
+            <Resizer cssVar="--con-list-w" storageKey="brevduva.w.conList" min={240} max={600} label={t("Resize contact list")} />
             <section className="con-detail" aria-label={t("Contact")}>
               {dupView ? (openDup ? (
                 <MergePanel ids={openDup.cards.map((c) => c.id)} title={tn("{name}: {count} card", "{name}: {count} cards", openDup.cards.length, { name: openDup.cards[0]!.name || t("These contacts") })}
