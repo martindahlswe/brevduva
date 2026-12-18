@@ -207,6 +207,15 @@ async fn new_mail_in_other_folders_arrives_at_once() {
         }
         println!("NOTIFY {notify}: new mail in {path} mirrored after {times:?}");
         assert!(times.iter().all(|t| *t < Duration::from_secs(5)), "{times:?}");
+        // a folder made (NOTIFY is set again for it): new mail still comes at once, not at Dovecot's 30-second check
+        let made = format!("{path}New");
+        core.create_folder(&account, serde_json::json!({ "name": made })).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        s.append(&path, &[], &mail(22_000)).await.unwrap();
+        let after = arrives(&core, &fid, 7, Duration::from_secs(20)).await.expect("arrived");
+        println!("NOTIFY {notify}: after a folder was made, mirrored after {after:?}");
+        let _ = s.delete_coded(&made).await;
+        assert!(after < Duration::from_secs(5), "{after:?}");
         let w = core.watching(&account).await.unwrap();
         println!("NOTIFY {notify}: /watch says {w:?}");
         // stop the watchers before the folder goes

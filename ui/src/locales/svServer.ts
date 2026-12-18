@@ -624,6 +624,7 @@ export const PATTERNS: [RegExp, string][] = [
   ...perServer("The {S} sent an answer too long to read\\.", "{S} skickade ett svar som är för långt för att läsas."),
   ...perServer("The {S} sent answers that couldn't be read; the connection was dropped\\.", "{S} skickade svar som inte kunde läsas; anslutningen kopplades ned."),
   ...perServer("The {S} refused to wait for new mail\\.", "{S} vägrade att vänta på ny e-post."),
+  ...perServer("The {S} no longer announces changes \\(NOTIFY\\)\\.", "{S} meddelar inte längre ändringar (NOTIFY)."),
   ...perServer("The {S} (\\S+) could not be found\\.", "{S} $1 kunde inte hittas."),
   ...perServer("The {S} (\\S+) does not offer STARTTLS\\. Choose TLS \\(port 465\\) or check the port under Security\\.", "{S} $1 erbjuder inte STARTTLS. Välj TLS (port 465) eller kontrollera porten under Säkerhet."),
   ...perServer("\"(.+)\" is not an address the {S} can be given\\.", "\"$1\" är inte en adress som kan ges till {s}."),
