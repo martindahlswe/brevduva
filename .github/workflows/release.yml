@@ -102,6 +102,10 @@ jobs:
       - name: Rust and Tauri's command-line tool
         shell: bash
         run: |
+          # rustup's usual folder when the machine's PATH leaves it out (a self-hosted runner can lose it on an update)
+          if ! command -v rustup >/dev/null && [ "$RUNNER_OS" != Windows ]; then
+            d="${CARGO_HOME:-$HOME/.cargo}/bin"; export PATH="$d:$PATH"; echo "$d" >> "$GITHUB_PATH"
+          fi
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
           npm install --prefix "$RUNNER_TEMP/tauri" --no-audit --no-fund @tauri-apps/cli@2.13.0
