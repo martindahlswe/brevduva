@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-18
+
 ### Added
 
 - **More columns can be resized.** Drag the divider beside the calendar list, the event panel, the task lists, a
@@ -1197,7 +1199,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.3.9...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.4.0
 [1.3.9]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.9
 [1.3.8]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.8
 [1.3.7]: https://github.com/martindahlswe/brevduva/releases/tag/v1.3.7
