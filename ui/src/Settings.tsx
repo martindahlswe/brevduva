@@ -1,3 +1,4 @@
+import { Resizer } from "./Resizer.tsx";
 import { useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
@@ -506,6 +507,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
           {nav(page.kind === "add", () => onPage({ kind: "add" }), <span className="icon-label"><Icon name="plus" size={14} /> {t("Add account")}</span>)}
         </>)}
       </nav>
+      <Resizer cssVar="--settings-nav-w" storageKey="brevduva.w.settingsNav" min={200} max={440} label={t("Resize settings list")} />
       <section className="settings-panel">
         <header className="settings-head">{section && <div className="settings-crumb">{section}</div>}<h2>{title}</h2><p className="hint">{blurb}</p></header>
         {panel}

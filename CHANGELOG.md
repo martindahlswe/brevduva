@@ -6,6 +6,18 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **More columns can be resized.** Drag the divider beside the calendar list, the event panel, the task lists, a
+  task's details, the address books, the contact list and the list in Settings to make them wider or narrower, as you
+  already could for the folders and the message list. Each width is remembered; double-click a divider to put it back.
+
+### Changed
+
+- **Deleting a message opens the next one.** Deleting, moving, archiving, snoozing or reporting the open message now
+  opens the message below it in the list (or the one above, if it was the last), instead of leaving the reading pane
+  empty.
+
 ### Fixed
 
 - **Quiet hours show times the way you chose in Settings.** The From and to times under Notifications > Quiet hours

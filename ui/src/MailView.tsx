@@ -18,6 +18,7 @@ import { COLS, DEFAULT_SHOW, SHOW_FIELDS, parseCols, parseShow, recipientsText, 
 import { ColumnsMenu, TableHead } from "./TableColumns.tsx";
 import { recheckPending, usePendingChanges, useReach } from "./connection.ts";
 import { Resizer } from "./Resizer.tsx";
+import { nextAfter } from "./nextAfter.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
 import { MakeFilter, PickTime, SourceModal } from "./modals.tsx";
@@ -384,6 +385,8 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
 
   // In conversation mode a row stands for a whole thread; its newest message can change, the thread does not.
   const keyOf = useCallback((i: MessageItem) => (threadMode && i.threadId ? `t${i.threadId}` : `m${i.id}`), [threadMode]);
+  /** What opening this row in the reader looks like (a conversation row with more than one message opens as a conversation). */
+  const selectionOf = (m: MessageItem): Selection => ({ key: keyOf(m), messageId: m.id, threadId: threadMode && (m.count ?? 1) > 1 ? m.threadId ?? null : null, item: m });
 
   // The first page is small (fastest first paint); later pages are bigger, so fast scrolling needs fewer round trips.
   const query = (cursor?: ListPage["next"], limit = PAGE) => {
@@ -591,9 +594,13 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   });
   const removeLocal = useStableFn((id: string) => {
     // a conversation row survives while it still has other messages; a single message's row goes
-    setItems((cur) => cur.filter((i) => i.id !== id || (threadMode && (i.count ?? 1) > 1)));
-    // the message that was removed is no longer shown (a whole conversation closes itself when its last message goes)
-    setSelection((s) => (s && !s.threadId && s.messageId === id ? null : s));
+    const goes = (i: MessageItem) => i.id === id && !(threadMode && (i.count ?? 1) > 1);
+    const open = selection && !selection.threadId && selection.messageId === id ? selection.key : null;
+    const nx = nextAfter(items, keyOf, open, new Set(items.filter(goes).map(keyOf)));
+    setItems((cur) => cur.filter((i) => !goes(i)));
+    // the message that was removed is no longer shown: the next one in the list opens instead
+    // (a whole conversation closes itself when its last message goes: readerEmpty)
+    setSelection((s) => (s && !s.threadId && s.messageId === id ? (nx ? selectionOf(nx) : null) : s));
     if (threadMode) setTimeout(() => refreshRef.current(), 300);
     onFolderUpdate();
   });
@@ -688,7 +695,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       // Optimistic: show the result now; the server confirms, or we put the rows back and say why.
       const keys = new Set(rows.map(keyOf));
       setItems((cur) => (gone ? cur.filter((i) => !keys.has(keyOf(i))) : cur.map((i) => (keys.has(keyOf(i)) ? rowAfter(i, action) : i))));
-      if (gone) setSelection((s) => (s && keys.has(s.key) ? null : s));
+      if (gone) { const nx = nextAfter(items, keyOf, selection?.key, keys); setSelection((s) => (s && keys.has(s.key) ? (nx ? selectionOf(nx) : null) : s)); }
       clearSel();
     }
     try {
@@ -729,7 +736,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
     setItems((cur) => (leaves ? cur.filter((i) => !keys.has(keyOf(i))) : cur.map((i) => (keys.has(keyOf(i)) ? { ...i, muted, ...(muted ? { seen: true, unseenCount: 0 } : {}) } : i))));
     // the open conversation's own copy of its row too, or the reader's Mute/Unmute goes stale
     const markOpen = (m: boolean) => setSelection((s) => (s && keys.has(s.key) ? { ...s, item: { ...s.item, muted: m } } : s));
-    if (leaves) setSelection((s) => (s && keys.has(s.key) ? null : s));
+    if (leaves) { const nx = nextAfter(items, keyOf, selection?.key, keys); setSelection((s) => (s && keys.has(s.key) ? (nx ? selectionOf(nx) : null) : s)); }
     else markOpen(muted);
     if (rows === selectedItems) clearSel();
     try {
@@ -800,7 +807,13 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
       toast({ kind: "success", message: t("Saved search “{name}”", { name }) });
     } catch (e: any) { toast({ kind: "error", message: e.message }); }
   };
-  const readerEmpty = useCallback(() => { setSelection(null); setTimeout(() => refreshRef.current(), 300); }, []);
+  // the open conversation's last message here went: the next row opens instead
+  const readerEmpty = useStableFn(() => {
+    const nx = selection ? nextAfter(items, keyOf, selection.key, new Set([selection.key])) : null;
+    if (nx && selection) setItems((cur) => cur.filter((i) => keyOf(i) !== selection.key));
+    setSelection(nx ? selectionOf(nx) : null);
+    setTimeout(() => refreshRef.current(), 300);
+  });
 
   // ---- right-click menus ----
   const acctOf = (r: MessageItem) => r.accountId ?? folders.find((f) => f.id === r.folderId)?.accountId ?? folder.accountId;
@@ -924,7 +937,7 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   // ---- keyboard ----
   const openRow = (index: number) => {
     const m = items[index]; if (!m) return;
-    setSelection({ key: keyOf(m), messageId: m.id, threadId: threadMode && (m.count ?? 1) > 1 ? m.threadId ?? null : null, item: m });
+    setSelection(selectionOf(m));
     scrollToRow.current?.(index);
     anchor.current = index; rangeCursor.current = index; // a newly opened message is where a Shift+arrow selection starts
     // the next and previous rows are what j / k open next: warm them now
