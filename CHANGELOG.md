@@ -24,6 +24,12 @@ All notable changes to Brevduva are documented here. The format follows
 - **Deleting a message opens the next one.** Deleting, moving, archiving, snoozing or reporting the open message now
   opens the message below it in the list (or the one above, if it was the last), instead of leaving the reading pane
   empty.
+- **Less data to and from the mail server when it supports compression.** Many mail servers (Dovecot, Gmail and
+  others) can compress what goes over the connection. Brevduva now asks for that whenever the server offers it, so
+  folder lists, message lists, mail you open and mail you save take less of your network. In our tests the first
+  download of a mailbox was about half the size, and plain text mail far smaller. It also works on encrypted
+  connections and for large attachments. Nothing needs to be set: with a server that doesn't offer it, everything
+  works as before.
 
 ### Fixed
 

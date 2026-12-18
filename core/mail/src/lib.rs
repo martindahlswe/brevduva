@@ -33,6 +33,7 @@ mod special_use;
 mod special_use_names;
 mod tls;
 mod utf7;
+pub mod wire;
 
 use std::time::Duration;
 

@@ -27,6 +27,7 @@ ammonia = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
 futures-util = { workspace = true }
+flate2 = { workspace = true }
 url = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

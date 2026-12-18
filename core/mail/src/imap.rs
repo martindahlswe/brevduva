@@ -6,9 +6,9 @@ use imap_next::{Interrupt, State};
 use imap_next::imap_types::command::{Command, CommandBody};
 use imap_next::imap_types::core::Tag;
 use imap_next::imap_types::response::{Code, Data, Greeting, GreetingKind, Status, StatusBody, StatusKind};
-use imap_next::stream::Stream;
 use tokio::net::TcpStream;
 
+use crate::wire::{Conn, Wire};
 use crate::{CONNECT_TIMEOUT, Capabilities, Security, Server, tls};
 
 pub use imap_next::imap_types::search::SearchKey;
@@ -183,7 +183,7 @@ pub(crate) fn app_version() -> String {
 
 /// A signed-in connection.
 pub struct Session {
-    stream: Stream,
+    stream: Wire,
     client: Counted,
     pub(crate) capabilities: Vec<String>,
     next_tag: u32,
@@ -275,16 +275,16 @@ impl Session {
         // without encryption a password only goes to this computer or the local network: the address connected to
         let plain_ok = server.security != Security::None || tcp.peer_addr().is_ok_and(|a| crate::password_may_go_plain(a.ip()));
         let mut s = match server.security {
-            Security::Tls => Session::new(Stream::tls(upgrade(tcp, &server.host).await?), false),
-            Security::Starttls | Security::None => Session::new(Stream::insecure(tcp), false),
+            Security::Tls => Session::new(Conn::Tls(Box::new(upgrade(tcp, &server.host).await?)), false),
+            Security::Starttls | Security::None => Session::new(Conn::Plain(tcp), false),
         };
         let greeting = s.greeting().await?;
         s.take_capabilities_from(greeting.code.as_ref());
         if server.security == Security::Starttls {
             s.run(CommandBody::StartTLS).await?;
-            let tcp = TcpStream::from(s.stream);
+            let tcp = s.stream.into_tcp().ok_or_else(|| ImapError::Connect(format!("The secure connection to the {WHAT} failed (STARTTLS).")))?;
             // after STARTTLS there's no second greeting; what was learnt before the upgrade can't be trusted
-            s = Session::new(Stream::tls(upgrade(tcp, &server.host).await?), true);
+            s = Session::new(Conn::Tls(Box::new(upgrade(tcp, &server.host).await?)), true);
         }
         if greeting.kind != GreetingKind::PreAuth {
             // what may be done before signing in: unknown when the greeting didn't say, and after STARTTLS
@@ -313,8 +313,28 @@ impl Session {
         if s.capabilities.is_empty() || !s.capabilities.iter().any(|c| c.starts_with("IMAP4")) {
             s.ask_capabilities().await?;
         }
+        s.compress().await?;
         s.send_id().await?;
         Ok(s)
+    }
+
+    /// COMPRESS DEFLATE (RFC 4978), where the server lists COMPRESS=DEFLATE: from the server's OK on, everything both
+    /// ways is deflated, over TLS too. Mail, headers and folder lists shrink to a third or so on the network. A
+    /// refusal leaves the connection as it was.
+    async fn compress(&mut self) -> Result<(), ImapError> {
+        use imap_next::imap_types::extensions::compress::CompressionAlgorithm;
+        if !self.has("COMPRESS=DEFLATE") || self.stream.compressed() {
+            return Ok(());
+        }
+        if self.run_status(CommandBody::Compress { algorithm: CompressionAlgorithm::Deflate }).await?.is_ok() {
+            self.stream.deflate();
+        }
+        Ok(())
+    }
+
+    /// Whether this connection is compressed (COMPRESS DEFLATE went through).
+    pub fn compressed(&self) -> bool {
+        self.stream.compressed()
     }
 
     /// Signs in the way chosen: the final answer, OK or the refusal.
@@ -408,14 +428,14 @@ impl Session {
         Ok(())
     }
 
-    fn new(stream: Stream, discard_greeting: bool) -> Session {
+    fn new(conn: Conn, discard_greeting: bool) -> Session {
         let mut options = Options::default();
         options.crlf_relaxed = true;
         options.discard_greeting = discard_greeting;
         options.max_response_size = MAX_RESPONSE_BYTES;
         let client = Counted { client: Client::new(options), received: 0 };
         Session {
-            stream,
+            stream: Wire::new(conn),
             client,
             capabilities: Vec::new(),
             next_tag: 1,
@@ -483,7 +503,7 @@ impl Session {
     /// in a row end the connection.
     async fn next_event(&mut self) -> Result<Option<Event>, ImapError> {
         use imap_next::client::Error as E;
-        use imap_next::stream::Error;
+        use crate::wire::Error;
         match self.stream.next(&mut self.client).await {
             Ok(e) => {
                 self.unreadable = 0;
@@ -893,13 +913,15 @@ fn unlimited(c: &mut rustls::ClientConnection) {
     c.set_buffer_limit(None);
 }
 
-fn lost(e: imap_next::stream::Error<imap_next::client::Error>) -> ImapError {
-    use imap_next::stream::Error;
+fn lost(e: crate::wire::Error<imap_next::client::Error>) -> ImapError {
+    use crate::wire::Error;
     match e {
         Error::State(imap_next::client::Error::ResponseTooLong { .. }) => too_large_answer(),
         Error::Closed => ImapError::Lost(format!("The {WHAT} closed the connection.")),
+        Error::Io(e) if e.get_ref().is_some_and(|inner| inner.is::<rustls::Error>()) => {
+            ImapError::Lost(format!("The secure connection to the {WHAT} failed ({e})."))
+        }
         Error::Io(e) => ImapError::Lost(format!("The connection to the {WHAT} was lost ({e}).")),
-        Error::Tls(e) => ImapError::Lost(format!("The secure connection to the {WHAT} failed ({e}).")),
         Error::State(e) => ImapError::Connect(format!("The {WHAT} sent an answer that couldn't be read ({e}).")),
     }
 }
@@ -1366,6 +1388,8 @@ mod tls_tests {
         }
 
         let ca = std::env::var("BREVDUVA_TLS_TEST_CA").expect("BREVDUVA_TLS_TEST_CA");
+        // run.sh runs this twice: with the server as it is, then with COMPRESS=DEFLATE on too
+        let compress = std::env::var("BREVDUVA_TLS_TEST_COMPRESS").is_ok_and(|v| v == "1");
         let roots: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&ca).expect("the CA file").map(|c| c.expect("a certificate")).collect();
         crate::tls::TEST_ROOTS.set(roots).expect("set once");
 
@@ -1376,9 +1400,11 @@ mod tls_tests {
         ] {
             let s = Session::open(&server(port, security, host)).await.unwrap_or_else(|e| panic!("{security:?} {host}: {e}"));
             assert!(s.has("IMAP4REV1"), "{:?}", s.capabilities);
-            println!("{security:?} to {host}:{port}: signed in, {} capabilities", s.capabilities.len());
+            assert_eq!(s.compressed(), compress, "{:?}", s.capabilities);
+            println!("{security:?} to {host}:{port}: signed in, {} capabilities, compressed: {}", s.capabilities.len(), s.compressed());
             s.logout().await;
             let mut a = crate::acl::AclSession::open(&server(port, security, host)).await.unwrap_or_else(|e| panic!("ACL {security:?}: {e}"));
+            assert_eq!(a.compressed(), compress);
             assert!(a.run(&["NOOP"]).await.is_ok());
             a.logout().await;
             println!("{security:?} to {host}:{port}: the ACL client signed in too");
@@ -1387,10 +1413,15 @@ mod tls_tests {
         // (it used to fail with "failed to write whole buffer" over TLS)
         for (port, security) in [(12993, Security::Tls), (12143, Security::Starttls)] {
             let mut s = Session::open(&server(port, security, "localhost")).await.unwrap_or_else(|e| panic!("{security:?}: {e}"));
-            for size in [10_000, 200_000, 25 * 1024 * 1024] {
+            assert_eq!(s.compressed(), compress);
+            for size in [10_000, 200_000, 1_200_000, 25 * 1024 * 1024] {
                 let raw = big_message(size);
                 let uid = s.append("INBOX", &["\\Seen"], &raw).await.unwrap_or_else(|e| panic!("{security:?}, {size} bytes: {e}"));
-                println!("{security:?}: saved a message of {} bytes (UID {uid:?})", raw.len());
+                println!("{security:?}: saved a message of {} bytes (UID {uid:?}, compressed: {compress})", raw.len());
+                // and read back whole
+                s.examine("INBOX").await.unwrap();
+                let back = s.fetch_raw(uid.expect("UIDPLUS")).await.unwrap().expect("the message");
+                assert!(back == raw, "{security:?}, {size} bytes: read back {} bytes", back.len());
             }
             s.logout().await;
         }
