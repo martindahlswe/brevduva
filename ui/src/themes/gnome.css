@@ -50,7 +50,7 @@
 :root[data-ncmail-theme="gnome"] .list-scroll { border-top: 1px solid var(--gn-line); }
 
 /* the message list: rounded rows, the selection tinted with the accent colour */
-:root[data-ncmail-theme="gnome"] .msg-row { border-bottom: 0; padding: 1px 6px; box-sizing: border-box; }
+:root[data-ncmail-theme="gnome"] .msg-row { border-bottom: 0; padding: 1px 6px; box-sizing: border-box; --row-inset: 6px; }
 :root[data-ncmail-theme="gnome"] .msg-row .msg { border-radius: 8px; }
 :root[data-ncmail-theme="gnome"] .msg-row:hover .msg { background: rgb(from var(--c-text) r g b / .04); }
 :root[data-ncmail-theme="gnome"] .msg-row .msg.active::before { display: none; }
