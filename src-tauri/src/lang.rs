@@ -72,7 +72,8 @@ pub fn system(en: &'static str) -> Option<&'static str> {
 }
 
 /// The core's line under a reminder's title ("in 10 min · 13:00–14:00 · Room 4", alarms.rs `describe`): its first part,
-/// the one with words, in Swedish. The times and the place are kept.
+/// the one with words, in Swedish, and the day and month names of a date in it ("Wed 9 Dec": "ons 9 dec"). The times
+/// and the place are kept.
 pub fn reminder_line(body: &str) -> String {
     if !swedish() {
         return body.to_string();
@@ -101,8 +102,35 @@ pub fn reminder_line(body: &str) -> String {
         if let Some(n) = new {
             *p = n;
         }
+        *p = p.split(' ').map(|w| date_word(w).unwrap_or(w)).collect::<Vec<_>>().join(" ");
     }
     parts.join(" · ")
+}
+
+/// A day or month as chrono writes it in English (%a, %b), as Swedish writes it.
+fn date_word(w: &str) -> Option<&'static str> {
+    Some(match w {
+        "Mon" => "mån",
+        "Tue" => "tis",
+        "Wed" => "ons",
+        "Thu" => "tor",
+        "Fri" => "fre",
+        "Sat" => "lör",
+        "Sun" => "sön",
+        "Jan" => "jan",
+        "Feb" => "feb",
+        "Mar" => "mar",
+        "Apr" => "apr",
+        "May" => "maj",
+        "Jun" => "jun",
+        "Jul" => "jul",
+        "Aug" => "aug",
+        "Sep" => "sep",
+        "Oct" => "okt",
+        "Nov" => "nov",
+        "Dec" => "dec",
+        _ => return None,
+    })
 }
 
 fn sv(en: &str) -> Option<&'static str> {
@@ -165,6 +193,10 @@ fn sv(en: &str) -> Option<&'static str> {
         "Brevduva {0} is ready" => "Brevduva {0} är klar",
         "It is installed when you quit. Click to restart now." => "Den installeras när du avslutar. Klicka för att starta om nu.",
         "Could not download the update." => "Det gick inte att ladda ner uppdateringen.",
+        "Development builds do not update." => "Utvecklingsversioner uppdateras inte.",
+        "Build from the latest source instead, or set BREVDUVA_UPDATE_ENDPOINT to try the checking." => "Bygg från den senaste källkoden i stället, eller ange BREVDUVA_UPDATE_ENDPOINT för att prova sökningen.",
+        "Test builds do not update." => "Testversioner uppdateras inte.",
+        "Build a new test app from the source instead." => "Bygg en ny testapp från källkoden i stället.",
         // the tray (menubar.rs, tray.rs)
         "Open Brevduva" => "Öppna Brevduva",
         "Now · until {0}" => "Nu · till {0}",
@@ -190,6 +222,7 @@ fn sv(en: &str) -> Option<&'static str> {
         "Open" => "Öppna",
         "New mail" => "Ny e-post",
         "(no subject)" => "(inget ämne)",
+        "(No title)" => "(ingen titel)",
         "{0} more new messages" => "{0} nya meddelanden till",
         "Missed: " => "Missad: ",
         "Missed reminders" => "Missade påminnelser",
@@ -211,6 +244,8 @@ fn sv(en: &str) -> Option<&'static str> {
         "The key to your stored passwords is kept in this computer's keychain, and it can't be read right now. Unlock the keychain (on Linux, start the keyring or secret service), then open Brevduva again. If you kept a copy of this data folder's key file (secret-key), you can put it back in the folder instead. A data folder copied from another computer can't be opened without that computer's keychain or its key file." => "Nyckeln till dina sparade lösenord finns i den här datorns nyckelring och kan inte läsas just nu. Lås upp nyckelringen (på Linux: starta nyckelringen eller tjänsten för hemligheter) och öppna sedan Brevduva igen. Om du har sparat en kopia av datamappens nyckelfil (secret-key) kan du i stället lägga tillbaka den i mappen. En datamapp som har kopierats från en annan dator kan inte öppnas utan den datorns nyckelring eller nyckelfil.",
         "Moving your settings to the new storage…" => "Flyttar dina inställningar till den nya lagringen…",
         "Your settings could not be moved to the new storage, and nothing was changed: {0}" => "Dina inställningar kunde inte flyttas till den nya lagringen, och inget ändrades: {0}",
+        "Choose a model file" => "Välj en modellfil",
+        "GGUF model" => "GGUF-modell",
         "Download" => "Hämtning",
         "Save" => "Spara",
         "Brevduva could not download this: {0}" => "Brevduva kunde inte ladda ner det här: {0}",
@@ -260,7 +295,8 @@ mod tests {
         assert_eq!(reminder_line("in 10 min · 13:00–14:00 · Room 4"), "om 10 min · 13:00–14:00 · Room 4");
         assert_eq!(reminder_line("tomorrow · all day"), "imorgon · heldag");
         assert_eq!(reminder_line("started 5 min ago · 13:00–14:00"), "började för 5 min sedan · 13:00–14:00");
-        assert_eq!(reminder_line("started yesterday · 13:00 – Wed 9 Dec 10:00"), "började igår · 13:00 – Wed 9 Dec 10:00");
+        assert_eq!(reminder_line("started yesterday · 13:00 – Wed 9 Dec 10:00"), "började igår · 13:00 – ons 9 dec 10:00");
+        assert_eq!(reminder_line("started Mon 7 Dec · all day · May Street 3"), "började mån 7 dec · heldag · May Street 3");
         ON_THIS_THREAD.with(|c| c.set(None));
     }
 }

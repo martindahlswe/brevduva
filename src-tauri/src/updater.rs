@@ -257,14 +257,14 @@ pub async fn check(app: AppHandle, manual: bool) {
     let url = endpoint().unwrap_or_else(|| ENDPOINT.into());
     if crate::bundled(&app).is_none() && endpoint().is_none() {
         if manual {
-            dialog(&app, false, "Development builds do not update.", "Build from the latest source instead, or set BREVDUVA_UPDATE_ENDPOINT to try the checking.");
+            dialog(&app, false, crate::lang::tr("Development builds do not update."), crate::lang::tr("Build from the latest source instead, or set BREVDUVA_UPDATE_ENDPOINT to try the checking."));
         }
         return;
     }
     // the test app (stage.mjs --bundle) would otherwise replace itself with the published release
     if app.config().identifier.ends_with(".test") && endpoint().is_none() {
         if manual {
-            dialog(&app, false, "Test builds do not update.", "Build a new test app from the source instead.");
+            dialog(&app, false, crate::lang::tr("Test builds do not update."), crate::lang::tr("Build a new test app from the source instead."));
         }
         return;
     }

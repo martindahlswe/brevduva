@@ -145,7 +145,7 @@ export function AccountForm({ account, mode, onDone, onCancel }: {
       const from = f.source === "autoconfig" ? t("its own settings file ({file})", { file: f.from })
         : f.source === "srv" ? t("its DNS records")
         : f.source === "autodiscover" ? t("its Microsoft autodiscover file ({file})", { file: f.from })
-        : f.from || t("Thunderbird's list of mail providers");
+        : f.from ? serverText(f.from) : t("Thunderbird's list of mail providers");
       setLookup({ state: "found", text: f.name ? t("Found the servers for {name} ({where}) in {from}.", { name: f.name, where, from }) : t("Found the servers ({where}) in {from}.", { where, from }) });
     } catch (e: any) { setManual(true); setLookup({ state: "error", text: e.message }); }
   };

@@ -121,7 +121,7 @@ pub fn parse(v: &Value) -> Option<State> {
             let place = text(&e["where"], 80);
             Some(Event {
                 id,
-                title: if title.is_empty() { "(No title)".into() } else { title },
+                title: if title.is_empty() { tr("(No title)").into() } else { title },
                 start,
                 end,
                 r#where: (!place.is_empty()).then_some(place),
