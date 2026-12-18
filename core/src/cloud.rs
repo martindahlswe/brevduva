@@ -261,6 +261,12 @@ pub(crate) fn under_link(url: &str, base: &str) -> bool {
     u.origin() == b.origin() && (u.path() == root || u.path().starts_with(&format!("{root}/")))
 }
 
+/// A sign-in that went through: the user, and for another Nextcloud than the main one its connection's id (the page
+/// goes on to name it and choose its mail accounts; the main one's answer stays as it always was).
+fn connected(user: &str, conn: &str, main: bool) -> Value {
+    if main { json!({ "connected": true, "user": user }) } else { json!({ "connected": true, "user": user, "id": conn }) }
+}
+
 impl Core {
     /// The connections, the main one first, then in the order they were made.
     pub(crate) async fn nc_conns(&self) -> Result<Vec<Conn>, Error> {
@@ -467,7 +473,7 @@ impl Core {
                     link::revoke(&base, &user, &password).await;
                     return Err(refuse(Refusal::NotFound, OTHER_ADDRESS));
                 };
-                Ok(json!({ "connected": true, "user": user, "id": conn }))
+                Ok(connected(&user, &conn, main))
             }
         }
     }
@@ -478,17 +484,23 @@ impl Core {
         let mut i = In::new(&input);
         let username = string_in(&mut i, "username", false, 1, usize::MAX, true);
         let password = string_in(&mut i, "password", false, 1, usize::MAX, true);
-        let target = json!({ "url": i.string("url"), "id": i.string("id") });
+        // only what was given: a null would be refused as not a text
+        let mut target = serde_json::Map::new();
+        for k in ["url", "id"] {
+            if let Some(v) = i.string(k) {
+                target.insert(k.into(), Value::String(v));
+            }
+        }
         i.done()?;
         let (username, password) = (username.unwrap_or_default(), password.unwrap_or_default());
-        let (base, main, label) = self.connect_target(target).await?;
+        let (base, main, label) = self.connect_target(Value::Object(target)).await?;
         if !link::accepts(&base, &username, &password).await.map_err(nc_refused)? {
             return Err(refuse(Refusal::BadInput, "Nextcloud did not accept that user name and password."));
         }
         let Some(conn) = self.save_link(&base, &username, &password, main, &label).await? else {
             return Err(refuse(Refusal::Conflict, OTHER_ADDRESS));
         };
-        Ok(json!({ "connected": true, "user": username, "id": conn }))
+        Ok(connected(&username, &conn, main))
     }
 
     /// Keeps the connection made at `base`, then connects its calendars and contacts (in the background: that never
@@ -1489,6 +1501,15 @@ mod tests {
         core.nextcloud_change("n2", json!({ "label": "  Work  " })).await.unwrap();
         let label = |cs: Vec<Conn>| cs.into_iter().find(|c| c.id == "n2").unwrap().label;
         assert_eq!(label(core.nc_conns().await.unwrap()), "Work");
+    }
+
+    #[tokio::test]
+    async fn an_app_password_for_the_main_nextcloud_needs_no_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        // just a user name and password: it gets as far as asking which Nextcloud (none is set up here), not refused as input
+        let e = core.nextcloud_connect_password(json!({ "username": "anna", "password": "pw" })).await.unwrap_err();
+        assert!(matches!(&e, Error::Refused(Refusal::BadInput, m) if m.contains("No Nextcloud is configured")), "{e:?}");
     }
 
     #[tokio::test]
