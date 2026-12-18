@@ -68,6 +68,8 @@ test("writing help works on what was written: above the signature, the quote and
   assert.equal(plainWrittenEnd(sig), "Hej!\n\n".length);
   const reply = "Thanks, Thursday works.\n\nOn 8 Dec 2026, Anna wrote:\n> Shall we meet?\n";
   assert.equal(reply.slice(0, plainWrittenEnd(reply)), "Thanks, Thursday works.\n\n");
+  const spaced = "\n\n\n16 dec. 2026 9:12 skrev Anna Lind:\n\n> Hi Martin,\n";
+  assert.equal(spaced.slice(0, plainWrittenEnd(spaced)), "\n\n\n");
   const bare = "Yes.\n> quoted\n";
   assert.equal(bare.slice(0, plainWrittenEnd(bare)), "Yes.\n");
   assert.equal(plainWrittenEnd("Only text"), "Only text".length);

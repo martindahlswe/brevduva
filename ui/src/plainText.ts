@@ -112,7 +112,8 @@ export function plainWrittenEnd(text: string): number {
   ends.push(...fwd);
   const quote = text.search(/^>/m);
   if (quote >= 0) {
-    const before = text.slice(0, quote).replace(/\n$/, "");
+    // the "On …, … wrote:" line, also with blank lines between it and the quote
+    const before = text.slice(0, quote).replace(/\n+$/, "");
     const lineStart = before.lastIndexOf("\n") + 1;
     ends.push(before.slice(lineStart).trim().endsWith(":") ? lineStart : quote);
   }

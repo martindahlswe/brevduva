@@ -46,8 +46,6 @@ export function writingMenu(canReply: boolean, start: (a: WriteAction) => void):
     ...(Object.keys(LABELS) as (keyof typeof LABELS)[]).map((a) => ({ label: t(LABELS[a]), onClick: () => start(a) })),
     { label: "", divider: true },
     { label: t("Translate…"), icon: "thread" as const, onClick: () => start("translate") },
-    { label: "", divider: true },
-    { label: t("Works on the selected text, or on what you wrote above the signature."), disabled: true },
   ];
 }
 
@@ -119,6 +117,7 @@ export function WritingPanel({ action, text, replyToId, onUse, onClose }: {
         <span style={{ flex: 1 }} />
         <button type="button" className="btn icon sm ghost" aria-label={t("Close")} onClick={() => { w.stop(); onClose(); }}><Icon name="x" size={14} /></button>
       </div>
+      {action !== "reply" && !w.result && <span className="hint sm">{t("Works on the selected text, or on what you wrote above the signature.")}</span>}
       {asking && action === "reply" && (
         <form className="writing-ask" onSubmit={(e) => { e.preventDefault(); go(); }}>
           <input autoFocus value={note} maxLength={300} placeholder={t("What do you want to say? (optional, e.g. “yes, Thursday works”)")} aria-label={t("What do you want to say?")} onChange={(e) => setNote(e.target.value)} />
