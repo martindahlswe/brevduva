@@ -5,6 +5,7 @@ import { loadNextcloudTheme } from "./theme.ts";
 import { installTheme } from "./themes.ts";
 import { primeLastView } from "./cache.ts";
 import { DialogProvider, ToastProvider } from "./ui.tsx";
+import { TalkAppAsk } from "./TalkAppAsk.tsx";
 import { ContextMenuProvider } from "./ContextMenu.tsx";
 import { installModalFocus } from "./modalFocus.ts";
 import { onLangChange } from "./i18n.ts";
@@ -44,7 +45,7 @@ if (settingsPage) {
   installTheme();
   loadNextcloudTheme();
   const { MessageWindow } = await import("./MessageWindow.tsx");
-  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><MessageWindow id={messageId} /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
+  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><MessageWindow id={messageId} /><TalkAppAsk /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else if (composeToken) {
   installTheme();
   loadNextcloudTheme();
@@ -57,5 +58,5 @@ if (settingsPage) {
   installTheme(); // the theme chosen in Settings, before the first paint
   loadNextcloudTheme(); // applies when it arrives; nothing waits for it
 
-  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><App /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
+  show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><App /><TalkAppAsk /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 }
