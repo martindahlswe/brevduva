@@ -26,7 +26,7 @@
 //   is (built elsewhere); --bundles deb (or rpm) builds only that one on Linux.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -40,7 +40,9 @@ const version = arg("--version") ?? JSON.parse(readFileSync(join(root, "package.
 // or this one's, into target/release
 const crossTarget = arg("--target") ?? process.env.CARGO_BUILD_TARGET;
 const buildTarget = crossTarget ?? execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)[1];
-const releaseDir = join(root, "target", ...(crossTarget ? [crossTarget] : []), "release");
+// Cargo's build folder: target/, or CARGO_TARGET_DIR
+const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target");
+const releaseDir = join(targetDir, ...(crossTarget ? [crossTarget] : []), "release");
 const tauriConf = JSON.parse(readFileSync(join(here, "tauri.conf.json"), "utf8"));
 // the updater's key, built into the binary (updater.rs PUBKEY): without one the app updates nothing
 const pubFile = join(here, "updater.pub");
@@ -78,7 +80,7 @@ if (process.argv.includes("--bundle") || release) {
   // Windows: the app's own brevduva: links, which a click on its notifications opens (notify.rs); the installer
   // registers them, and the uninstaller removes them
   if (os === "win32") overrides.plugins = { "deep-link": { desktop: { schemes: ["brevduva"] } } };
-  const extra = join(root, "target", "tauri.stage.conf.json");
+  const extra = join(targetDir, "tauri.stage.conf.json");
   mkdirSync(dirname(extra), { recursive: true });
   writeFileSync(extra, JSON.stringify(overrides));
   const env = { ...process.env, BREVDUVA_UPDATER_PUBKEY: pubkey };
@@ -135,7 +137,7 @@ function releaseFiles(bundleDir, productName) {
     offer(tgz, `darwin-${arch}-app`, `darwin-${arch}`);
     // for a first install, as the Electron releases had, with the same name and layout as before (Applications beside it)
     const dmg = join(out, `Brevduva-${version}-${electronArch}-mac.dmg`);
-    const folder = join(root, "target", "dmg");
+    const folder = join(targetDir, "dmg");
     rmSync(folder, { recursive: true, force: true });
     mkdirSync(folder, { recursive: true });
     execFileSync("/usr/bin/ditto", [app, join(folder, basename(app))]);

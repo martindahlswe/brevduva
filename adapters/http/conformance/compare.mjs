@@ -12,7 +12,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
@@ -47,7 +47,7 @@ async function start(name, cmd, args, opts, url, header) {
 // mail server, which here is 127.0.0.1)
 const AUTHSERV_ID = "mx.example.test";
 
-const rust = await start("Rust", join(root, "target", "debug", "brevduva-service"), [], {
+const rust = await start("Rust", join(process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target"), "debug", "brevduva-service"), [], {
   env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3",
     BREVDUVA_SNOOZE_TICK_MS: "1000", BREVDUVA_AUTHSERV_ID: AUTHSERV_ID },
 }, (log) => log.match(/listening on (http:\/\/\S+)/)?.[1], "x-brevduva-desktop");

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -103,7 +104,7 @@ jobs:
     # what breaks the app (its database, mail service and window come up)
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON(vars.RUNNERS || '{}')[matrix.os] || matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -135,6 +136,7 @@ jobs:
           bin="$RUNNER_TEMP/tauri/node_modules/.bin/tauri"
           if [ "$RUNNER_OS" = Windows ]; then bin="$(cygpath -w "$bin").cmd"; fi
           echo "BREVDUVA_TAURI=$bin" >> "$GITHUB_ENV"
+          if [ -n "${CARGO_TARGET_DIR:-}" ]; then echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR" >> "$GITHUB_ENV"; fi
       - name: The Rust build from main's last run (only main saves it; a pull request starts from main's)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -162,10 +164,10 @@ jobs:
         with:
           name: brevduva-${{ matrix.os }}
           path: |
-            target/release/bundle/macos/*.app
-            target/release/bundle/deb/*.deb
-            target/release/bundle/rpm/*.rpm
-            target/release/bundle/nsis/*.exe
+            ${{ env.CARGO_TARGET_DIR || 'target' }}/release/bundle/macos/*.app
+            ${{ env.CARGO_TARGET_DIR || 'target' }}/release/bundle/deb/*.deb
+            ${{ env.CARGO_TARGET_DIR || 'target' }}/release/bundle/rpm/*.rpm
+            ${{ env.CARGO_TARGET_DIR || 'target' }}/release/bundle/nsis/*.exe
           retention-days: 7
 
   distros:
@@ -238,7 +240,7 @@ jobs:
     # NCMail's service gave the same requests, recorded in adapters/http/conformance/recorded/
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && fromJSON(vars.RUNNERS || '{}')['ubuntu-22.04'] || 'ubuntu-22.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

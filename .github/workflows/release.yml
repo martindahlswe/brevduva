@@ -62,7 +62,7 @@ jobs:
   package:
     name: Package (${{ matrix.os }})
     needs: draft
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(vars.RUNNERS || '{}')[matrix.os] || matrix.os }}
     timeout-minutes: 75
     # the jobs given the release key wait here until the environment's required reviewer approves them (one approval
     # for all three); without protection rules set up the environment lets them through
