@@ -18,7 +18,8 @@ import { addVips, isVip, removeVips, useVips } from "./vips.tsx";
 import { N_, fmtNumber, intlLocale, lang, serverText, t, tn } from "./i18n.ts";
 import { useNc } from "./nc.ts";
 import { useIntegrations } from "./integrations.ts";
-import { messageInTalk, usePerson } from "./people.ts";
+import { usePerson } from "./people.ts";
+import { messageInTalk } from "./talk.ts";
 import { StatusDot, WithStatus, showsStatus, statusWords } from "./PersonStatus.tsx";
 
 /**

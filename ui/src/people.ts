@@ -3,9 +3,8 @@
 // a moment goes in one request (core: cloud/people.rs), and the answers are kept a while.
 import { useEffect, useState } from "react";
 import { api } from "./api.ts";
-import { ncField, ncParam, useNc, type NcConn } from "./nc.ts";
+import { ncParam, useNc, type NcConn } from "./nc.ts";
 import { usePref } from "./prefs.ts";
-import { openTalk } from "./talk.ts";
 
 export type NcStatus = "online" | "away" | "dnd" | "busy" | "offline";
 export interface NcPerson { user: string; name: string; status?: { status: NcStatus; message: string | null; icon: string | null; clearAt: number | null } }
@@ -38,9 +37,13 @@ async function flush() {
       try {
         const r = await api<{ people: Record<string, NcPerson> }>(`/nextcloud/people${q}`);
         const at = Date.now();
-        for (const e of part) kept.set(key(b.conn, e), { at, status: b.status, person: r.people[e] ?? null });
+        for (const e of part) {
+          const k = key(b.conn, e), had = kept.get(k);
+          if (!b.status && had?.status && fresh(had, true)) continue; // keep the fresher answer that has the status
+          kept.set(k, { at, status: b.status, person: r.people[e] ?? null });
+        }
       } catch { /* Nextcloud couldn't be asked: nothing is shown, asked again next time */ }
-      finally { part.forEach((e) => inFlight.delete(key(b.conn, e))); }
+      finally { part.forEach((e) => inFlight.delete(`${key(b.conn, e)}\n${b.status ? 1 : 0}`)); }
       listeners.forEach((l) => l());
     }
   }
@@ -48,8 +51,10 @@ async function flush() {
 
 function ask(email: string, conn: NcConn | null, status: boolean) {
   const k = key(conn, email);
-  if (fresh(kept.get(k), status) || inFlight.has(k)) return;
-  inFlight.add(k);
+  // a lookup without status in flight doesn't stand in for one with it
+  const fk = `${k}\n${status ? 1 : 0}`;
+  if (fresh(kept.get(k), status) || inFlight.has(fk)) return;
+  inFlight.add(fk);
   const qk = `${conn?.id ?? ""}\n${status ? 1 : 0}`;
   const b = queued.get(qk) ?? { conn, status, emails: new Set<string>() };
   b.emails.add(email); queued.set(qk, b);
@@ -82,16 +87,8 @@ export function usePerson(email: string | null | undefined, conn: NcConn | null,
 }
 
 /** Asks about these addresses ahead (a message's sender and recipients), so their menus know at once. */
-export function askPeople(emails: string[], conn: NcConn | null) {
-  for (const e of emails.slice(0, MAX)) if (e?.trim()) ask(e.trim().toLowerCase(), conn, false);
-}
-
-/** Opens the Talk conversation with the person at `email` (started if there is none), as Join meeting opens one. */
-export async function messageInTalk(email: string, conn: NcConn | null, toast: Parameters<typeof openTalk>[1]) {
-  try {
-    const r = await api<{ url: string; name: string }>("/nextcloud/talk/direct", { method: "POST", body: JSON.stringify({ email, ...ncField(conn) }) });
-    await openTalk(r.url, toast, r.name);
-  } catch (err: any) { toast({ kind: "error", message: err.message }); }
+export function askPeople(emails: string[], conn: NcConn | null, status = false) {
+  for (const e of emails.slice(0, MAX)) if (e?.trim()) ask(e.trim().toLowerCase(), conn, status);
 }
 
 /** Only for tests: forget everything. */

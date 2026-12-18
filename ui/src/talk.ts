@@ -1,4 +1,6 @@
+import { api } from "./api.ts";
 import { desktop } from "./embed.ts";
+import { ncField, type NcConn } from "./nc.ts";
 import { t } from "./i18n.ts";
 
 /**
@@ -33,4 +35,12 @@ export async function openTalk(url: string, toast: Toast, name?: string) {
     else toast({ kind: "info", ttl: 20000, message: t("Nextcloud Talk is starting. It cannot be opened at a conversation by other apps: copy the link, paste it into any chat there and click it, or search for the conversation."),
       action: { label: t("Copy link"), run: () => { navigator.clipboard.writeText(url).catch(() => {}); } } });
   } catch (e: any) { toast({ kind: "error", message: e?.message ?? String(e) }); }
+}
+
+/** Opens the Talk conversation with the person at `email` (started if there is none), as Join meeting opens one. */
+export async function messageInTalk(email: string, conn: NcConn | null, toast: Toast) {
+  try {
+    const r = await api<{ url: string; name: string }>("/nextcloud/talk/direct", { method: "POST", body: JSON.stringify({ email, ...ncField(conn) }) });
+    await openTalk(r.url, toast, r.name);
+  } catch (err: any) { toast({ kind: "error", message: err.message }); }
 }
