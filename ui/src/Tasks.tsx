@@ -1,3 +1,4 @@
+import { Resizer } from "./Resizer.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { hintFor } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
@@ -197,6 +198,7 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">{t("Calendars and contacts")}</span></button>
         </div>
       </nav>
+      <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize task lists column")} />
       <main className="task-main-pane" aria-label={t("Tasks")}>
         {lists && lists.length === 0 ? (
           <div className="task-empty-pane">
@@ -227,6 +229,7 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
                 {!showDone && done.length > 0 && <button className="btn link task-more" onClick={() => { setShowDone(true); localStorage.setItem("ncmail.tasks.done", "1"); }}>{tn("Show {count} completed", "Show {count} completed", done.length)}</button>}
               </div>
             </section>
+            {openTask && <Resizer side="after" cssVar="--task-detail-w" storageKey="brevduva.w.taskDetail" min={280} max={720} label={t("Resize task details")} />}
             {openTask && <TaskDetail key={openTask.id} task={openTask} list={lists?.find((l) => l.id === openTask.listId)} onChange={(p) => change(openTask, p)} onDelete={() => remove(openTask)} onClose={() => setOpenId(null)} onOpenMessage={onOpenMessage} />}
           </div>
         )}

@@ -615,7 +615,7 @@ html:root .split-btn > .menu > .btn:is(:hover, :active):not(:disabled) { backgro
 
 /* ---- 10. Settings ---- */
 .settings { flex: 1; display: flex; min-width: 0; min-height: 0; }
-.settings-nav { width: 268px; flex-shrink: 0; border-right: 1px solid var(--c-border); background: var(--c-surface); padding: 20px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.settings-nav { width: var(--settings-nav-w, 268px); flex-shrink: 0; border-right: 1px solid var(--c-border); background: var(--c-surface); padding: 20px 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .settings-nav h2 { padding: 0 12px 4px; }
 /* ---- 10a. Settings pages: shared pieces (settingsKit.tsx) ----
    One heading style below a card's title, one way to mark a field optional, one colour input, the provider buttons and
@@ -796,7 +796,7 @@ details > summary::before { content: "▸ "; } details[open] > summary::before {
 .resizer:hover::before, .resizer:focus-visible::before, body.resizing .resizer::before { background: color-mix(in srgb, var(--c-primary) 55%, transparent); }
 body.resizing { user-select: none; cursor: col-resize; }
 body.resizing iframe { pointer-events: none; }
-@media (max-width: 1100px) { .layout > .resizer { display: none; } }
+@media (max-width: 1100px) { .layout > .resizer, .nav + .resizer { display: none; } }
 @media (max-width: 820px) { .mail > .resizer { display: none; } }
 /* Nextcloud's logo is white (made for its coloured header), so it sits on the accent colour */
 .brand-mark img { width: 20px; height: 20px; object-fit: contain; }

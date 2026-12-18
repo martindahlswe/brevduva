@@ -1,3 +1,4 @@
+import { Resizer } from "./Resizer.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHints } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
@@ -473,6 +474,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
           <input ref={importInput} type="file" accept=".ics,.ical,.ifb,.icalendar,text/calendar" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void importFile(f, importInto); }} />
         </div>
       </nav>
+      <Resizer cssVar="--nav-w" storageKey="ncmail.w.nav" min={200} max={440} label={t("Resize calendar list")} />
       <main className="cal-main" aria-label={t("Calendar")} onContextMenu={onMenu}>
         <div className="cal-toolbar">
           <button className="btn sm" onClick={() => setAnchor(sod(new Date()))}>{t("Today")}</button>
@@ -520,6 +522,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
           </div>
           <IconButton icon="refresh" label={t("Refresh")} className={loading ? "spin" : ""} disabled={loading} onClick={refresh} />
         </>, tools)}
+      {selected && <Resizer side="after" cssVar="--cal-panel-w" storageKey="brevduva.w.calPanel" min={280} max={720} label={t("Resize event panel")} />}
       {selected && (
         <EventPanel event={selected} calendar={calName(selected.calendarId)} onClose={() => setSelected(null)}
           onEdit={() => setEditor({ event: selected })} onDelete={() => remove(selected)} onExport={() => exportEvent(selected)} onAnswer={answer} />
