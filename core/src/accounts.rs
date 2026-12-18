@@ -510,7 +510,7 @@ impl Core {
         blocking(move || {
             store.with(|c| {
                 c.execute("delete from settings where key = ?1", [crate::sync::prefix_key(&id)])?;
-                for key in [crate::filters_nc::route_key(&id), crate::filters_nc::nc_account_key(&id), format!("sieve-via:{id}")] {
+                for key in [crate::filters_nc::route_key(&id), crate::filters_nc::nc_account_key(&id), format!("sieve-via:{id}"), crate::reading::offline_key(&id)] {
                     c.execute("delete from settings where key = ?1", [key])?;
                 }
                 c.execute("delete from accounts where id = ?1", [&id])

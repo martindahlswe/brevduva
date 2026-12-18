@@ -1,4 +1,5 @@
 import { Resizer } from "./Resizer.tsx";
+import { ShareCalendar } from "./modals.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHints } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
@@ -17,6 +18,7 @@ import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
 import { REMINDERS } from "./CalendarSettings.tsx";
+import { refreshSubscription, renameSubscription, subscribe, unsubscribe, unsubscribeQuestion } from "./Subscriptions.tsx";
 import { fmtDayRange, fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange, fmtWeekday, fmtWith } from "./format.ts";
 import { FreeBusy } from "./FreeBusy.tsx";
 import { RepeatDialog } from "./CalendarRepeat.tsx";
@@ -34,7 +36,7 @@ import { TimePicker } from "./TimePicker.tsx";
  */
 
 /** `nextcloudId`: the connection a calendar on a connected Nextcloud is reached through, else null. */
-export interface CalInfo { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string; nextcloudId?: string | null }
+export interface CalInfo { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string; nextcloudId?: string | null; subscription?: boolean; canShare?: boolean; canPublish?: boolean }
 export interface CalEvent {
   id: string; calendarId: string; color: string; readOnly: boolean; uid: string; recurrenceId: string;
   title: string; start: string; end: string; allDay: boolean; location: string; description: string; status: string;
@@ -179,6 +181,8 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     finally { if (n === seq.current) setLoading(false); }
   }, [from, to, toast]);
   useEffect(() => { loadCalendars(); }, [loadCalendars]);
+  /** After subscribing, renaming or unsubscribing: the list and what it shows. */
+  const reloadCalendars = async () => { await loadCalendars(); void loadEvents(); };
   const enabledKey = (calendars ?? []).filter((c) => c.enabled).map((c) => `${c.id}${c.color}`).join();
   useEffect(() => { if (calendars?.length) loadEvents(); else setEvents([]); }, [loadEvents, enabledKey, calendars?.length]);
   // what changed in other apps shows when you come back, and every few minutes
@@ -315,6 +319,7 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
   // importing an .ics file: chosen, then which calendar it goes into
   const importInput = useRef<HTMLInputElement>(null);
   const [importInto, setImportInto] = useState<string | null>(null);
+  const [sharing, setSharing] = useState<CalInfo | null>(null);
   const importFile = async (file: File | undefined, calId: string | null) => {
     if (!file) return;
     const target = calId ?? (writable.length === 1 ? writable[0]!.id : await dialog.choose({ title: t("Import “{file}”", { file: file.name }), message: t("Into which calendar?"), choices: writable.map((c) => ({ value: c.id, label: `${c.name} (${c.account})` })) }));
@@ -338,7 +343,22 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     { label: t("Colour…"), icon: "edit", onClick: () => document.getElementById(`cal-color-${c.id}`)?.click() },
     { label: t("Export as .ics"), icon: "download", onClick: () => exportCalendar(c) },
     ...(!c.readOnly ? [{ label: t("Import an .ics file…"), icon: "upload" as const, disabled: !c.enabled, onClick: () => askImport(c.id) }] : []),
+    // only where the calendar's server lets you share it (Nextcloud's do)
+    ...(c.canShare || c.canPublish ? [{ label: t("Share…"), icon: "users" as const, onClick: () => setSharing(c) }] : []),
+    ...(c.subscription ? [
+      { divider: true, label: "" },
+      { label: t("Refresh now"), icon: "refresh" as const, onClick: () => void refreshSubscription(c.id).then(() => { void loadEvents(); toast({ kind: "success", message: t("{name} is up to date", { name: c.name }) }); }).catch((err) => toast({ kind: "error", message: err.message })) },
+      { label: t("Rename…"), icon: "edit" as const, onClick: async () => { const n = await dialog.prompt({ title: t("Rename subscribed calendar"), label: t("Name"), initial: c.name, confirmLabel: t("Rename") }); if (n?.trim() && n.trim() !== c.name) renameSubscription(c.id, n.trim()).then(reloadCalendars).catch((err) => toast({ kind: "error", message: err.message })); } },
+      { label: t("Unsubscribe…"), icon: "trash" as const, danger: true, onClick: async () => { if (await dialog.confirm(unsubscribeQuestion(c.name))) unsubscribe(c.id).then(reloadCalendars).catch((err) => toast({ kind: "error", message: err.message })); } },
+    ] : []),
   ]);
+  /** Subscribe to a calendar by its web address (the list's "Subscribe to a calendar…"). */
+  const askSubscribe = async () => {
+    const url = await dialog.prompt({ title: t("Subscribe to a calendar"), label: t("Calendar address"), confirmLabel: t("Subscribe"), message: t("Paste the address of a calendar to follow, such as public holidays or a team's fixtures. It starts with https:// or webcal://. The calendar is read-only here and checked for changes every hour.") });
+    if (!url) return;
+    try { const s = await subscribe(url); await reloadCalendars(); toast({ kind: "success", message: t("Subscribed to {name}", { name: s.name }) }); }
+    catch (err: any) { toast({ kind: "error", message: err.message }); }
+  };
   /** New event (the button and "c"): the next whole hour today, or 9:00 on the day shown. */
   const newEvent = () => { const n = new Date(); n.setMinutes(0, 0, 0); n.setHours(n.getHours() + 1); newAt(sameDay(anchor, new Date()) ? n : new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate(), 9)); onCloseNav(); };
   // from a desktop app's menu bar: an event's panel (its day is shown through showDay), or New event once the calendars are known
@@ -439,7 +459,10 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
     e.preventDefault();
   };
   useEffect(() => { const h = (e: KeyboardEvent) => keyLive.current(e); window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h); }, []);
-  const accounts = [...new Set((calendars ?? []).map((c) => c.account))];
+  // subscribed calendars together, under one heading, after the servers'
+  const SUBS = "\u0000subscriptions";
+  const groupOf = (c: CalInfo) => (c.subscription ? SUBS : c.account);
+  const accounts = [...new Set((calendars ?? []).map(groupOf))].sort((a, b) => Number(a === SUBS) - Number(b === SUBS));
 
   return (
     <>
@@ -452,9 +475,9 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
         <div className="nav-scroll">
           {accounts.map((acc) => (
             <div key={acc} className="cal-group">
-              <div className="nav-heading">{acc}</div>
-              {(calendars ?? []).filter((c) => c.account === acc).map((c) => (
-                <div key={c.id} className="cal-toggle" title={c.readOnly ? t("{name} (read-only)", { name: c.name }) : c.name} onContextMenu={(x) => { x.preventDefault(); x.stopPropagation(); calMenu(x, c); }}>
+              <div className="nav-heading">{acc === SUBS ? t("Subscribed") : acc}</div>
+              {(calendars ?? []).filter((c) => groupOf(c) === acc).map((c) => (
+                <div key={c.id} className="cal-toggle" title={c.subscription ? t("{name} (subscribed, read-only)", { name: c.name }) : c.readOnly ? t("{name} (read-only)", { name: c.name }) : c.name} onContextMenu={(x) => { x.preventDefault(); x.stopPropagation(); calMenu(x, c); }}>
                   <input type="checkbox" id={`cal-on-${c.id}`} checked={c.enabled} onChange={() => toggle(c)} style={{ accentColor: c.color || undefined }} />
                   <label className="cal-swatch cal-color" style={{ background: c.color || "var(--c-primary)" }} title={t("Colour of {name}", { name: c.name })}>
                     <input type="color" id={`cal-color-${c.id}`} aria-label={t("Colour of {name}", { name: c.name })} value={c.color || "#1c58d9"} onChange={(e) => setColor(c, e.target.value)} />
@@ -472,7 +495,9 @@ export function CalendarApp({ navOpen, onCloseNav, onManage, showDay, onCompose,
         </div>
         <div className="nav-footer">
           {writable.length > 0 && <button className="nav-item" onClick={() => askImport(null)}><Icon name="upload" size={16} /><span className="nav-name">{t("Import an .ics file…")}</span></button>}
+          <button className="nav-item" onClick={askSubscribe}><Icon name="link" size={16} /><span className="nav-name">{t("Subscribe to a calendar…")}</span></button>
           <button className="nav-item" onClick={onManage}><Icon name="calendar" size={16} /><span className="nav-name">{t("Calendars and contacts")}</span></button>
+          {sharing && <ShareCalendar calendar={sharing} onClose={() => setSharing(null)} />}
           <input ref={importInput} type="file" accept=".ics,.ical,.ifb,.icalendar,text/calendar" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void importFile(f, importInto); }} />
         </div>
       </nav>

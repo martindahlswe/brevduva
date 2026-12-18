@@ -1409,12 +1409,13 @@ const checks = [
  * and reminder; 1.2, an event's repeat rule and free/busy transparency, the outbox's retries, the encryption hints (a
  * key's backup, where a recipient's key came from, the composer's suggestion), how new mail is watched (`mode`), what a
  * calendar holds (`events`, `tasks`), the Sieve server's extensions (`extensions`, and `body` when it is a yes/no) and
- * 1.5's several Nextclouds (`connections`, `accounts` set to one, a calendar's `nextcloudId`). Only taken out of
+ * 1.5's several Nextclouds (`connections`, `accounts` set to one, a calendar's `nextcloudId`) and 1.6's calendar
+ * subscriptions and sharing (a calendar's `subscription`, `canShare`, `canPublish`). Only taken out of
  * Brevduva's side: if NCMail ever has one of these, the answers still differ. */
 const NEWER_FIELDS = new Set([
   "timeZone", "reminder", "rrule", "transparent", "retry", "attempts",
   "hasBackup", "pgpFrom", "pgpStale", "pgpUnverified", "looking", "suggest", "autoEncrypt",
-  "mode", "extensions", "connections", "accounts", "nextcloudId",
+  "mode", "extensions", "connections", "accounts", "nextcloudId", "subscription", "canShare", "canPublish",
 ]);
 /** Only inside a calendar (what it holds): `events` and `tasks` are other things elsewhere. */
 const NEWER_CALENDAR_FIELDS = new Set(["events", "tasks"]);

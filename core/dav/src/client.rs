@@ -616,6 +616,10 @@ pub struct Collection {
     pub shared: bool,
     /// What a calendar may hold ("VEVENT", "VTODO"…, upper case); empty when the server doesn't say.
     pub components: Vec<String>,
+    /// You may share it with people and groups on the server, or publish it as a public link (its
+    /// allowed-sharing-modes, as Nextcloud says them; false when the server doesn't).
+    pub can_share: bool,
+    pub can_publish: bool,
 }
 
 /// Percent-decoding of a path segment (lossy).
@@ -649,7 +653,7 @@ pub async fn list_collections(c: &Creds, home: &str, kind: &str) -> Result<Vec<C
         Request::xml(
             "PROPFIND",
             "1",
-            propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/>"),
+            propfind("<d:resourcetype/><d:displayname/><ic:calendar-color/><c:supported-calendar-component-set/><d:current-user-privilege-set/><d:owner/><d:current-user-principal/><cs:allowed-sharing-modes/>"),
         ),
     )
     .await?;
@@ -699,7 +703,9 @@ fn collections_in(body: &str, base: &str, kind: &str) -> Vec<Collection> {
         let color = color_of(&ct);
         let last = url.trim_end_matches('/').rsplit('/').next().map(decode_component).unwrap_or_default();
         let name = [x.text("displayname"), last, if kind == "calendar" { "Calendar".into() } else { "Contacts".into() }].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-        out.push(Collection { url, name, color, read_only, shared, components });
+        let modes: Vec<String> = x.prop("allowed-sharing-modes").map(|p| p.children.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
+        let (can_share, can_publish) = if kind == "calendar" && !shared && !read_only { crate::sharing::sharing_modes(&modes) } else { (false, false) };
+        out.push(Collection { url, name, color, read_only, shared, components, can_share, can_publish });
     }
     out
 }

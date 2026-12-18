@@ -720,5 +720,16 @@ const sv: Catalogue = {
   "Use it": "Använd den",
   "Main Nextcloud address": "Adress till primär Nextcloud",
   "{count} connected": "{count} anslutna",
+  "The last 30 days": "De senaste 30 dagarna",
+  "The last 3 months": "De senaste 3 månaderna",
+  "All mail synced to this app": "All e-post som synkas till appen",
+  "Saved. Mail is downloaded in the background": "Sparat. E-posten hämtas i bakgrunden",
+  "Reading offline": "Läsa offline",
+  "Recent mail is kept on this computer so you can read it without a connection. Keeping more takes more disk space and a while to download the first time; it is read-only and marks nothing as read.": "Nyare e-post sparas på den här datorn så att du kan läsa den utan anslutning. Att spara mer tar mer diskutrymme och en stund att hämta första gången; inget ändras och inget markeras som läst.",
+  "Keep for reading offline": "Spara för att läsa offline",
+  "Mail older than the sync setting above is not in this app at all, so it can't be kept offline either.": "E-post som är äldre än synkinställningen ovan finns inte alls i appen, så den kan inte heller sparas offline.",
+  "The last {count} days": { one: "Den senaste {count} dagen", other: "De senaste {count} dagarna" },
+  "Also keep messages with large attachments": "Spara även meddelanden med stora bilagor",
+  "When this is off, messages over 512 KB are downloaded when you open them.": "När detta är av hämtas meddelanden över 512 kB när du öppnar dem.",
 };
 export default sv;

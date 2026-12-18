@@ -31,9 +31,32 @@ fn max_message_bytes() -> i64 {
 /// pictures. A message with a large attachment is fetched when it is opened, not ahead, so a first sync of a mailbox
 /// full of attachments doesn't pull them all down (each server counts that against its daily limits).
 const PREFETCH_MAX_BYTES: i64 = 512 * 1024;
-/// Days of mail whose bodies are kept for reading offline (the desktop app's 30).
+/// Days of mail whose bodies are kept for reading offline unless the account says otherwise (the desktop app's 30).
 fn offline_days() -> i64 {
     std::env::var("BREVDUVA_OFFLINE_DAYS").ok().and_then(|v| v.parse::<i64>().ok()).filter(|n| *n >= 0).unwrap_or(30)
+}
+/// Bodies kept ahead in one run when messages with large attachments are kept too, at most (bytes).
+const PREFETCH_RUN_BYTES: i64 = 64 * 1024 * 1024;
+
+/// What an account keeps on this computer for reading without a connection (Settings > account > Sync and search):
+/// the bodies of the last `days` days of mail (`None`: all mail synced here), and whether messages with large
+/// attachments are kept too (else they are fetched when opened).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offline {
+    pub days: Option<i64>,
+    #[serde(default)]
+    pub attachments: bool,
+    /// The days kept when nothing was chosen (only in answers).
+    #[serde(default, skip_deserializing)]
+    pub default_days: i64,
+}
+
+/// The longest choice of days that isn't "everything" (ten years).
+const OFFLINE_MAX_DAYS: i64 = 3650;
+
+pub(crate) fn offline_key(account_id: &str) -> String {
+    format!("offline:{account_id}")
 }
 /// Senders whose images load without asking, at most.
 const MAX_IMAGE_SENDERS: i64 = 2000;
@@ -872,7 +895,8 @@ impl Core {
         Ok(())
     }
 
-    /// Keeps bodies ready ahead of opening: every message of the last 30 days in every folder (Trash and Junk aside), newest
+    /// Keeps bodies ready ahead of opening: every message of the account's offline window ([`Offline`], 30 days unless
+    /// chosen) in every folder (Trash and Junk aside), newest
     /// and the Inbox first, a few hundred per run; each sync continues where the last one stopped. Read-only.
     pub(crate) fn prefetch_bodies(&self, account_id: &str) {
         if !prefetching().lock().unwrap_or_else(|p| p.into_inner()).insert(account_id.to_string()) {
@@ -885,23 +909,53 @@ impl Core {
         });
     }
 
+    /// What `account_id` keeps for reading offline.
+    pub async fn offline(&self, account_id: &str) -> Result<Offline, Error> {
+        let kept = self.setting(&offline_key(account_id)).await?.and_then(|v| serde_json::from_str::<Offline>(&v).ok());
+        let default_days = offline_days();
+        Ok(match kept {
+            Some(o) => Offline { default_days, ..o },
+            None => Offline { days: Some(default_days), attachments: false, default_days },
+        })
+    }
+
+    /// Sets what `account_id` keeps for reading offline, and starts keeping more at once. Bodies already kept stay
+    /// when the choice gets shorter: they go with the message.
+    pub async fn set_offline(&self, account_id: &str, o: Offline) -> Result<Offline, Error> {
+        if o.days.is_some_and(|d| !(1..=OFFLINE_MAX_DAYS).contains(&d)) {
+            return Err(Error::Invalid(vec![Issue { path: vec!["days".into()], message: format!("Number must be between 1 and {OFFLINE_MAX_DAYS}") }]));
+        }
+        let a = account_id.to_string();
+        let known: bool = self.read(move |c| c.query_row("select exists (select 1 from accounts where id = ?1)", [a], |r| r.get(0))).await?;
+        if !known {
+            return Err(Error::Refused(Refusal::NotFound, "Account not found".into()));
+        }
+        let value = json!({ "days": o.days, "attachments": o.attachments }).to_string();
+        self.set_setting(&offline_key(account_id), Some(&value)).await?;
+        self.prefetch_bodies(account_id);
+        self.offline(account_id).await
+    }
+
     async fn prefetch_now(&self, account_id: &str, limit: i64) -> Result<(), Error> {
-        let days = offline_days();
-        let (a, since) = (account_id.to_string(), store::now_ms() - days * 86_400_000);
-        let rows: Vec<(i64, u32, String, Option<i64>)> = self
+        let keep = self.offline(account_id).await?;
+        // the environment's 0 keeps only the Inbox's newest, for tests; a choice in Settings is days or everything
+        let days = keep.days.unwrap_or(i64::MAX / 86_400_000);
+        let largest = if keep.attachments { max_message_bytes() } else { PREFETCH_MAX_BYTES };
+        let (a, since) = (account_id.to_string(), store::now_ms().saturating_sub(days.saturating_mul(86_400_000)));
+        let rows: Vec<(i64, u32, String, Option<i64>, i64)> = self
             .read(move |c| {
                 let q = if days > 0 {
-                    "select m.id, m.uid, f.path, f.uidvalidity from messages m join folders f on f.id = m.folder_id
+                    "select m.id, m.uid, f.path, f.uidvalidity, m.size from messages m join folders f on f.id = m.folder_id
                      where f.account_id = ?1 and m.size < ?3 and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')
                        and m.date > ?4 and not exists (select 1 from message_bodies b where b.message_id = m.id)
                      order by (f.special_use = '\\Inbox') desc, m.date desc, m.id desc limit max(?2, 300)"
                 } else {
-                    "select m.id, m.uid, f.path, f.uidvalidity from messages m join folders f on f.id = m.folder_id
+                    "select m.id, m.uid, f.path, f.uidvalidity, m.size from messages m join folders f on f.id = m.folder_id
                      where f.account_id = ?1 and f.special_use = '\\Inbox' and m.size < ?3 and ?4 = ?4
                        and not exists (select 1 from message_bodies b where b.message_id = m.id)
                      order by m.date desc, m.id desc limit ?2"
                 };
-                c.prepare(q)?.query_map(params![a, limit, PREFETCH_MAX_BYTES, since], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get(2)?, r.get(3)?)))?.collect()
+                c.prepare(q)?.query_map(params![a, limit, largest, since], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32, r.get(2)?, r.get(3)?, r.get(4)?)))?.collect()
             })
             .await?;
         if rows.is_empty() {
@@ -909,7 +963,13 @@ impl Core {
         }
         #[allow(clippy::type_complexity)]
         let mut by_folder: Vec<(String, Option<i64>, Vec<(i64, u32)>)> = Vec::new();
-        for (id, uid, path, uv) in rows {
+        // (with large attachments kept, a run stops at PREFETCH_RUN_BYTES; the next sync goes on)
+        let mut bytes = 0i64;
+        for (id, uid, path, uv, size) in rows {
+            if bytes > 0 && bytes + size > PREFETCH_RUN_BYTES {
+                break;
+            }
+            bytes += size;
             match by_folder.iter_mut().find(|(p, _, _)| *p == path) {
                 Some((_, _, l)) => l.push((id, uid)),
                 None => by_folder.push((path, uv, vec![(id, uid)])),
@@ -925,7 +985,7 @@ impl Core {
             let uids: Vec<u32> = list.iter().map(|(_, u)| *u).collect();
             let Ok(raws) = s.fetch_raws(&uids).await else { break };
             for (uid, raw) in raws {
-                if raw.len() as i64 > PREFETCH_MAX_BYTES {
+                if raw.len() as i64 > largest {
                     continue;
                 }
                 let Some((id, _)) = list.iter().find(|(_, u)| *u == uid) else { continue };
@@ -1120,6 +1180,36 @@ mod tests {
         assert!(verdict("mail.example.com; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("evil.test; dmarc=pass header.from=bank.test").await);
         assert!(!verdict("mx.example.com; dmarc=pass header.from=bank.test").await, "only the server's own name");
+    }
+
+    /// The offline window: 30 days unless chosen, days or everything, kept per account and gone with it.
+    #[tokio::test]
+    async fn offline_window_is_kept_per_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let server = |h: &str| crate::accounts::ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
+        let a = core
+            .add_account(crate::accounts::AccountInput {
+                name: "Work".into(),
+                sender_name: None,
+                email: "me@example.com".into(),
+                imap: server("127.0.0.1"),
+                smtp: server("127.0.0.1"),
+                sync_months: None,
+            })
+            .await
+            .unwrap();
+        let o = core.offline(&a.id).await.unwrap();
+        assert_eq!((o.days, o.attachments, o.default_days), (Some(offline_days()), false, offline_days()));
+        let set = core.set_offline(&a.id, Offline { days: None, attachments: true, default_days: 0 }).await.unwrap();
+        assert_eq!((set.days, set.attachments), (None, true));
+        assert_eq!(core.offline(&a.id).await.unwrap().days, None);
+        let set = core.set_offline(&a.id, Offline { days: Some(365), attachments: false, default_days: 0 }).await.unwrap();
+        assert_eq!(set.days, Some(365));
+        assert!(matches!(core.set_offline(&a.id, Offline { days: Some(0), attachments: false, default_days: 0 }).await, Err(Error::Invalid(_))));
+        assert!(matches!(core.set_offline("nope", Offline { days: Some(30), attachments: false, default_days: 0 }).await, Err(Error::Refused(Refusal::NotFound, _))));
+        core.remove_account(&a.id).await.unwrap();
+        assert_eq!(core.setting(&offline_key(&a.id)).await.unwrap(), None);
     }
 
     /// What the reader takes from a protected part's own headers: only the fields it has.

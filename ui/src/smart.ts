@@ -25,7 +25,7 @@ export interface SmartStatus {
 
 export interface Summary { summary: string; decisions: string[]; questions: string[]; deadlines: string[]; replies: string[] }
 export interface Action { task: string; due: string | null }
-export type JobKind = "summary" | "actions" | "query";
+export type JobKind = "summary" | "actions" | "query" | "write";
 export interface SummaryResult { summary: Summary; language: string; cut: boolean; seconds: number }
 export interface ActionsResult { actions: Action[]; language: string; cut: boolean; seconds: number }
 export interface QueryResult { query: string; made: string; dropped: string[]; fallback: boolean }
@@ -74,7 +74,7 @@ export interface Running<R> { done: Promise<Job<R>>; cancel: () => void }
  * Starts a job and follows it until it ends (smartJobs.ts); `onUpdate` hears each step (and the tokens written so
  * far). `cancel` stops it, even before the service has answered with its id.
  */
-export function runJob<R>(body: { kind: JobKind; messageIds?: string[]; question?: string; accountId?: string; refresh?: boolean }, onUpdate: (j: Job<R>) => void): Running<R> {
+export function runJob<R>(body: { kind: JobKind; messageIds?: string[]; question?: string; accountId?: string; refresh?: boolean; [more: string]: unknown }, onUpdate: (j: Job<R>) => void): Running<R> {
   return followJob<Job<R>>({
     start: () => api<{ job: Job<R> }>("/smart/jobs", { method: "POST", body: JSON.stringify(body) }).then((r) => r.job),
     get: (id) => api<Job<R>>(`/smart/jobs/${id}`),

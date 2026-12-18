@@ -5,6 +5,8 @@ import { Icon } from "./icons.tsx";
 import { EmptyState, useDialog, useToast } from "./ui.tsx";
 import type { AccountSummary } from "@brevduva/shared";
 import { InvitationSettings, ReminderSettings } from "./CalendarSettings.tsx";
+import { SubscriptionSettings } from "./Subscriptions.tsx";
+import { BookingPages } from "./ShareCalendar.tsx";
 import { Field, useRun } from "./settingsKit.tsx";
 import { otherServer } from "./davAddress.ts";
 import { N_, fmtNumber, serverText, t, tNode, tn } from "./i18n.ts";
@@ -57,6 +59,8 @@ export function DavSettings({ accounts }: { accounts: AccountSummary[] }) {
       )}
       {list && <InvitationSettings accounts={accounts} version={version} />}
       {list && list.length > 0 && <ReminderSettings />}
+      {list && <SubscriptionSettings />}
+      {list && <BookingPages />}
       {/* "other" only when there is a Nextcloud above to be other than */}
       <h3 className="settings-subhead">{ncAccounts.length > 0 || unused.length > 0 ? t("Other servers") : t("Servers")}</h3>
       {others.map((a) => <AccountCard key={a.id} account={a} onChanged={reload} />)}

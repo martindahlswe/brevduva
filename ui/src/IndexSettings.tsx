@@ -40,6 +40,39 @@ function SyncWindow({ account }: { account: AccountSummary }) {
   );
 }
 
+const OFFLINE: [string, string][] = [["30", N_("The last 30 days")], ["90", N_("The last 3 months")], ["365", N_("The last year")], ["all", N_("All mail synced to this app")]];
+
+/** What is kept on this computer to read without a connection: how many days of mail, and messages with large attachments. */
+function OfflineWindow({ account }: { account: AccountSummary }) {
+  const [st, setSt] = useState<{ days: number | null; attachments: boolean; defaultDays: number } | null>(null);
+  const { run, busy, note, setErr } = useRun();
+  useEffect(() => { api<NonNullable<typeof st>>(`/accounts/${account.id}/offline`).then(setSt).catch((e) => setErr(e.message)); }, [account.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const value = st?.days == null ? "all" : String(st.days);
+  const choices = st && st.days != null && !OFFLINE.some(([v]) => v === value) ? [...OFFLINE, [value, ""] as [string, string]] : OFFLINE;
+  const save = (days: string, attachments: boolean) => run(async () => {
+    setSt(await api(`/accounts/${account.id}/offline`, { method: "PUT", body: JSON.stringify({ days: days === "all" ? null : Number(days), attachments }) }));
+  }, t("Saved. Mail is downloaded in the background"));
+  return (
+    <section className="card">
+      <h3>{t("Reading offline")}</h3>
+      <p className="hint">
+        {t("Recent mail is kept on this computer so you can read it without a connection. Keeping more takes more disk space and a while to download the first time; it is read-only and marks nothing as read.")}
+      </p>
+      <Field label={t("Keep for reading offline")} hint={t("Mail older than the sync setting above is not in this app at all, so it can't be kept offline either.")}>
+        <select className="w-medium" value={value} disabled={busy || !st} onChange={(e) => save(e.target.value, st?.attachments ?? false)}>
+          {choices.map(([v, l]) => <option key={v} value={v}>{l ? t(l) : tn("The last {count} day", "The last {count} days", Number(v))}</option>)}
+        </select>
+      </Field>
+      <label className="check-row">
+        <input type="checkbox" checked={st?.attachments ?? false} disabled={busy || !st} onChange={(e) => save(value, e.target.checked)} />
+        <span><b>{t("Also keep messages with large attachments")}</b>
+          <span className="field-hint">{t("When this is off, messages over 512 KB are downloaded when you open them.")}</span></span>
+      </label>
+      {note}
+    </section>
+  );
+}
+
 /** How new mail in folders other than the Inbox is heard of: NOTIFY where the server has it, else extra connections. */
 function OtherFolders({ account }: { account: AccountSummary }) {
   const [st, setSt] = useState<{ extra: number; max: number; mode: string; folders: string[] } | null>(null);
@@ -91,6 +124,7 @@ export function IndexSettings({ account, onChanged }: { account: AccountSummary;
   return (
     <div className="stack">
       <SyncWindow account={account} />
+      <OfflineWindow account={account} />
       <OtherFolders account={account} />
       <section className="card">
         <h3>{t("Search inside message text")}</h3>

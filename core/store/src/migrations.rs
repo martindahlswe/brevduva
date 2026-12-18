@@ -598,6 +598,12 @@ const MIGRATIONS: &[&str] = &[
      insert into nextcloud_links (id, base_url, username, password_enc)
        select lower(hex(randomblob(8))), base_url, username, password_enc from nextcloud_link;
      alter table accounts add column nextcloud_id text;",
+    // 33 (1.6.0, calendar subscriptions): a calendar read from a web address (an .ics or webcal:// feed) is a
+    // connection of its own, marked here, with the feed's address as base_url and one read-only calendar at the same
+    // address; its events are kept like any calendar's, so the views, colours and reminders work on them too. And what
+    // a calendar's server lets you do with it: share it with people (1), publish it as a public link (2).
+    "alter table dav_accounts add column subscription integer not null default 0;
+     alter table dav_collections add column sharing integer not null default 0;",
 ];
 
 pub(crate) const fn latest() -> i64 {

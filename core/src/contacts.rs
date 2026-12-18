@@ -52,9 +52,11 @@ pub(crate) struct DavAccount {
     pub use_nextcloud: bool,
     pub calendar_home: String,
     pub addressbook_home: String,
+    /// A calendar read from a web address (subscriptions.rs), not a CalDAV server.
+    pub subscription: bool,
 }
 
-pub(crate) const ACCOUNT_COLS: &str = "a.id, a.name, a.base_url, a.username, a.password_enc, a.use_nextcloud, a.calendar_home, a.addressbook_home";
+pub(crate) const ACCOUNT_COLS: &str = "a.id, a.name, a.base_url, a.username, a.password_enc, a.use_nextcloud, a.calendar_home, a.addressbook_home, a.subscription";
 
 pub(crate) fn account_of(r: &rusqlite::Row, at: usize) -> rusqlite::Result<DavAccount> {
     Ok(DavAccount {
@@ -66,6 +68,7 @@ pub(crate) fn account_of(r: &rusqlite::Row, at: usize) -> rusqlite::Result<DavAc
         use_nextcloud: r.get(at + 5)?,
         calendar_home: r.get(at + 6)?,
         addressbook_home: r.get(at + 7)?,
+        subscription: r.get(at + 8)?,
     })
 }
 
@@ -278,6 +281,10 @@ impl Core {
 
     /// Puts what the server has now into the table: new collections added (on), gone ones removed, names refreshed.
     pub(crate) async fn store_collections(&self, a: &DavAccount, c: &Creds) -> Result<(), Error> {
+        // a subscription's one calendar is its feed: there is no server to list
+        if a.subscription {
+            return Ok(());
+        }
         let (cals, books) = tokio::join!(client::list_collections(c, &a.calendar_home, "calendar"), client::list_collections(c, &a.addressbook_home, "addressbook"));
         let (cals, books) = (cals.map_err(dav_refused)?, books.map_err(dav_refused)?);
         let items: Vec<(&str, client::Collection)> = cals.into_iter().map(|x| ("calendar", x)).chain(books.into_iter().map(|x| ("addressbook", x))).collect();
@@ -298,10 +305,10 @@ impl Core {
             for (kind, x) in &items {
                 let color = if *kind == "calendar" { if x.color.is_empty() { pick() } else { x.color.clone() } } else { String::new() };
                 tx.execute(
-                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only, components, shared) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    "insert into dav_collections (id, dav_account_id, kind, url, name, color, read_only, components, shared, sharing) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                      on conflict (dav_account_id, url) do update set name = excluded.name, read_only = excluded.read_only, components = excluded.components,
-                       shared = excluded.shared",
-                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only, x.components.join(","), x.shared],
+                       shared = excluded.shared, sharing = excluded.sharing",
+                    params![store::new_id(), aid, kind, x.url, x.name, color, x.read_only, x.components.join(","), x.shared, i64::from(x.can_share) | (i64::from(x.can_publish) << 1)],
                 )?;
             }
             // a collection missing from one listing may be a passing hiccup of the server: one with changes made offline
@@ -482,7 +489,7 @@ impl Core {
     /// The connections with their calendars and address books, as the settings show them.
     async fn dav_out(&self) -> Result<Vec<Value>, Error> {
         self.read(|c| {
-            let accounts: Vec<DavAccount> = c.prepare(&format!("select {ACCOUNT_COLS} from dav_accounts a order by a.created_at, a.rowid"))?.query_map([], |r| account_of(r, 0))?.collect::<Result<_, _>>()?;
+            let accounts: Vec<DavAccount> = c.prepare(&format!("select {ACCOUNT_COLS} from dav_accounts a where not a.subscription order by a.created_at, a.rowid"))?.query_map([], |r| account_of(r, 0))?.collect::<Result<_, _>>()?;
             #[allow(clippy::type_complexity)]
             let cols: Vec<(String, String, String, String, String, bool, bool, i64, Option<String>, String)> = c
                 .prepare(
@@ -541,7 +548,7 @@ impl Core {
         // which Nextcloud's (a connection's id): the main one when none is named
         let nextcloud = i.string("nextcloud").filter(|s| !s.is_empty());
         i.done()?;
-        let n: i64 = self.read(|c| c.query_row("select count(*) from dav_accounts", [], |r| r.get(0))).await?;
+        let n: i64 = self.read(|c| c.query_row("select count(*) from dav_accounts where not subscription", [], |r| r.get(0))).await?;
         if n >= MAX_ACCOUNTS {
             return Err(refuse(Refusal::Conflict, "You can connect at most 20 calendar and contacts servers."));
         }
@@ -584,6 +591,7 @@ impl Core {
             use_nextcloud: false,
             calendar_home: found.calendar_home,
             addressbook_home: found.addressbook_home,
+            subscription: false,
         };
         let (a2, now) = (a.clone(), store::now_ms());
         self.read(move |c| {

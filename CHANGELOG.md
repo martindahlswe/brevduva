@@ -6,6 +6,29 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Subscribed calendars.** Paste the address of a calendar you want to follow, such as public holidays, school terms,
+  a team's fixtures or an on-call rota (https:// or webcal://), with "Subscribe to a calendar…" under the calendar
+  list or in Settings › Calendars and contacts. Its events show in the calendar under "Subscribed", read-only, in a
+  colour of their own, and are checked for changes every hour (or now, with Refresh now). Subscriptions can be renamed,
+  hidden and removed. The database gets a mark for subscribed calendars and what each calendar's server lets you share,
+  so going back to 1.5 afterwards is not possible.
+- **Writing help on this computer.** With the smart features on, the composer has a Writing help menu: draft a reply
+  (optionally saying what you want to answer), make the text shorter, correct and clarify it, make it more formal or
+  friendlier, or translate it. It works on the selected text, or on what you wrote above the signature. The model's
+  text is shown first; nothing goes into the message until you choose "Use this". Messages get "Translate…" in their
+  More menu. Everything runs on this computer, like the summaries. How good the text is depends on the model you
+  chose: the small default model writes good English, but its Swedish is rough, so read and correct it before sending.
+- **Sharing calendars, where the calendar server offers it.** On a Nextcloud (or another server that says it allows
+  it), a calendar's menu has "Share…": share it with people and groups on the same server, each able to view or edit
+  it, and publish it as a public read-only link, with its web page, an address to subscribe to and code to embed it.
+  Settings › Calendars and contacts lists your booking pages from Nextcloud's Calendar app, to copy and send; they are
+  made and changed in Nextcloud. Calendars on servers without sharing look as before.
+- **How much mail is kept for reading offline.** Each account's Sync and search settings have a "Reading offline"
+  card: keep the last 30 days (as before), 3 months, a year or all synced mail, and whether messages with large attachments
+  are kept too.
+
 ## [1.5.1] - 2026-12-18
 
 ### Fixed

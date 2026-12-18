@@ -25,6 +25,8 @@ pub mod bodyindex;
 pub mod changes;
 pub mod compose;
 pub mod calendar;
+pub mod subscriptions;
+pub mod sharing;
 pub mod invites;
 pub mod filters;
 pub(crate) mod filters_nc;

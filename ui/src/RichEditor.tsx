@@ -109,6 +109,11 @@ export interface EditorHandle {
   insertHtml: (html: string) => void;
   /** The text as it is now (null before the editor exists or after it is gone). Read when needed, not on every keystroke. */
   getValue: () => EditorValue | null;
+  /** What writing help works on: the selected text and where it is, or (nothing selected) what was written above the
+   *  signature and the quoted message. */
+  written: () => { text: string; from: number; to: number; selection: boolean } | null;
+  /** Puts `html` where [from, to) was (a range `written` gave). */
+  replaceRange: (from: number, to: number, html: string) => void;
 }
 
 const valueOf = (editor: Editor): EditorValue => ({ html: editor.getHTML(), text: editor.getText({ blockSeparator: "\n" }) });
@@ -243,6 +248,25 @@ export const RichEditor = forwardRef<EditorHandle, {
       editor?.chain().focus().insertContent(html).run();
     },
     getValue: () => (editor && !editor.isDestroyed ? valueOf(editor) : null),
+    written() {
+      if (!editor || editor.isDestroyed) return null;
+      const { from, to, empty } = editor.state.selection;
+      if (!empty) return { text: editor.state.doc.textBetween(from, to, "\n"), from, to, selection: true };
+      // the top-level blocks before the signature or the quote
+      // (a reply's "On …, … wrote:" line just above its quote belongs to the quote)
+      const size = editor.state.doc.content.size;
+      let end = size, prev: { pos: number; text: string } | null = null;
+      editor.state.doc.forEach((n, pos) => {
+        if (end !== size) return;
+        if (["signature", "htmlSignature"].includes(n.type.name)) end = pos;
+        else if (n.type.name === "blockquote") end = prev && prev.text.trim().endsWith(":") ? prev.pos : pos;
+        prev = { pos, text: n.textContent };
+      });
+      return { text: editor.state.doc.textBetween(0, end, "\n"), from: 0, to: end, selection: false };
+    },
+    replaceRange(from, to, html) {
+      editor?.chain().focus().insertContentAt({ from, to }, html).run();
+    },
   }), [editor]);
 
   const openLinkRef = useRef(() => {});

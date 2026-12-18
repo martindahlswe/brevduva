@@ -102,6 +102,24 @@ export function writtenPlain(text: string): string {
   return t.split("\n").filter((l) => !l.startsWith(">")).join("\n");
 }
 
+/** Where what the person wrote ends in plain text (for writing help): before the signature, a quoted message (with its
+ *  "On …, … wrote:" line) or a forwarded one. Line endings as given (a textarea's are \n). */
+export function plainWrittenEnd(text: string): number {
+  const ends = [text.length];
+  const sig = findPlainSignature(text);
+  if (sig) ends.push(sig.start);
+  const fwd = [text.indexOf(FORWARDED), text.indexOf(tr(FORWARDED))].filter((i) => i >= 0);
+  ends.push(...fwd);
+  const quote = text.search(/^>/m);
+  if (quote >= 0) {
+    // the "On …, … wrote:" line, also with blank lines between it and the quote
+    const before = text.slice(0, quote).replace(/\n+$/, "");
+    const lineStart = before.lastIndexOf("\n") + 1;
+    ends.push(before.slice(lineStart).trim().endsWith(":") ? lineStart : quote);
+  }
+  return Math.min(...ends);
+}
+
 /** Whether HTML from the editor has formatting that plain text cannot keep (so switching asks first). */
 export const hasFormatting = (html: string) =>
   /<(b|strong|i|em|u|s|strike|del|a|img|ul|ol|h[1-6]|table|font|code|pre|hr)\b|\sstyle\s*=|data-signature="html"/i.test(html);
