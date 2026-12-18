@@ -4,6 +4,7 @@ import { api, folderPath, type Folder } from "./api.ts";
 import { desktop } from "./embed.ts";
 import { Icon } from "./icons.tsx";
 import { useRun } from "./settingsKit.tsx";
+import { TimePicker } from "./TimePicker.tsx";
 import { addVips, removeVips, useVips } from "./vips.tsx";
 import { N_, t, tNode } from "./i18n.ts";
 
@@ -154,9 +155,11 @@ export function Notifications({ accounts }: { accounts: AccountSummary[] }) {
           </label>
           {q.on && (
             <div className="check-sub notify-quiet">
-              <div className="row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <label className="row" style={{ gap: 6, alignItems: "center" }}>{t("From")} <input type="time" value={q.from} required onChange={(e) => e.target.value && changeMore({ quiet: { from: e.target.value } })} /></label>
-                <label className="row" style={{ gap: 6, alignItems: "center" }}>{t("to")} <input type="time" value={q.to} required onChange={(e) => e.target.value && changeMore({ quiet: { to: e.target.value } })} /></label>
+              <div className="notify-quiet-times">
+                <span className="field-label">{t("From")}</span>
+                <TimePicker label={t("Quiet hours start")} value={q.from} onChange={(from) => changeMore({ quiet: { from } })} />
+                <span className="field-label">{t("to")}</span>
+                <TimePicker label={t("Quiet hours end")} value={q.to} onChange={(to) => changeMore({ quiet: { to } })} />
               </div>
               <div>
                 <span className="field-label">{t("Evenings of")}</span>

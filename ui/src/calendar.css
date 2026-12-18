@@ -126,6 +126,9 @@ body.ev-dragging, body.ev-dragging * { cursor: grabbing !important; user-select:
 .cal-when { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cal-dt { display: flex; gap: 6px; }
 .cal-dt input { min-width: 0; flex: 1; }
+/* the date and the time (TimePicker.tsx) wrap onto two lines where a 12-hour time does not fit beside the date */
+.cal-dt { flex-wrap: wrap; }
+.cal-dt input[type="date"] { min-width: 130px; }
 .cal-scope { border: 1px solid var(--c-border); border-radius: var(--r); padding: 10px 12px; display: grid; gap: 6px; margin: 0; }
 .cal-scope legend { padding: 0 4px; }
 .cal-talk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: -4px; }
