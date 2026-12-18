@@ -202,6 +202,8 @@ html:root .settings-panel input[type="checkbox"]:disabled { opacity: .5; cursor:
 .time-picker { display: inline-flex; align-items: center; gap: 4px; }
 html:root .time-picker select { padding: 0 26px 0 10px; font-variant-numeric: tabular-nums; }
 .time-picker-sep { color: var(--c-muted); }
+/* a field holding one: as wide as the picker, so a row wraps it onto its own line instead of squeezing it */
+.field.time-field, .task-due-row .field.time-field { flex: 0 0 auto; min-width: 0; }
 
 /* menus & toasts */
 .menu { position: relative; display: inline-flex; }

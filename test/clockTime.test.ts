@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { from12, hourOptions, minuteOptions, pad2, parseHM, to12, toHM } from "../ui/src/clockTime.ts";
+import { from12, hourOptions, minuteOptions, pad2, parseHM, to12, toHM, withHour } from "../ui/src/clockTime.ts";
 
-/** The quiet hours' time picker (ui/src/clockTime.ts, TimePicker.tsx): it shows the app's clock, and keeps "HH:MM". */
+/** The time picker of quiet hours, events and tasks (ui/src/clockTime.ts, TimePicker.tsx): it shows the app's clock, and keeps "HH:MM". */
 
 test("the stored value is read and written as HH:MM on a 24-hour clock", () => {
   assert.deepEqual(parseHM("18:00"), { h: 18, m: 0 });
@@ -38,4 +38,12 @@ test("minutes come every 5, with an odd one already set kept", () => {
   assert.deepEqual(minuteOptions(0), [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]);
   assert.deepEqual(minuteOptions(7).slice(0, 4), [0, 5, 7, 10]);
   assert.equal(minuteOptions(7).length, 13);
+});
+
+test("choosing an hour keeps the minutes and AM/PM, and from no time starts on the hour in the morning", () => {
+  assert.equal(withHour("18:30", 9, false), "09:30");
+  assert.equal(withHour("18:30", 9, true), "21:30", "6:30 PM → 9:30 PM");
+  assert.equal(withHour("06:15", 12, true), "00:15", "12 AM is midnight");
+  assert.equal(withHour("", 8, true), "08:00", "a task's optional time: 8 → 8:00 AM");
+  assert.equal(withHour("", 17, false), "17:00");
 });

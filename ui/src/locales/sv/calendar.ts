@@ -155,6 +155,8 @@ const sv: Catalogue = {
   // the editor
   "Title": "Titel",
   "Starts": "Börjar",
+  "Start time": "Starttid",
+  "End time": "Sluttid",
   "Time zone": "Tidszon",
   "Location": "Plats",
   "People": "Personer",

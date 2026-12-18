@@ -33,3 +33,13 @@ export function minuteOptions(current: number, step = 5): number[] {
 
 /** A number as the picker shows it: "07", "00"; on a 12-hour clock the hour without the zero ("7"). */
 export const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/**
+ * The value after choosing hour `n` in the picker's hour list (12-hour: 1–12; 24-hour: 0–23), from `current`
+ * ("HH:MM", or "" for no time): the minutes and AM/PM stay; from no time it is on the hour, and in the morning.
+ */
+export function withHour(current: string, n: number, h12: boolean): string {
+  const was = parseHM(current);
+  if (!h12) return toHM(n, was?.m ?? 0);
+  return toHM(from12(n, was ? was.h >= 12 : false), was?.m ?? 0);
+}

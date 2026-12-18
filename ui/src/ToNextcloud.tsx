@@ -3,6 +3,7 @@ import { api, type MessageFull } from "./api.ts";
 import { IconButton } from "./ui.tsx";
 import type { ToKind } from "./integrations.ts";
 import { N_, t } from "./i18n.ts";
+import { TimePicker } from "./TimePicker.tsx";
 
 const TITLE: Record<ToKind, string> = { task: N_("Create a task"), event: N_("Create an event"), talk: N_("Share to Talk") };
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -75,10 +76,10 @@ export function ToNextcloud({ kind, message, onDone, onClose }: { kind: ToKind; 
           {kind === "event" && (
             <>
               <label className="check-row"><input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} /><span>{t("All day")}</span></label>
-              <div className="row" style={{ alignItems: "end" }}>
-                <label className="field" style={{ flex: 2 }}><span className="field-label">{t("Day")}</span><input aria-label={t("Day")} type="date" value={startDay} onChange={(e) => setStartDay(e.target.value)} /></label>
-                {!allDay && <label className="field" style={{ flex: 1 }}><span className="field-label">{t("From")}</span><input aria-label={t("From")} type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} /></label>}
-                {!allDay && <label className="field" style={{ flex: 1 }}><span className="field-label">{t("To")}</span><input aria-label={t("To")} type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} /></label>}
+              <div className="row" style={{ alignItems: "end", flexWrap: "wrap" }}>
+                <label className="field" style={{ flex: "1 1 160px" }}><span className="field-label">{t("Day")}</span><input aria-label={t("Day")} type="date" value={startDay} onChange={(e) => setStartDay(e.target.value)} /></label>
+                {!allDay && <label className="field time-field"><span className="field-label">{t("From")}</span><TimePicker label={t("From")} value={startTime} onChange={setStartTime} /></label>}
+                {!allDay && <label className="field time-field"><span className="field-label">{t("To")}</span><TimePicker label={t("To")} value={endTime} onChange={setEndTime} /></label>}
               </div>
               <label className="field"><span className="field-label">{t("Location")} <span className="field-hint">{t("(optional)")}</span></span><input aria-label={t("Location")} value={location} onChange={(e) => setLocation(e.target.value)} /></label>
             </>

@@ -13,6 +13,10 @@ All notable changes to Brevduva are documented here. The format follows
   minute (and AM or PM on a 12-hour clock) in the app's own time format, like every other time in Brevduva. The
   hours you had set stay as they were. The section also has more room: "Evenings of" and "All day on" sit above
   their days instead of squeezed beside them.
+- **Event and task times also follow your time format.** The start and end times when you create or edit an event,
+  when you make an event from a message, and a task's due time had the same problem: they used the system's clock
+  instead of the time format chosen in Settings. They now use the same hour and minute choices as quiet hours. A
+  task's time can still be left empty with "–".
 
 ## [1.3.9] - 2026-12-17
 
