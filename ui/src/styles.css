@@ -320,7 +320,8 @@ html:root .time-picker select { padding: 0 26px 0 10px; font-variant-numeric: ta
 .msg.unseen::after { content: ""; position: absolute; left: 6px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--c-primary); }
 .msg-av { position: absolute; left: 16px; top: 50%; margin-top: -17px; z-index: 1; pointer-events: none; }
 /* the checkbox is a small badge on the sender's picture, so the row keeps its picture while it is selected */
-.msg-check { position: absolute; left: 37px; top: 50%; margin-top: 2px; width: 24px; height: 24px; z-index: 3; display: grid; place-items: center; border-radius: 7px; cursor: pointer; background: var(--c-bg); box-shadow: var(--shadow-sm); opacity: 0; }
+/* --row-inset: how far a theme pulls its rows in from the list's edge (themes/), so the checkbox moves in with the row */
+.msg-check { position: absolute; left: calc(37px + var(--row-inset, 0px)); top: 50%; margin-top: 2px; width: 24px; height: 24px; z-index: 3; display: grid; place-items: center; border-radius: 7px; cursor: pointer; background: var(--c-bg); box-shadow: var(--shadow-sm); opacity: 0; }
 /* the whole badge is the checkbox (a 24px target); the box and its tick are drawn on the badge */
 .msg-check input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .msg-check::after { content: ""; width: 12px; height: 12px; border: 1.5px solid var(--c-field-border); border-radius: 3px; box-sizing: border-box; }
@@ -331,10 +332,12 @@ html:root .time-picker select { padding: 0 26px 0 10px; font-variant-numeric: ta
 .msg-row:hover .msg-check, .msg-row.any .msg-check, .msg-row.checked .msg-check, .msg-check:focus-within { opacity: 1; }
 .list.compact .msg-av { display: none; }
 .list-pane.no-pics .msg-row .msg { padding-left: 46px; }
-.list-pane.no-pics .msg-check, .list.compact .msg-check { left: 10px; width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; }
+.list-pane.no-pics .msg-check, .list.compact .msg-check { left: calc(10px + var(--row-inset, 0px)); width: 28px; height: 28px; margin-top: -14px; border-radius: 50%; }
 .list-pane.no-pics .msg-check input, .list.compact .msg-check input { position: static; width: 16px; height: 16px; opacity: 1; }
 .list-pane.no-pics .msg-check::after, .list.compact .msg-check::after { display: none; }
-.list-pane.no-pics .msg-check:has(input:checked), .list.compact .msg-check:has(input:checked) { background: var(--c-bg); }
+/* without pictures (Compact and Table too): the plain checkbox, no disc behind it, which stood out on the open row and hid the unread dot */
+.list-pane.no-pics .msg-check, .list-pane.no-pics .msg-check:has(input:checked) { background: none; box-shadow: none; }
+.list-pane.no-pics .msg-check:has(input:focus-visible) { box-shadow: var(--ring); }
 .msg.unseen.thread::after { display: block; }
 /* ---- list layouts (Settings > Appearance > Message list; the list's View menu) ---- */
 .msg-preview { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; font-size: 12.5px; line-height: 1.4; color: var(--c-muted); white-space: normal; }
@@ -769,7 +772,7 @@ pre.source.card { overflow: auto; }
   .toasts { bottom: 12px; }
   .bulk-head .label-wide { display: none; }
 }
-@media (hover: none) { .msg-check { opacity: 1; } .msg-av { display: none; } .msg-row .msg { padding-left: 52px; } .msg-check { left: 12px; width: 30px; height: 30px; margin-top: -15px; box-shadow: none; background: none; } }
+@media (hover: none) { .msg-check { opacity: 1; } .msg-av { display: none; } .msg-row .msg { padding-left: 52px; } .msg-check { left: calc(12px + var(--row-inset, 0px)); width: 30px; height: 30px; margin-top: -15px; box-shadow: none; background: none; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 .star-on { color: var(--c-warning); }
 .msg-subject .icon { color: var(--c-muted); }

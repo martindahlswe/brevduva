@@ -46,7 +46,7 @@
 :root[data-ncmail-theme="kde"] .list-scroll { border-top: 1px solid var(--kde-line); }
 
 /* the message list: Breeze item views, flat rows with a tinted, outlined selection */
-:root[data-ncmail-theme="kde"] .msg-row { border-bottom: 0; padding: 0 4px; box-sizing: border-box; }
+:root[data-ncmail-theme="kde"] .msg-row { border-bottom: 0; padding: 0 4px; box-sizing: border-box; --row-inset: 4px; }
 :root[data-ncmail-theme="kde"] .msg-row .msg { border-radius: 3px; border: 1px solid transparent; }
 :root[data-ncmail-theme="kde"] .msg-row:hover .msg { background: color-mix(in srgb, var(--c-primary) 12%, transparent); border-color: color-mix(in srgb, var(--c-primary) 50%, transparent); }
 :root[data-ncmail-theme="kde"] .msg-row .msg.active::before { display: none; }
