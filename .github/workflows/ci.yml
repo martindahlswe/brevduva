@@ -154,6 +154,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Cargo's bin folder holds rustup itself: cleaning it before a save deletes rustup on a machine kept between jobs
+          cache-bin: "false"
       - run: pnpm build
       - name: The packages (unsigned, with the checks' hooks of the bench feature, so the start check uses this build)
         shell: bash
@@ -286,6 +288,8 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Cargo's bin folder holds rustup itself: cleaning it before a save deletes rustup on a machine kept between jobs
+          cache-bin: "false"
       - name: The test stack's mail servers
         # Docker Hub now and then refuses a pull for a moment: three tries
         run: |
