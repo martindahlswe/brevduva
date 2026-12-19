@@ -19,6 +19,11 @@ All notable changes to Brevduva are documented here. The format follows
 - **Odd characters in a link or a download's name no longer crash Brevduva.** A brevduva: link or a file name with a
   percent sign followed by a non-English letter made the app quit, and some sequences were read wrongly.
 
+### Security
+
+- An old copy of the Nextcloud app password, left behind in the database when 1.5.0 moved to several Nextclouds, is
+  now deleted when Brevduva starts.
+
 ## [1.6.0] - 2026-12-19
 
 ### Added
