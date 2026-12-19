@@ -404,4 +404,82 @@ mod tests {
         ok.extend(std::iter::repeat_n(0u8, 2 * MAX_DEPTH));
         assert!(parse(&ok).is_ok());
     }
+
+    /// Everything a reader may ask of an element and of the elements inside it, a few levels down.
+    fn walk(n: Node<'_>, depth: usize) {
+        let _ = (n.oid(), n.octets(), n.text(), n.small(), n.uint(), n.is_context(0), format!("{n:?}"));
+        if depth < 8
+            && let Ok(children) = n.children()
+        {
+            for c in children {
+                walk(c, depth + 1);
+            }
+        }
+    }
+
+    /// Every truncation of real DER (a certificate, CMS messages, a PKCS#12 archive), and a one-bit change in every
+    /// byte of it, reads or gives an error, and whatever reads can be walked: nothing panics. The bit changed moves
+    /// along with the byte (bit 0 in byte 0, bit 1 in byte 1, …) so tags, lengths and contents all get hit.
+    #[test]
+    fn damaged_der_never_panics() {
+        let cert = crate::x509::Cert::from_pem(include_str!("../testdata/import-erin.pem")).unwrap().raw;
+        let samples: [&[u8]; 4] = [
+            &cert,
+            include_bytes!("../testdata/import-erin-aes256gcm.cms"),
+            include_bytes!("../testdata/import-erin-aes128cbc.cms"),
+            include_bytes!("../testdata/import-rc2-40-iter1.p12"),
+        ];
+        for good in samples {
+            walk(parse(good).unwrap(), 0);
+            for n in 0..good.len() {
+                assert!(parse(&good[..n]).is_err());
+                if let Ok((node, _)) = read(&good[..n]) {
+                    walk(node, 0);
+                }
+            }
+            let mut data = good.to_vec();
+            for i in 0..data.len() {
+                data[i] ^= 1 << (i % 8);
+                if let Ok((node, _)) = read(&data) {
+                    walk(node, 0);
+                }
+                data[i] ^= 1 << (i % 8);
+            }
+        }
+    }
+
+    /// Odd encodings the reader must get through without panicking: lengths that run past the end, long-form lengths
+    /// of five bytes and more, tags in many bytes that overflow, OIDs cut off, and empty strings of every type.
+    #[test]
+    fn odd_encodings_are_errors_or_values() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&[0x30]).is_err());
+        assert!(parse(&[0x30, 0x05, 0x00]).is_err(), "length past the end");
+        assert!(parse(&[0x04, 0x85, 0, 0, 0, 0, 1, 0]).is_err(), "five length bytes");
+        assert!(parse(&[0x04, 0x84, 0xff, 0xff, 0xff, 0xff]).is_err(), "four length bytes, far too long");
+        assert!(parse(&[0x1f, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x00]).is_err(), "a tag that overflows");
+        assert!(parse(&[0x1f, 0x81]).is_err(), "a tag cut off");
+        assert_eq!(parse(&[0x5f, 0x81, 0x00, 0x00]).unwrap().tag, 128, "a tag in two bytes");
+        assert!(parse(&[0x30, 0x80, 0x04, 0x00]).is_err(), "indefinite length without its end");
+        assert!(parse(&[0x30, 0x02, 0x00, 0x00, 0x00]).is_err(), "extra data after it");
+        assert_eq!(oid_string(&[0x2a, 0x86]), Err(DerError("malformed OID")));
+        assert_eq!(oid_string(&[]), Ok(String::new()));
+        assert!(oid_string(&[0xff; 12]).is_err(), "an arc too big for 64 bits");
+        assert!(parse(&[0x04, 0x00]).unwrap().oid().is_err(), "not an OID");
+        for tag in [BMP_STRING, UNIVERSAL_STRING, T61_STRING, UTF8_STRING] {
+            let n = Node { class: UNIVERSAL, constructed: false, tag, raw: &[], body: &[] };
+            assert_eq!(n.text(), "");
+        }
+        // odd lengths for two- and four-byte strings keep what can be read
+        let bmp = Node { class: UNIVERSAL, constructed: false, tag: BMP_STRING, raw: &[], body: &[0, 0x41, 0] };
+        assert_eq!(bmp.text(), "A\0");
+        let univ = Node { class: UNIVERSAL, constructed: false, tag: UNIVERSAL_STRING, raw: &[], body: &[0, 0, 0, 0x41, 0, 0xd8, 0, 0, 1] };
+        assert_eq!(univ.text(), "A", "a surrogate and a cut-off character are left out");
+        let t61 = Node { class: UNIVERSAL, constructed: false, tag: T61_STRING, raw: &[], body: &[0xe9] };
+        assert_eq!(t61.text(), "\u{e9}");
+        assert_eq!(parse(&small_int(u64::MAX)).unwrap().small(), Some(u64::MAX));
+        assert_eq!(parse(&uint(&[1, 0, 0, 0, 0, 0, 0, 0, 0])).unwrap().small(), None);
+        assert_eq!(parse(&element(CONTEXT, false, 1000, b"x")).unwrap().tag, 1000, "a long tag round trip");
+        assert_eq!(parse(&octet_string(&[7; 300])).unwrap().body.len(), 300, "a long length round trip");
+    }
 }
