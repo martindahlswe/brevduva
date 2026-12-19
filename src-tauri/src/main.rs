@@ -33,7 +33,7 @@ mod updater;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Mutex,
     },
 };
@@ -73,6 +73,28 @@ struct Shared {
 struct Nav {
     ready: bool,
     pending: Vec<Value>,
+}
+
+impl Nav {
+    /// What to send the page now: `open` when the main window is there and its page is ready; otherwise it is held for
+    /// `ready`. Without the main window the page is not ready either (it was closed, and is made again).
+    fn take(&mut self, open: Value, main_window: bool) -> Option<Value> {
+        if !main_window {
+            self.ready = false;
+        }
+        if self.ready {
+            Some(open)
+        } else {
+            self.pending.push(open);
+            None
+        }
+    }
+
+    /// The page said it is ready: what was held for it.
+    fn ready(&mut self) -> Vec<Value> {
+        self.ready = true;
+        std::mem::take(&mut self.pending)
+    }
 }
 
 fn platform() -> &'static str {
@@ -131,17 +153,20 @@ fn navigate(app: &AppHandle, open: Value) {
 
 /// Ask the page to open something, leaving the windows as they are: held until the page is ready.
 fn ask(app: &AppHandle, open: Value) {
+    let main_window = app.get_webview_window(MAIN).is_some();
     let shared = app.state::<Shared>();
     let mut nav = shared.nav.lock().unwrap();
     if cfg!(debug_assertions) {
         eprintln!("[spike] navigate {open} (page ready: {})", nav.ready);
     }
-    if nav.ready {
+    if let Some(open) = nav.take(open, main_window) {
         if let Err(e) = app.emit_to(MAIN, "brevduva:navigate", open) {
             eprintln!("[spike] could not send brevduva:navigate: {e}");
         }
-    } else {
-        nav.pending.push(open);
+    }
+    drop(nav);
+    if !main_window {
+        main_window_again(app);
     }
 }
 
@@ -150,19 +175,48 @@ fn show(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+    } else {
+        main_window_again(app);
     }
+}
+
+/// Makes the main window again. On Windows and Linux closing it closes it for good, and the app goes on while another
+/// of its windows (a message being written, Settings) is open: the tray's Open, a notification, a mailto: link and the
+/// New Message shortcut then bring it back. What was asked meanwhile waits for its page (Nav).
+fn main_window_again(app: &AppHandle) {
+    static MAKING: AtomicBool = AtomicBool::new(false);
+    if MAKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    app.state::<Shared>().nav.lock().unwrap().ready = false;
+    let app = app.clone();
+    // making a window waits for the main thread, where menu and tray clicks come in: not on it
+    std::thread::spawn(move || {
+        if app.get_webview_window(MAIN).is_none() {
+            log("the main window was closed: making it again");
+            match build_window(&app) {
+                Ok(()) => {
+                    let origin = app.state::<Shared>().origin.lock().unwrap().clone();
+                    if let (Some(w), Some(url)) = (app.get_webview_window(MAIN), origin.and_then(|o| Url::parse(&format!("{o}/")).ok())) {
+                        let _ = w.navigate(url);
+                        let _ = w.set_focus();
+                    }
+                }
+                Err(e) => log(&format!("could not make the main window again: {e}")),
+            }
+        }
+        MAKING.store(false, Ordering::SeqCst);
+    });
 }
 
 // ---- requests from the page (window.brevduvaDesktop) ----
 
 #[tauri::command]
 fn bridge_ready(app: AppHandle, shared: State<'_, Shared>) {
-    let mut nav = shared.nav.lock().unwrap();
-    nav.ready = true;
-    for open in nav.pending.drain(..) {
+    let held = shared.nav.lock().unwrap().ready();
+    for open in held {
         let _ = app.emit_to(MAIN, "brevduva:navigate", open);
     }
-    drop(nav);
     run_test_script(&app);
 }
 
@@ -1120,7 +1174,7 @@ fn note_bounds(window: &tauri::Window) {
     let maximized = window.is_maximized().unwrap_or(false);
     let before = noted.clone().unwrap_or_else(|| read_config(app)["bounds"].clone());
     let s = window.scale_factor().unwrap_or(1.0);
-    let now = match (window.outer_position(), window.outer_size()) {
+    let now = match (window.outer_position(), window.inner_size()) {
         (Ok(p), Ok(z)) if !maximized => {
             let p = p.to_logical::<f64>(s);
             let z = z.to_logical::<f64>(s);
@@ -1132,6 +1186,8 @@ fn note_bounds(window: &tauri::Window) {
 }
 
 /// What to note: the window's place and size now (`now`, unless maximized), or the size noted `before` it was maximized.
+/// The place is the window's outer corner (build_window's position), the size its inside (build_window's inner_size):
+/// keeping the outer size made a window with a frame (Windows, Linux) grow by the frame at every start.
 fn bounds_to_note(before: Value, maximized: bool, now: Option<Rect>) -> Value {
     let mut b = if before.is_object() { before } else { json!({}) };
     if let (false, Some((x, y, width, height))) = (maximized, now) {
@@ -1171,6 +1227,13 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .on_download({
             let app = app.clone();
             move |webview, event| on_download(&app, &webview, event)
+        })
+        // a page that loads again (Reload, the crash page's Reload) is not ready until it says so: what is asked
+        // meanwhile waits for it
+        .on_page_load(|window, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                window.state::<Shared>().nav.lock().unwrap().ready = false;
+            }
         })
         // the window's title is the page's (the Window menu, the Dock's list of windows, Mission Control), as under Electron
         .on_document_title_changed(|window, title| {
@@ -1695,6 +1758,14 @@ fn main() {
             if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_) | WindowEvent::ThemeChanged(_) | WindowEvent::ScaleFactorChanged { .. }) {
                 traffic_lights_for(window);
             }
+            if let WindowEvent::Destroyed = event {
+                // its live updates stop, and a New Message shortcut its Settings had let go of while recording comes back
+                service::window_gone(window.label());
+                quick::window_gone(window.app_handle(), window.label());
+                if window.label() == MAIN {
+                    window.app_handle().state::<Shared>().nav.lock().unwrap().ready = false;
+                }
+            }
             if window.label() != MAIN {
                 // the page's handle on it (bridge.js) learns it closed: Settings opens a new one next time
                 if let WindowEvent::Destroyed = event {
@@ -1834,6 +1905,35 @@ mod tests {
         assert!(!ok("data:text/html,<p>hi</p>"));
         assert!(!ok("data:text/html;base64,PHA+aGk8L3A+"));
         assert!(!ok("https://example.com/"));
+    }
+
+    /// The size kept is the window's inside, which build_window gives back as such: a window with a frame (Windows,
+    /// Linux) comes back the same size at every start instead of growing by its frame.
+    #[test]
+    fn a_window_comes_back_the_same_size() {
+        let mut inner = (1280.0, 820.0);
+        for _ in 0..3 {
+            let kept = super::bounds_to_note(serde_json::Value::Null, false, Some((100.4, 80.6, inner.0, inner.1)));
+            assert_eq!(kept, serde_json::json!({ "x": 100.0, "y": 81.0, "width": 1280.0, "height": 820.0, "maximized": false }));
+            // the next start: build_window's inner_size
+            inner = (kept["width"].as_f64().unwrap(), kept["height"].as_f64().unwrap());
+        }
+    }
+
+    /// What is asked while the main window is closed waits for the page of the window made again, and isn't sent
+    /// into nothing because the old page had been ready.
+    #[test]
+    fn asking_without_the_main_window_waits_for_its_page() {
+        let mut nav = super::Nav::default();
+        assert_eq!(nav.take(serde_json::json!(1), true), None);
+        assert_eq!(nav.ready(), vec![serde_json::json!(1)]);
+        assert_eq!(nav.take(serde_json::json!(2), true), Some(serde_json::json!(2)));
+        // the main window was closed
+        assert_eq!(nav.take(serde_json::json!({ "compose": "" }), false), None);
+        assert!(!nav.ready);
+        assert_eq!(nav.take(serde_json::json!(3), true), None, "the new page isn't ready yet");
+        assert_eq!(nav.ready(), vec![serde_json::json!({ "compose": "" }), serde_json::json!(3)]);
+        assert!(nav.pending.is_empty());
     }
 
     #[test]

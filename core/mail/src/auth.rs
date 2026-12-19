@@ -174,11 +174,14 @@ pub fn authserv_id(v: &str) -> String {
     read_results(v).0
 }
 
-/// The authserv-ids set to be trusted in the environment (BREVDUVA_AUTHSERV_ID or NCMAIL_AUTHSERV_ID, separated by
-/// commas).
+/// The authserv-ids set to be trusted in the environment (BREVDUVA_AUTHSERV_ID, separated by commas).
 pub fn configured_authserv_ids() -> Vec<String> {
-    std::env::var("BREVDUVA_AUTHSERV_ID")
-        .or_else(|_| std::env::var("NCMAIL_AUTHSERV_ID"))
+    authserv_ids_from(|name| std::env::var(name).ok())
+}
+
+/// The authserv-ids from an environment read through `var`; only BREVDUVA_AUTHSERV_ID counts.
+fn authserv_ids_from(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    var("BREVDUVA_AUTHSERV_ID")
         .unwrap_or_default()
         .split(',')
         .map(|s| s.trim().to_ascii_lowercase())
@@ -488,6 +491,18 @@ pub fn name_spoof(from_name: &str, domain: &str) -> Option<Warning> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_brevduva_name_sets_authserv_ids() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|p| p.0 == name).map(|p| p.1.to_string());
+        assert_eq!(authserv_ids_from(env(&[(concat!("NCMAIL", "_AUTHSERV_ID"), "mx.old.test")])), Vec::<String>::new());
+        assert_eq!(authserv_ids_from(env(&[("BREVDUVA_AUTHSERV_ID", " MX.New.test, b.test")])), ["mx.new.test", "b.test"]);
+        assert_eq!(
+            authserv_ids_from(env(&[(concat!("NCMAIL", "_AUTHSERV_ID"), "mx.old.test"), ("BREVDUVA_AUTHSERV_ID", "mx.new.test")])),
+            ["mx.new.test"]
+        );
+        assert!(!include_str!("auth.rs").contains(concat!("NCMAIL", "_")), "no old NCMail environment name is read");
+    }
 
     const MX: &str = "mx.example.test";
 
