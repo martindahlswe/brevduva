@@ -10,6 +10,9 @@ All notable changes to Brevduva are documented here. The format follows
 
 - The option to follow your Nextcloud's theme, which never worked in Brevduva, is gone. The colour themes under
   Settings › Appearance are unchanged.
+- The old NCMail environment variables are no longer read: NCMAIL_AUTHSERV_ID (use BREVDUVA_AUTHSERV_ID instead),
+  NCMAIL_TRUSTED_CERTS and NCMAIL_TRUSTED_CERTS_SOURCE (the app itself tells Brevduva where the computer's
+  certificates are).
 
 ### Fixed
 
