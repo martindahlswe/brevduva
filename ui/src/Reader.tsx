@@ -15,6 +15,8 @@ import { InviteBanner } from "./InviteBanner.tsx";
 import { PhishingBanner } from "./PhishingBanner.tsx";
 import { analyzeLinks } from "./linkCheck.ts";
 import { isKnownContact, ncBaseUrls, ncField, ncOfAccount, setKnownContact, useNc, type NcConn } from "./nc.ts";
+import { askPeople, personNow } from "./people.ts";
+import { WithStatus } from "./PersonStatus.tsx";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
@@ -22,7 +24,7 @@ import { labelChipStyle, refreshLabels, useLabels } from "./labels.ts";
 import { noLabelsYet, settingsPath } from "./wording.ts";
 import { canPreview, mailCsp, printMessage } from "./mailDoc.ts";
 import { recolor, themedCss, useLook, type Look } from "./messageLook.ts";
-import { isTalkLink, openTalk } from "./talk.ts";
+import { isTalkLink, messageInTalk, openTalk } from "./talk.ts";
 import { AttachmentPreview, MakeFilter, NcFilePicker, PickTime, SourceModal, ToNextcloud } from "./modals.tsx";
 import type { ComposeInit } from "./Compose.tsx";
 import { fmtDateTime } from "./format.ts";
@@ -170,6 +172,8 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
   useEffect(() => { setUnsubscribed(false); setReceiptDone(false); }, [m?.id]);
   useEffect(() => { setKnown(null); if (expanded && m?.fromAddr && ncConn) isKnownContact(m.fromAddr).then(setKnown).catch(() => {}); }, [expanded, m?.id, !!ncConn]);
   useEffect(() => setSeen(item.seen), [item.seen]);
+  // who in the header has an account on that Nextcloud, so their menus can offer Message in Talk at once
+  useEffect(() => { if (expanded && m && ncConn && integrations?.talk) askPeople([m.fromAddr, ...m.to.map((a) => a.address), ...m.cc.map((a) => a.address)], ncConn); }, [expanded, m?.id, ncConn?.id, integrations?.talk]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -279,6 +283,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
     const find = (q: string) => window.dispatchEvent(new CustomEvent("brevduva:search", { detail: q }));
     return [
       { label: t("Write to {who}", { who }), icon: "compose", onClick: () => c.onCompose({ accountId: folder.accountId, to: fmtAddr(p) }) },
+      ...(ncConn && integrations?.talk && personNow(p.address, ncConn) ? [{ label: t("Message {who} in Talk", { who }), icon: "chat" as const, onClick: () => messageInTalk(p.address, ncConn, toast) }] : []),
       ...(sender && !isDraft ? [{ label: t("Reply"), icon: "reply" as const, hint: hint("reply"), onClick: () => reply(false) }] : []),
       { divider: true, label: "" },
       { label: t("Copy email address"), icon: "copy", onClick: () => copy(p.address) },
@@ -358,7 +363,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
 
   return (
     <article className={`thread-card${standalone ? " standalone" : ""}${inThread ? " in-thread" : ""}`}>
-      {inThread && <div className="gutter"><Avatar name={m.fromName} address={m.fromAddr} small /></div>}
+      {inThread && <div className="gutter">{ncConn ? <WithStatus email={m.fromAddr} conn={ncConn}><Avatar name={m.fromName} address={m.fromAddr} small /></WithStatus> : <Avatar name={m.fromName} address={m.fromAddr} small />}</div>}
       <div className="card-main">
         <div className="reader-toolbar" role="toolbar" aria-label={t("Message actions")} ref={toolbar}>
           <IconButton icon="chevronLeft" label={t("Back to the list")} className="back" onClick={c.onBack} />
@@ -421,7 +426,7 @@ function MessageView({ item, folder, expanded, onToggle, standalone, inThread, p
         <div className="reader-head">
           {standalone && <h2>{m.subject || t("(no subject)")}</h2>}
           <div className="sender">
-            {!inThread && <Avatar name={m.fromName} address={m.fromAddr} />}
+            {!inThread && (ncConn ? <WithStatus email={m.fromAddr} conn={ncConn}><Avatar name={m.fromName} address={m.fromAddr} /></WithStatus> : <Avatar name={m.fromName} address={m.fromAddr} />)}
             <div className="sender-main" onContextMenu={(e) => ctxMenu(e, personMenu({ name: m.fromName, address: m.fromAddr }, true))} onClick={onToggle} style={{ cursor: onToggle ? "pointer" : undefined }}>
               <div><span className="sender-name">{m.fromName || m.fromAddr}</span>{isVip(vips, m.fromAddr) && <> <Icon name="star" size={12} filled className="star-on" title="VIP" /></>} <span className="sender-meta">&lt;{m.fromAddr}&gt;</span></div>
               <div className="sender-meta">

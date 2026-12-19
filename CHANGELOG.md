@@ -28,6 +28,18 @@ All notable changes to Brevduva are documented here. The format follows
 - **How much mail is kept for reading offline.** Each account's Sync and search settings have a "Reading offline"
   card: keep the last 30 days (as before), 3 months, a year or all synced mail, and whether messages with large attachments
   are kept too.
+- **Message in Talk.** People who have an account on your Nextcloud get "Message in Talk" on their contact card and
+  "Message … in Talk" when you right-click them in a message. It opens your Talk conversation with them (in Hubbub,
+  Nextcloud Talk or the browser, as Join meeting does), and Talk starts one if you have none yet. Brevduva knows who is
+  on your Nextcloud by asking it for an exact match on their email address, as Talk does when you start a
+  conversation. A Nextcloud that is set to find no one by email address shows nothing.
+- **People's status from Nextcloud.** A dot on the picture of people on your Nextcloud shows whether they are online,
+  away, on do not disturb or busy: in the contact list, on the contact card and on the sender of a message. Their
+  status message (and when it ends) is shown on their contact card. Offline shows no dot. Their own Nextcloud settings
+  decide what you see. Turn it off with "Show people's status from Nextcloud" under Settings › Nextcloud.
+- **Share to Talk puts the sender first.** When the sender of a message is on your Nextcloud, "Share to Talk…" offers
+  your conversation with them at the top of the list, marked "(direct conversation)". If you have none yet, Talk starts
+  it when you share.
 
 ## [1.5.1] - 2026-12-18
 

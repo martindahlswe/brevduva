@@ -20,6 +20,8 @@ use crate::nextcloud::ocs::{self, TALK, first, js_number, js_string, meeting_of,
 use crate::nextcloud::{files, text};
 use crate::{Core, Error, Refusal, store};
 
+mod people;
+
 pub(crate) const NO_LINK: &str = "Connect your Nextcloud first under Settings > Nextcloud.";
 const OTHER_ADDRESS: &str = "That sign-in was for another Nextcloud address. Start again.";
 const CHECK_FOR: Duration = Duration::from_secs(60);
@@ -35,6 +37,8 @@ pub(crate) struct Cloud {
     pending: Mutex<HashMap<String, Pending>>,
     /// Nextcloud Teams, asked at most once a minute, by the Nextcloud's address.
     teams: Mutex<HashMap<String, (Instant, Value)>>,
+    /// Who an address is on each Nextcloud, and people's status there (cloud/people.rs).
+    people: people::People,
 }
 
 struct Checked {
@@ -845,13 +849,32 @@ impl Core {
         })
     }
 
-    /// `GET /api/nextcloud/talk/rooms`: the conversations a message can be shared to, latest first.
-    pub async fn talk_rooms(&self, nc: Option<&str>) -> Result<Value, Error> {
+    /// `GET /api/nextcloud/talk/rooms?email=`: the conversations a message can be shared to, latest first. With
+    /// `email` (the sender), the one-to-one conversation with that person comes first, marked `direct`; when they have
+    /// an account on the Nextcloud but no conversation with the user yet, an entry with an empty token stands for it
+    /// (sharing to it starts it: `message_talk` with `email`).
+    pub async fn talk_rooms(&self, nc: Option<&str>, email: Option<&str>) -> Result<Value, Error> {
         let l = self.need_link(nc).await?;
         let mut rooms: Vec<Value> = self.rooms(&l).await?.into_iter().filter(|r| !truthy(&r["readOnly"]) && r["type"] != json!(4) && truthy(&r["token"])).collect();
         let last = |r: &Value| if r["lastActivity"].is_null() { 0.0 } else { js_number(&r["lastActivity"]) };
         rooms.sort_by(|a, b| last(b).partial_cmp(&last(a)).unwrap_or(std::cmp::Ordering::Equal));
-        Ok(Value::Array(rooms.iter().map(|r| json!({ "token": js_string(&r["token"]), "name": js_string(first(&[&r["displayName"], &r["name"], &r["token"]])) })).collect()))
+        let entry = |r: &Value| json!({ "token": js_string(&r["token"]), "name": js_string(first(&[&r["displayName"], &r["name"], &r["token"]])) });
+        let mut out: Vec<Value> = rooms.iter().map(entry).collect();
+        // the sender's own conversation first (never a reason to fail: without it the list is as before)
+        let user = match email.filter(|e| !e.trim().is_empty()) {
+            Some(e) => self.nc_user(&l, e).await.ok().flatten(),
+            None => None,
+        };
+        if let Some(u) = user {
+            let at = people::direct_room(&rooms, &u.id).and_then(|r| rooms.iter().position(|x| std::ptr::eq(x, r)));
+            let mut first = match at {
+                Some(i) => out.remove(i),
+                None => json!({ "token": "", "name": u.name }),
+            };
+            first["direct"] = json!(true);
+            out.insert(0, first);
+        }
+        Ok(Value::Array(out))
     }
 
     /// `POST /api/nextcloud/talk/meeting`: a new Talk conversation for a meeting. Public lets guests join from its link.
@@ -1123,7 +1146,10 @@ impl Core {
     pub async fn message_talk(&self, id: &str, input: Value) -> Result<Value, Error> {
         let mut i = In::new(&input);
         let token = i.string("token");
+        // or, for the sender's own conversation when there is none yet, their address: Talk starts it
+        let email = i.string("email").filter(|e| !e.trim().is_empty());
         match &token {
+            None if email.is_some() => {}
             None if i.get("token").is_none() => i.issue(&["token"], "Required"),
             Some(t) if room_token(t).is_err() => i.issue(&["token"], "Invalid"),
             _ => {}
@@ -1132,9 +1158,16 @@ impl Core {
         let include_text = i.bool("includeText").unwrap_or(true);
         let nc = nc_in(&mut i);
         i.done()?;
-        let token = token.unwrap_or_default();
         let m = self.load_message(id).await?;
         let l = self.link_for(nc.as_deref(), &m.account_id).await?;
+        let token = match (token, email) {
+            (Some(t), _) => t,
+            (None, Some(e)) => match self.nc_user(&l, &e).await? {
+                Some(u) => self.talk_direct_token(&l, &u).await?,
+                None => return Err(refuse(Refusal::BadInput, "That person has no account on your Nextcloud.")),
+            },
+            (None, None) => String::new(),
+        };
         let rooms = self.rooms(&l).await?;
         let Some(room) = rooms.iter().find(|r| !r["token"].is_null() && js_string(&r["token"]) == token && !truthy(&r["readOnly"])) else {
             return Err(refuse(Refusal::BadInput, "Choose one of your conversations."));

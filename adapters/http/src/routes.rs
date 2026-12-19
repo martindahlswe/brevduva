@@ -1277,8 +1277,32 @@ pub(crate) async fn nextcloud_calendars(State(app): Shared, Query(q): Query<Kind
     answer(app.core.nextcloud_calendars(q.kind.as_deref(), q.nc.as_deref().filter(|s| !s.is_empty())).await)
 }
 
-pub(crate) async fn talk_rooms(State(app): Shared, Query(q): Query<NcQuery>) -> Response {
-    answer(app.core.talk_rooms(q.nc()).await)
+/// `?email=`: the sender, whose own conversation comes first.
+#[derive(Deserialize)]
+pub(crate) struct RoomsQuery {
+    nc: Option<String>,
+    email: Option<String>,
+}
+
+pub(crate) async fn talk_rooms(State(app): Shared, Query(q): Query<RoomsQuery>) -> Response {
+    answer(app.core.talk_rooms(q.nc.as_deref().filter(|s| !s.is_empty()), q.email.as_deref()).await)
+}
+
+/// `?emails=a,b&status=1&nc=`
+#[derive(Deserialize)]
+pub(crate) struct PeopleQuery {
+    nc: Option<String>,
+    emails: Option<String>,
+    status: Option<String>,
+}
+
+pub(crate) async fn nextcloud_people(State(app): Shared, Query(q): Query<PeopleQuery>) -> Response {
+    let status = matches!(q.status.as_deref(), Some("1" | "true"));
+    answer(app.core.nextcloud_people(q.emails.as_deref(), status, q.nc.as_deref().filter(|s| !s.is_empty())).await)
+}
+
+pub(crate) async fn talk_direct(State(app): Shared, Body(input): JsonBody) -> Response {
+    answer(app.core.talk_direct(input).await)
 }
 
 pub(crate) async fn talk_meeting(State(app): Shared, Body(input): JsonBody) -> Response {

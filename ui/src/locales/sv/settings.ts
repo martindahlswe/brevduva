@@ -731,5 +731,8 @@ const sv: Catalogue = {
   "The last {count} days": { one: "Den senaste {count} dagen", other: "De senaste {count} dagarna" },
   "Also keep messages with large attachments": "Spara även meddelanden med stora bilagor",
   "When this is off, messages over 512 KB are downloaded when you open them.": "När detta är av hämtas meddelanden över 512 kB när du öppnar dem.",
+  "Join meeting links in mail and invitations, sharing a mail to a conversation, and Message in Talk for people on your Nextcloud.": "Länkar för att ansluta till möten i e-post och inbjudningar, att dela ett meddelande i en konversation, och Chatta i Talk med personer på din Nextcloud.",
+  "Show people's status from Nextcloud": "Visa personers status från Nextcloud",
+  "A dot on the picture of people who have an account on your Nextcloud (online, away, do not disturb), and their status message on their contact card. Their own Nextcloud settings decide what you see.": "En prick på bilden för personer som har ett konto på din Nextcloud (online, borta, stör ej), och deras statusmeddelande på kontaktkortet. Deras egna inställningar i Nextcloud avgör vad du ser.",
 };
 export default sv;

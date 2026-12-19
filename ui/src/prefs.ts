@@ -26,6 +26,8 @@ const DEFAULTS = {
   offerCrashReports: true,
   /** Keyboard shortcuts changed in Settings, as JSON (shortcuts.ts: parseCustom); "" is every default. */
   shortcuts: "",
+  /** People's status from Nextcloud: a dot on their picture and their status message on their contact card (people.ts). */
+  ncStatus: true,
   /** The app's language (i18n.ts): "auto" follows the system (Swedish for sv*, otherwise English). */
   lang: "auto" as "auto" | "en" | "sv" };
 export type Prefs = typeof DEFAULTS;
