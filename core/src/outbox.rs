@@ -765,3 +765,237 @@ mod tests {
         assert_eq!(*took.lock().unwrap(), [vec!["bo@x.test".to_string()]]);
     }
 }
+
+/// The outbox end to end: a queued message from its row to the SMTP server and its copy to Sent, against the test
+/// servers (testkit.rs).
+#[cfg(test)]
+mod end_to_end {
+    use super::*;
+    use crate::mail::fake_smtp::Reply;
+    use crate::testkit::{Kit, ME, kit};
+
+    const RAW: &[u8] = b"From: me@example.test\r\nTo: bo@example.test\r\nSubject: Minutes\r\nMessage-ID: <minutes@example.test>\r\n\r\nAttached.\r\n";
+
+    /// An account with its folders listed, and a draft of the message in Drafts (UID 1).
+    async fn ready() -> Kit {
+        let k = kit().await;
+        k.imap.deliver("Drafts", RAW, &["\\Draft", "\\Seen"]);
+        k.core.sync_account("a").await.unwrap();
+        k.core.sync_folder(&k.folder("Drafts").await.to_string()).await.unwrap();
+        k
+    }
+
+    fn prepared(to: &[&str]) -> Prepared {
+        Prepared { raw: RAW.to_vec(), from: ME.into(), to: to.iter().map(|s| s.to_string()).collect(), copies: Vec::new(), message_id: String::new() }
+    }
+
+    async fn queue(k: &Kit, to: &[&str], send_at: i64) -> String {
+        k.core.queue_outbox("a", &prepared(to), "Minutes", send_at, Some(1), None).await.unwrap().0
+    }
+
+    /// One run of the outbox, waited for until each delivery it started is done (it says so with an Outbox event).
+    async fn tick(k: &Kit) {
+        let mut events = k.core.events();
+        k.core.outbox_tick().await;
+        let sending = k.number("select count(*) from outbox where status = 'sending'").await;
+        for _ in 0..sending {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("a delivery that ends").unwrap() {
+                    Event::Outbox { .. } => break,
+                    _ => continue,
+                }
+            }
+        }
+    }
+
+    async fn status(k: &Kit, id: &str) -> (String, Option<String>, Option<String>, i64) {
+        let id: i64 = id.parse().unwrap();
+        k.with(move |c| c.query_row("select status, retry, error, attempts from outbox where id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))).await
+    }
+
+    /// A queued message goes once: to its envelope's recipients as written, with its copy in Sent (read) and its
+    /// draft removed. It is not listed as waiting any more, its content isn't kept, and later runs don't send it again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_queued_message_is_sent_once() {
+        let k = ready().await;
+        let id = queue(&k, &["bo@example.test", "hidden@example.test"], 0).await;
+        assert_eq!(k.core.outbox().await.unwrap().len(), 1);
+        tick(&k).await;
+        let taken = k.smtp.taken();
+        assert_eq!(taken.len(), 1);
+        assert_eq!((taken[0].from.as_str(), taken[0].to.clone()), (ME, vec!["bo@example.test".to_string(), "hidden@example.test".into()]));
+        let body = String::from_utf8_lossy(&taken[0].data).into_owned();
+        assert!(body.contains("Subject: Minutes") && body.contains("Attached."), "{body}");
+        assert_eq!(status(&k, &id).await.0, "sent");
+        assert_eq!(k.number("select count(*) from outbox where raw is not null").await, 0);
+        assert!(k.core.outbox().await.unwrap().is_empty());
+        let sent = k.imap.messages("Sent");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].flags, ["\\Seen"]);
+        assert!(String::from_utf8_lossy(&sent[0].raw).contains("Subject: Minutes"));
+        assert!(k.imap.uids("Drafts").is_empty());
+        for _ in 0..3 {
+            k.sql("update outbox set send_at = 0").await;
+            tick(&k).await;
+        }
+        assert_eq!(k.smtp.taken().len(), 1);
+    }
+
+    /// A message waits its turn: nothing goes before it's due, and Undo send before then means it never goes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_cancelled_while_it_waits_never_goes() {
+        let k = ready().await;
+        let id = queue(&k, &["bo@example.test"], store::now_ms() + 3_600_000).await;
+        tick(&k).await;
+        assert_eq!(status(&k, &id).await.0, "pending");
+        assert_eq!(k.core.cancel_outbox(&id).await.unwrap(), json!({ "cancelled": true }));
+        assert!(matches!(k.core.cancel_outbox(&id).await, Err(Error::Refused(Refusal::Conflict, _))));
+        k.sql("update outbox set send_at = 0").await;
+        tick(&k).await;
+        assert!(k.smtp.taken().is_empty() && k.smtp.connections() == 0);
+        assert!(k.core.outbox().await.unwrap().is_empty());
+        // Send now on a sent or cancelled message: nothing to do
+        assert!(matches!(k.core.send_outbox_now(&id).await, Err(Error::Refused(Refusal::Conflict, _))));
+    }
+
+    /// A recipient the server refuses stops the message at once, with the reason; it is not tried again by itself,
+    /// and nothing went to anyone. "Send now" tries it once more, as asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_recipient_stops_the_message() {
+        let k = ready().await;
+        k.smtp.on("RCPT nobody@example.test", Reply::Say("550 5.1.1 <nobody@example.test>: Recipient address rejected: User unknown".into()));
+        let id = queue(&k, &["bo@example.test", "nobody@example.test"], 0).await;
+        tick(&k).await;
+        let (st, retry, error, _) = status(&k, &id).await;
+        assert_eq!((st.as_str(), retry), ("failed", None));
+        assert!(error.as_deref().unwrap_or("").contains("nobody@example.test: no such address"), "{error:?}");
+        assert!(k.smtp.taken().is_empty());
+        let connections = k.smtp.connections();
+        k.sql("update outbox set send_at = 0").await;
+        tick(&k).await;
+        assert_eq!(k.smtp.connections(), connections);
+        // nothing went: no copy in Sent, the draft stays
+        assert!(k.imap.messages("Sent").is_empty());
+        assert_eq!(k.imap.uids("Drafts"), [1]);
+        k.core.send_outbox_now(&id).await.unwrap();
+        tick(&k).await;
+        assert_eq!(k.smtp.connections(), connections + 1);
+        assert_eq!(status(&k, &id).await.0, "failed");
+    }
+
+    /// The server hangs up after the whole message went, before saying it took it: it may have been delivered, so it
+    /// is stopped with that said, and never sent again by itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hang_up_after_the_message_went_is_never_sent_again_by_itself() {
+        let k = ready().await;
+        k.smtp.once(".", Reply::HangUp);
+        let id = queue(&k, &["bo@example.test"], 0).await;
+        tick(&k).await;
+        let (st, retry, error, _) = status(&k, &id).await;
+        assert_eq!((st.as_str(), retry), ("failed", None));
+        assert!(error.unwrap_or_default().ends_with(MAYBE_SENT));
+        for _ in 0..3 {
+            k.sql("update outbox set send_at = 0").await;
+            tick(&k).await;
+        }
+        assert_eq!(k.smtp.commands().iter().filter(|c| *c == ".").count(), 1);
+    }
+
+    /// The server hangs up before the message went: nothing was delivered, so it is tried again later (counted), and
+    /// the next try sends it once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_hang_up_before_the_message_went_is_tried_again_and_sent_once() {
+        let k = ready().await;
+        k.smtp.once("RCPT", Reply::HangUp);
+        let id = queue(&k, &["bo@example.test"], 0).await;
+        tick(&k).await;
+        let (st, retry, _, attempts) = status(&k, &id).await;
+        assert_eq!((st.as_str(), retry.as_deref(), attempts), ("pending", Some("later"), 1));
+        // not before its time
+        tick(&k).await;
+        assert!(k.smtp.taken().is_empty());
+        k.sql("update outbox set send_at = 0").await;
+        tick(&k).await;
+        assert_eq!(status(&k, &id).await.0, "sent");
+        assert_eq!(k.smtp.taken().len(), 1);
+        k.sql("update outbox set send_at = 0").await;
+        tick(&k).await;
+        assert_eq!(k.smtp.taken().len(), 1);
+        assert_eq!(k.imap.messages("Sent").len(), 1);
+    }
+
+    /// The message went but its copy couldn't be saved in Sent: it counts as sent (never sent again), the draft is
+    /// kept as the copy, and a note says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_whose_copy_failed_is_still_sent() {
+        let k = ready().await;
+        k.imap.refuse_next("APPEND", "[SERVERBUG] internal error");
+        let mut events = k.core.events();
+        let id = queue(&k, &["bo@example.test"], 0).await;
+        tick(&k).await;
+        assert_eq!(status(&k, &id).await.0, "sent");
+        assert_eq!(k.smtp.taken().len(), 1);
+        assert!(k.imap.messages("Sent").is_empty());
+        assert_eq!(k.imap.uids("Drafts"), [1]);
+        let note = loop {
+            match events.try_recv().expect("a note about the copy") {
+                Event::SentCopy { folder, saved, draft_kept, error, .. } => break (folder, saved, draft_kept, error),
+                _ => continue,
+            }
+        };
+        assert_eq!((note.0.as_str(), note.1, note.2), ("Sent", false, true));
+        assert!(note.3.unwrap_or_default().contains("internal error"));
+        k.sql("update outbox set send_at = 0").await;
+        tick(&k).await;
+        assert_eq!(k.smtp.taken().len(), 1);
+    }
+
+    /// The outgoing server can't be reached (nothing listens): a failure that may pass, tried again later and
+    /// counted, then sent once it's back.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_server_that_cannot_be_reached_is_tried_again_later() {
+        let k = ready().await;
+        let port = crate::testkit::dead_port().await;
+        k.with(move |c| c.execute("update accounts set smtp_port = ?1", [port])).await;
+        let id = queue(&k, &["bo@example.test"], 0).await;
+        tick(&k).await;
+        let (st, retry, error, attempts) = status(&k, &id).await;
+        assert_eq!((st.as_str(), retry.as_deref(), attempts), ("pending", Some("later"), 1), "{error:?}");
+        let smtp_port = k.smtp.port;
+        k.with(move |c| c.execute("update accounts set smtp_port = ?1", [smtp_port])).await;
+        k.sql("update outbox set send_at = 0").await;
+        tick(&k).await;
+        assert_eq!(status(&k, &id).await.0, "sent");
+        assert_eq!(k.smtp.taken().len(), 1);
+    }
+
+    /// A message still "sending" that no run holds was being sent when the app stopped: it may have gone, so it is
+    /// marked failed with that said, never sent again by itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_send_interrupted_by_a_stop_is_not_sent_again() {
+        let k = ready().await;
+        let id = queue(&k, &["bo@example.test"], 0).await;
+        k.sql("update outbox set status = 'sending', claimed_at = 0").await;
+        tick(&k).await;
+        let (st, _, error, _) = status(&k, &id).await;
+        assert_eq!(st, "failed");
+        assert!(error.unwrap_or_default().starts_with("Sending was interrupted."));
+        assert_eq!(k.smtp.connections(), 0);
+        k.core.remove_outbox(&id).await.unwrap();
+        assert!(k.core.outbox().await.unwrap().is_empty());
+    }
+
+    /// An account sends one message at a time, oldest first: the next goes in a later run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_account_sends_one_message_at_a_time_oldest_first() {
+        let k = ready().await;
+        let first = k.core.queue_outbox("a", &prepared(&["one@example.test"]), "One", 0, None, None).await.unwrap().0;
+        let second = k.core.queue_outbox("a", &prepared(&["two@example.test"]), "Two", 0, None, None).await.unwrap().0;
+        tick(&k).await;
+        assert_eq!((status(&k, &first).await.0.as_str(), status(&k, &second).await.0.as_str()), ("sent", "pending"));
+        tick(&k).await;
+        assert_eq!(status(&k, &second).await.0, "sent");
+        let to: Vec<Vec<String>> = k.smtp.taken().into_iter().map(|t| t.to).collect();
+        assert_eq!(to, [vec!["one@example.test".to_string()], vec!["two@example.test".to_string()]]);
+    }
+}

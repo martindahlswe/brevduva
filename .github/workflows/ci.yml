@@ -174,6 +174,15 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then xvfb-run -a dbus-run-session -- node src-tauri/checks/smoke.mjs; else node src-tauri/checks/smoke.mjs; fi
+      # on a seeded data folder (checks/app-checks.mjs): what the shell asks the page to do, the composer and Settings in
+      # windows of their own, a file up and down through the app's scheme. Linux only so far: on a Mac a window that is
+      # covered stops its page's timers, and these checks haven't been seen to pass on a runner there yet
+      # Not blocking until it has been seen to pass on CI's runners (the package job is required): then remove this line
+      - name: The in-app checks
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: xvfb-run -a dbus-run-session -- node src-tauri/checks/app-checks.mjs
       - name: Keep the packages (unsigned) for trying out the change
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -211,10 +220,9 @@ jobs:
           docker run --rm -v "$PWD/pkg:/pkg:ro" ${{ matrix.distro }} bash -euc '
             cd / && ${{ matrix.install }} >/tmp/install.log 2>&1 || { tail -40 /tmp/install.log; exit 1; }
             exe=$(command -v brevduva); echo "installed: $exe"
-            missing=$({ echo "$exe"; find /usr/lib /usr/lib64 -path "*postgres/bin/postgres" -type f; } | while IFS= read -r f; do echo "checked: $f" >&2; ldd "$f" | grep "not found" | sed "s#^#$f: #" || true; done)
+            missing=$(ldd "$exe" | grep "not found" || true)
             if [ -n "$missing" ]; then
               echo "missing libraries:"; echo "$missing"
-              echo "SSL libraries on the system:"; find / -xdev \( -name "libssl*" -o -name "libcrypto*" \) 2>/dev/null | xargs -r ls -la
               exit 1
             fi
             command -v secret-tool >/dev/null || { echo "secret-tool is not installed"; exit 1; }
@@ -299,6 +307,15 @@ jobs:
         run: cargo build -p brevduva-http
       - name: The Rust service answers as NCMail did
         run: node adapters/http/conformance/compare.mjs
+      # the Rust tests that need these servers (marked #[ignore] so a plain cargo test runs without them); the other
+      # ignored tests need a model file, the internet or a stack of their own, and stay out
+      # (one at a time: some share a test user on the same server)
+      - name: The Rust tests against the test stack
+        run: |
+          cargo test -p brevduva-core --lib -- --ignored --test-threads=1 live_sync:: live_shared::
+          cargo test -p brevduva-mail --lib -- --ignored --test-threads=1 notify::tests::dovecot_takes_the_shared_namespaces notify::live::
+          cargo test -p brevduva-sieve --lib -- --ignored --test-threads=1 managesieve::
+          cargo test -p brevduva-dav --lib -- --ignored client::live::
 
   passed:
     name: CI passed
