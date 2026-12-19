@@ -193,7 +193,7 @@ impl Core {
             return Err(refuse(Refusal::BadInput, NO_ACCOUNT));
         };
         let token = self.talk_direct_token(&l, &user).await?;
-        let url = format!("{}/call/{}", l.base.trim_end_matches('/'), text::enc(&token));
+        let url = crate::nextcloud::ocs::talk_link(&l.base, &token);
         Ok(json!({ "token": token, "url": url, "name": user.name }))
     }
 }
@@ -354,7 +354,7 @@ mod tests {
 
         // Message in Talk: the conversation there is, or a new one
         let d = core.talk_direct(json!({ "email": "anna.lindqvist@example.test" })).await.unwrap();
-        assert_eq!(d, json!({ "token": "anna1234", "url": format!("{base}/call/anna1234"), "name": "Anna Lindqvist" }));
+        assert_eq!(d, json!({ "token": "anna1234", "url": format!("{base}/index.php/call/anna1234"), "name": "Anna Lindqvist" }));
         let d = core.talk_direct(json!({ "email": "johan.berg@example.test" })).await.unwrap();
         assert_eq!(d["token"], "johan9999");
         assert!(core.talk_direct(json!({ "email": "nobody@example.test" })).await.is_err());

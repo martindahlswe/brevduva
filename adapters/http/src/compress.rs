@@ -1,6 +1,5 @@
-//! Smaller answers and cheap revalidation for the routes, as NCMail's service has them (`@fastify/compress` with a
-//! 1 KB threshold, `@fastify/etag`): a 200 gets an ETag of its body (SHA-1, as theirs), a request that already has that body gets a 304
-//! with none, and text over 1 KB goes out brotli- or gzip-compressed when the window takes it (JSON lists shrink about
+//! Smaller answers and cheap revalidation for the routes: a 200 gets an ETag of its body (SHA-1), a request that
+//! already has that body gets a 304 with none, and text over 1 KB goes out brotli- or gzip-compressed when the window takes it (JSON lists shrink about
 //! fourfold). The event stream is left alone (it's sent as it happens), and so is an answer that's already encoded.
 //! The page's files have their pre-compressed copies instead (web.rs).
 

@@ -396,19 +396,18 @@ pub fn expand_by(data: &str, from: i64, to: i64, budget: &mut Budget, rules: ica
     for &i in &exceptions {
         by_uid.entry(root.comps[i].text("uid")).or_default().push(i);
     }
-    let mut all_rel = Related { by_id: Default::default(), ranges: Vec::new() };
-    relate(&root, &exceptions, &z, &mut all_rel)?;
     let master_uids: std::collections::HashSet<String> = masters.iter().map(|&m| root.comps[m].text("uid")).collect();
     for &mi in &masters {
-        // copying what all_rel holds is work too: charged to the request's budget, one step per 64 entries
-        if !(0..=exceptions.len() / 64).all(|_| budget.spend()) {
-            eprintln!("brevduva: a calendar object has too many series and changed occurrences to show them all");
-            break;
-        }
         let m = &root.comps[mi];
         let uid = m.text("uid");
         let own: Vec<usize> = by_uid.get(&uid).cloned().unwrap_or_default();
-        let mut rel = Related { by_id: all_rel.by_id.clone(), ranges: all_rel.ranges.clone() };
+        // relating is work too: charged to the request's budget, one step per 64 changed occurrences
+        if !(0..=own.len() / 64).all(|_| budget.spend()) {
+            eprintln!("brevduva: a calendar object has too many series and changed occurrences to show them all");
+            break;
+        }
+        // only the series' own changes: another series in the object may have changed an occurrence at the same time
+        let mut rel = Related { by_id: Default::default(), ranges: Vec::new() };
         relate(&root, &own, &z, &mut rel)?;
         let Some(start) = start_of(m, &z)? else { return no_start() };
         let end = end_of(m, &z)?;
@@ -889,7 +888,9 @@ fn lone(root: &Comp, rid: &str, z: &Zones) -> R<usize> {
 fn slot(root: &Comp, mi: usize, rid: &str, z: &Zones) -> R<(Time, Details)> {
     let m = &root.comps[mi];
     let all = vevents(root);
-    let exceptions: Vec<usize> = all.into_iter().filter(|&i| !is_master(&root.comps[i])).collect();
+    // the series' own changed occurrences, not another series' at the same time
+    let uid = m.text("uid");
+    let exceptions: Vec<usize> = all.into_iter().filter(|&i| !is_master(&root.comps[i]) && root.comps[i].text("uid") == uid).collect();
     let mut rel = Related { by_id: Default::default(), ranges: Vec::new() };
     relate(root, &exceptions, z, &mut rel)?;
     if too_frequent(m)? {
@@ -1665,20 +1666,27 @@ pub fn bounds(data: &str) -> R<(Option<i64>, Option<i64>)> {
             start = Some(s);
         }
         if is_master(c) && repeats(c)? {
-            let rule = c.first("rrule").map(Prop::recur).transpose()?;
-            let until = rule.as_ref().and_then(|r| r.until.as_ref()).map(when);
-            let mut rdates = Vec::new();
-            for p in c.all("rdate") {
-                if p.vtype() != "period" {
-                    rdates.extend(p.times(&z, &c.name)?.iter().map(when));
+            // every RRULE counts (an object may have several), and an RDATE may come before DTSTART
+            let mut lasts = Vec::new();
+            for p in c.all("rrule") {
+                let r = p.recur()?;
+                match r.until.as_ref().map(when) {
+                    Some(u) if r.count == 0 => lasts.push(u),
+                    _ => open = true,
                 }
             }
-            if let Some(r) = &rule
-                && (r.count != 0 || until.is_none())
-            {
-                open = true;
+            for p in c.all("rdate") {
+                for t in p.times(&z, &c.name)? {
+                    let at = when(&t);
+                    if start.is_none_or(|x| at < x) {
+                        start = Some(at);
+                    }
+                    if p.vtype() != "period" {
+                        lasts.push(at);
+                    }
+                }
             }
-            if let Some(last_start) = until.into_iter().chain(rdates).max() {
+            if let Some(last_start) = lasts.into_iter().max() {
                 let last = last_start + (e - s);
                 if end.is_none_or(|x| last > x) {
                     end = Some(last);
@@ -2242,6 +2250,72 @@ mod tests {
         let plain = new_object("p", &EventFields { title: Some("x".into()), start: Some("2026-12-01T09:00:00.000Z".into()), end: Some("2026-12-01T10:00:00.000Z".into()), ..Default::default() }).unwrap();
         assert!(update_by(&plain, "", "series", &reminder, None, &mine).unwrap().contains("SEQUENCE:1\r\n"));
         assert!(update(invited, "", "series", &reminder, None).unwrap().contains("SEQUENCE:4\r\n"));
+    }
+
+    fn calendar(events: &str) -> String {
+        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n")
+    }
+
+    /// The stored start and end must hold every occurrence, or the range query never loads the object for some.
+    #[test]
+    fn bounds_hold_early_rdates_and_every_rrule() {
+        let ms = |s: &str| js_date_parse(s).unwrap();
+        // an RDATE before DTSTART is the first occurrence
+        let early = calendar("BEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260110T090000Z\r\nDTEND:20260110T100000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20260117T090000Z\r\nRDATE:20260102T090000Z\r\nEND:VEVENT\r\n");
+        assert_eq!(bounds(&early).unwrap(), (Some(ms("2026-01-02T09:00:00Z")), Some(ms("2026-01-17T10:00:00Z"))));
+        let from = ms("2026-01-01T00:00:00Z");
+        assert!(expand(&early, from, from + 5 * DAY_MS, &mut Budget::default()).unwrap().iter().any(|e| e.start == "2026-01-02T09:00:00.000Z"));
+        // a second RRULE that never ends leaves the end open; one with a later UNTIL moves it
+        let two = |second: &str| {
+            calendar(&format!("BEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20260119T090000Z\r\n{second}END:VEVENT\r\n"))
+        };
+        assert_eq!(bounds(&two("RRULE:FREQ=DAILY\r\n")).unwrap(), (Some(ms("2026-01-05T09:00:00Z")), None));
+        assert_eq!(bounds(&two("RRULE:FREQ=MONTHLY;UNTIL=20260605T090000Z\r\n")).unwrap(), (Some(ms("2026-01-05T09:00:00Z")), Some(ms("2026-06-05T10:00:00Z"))));
+    }
+
+    /// Two series in one object (as some servers keep them), the second with a changed occurrence at a time the first
+    /// also has: the first keeps its own.
+    #[test]
+    fn a_changed_occurrence_belongs_to_its_own_series() {
+        let data = calendar(
+            "BEGIN:VEVENT\r\nUID:a\r\nSUMMARY:A\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:b\r\nSUMMARY:B\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\n\
+             BEGIN:VEVENT\r\nUID:b\r\nRECURRENCE-ID:20260106T090000Z\r\nSUMMARY:B moved\r\nDTSTART:20260106T130000Z\r\nDTEND:20260106T140000Z\r\nEND:VEVENT\r\n",
+        );
+        let from = js_date_parse("2026-01-05T00:00:00Z").unwrap();
+        let ev = expand(&data, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap();
+        let mut got: Vec<(String, String, String)> = ev.iter().map(|e| (e.uid.clone(), e.title.clone(), e.start.clone())).collect();
+        got.sort();
+        let want = [
+            ("a", "A", "2026-01-05T09:00:00.000Z"),
+            ("a", "A", "2026-01-06T09:00:00.000Z"),
+            ("a", "A", "2026-01-07T09:00:00.000Z"),
+            ("b", "B", "2026-01-05T09:00:00.000Z"),
+            ("b", "B", "2026-01-07T09:00:00.000Z"),
+            ("b", "B moved", "2026-01-06T13:00:00.000Z"),
+        ];
+        assert_eq!(got, want.map(|(u, t, s)| (u.to_string(), t.to_string(), s.to_string())));
+        // changing the first series' occurrence starts from its own time, not the other series' moved one
+        let f = EventFields { title: Some("A changed".into()), ..Default::default() };
+        let changed = update(&data, "2026-01-06T09:00:00Z", "occurrence", &f, None).unwrap();
+        let ev = expand(&changed, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap();
+        let a6 = ev.iter().find(|e| e.title == "A changed").unwrap();
+        assert_eq!((a6.uid.as_str(), a6.start.as_str(), a6.end.as_str()), ("a", "2026-01-06T09:00:00.000Z", "2026-01-06T10:00:00.000Z"));
+    }
+
+    /// A series named in a zone the object doesn't describe, from before the US moved its dates in 2007: an occurrence
+    /// in March 2008 is in daylight time (the second Sunday of March), as the zone then was.
+    #[test]
+    fn a_zone_without_vtimezone_has_the_rules_of_each_occurrences_year() {
+        let data = calendar("BEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=America/New_York:20050309T120000\r\nDURATION:PT1H\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n");
+        let at = |day: &str| {
+            let from = js_date_parse(day).unwrap();
+            expand(&data, from, from + DAY_MS, &mut Budget::default()).unwrap().first().map(|e| e.start.clone()).unwrap_or_default()
+        };
+        assert_eq!(at("2008-03-12"), "2008-03-12T16:00:00.000Z");
+        assert_eq!(at("2006-03-15"), "2006-03-15T17:00:00.000Z");
+        assert_eq!(at("2026-11-04"), "2026-11-04T17:00:00.000Z");
+        assert_eq!(at("2026-10-28"), "2026-10-28T16:00:00.000Z");
     }
 }
 

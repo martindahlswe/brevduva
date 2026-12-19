@@ -202,14 +202,16 @@ fn esc(s: &str) -> String {
 fn raw_fields(v: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    let mut prev = '\0';
+    // a backslash escapes only the one character after it: in "Fam\\;Given" (a name ending in a backslash) the
+    // semicolon still separates
+    let mut escaped = false;
     for c in v.chars() {
-        if c == ';' && prev != '\\' {
+        if c == ';' && !escaped {
             out.push(std::mem::take(&mut cur));
         } else {
             cur.push(c);
         }
-        prev = c;
+        escaped = c == '\\' && !escaped;
     }
     out.push(cur);
     out
@@ -217,19 +219,7 @@ fn raw_fields(v: &str) -> Vec<String> {
 
 /// A structured value (N, ADR, ORG) split at the semicolons that are not escaped.
 fn fields_of(v: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut prev = '\0';
-    for c in v.chars() {
-        if c == ';' && prev != '\\' {
-            out.push(unesc(&std::mem::take(&mut cur)));
-        } else {
-            cur.push(c);
-        }
-        prev = c;
-    }
-    out.push(unesc(&cur));
-    out
+    raw_fields(v).iter().map(|f| unesc(f)).collect()
 }
 
 /// A list value (CATEGORIES): the parts between the commas that aren't escaped, each unescaped.
@@ -344,7 +334,105 @@ fn photo_of(l: &Line) -> Option<String> {
 
 fn lines(text: &str) -> Vec<Line> {
     let t = text.strip_prefix('\u{feff}').unwrap_or(text);
-    unfold(t).split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).filter(|l| !l.trim().is_empty()).filter_map(parse_line).collect()
+    let mut ls: Vec<Line> =
+        unfold(&join_soft_breaks(t)).split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).filter(|l| !l.trim().is_empty()).filter_map(parse_line).collect();
+    // a vCard 2.1 card (Android's export) is read, and written back, as 3.0
+    let old = ls.iter().any(|l| l.name == "VERSION" && l.value.trim().starts_with('2'));
+    for l in &mut ls {
+        let qp = is_qp(l);
+        if qp {
+            l.value = decode_qp(&l.value, l.param("CHARSET").first().map_or("", String::as_str));
+        }
+        if qp || old {
+            upgrade(l, old);
+        }
+    }
+    ls
+}
+
+/// Whether a line's value is quoted-printable (vCard 2.1; "ENCODING=QUOTED-PRINTABLE" or a bare "QUOTED-PRINTABLE").
+fn is_qp(l: &Line) -> bool {
+    l.params.iter().any(|(k, v)| (k == "ENCODING" || k == "TYPE") && v.iter().any(|x| x.eq_ignore_ascii_case("QUOTED-PRINTABLE")))
+}
+
+/// The card's text with quoted-printable soft line breaks (a "=" at the end of a line) joined. The next line isn't
+/// indented as a folded line would be, so it can't be left to [`unfold`].
+fn join_soft_breaks(t: &str) -> std::borrow::Cow<'_, str> {
+    if !t.to_ascii_uppercase().contains("QUOTED-PRINTABLE") {
+        return t.into();
+    }
+    let mut out = String::with_capacity(t.len());
+    let (mut qp, mut soft) = (false, false);
+    for raw in t.split('\n') {
+        let l = raw.strip_suffix('\r').unwrap_or(raw);
+        // a folded line goes on with the property it belongs to
+        if !soft && !l.starts_with([' ', '\t']) {
+            let head = l.split(':').next().unwrap_or("");
+            qp = head.to_ascii_uppercase().contains("QUOTED-PRINTABLE");
+        }
+        soft = qp && l.ends_with('=');
+        if soft {
+            out.push_str(&l[..l.len() - 1]);
+        } else {
+            out.push_str(l);
+            out.push_str("\r\n");
+        }
+    }
+    out.into()
+}
+
+/// A quoted-printable value decoded: "=C3=85" is the bytes C3 85, read in the line's CHARSET (UTF-8 when it names none
+/// and the bytes are UTF-8, else Windows-1252, the usual 8-bit set of older exports).
+fn decode_qp(v: &str, charset: &str) -> String {
+    let b = v.as_bytes();
+    let mut bytes = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'='
+            && let Some(h) = b.get(i + 1..i + 3)
+            && let Ok(x) = u8::from_str_radix(std::str::from_utf8(h).unwrap_or("zz"), 16)
+        {
+            bytes.push(x);
+            i += 3;
+            continue;
+        }
+        bytes.push(b[i]);
+        i += 1;
+    }
+    let label = if charset.is_empty() { if std::str::from_utf8(&bytes).is_ok() { "utf-8" } else { "windows-1252" } } else { charset };
+    match mail_parser::decoders::charsets::Charset::from_label(label.as_bytes()) {
+        Some(c) => c.decode(&bytes).into_owned(),
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    }
+}
+
+/// A line made fit to write back as vCard 3.0: no ENCODING=QUOTED-PRINTABLE or CHARSET (the value is decoded, and a
+/// card is UTF-8), and for a 2.1 card every TYPE written out ("TEL;TYPE=WORK" for "TEL;WORK"), BASE64 written "b", and
+/// the version 3.0.
+fn upgrade(l: &mut Line, old: bool) {
+    l.params.retain(|(k, _)| k != "CHARSET");
+    for (k, v) in &mut l.params {
+        v.retain(|x| !x.eq_ignore_ascii_case("QUOTED-PRINTABLE"));
+        if old && k == "ENCODING" {
+            for x in v.iter_mut() {
+                if x.eq_ignore_ascii_case("BASE64") {
+                    *x = "b".into();
+                }
+            }
+        }
+    }
+    l.params.retain(|(_, v)| !v.is_empty());
+    if old && l.name == "VERSION" {
+        l.value = "3.0".into();
+    }
+    let mut raw = if l.group.is_empty() { l.name.clone() } else { format!("{}.{}", l.group, l.name) };
+    for (k, v) in &l.params {
+        let vals: Vec<String> = v.iter().map(|x| if x.contains([':', ';', ',']) { format!("\"{x}\"") } else { x.clone() }).collect();
+        raw.push_str(&format!(";{k}={}", vals.join(",")));
+    }
+    raw.push(':');
+    raw.push_str(&l.value);
+    l.raw = raw;
 }
 
 /// How preferred a property is: 1 (most) to 100 (RFC 6350 §5.3 PREF; TYPE=pref in 3.0 counts as 1), None when it
@@ -1006,12 +1094,20 @@ pub fn split_cards(text: &str) -> Vec<String> {
 
 /// A card read from a file, made ready for a server: it gets a VERSION (3.0) when it has none, the UID given when it
 /// has none, and an FN (its name as shown) when it has none, as servers refuse cards without them. Every other line is
-/// kept as it was. The card's UID (the one it had, or the new one).
+/// kept as it was, except that a vCard 2.1 card is written as 3.0 (its quoted-printable values decoded). The card's
+/// UID (the one it had, or the new one).
 pub fn prepare_import(card: &str, new_uid: &str) -> (String, String) {
     let ls = lines(card);
     let has = |n: &str| ls.iter().any(|l| l.name == n);
     let parsed = parse_card(card);
-    let mut phys: Vec<String> = card.split("\r\n").filter(|l| !l.is_empty()).map(str::to_string).collect();
+    // a vCard 2.1 card (quoted-printable names) goes up as the 3.0 it was read as
+    let upper = card.to_ascii_uppercase();
+    let upgraded = upper.contains("QUOTED-PRINTABLE") || upper.lines().any(|l| l.trim_start().starts_with("VERSION:2"));
+    let mut phys: Vec<String> = if upgraded {
+        ls.iter().map(|l| fold(&l.raw)).collect()
+    } else {
+        card.split("\r\n").filter(|l| !l.is_empty()).map(str::to_string).collect()
+    };
     let starts = |l: &str, p: &str| l.len() >= p.len() && l.is_char_boundary(p.len()) && l[..p.len()].eq_ignore_ascii_case(p);
     // VERSION comes right after BEGIN; what's added goes after VERSION
     if !has("VERSION") {
@@ -1500,5 +1596,47 @@ mod tests {
         assert_eq!(merge(&[&b, a], 0, Some(0)).photo, None);
         assert_eq!(merge(&[&b, a], 0, None).photo, Some(None));
         assert_eq!(merge(&[a], 5, None), ContactFields::default());
+    }
+
+    // Android's "Export contacts": vCard 2.1, every non-ASCII name quoted-printable, long ones over soft line breaks
+    const ANDROID: &str = "BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:=C3=85berg;Anna;;;\r\nFN;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:Anna =C3=85berg\r\nNOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Bor i G=C3=B6teborg, tr=C3=A4ffas p=C3=A5 =\r\nm=C3=A5ndagar\r\nTEL;CELL;PREF:+46701234567\r\nX-ANDROID-CUSTOM;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:vnd.android.cursor.item/nickname;=C3=85sa;1\r\nEND:VCARD\r\n";
+
+    #[test]
+    fn quoted_printable_names_are_decoded() {
+        let c = parse_card(ANDROID);
+        assert_eq!((c.name.as_str(), c.family.as_str(), c.given.as_str()), ("Anna Åberg", "Åberg", "Anna"));
+        assert_eq!(c.note, "Bor i Göteborg, träffas på måndagar");
+        assert_eq!(c.phones[0].value, "+46701234567");
+        assert_eq!(c.phones[0].kind, "mobile");
+        // an older export in Latin-1 (or naming no charset, in Windows-1252)
+        let latin = "BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:=C5sa Berg\r\nN;QUOTED-PRINTABLE:Ek=E9n;Bo\r\nEND:VCARD\r\n";
+        let c = parse_card(latin);
+        assert_eq!((c.name.as_str(), c.family.as_str()), ("Åsa Berg", "Ekén"));
+    }
+
+    #[test]
+    fn a_vcard_2_1_card_is_written_back_as_3_0() {
+        let out = build_card(&ContactFields { name: "Anna Åberg".into(), ..ContactFields::default() }, Some(ANDROID), "u", 0);
+        assert!(out.contains("VERSION:3.0\r\n"), "{out}");
+        assert!(out.contains("X-ANDROID-CUSTOM:vnd.android.cursor.item/nickname;Åsa;1\r\n"), "{out}");
+        assert!(!out.contains("QUOTED-PRINTABLE") && !out.contains("CHARSET") && !out.contains("2.1"), "{out}");
+        let (up, _) = prepare_import(ANDROID, "new");
+        assert!(up.contains("VERSION:3.0\r\nUID:new\r\n"), "{up}");
+        assert!(up.contains("FN:Anna Åberg\r\n") && up.contains("N:Åberg;Anna;;;\r\n") && up.contains("TEL;TYPE=CELL,PREF:+46701234567"), "{up}");
+        assert!(!up.contains("QUOTED-PRINTABLE") && !up.contains("=C3"), "{up}");
+        assert_eq!(parse_card(&up).note, "Bor i Göteborg, träffas på måndagar");
+    }
+
+    #[test]
+    fn an_escaped_backslash_before_a_semicolon_still_separates() {
+        let c = parse_card(r"BEGIN:VCARD
+VERSION:3.0
+N:Fam\\;Given;;;
+ORG:A\;B;Sales
+END:VCARD
+");
+        assert_eq!((c.family.as_str(), c.given.as_str()), ("Fam\\", "Given"));
+        assert_eq!(c.org, "A;B, Sales");
+        assert_eq!(raw_fields(r"Fam\\;Given;x\;y"), [r"Fam\\", "Given", r"x\;y"]);
     }
 }

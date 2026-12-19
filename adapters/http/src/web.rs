@@ -1,8 +1,7 @@
-//! The page itself (the web build, `ui/dist`) from the same origin as the routes, as NCMail's service serves it: hashed
-//! assets cached for a year, everything else revalidated, the `.br`/`.gz` copies the build writes sent when the window
-//! takes them, a missing file a 404 and any other path the page (it routes on its own). And the headers NCMail puts on
-//! every answer (its `onSend` hook): no sniffing, the referrer only to itself, the page's content security policy, and
-//! API answers revalidated and for this origin's pages only.
+//! The page itself (the web build, `ui/dist`) from the same origin as the routes: hashed assets cached for a year,
+//! everything else revalidated, the `.br`/`.gz` copies the build writes sent when the window takes them, a missing file
+//! a 404 and any other path the page (it routes on its own). And the headers on every answer: no sniffing, the referrer
+//! only to itself, the page's content security policy, and API answers revalidated and for this origin's pages only.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -12,10 +11,10 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-/// NCMail's policy, with no Nextcloud allowed to frame the desktop app.
+/// The page's policy, with no Nextcloud allowed to frame the desktop app.
 pub const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 
-/// `%xx` decoded (as NCMail decodes the path before deciding what it is); None for a broken one.
+/// `%xx` decoded (the path is decoded before deciding what it is); None for a broken one.
 fn decoded(path: &str) -> Option<String> {
     let b = path.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -33,7 +32,7 @@ fn decoded(path: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// A request for the routes, not the page (NCMail's `isApiRequest`): `/api` and under it, or a path that can't be read.
+/// A request for the routes, not the page: `/api` and under it, or a path that can't be read.
 pub fn is_api(path: &str) -> bool {
     match decoded(path) {
         Some(p) => p == "/api" || p.starts_with("/api/"),
@@ -41,7 +40,7 @@ pub fn is_api(path: &str) -> bool {
     }
 }
 
-/// NCMail's `onSend` headers, on every answer.
+/// The headers on every answer (see the top of this file).
 pub(crate) async fn headers(req: Request, next: Next) -> Response {
     let api = is_api(req.uri().path());
     let mut r = next.run(req).await;

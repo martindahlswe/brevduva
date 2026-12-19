@@ -1,7 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
 import "./styles.css";
-import { loadNextcloudTheme } from "./theme.ts";
+import { forgetNextcloudTheme } from "./theme.ts";
 import { installTheme } from "./themes.ts";
 import { primeLastView } from "./cache.ts";
 import { DialogProvider, ToastProvider } from "./ui.tsx";
@@ -14,6 +14,7 @@ import type { ReactNode } from "react";
 import { ErrorBoundary } from "./CrashReport.tsx";
 
 performance.mark("brevduva:start");
+forgetNextcloudTheme(localStorage);
 
 /** Renders the window, and again whenever the language changes (Settings, here or in another window), so every text follows. */
 function show(tree: () => ReactNode) {
@@ -38,17 +39,14 @@ const messageId = params.get("message");
 const settingsPage = (() => { try { return JSON.parse(params.get("settings") ?? "null"); } catch { return null; } })();
 if (settingsPage) {
   installTheme();
-  loadNextcloudTheme();
   const { SettingsWindow } = await import("./SettingsWindow.tsx");
   show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><SettingsWindow initial={settingsPage} /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else if (messageId) {
   installTheme();
-  loadNextcloudTheme();
   const { MessageWindow } = await import("./MessageWindow.tsx");
   show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><MessageWindow id={messageId} /><TalkAppAsk /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else if (composeToken) {
   installTheme();
-  loadNextcloudTheme();
   const { ComposeWindow } = await import("./ComposeWindow.tsx");
   show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><ComposeWindow token={composeToken} /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 } else {
@@ -56,7 +54,6 @@ if (settingsPage) {
   // with loading the app, instead of discovering them one after another after rendering.
   primeLastView();
   installTheme(); // the theme chosen in Settings, before the first paint
-  loadNextcloudTheme(); // applies when it arrives; nothing waits for it
 
   show(() => <ToastProvider><DialogProvider><ContextMenuProvider><ErrorBoundary><App /><TalkAppAsk /></ErrorBoundary></ContextMenuProvider></DialogProvider></ToastProvider>);
 }
