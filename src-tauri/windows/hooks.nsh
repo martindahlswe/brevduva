@@ -1,6 +1,6 @@
 ; Brevduva's hooks in Tauri's NSIS installer (tauri.conf.json bundle.windows.nsis.installerHooks): taking over from the
 ; Electron app (0.11 and before, installed per user by electron-builder), which runs this installer to update itself
-; ("<setup> --updated /S", with "--force-run" after Restart now: src/update.ts).
+; ("<setup> --updated /S", with "--force-run" after Restart now: src-tauri/notice/electron-update.ts).
 ;   before installing: the Electron install is uninstalled silently, by its own uninstaller, which keeps the data folder
 ;     (%APPDATA%\Brevduva: config.json, postgres\, Local State with the key's key); the Tauri app uses that folder as is
 ;   after installing: "--force-run" starts the new version, as electron-builder's installer did

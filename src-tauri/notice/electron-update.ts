@@ -1,3 +1,6 @@
+// Brevduva 0.11's own updater, from the Electron app (src/update.ts until 1.6). The Tauri app doesn't run it
+// (src-tauri/src/updater.rs does the job): it is kept for state.ts and for checking that a 0.11 install still updates
+// (src-tauri/checks/updates/old-updater.ts, test/update.test.ts). The comment below describes it as it was.
 // Updates from the latest published GitHub release. Electron's own updater (Squirrel) needs a code-signed app on macOS,
 // which Brevduva is not yet, so this is a small one of its own:
 //   1. ask GitHub for the latest release (published ones only: drafts and pre-releases are skipped);
