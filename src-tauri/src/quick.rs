@@ -28,6 +28,37 @@ const DEFAULT: &str = "Ctrl+Alt+KeyN";
 #[derive(Default)]
 pub struct Quick {
     state: Mutex<Registered>,
+    /// The window whose Settings let go of the shortcut to record new keys, until it registers it again.
+    paused_by: Mutex<Option<String>>,
+}
+
+impl Quick {
+    /// A window let go of the shortcut (`Some`), or registered it again (`None`).
+    fn paused(&self, by: Option<&str>) {
+        *self.paused_by.lock().unwrap() = by.map(str::to_string);
+    }
+
+    /// A window closed: whether it had let go of the shortcut and never registered it again (a window closed while
+    /// recording runs none of its page's clean-up).
+    fn resume_for(&self, closed: &str) -> bool {
+        let mut by = self.paused_by.lock().unwrap();
+        if by.as_deref() == Some(closed) {
+            *by = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// A window closed: the shortcut comes back if its Settings had let go of it.
+pub fn window_gone(app: &AppHandle, label: &str) {
+    if quick(app).resume_for(label) {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            refresh(&app).await;
+        });
+    }
 }
 
 #[derive(Default)]
@@ -142,14 +173,30 @@ fn apply(app: &AppHandle, keys: Option<String>) -> Option<String> {
 /// opens), and answers whether the system took it and whether this is Wayland. With `pause`, lets go of it instead
 /// while Settings records new keys, so pressing the current ones reaches the page rather than opening a message.
 #[tauri::command]
-pub async fn quick_compose(app: AppHandle, pause: Option<bool>) -> Value {
-    let error = if pause == Some(true) { apply(&app, None) } else { refresh(&app).await };
+pub async fn quick_compose(app: AppHandle, webview: tauri::Webview, pause: Option<bool>) -> Value {
+    let pause = pause == Some(true);
+    quick(&app).paused(pause.then(|| webview.label()));
+    let error = if pause { apply(&app, None) } else { refresh(&app).await };
     json!({ "error": error, "wayland": wayland() })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut;
+    use super::{shortcut, Quick};
+
+    /// Settings closed while recording new keys: the shortcut it let go of comes back, once, and only for that window.
+    #[test]
+    fn a_window_closed_while_recording_gives_the_shortcut_back() {
+        let q = Quick::default();
+        q.paused(Some("window-2"));
+        assert!(!q.resume_for("window-3"));
+        assert!(q.resume_for("window-2"));
+        assert!(!q.resume_for("window-2"));
+        // recording ended as usual (registered again): closing the window later changes nothing
+        q.paused(Some("window-2"));
+        q.paused(None);
+        assert!(!q.resume_for("window-2"));
+    }
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
     #[test]
