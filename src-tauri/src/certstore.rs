@@ -69,20 +69,20 @@ fn found_in(text: &str) -> Vec<Found> {
 }
 
 #[cfg(target_os = "macos")]
-fn read() -> Vec<Found> {
+fn read() -> Option<Vec<Found>> {
     // the keychain search list (login and System); certificates are not secret, so no access prompt is shown
-    run("/usr/bin/security", &["find-certificate", "-a", "-p"]).map(|t| found_in(&t)).unwrap_or_default()
+    run("/usr/bin/security", &["find-certificate", "-a", "-p"]).map(|t| found_in(&t))
 }
 
 #[cfg(windows)]
-fn read() -> Vec<Found> {
+fn read() -> Option<Vec<Found>> {
     let script = "$ErrorActionPreference='SilentlyContinue';\
         function Out($p, $l) { Get-ChildItem -Path $p | ForEach-Object {\
          ('-----BEGIN ' + $l + '-----'); [Convert]::ToBase64String($_.RawData, 'InsertLineBreaks'); ('-----END ' + $l + '-----') } };\
         Out 'Cert:\\CurrentUser\\TrustedPeople' 'CERTIFICATE';\
         Out 'Cert:\\CurrentUser\\Disallowed' 'DISTRUSTED CERTIFICATE';\
         Out 'Cert:\\LocalMachine\\Disallowed' 'DISTRUSTED CERTIFICATE'";
-    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script]).map(|t| found_in(&t)).unwrap_or_default()
+    run("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script]).map(|t| found_in(&t))
 }
 
 /// What NSS's trust flags for email (certutil's middle field) say: trusted as a peer ("P"), distrusted (a "p" without
@@ -121,23 +121,25 @@ fn certutil_names(list: &str) -> Vec<(String, bool)> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn read() -> Vec<Found> {
-    let Some(home) = std::env::var_os("HOME") else { return Vec::new() };
+fn read() -> Option<Vec<Found>> {
+    let Some(home) = std::env::var_os("HOME") else { return Some(Vec::new()) };
     let db = Path::new(&home).join(".pki").join("nssdb");
     if !db.join("cert9.db").exists() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let arg = format!("sql:{}", db.display());
     // certutil comes with libnss3-tools, which many desktops don't install: then the database itself, as 0.12 did
     if Command::new("certutil").arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-        return nss_direct(&db.join("cert9.db"));
+        return Some(nss_direct(&db.join("cert9.db")));
     }
-    let Some(list) = run("certutil", &["-L", "-d", &arg]) else { return Vec::new() };
-    certutil_names(&list)
-        .into_iter()
-        .filter_map(|(n, trusted)| run("certutil", &["-L", "-d", &arg, "-n", &n, "-a"]).map(|t| (t, trusted)))
-        .flat_map(|(t, trusted)| pems(&t).into_iter().map(move |p| (p, !trusted)))
-        .collect()
+    let list = run("certutil", &["-L", "-d", &arg])?;
+    // one that can't be read fails the whole reading: a distrusted certificate left out would no longer be distrusted
+    let mut out = Vec::new();
+    for (n, trusted) in certutil_names(&list) {
+        let t = run("certutil", &["-L", "-d", &arg, "-n", &n, "-a"])?;
+        out.extend(pems(&t).into_iter().map(|p| (p, !trusted)));
+    }
+    Some(out)
 }
 
 /// NSS's trust objects (pkcs11n.h): the object class, the attributes for trust in email and for the certificate's
@@ -199,8 +201,18 @@ fn nss_direct(file: &Path) -> Vec<Found> {
 /// Writes the certificates to `file` when they changed (the core reads the file again when it changes). Returns how
 /// many there are, or None when nothing was written.
 pub fn sync(file: &Path) -> Option<usize> {
+    sync_from(file, read)
+}
+
+/// `sync`, with what `read` finds. When reading fails (the tool failed, or a policy blocked it) the file stays as it
+/// was: written empty, the certificates the computer distrusts would no longer be marked so.
+fn sync_from(file: &Path, read: impl FnOnce() -> Option<Vec<Found>>) -> Option<usize> {
+    let Some(found) = read() else {
+        crate::log(&format!("could not read the certificates in {}; keeping the ones read before", source()));
+        return None;
+    };
     let mut certs: Vec<String> = Vec::new();
-    for (c, distrusted) in read() {
+    for (c, distrusted) in found {
         let c = c.trim();
         // a certificate distrusted anywhere is written as such, whatever else says
         let c = if distrusted { c.replace("BEGIN CERTIFICATE", &format!("BEGIN {DISTRUSTED}")).replace("END CERTIFICATE", &format!("END {DISTRUSTED}")) } else { c.to_string() };
@@ -258,6 +270,24 @@ mod tests {
             Mallory                                                      p,p,p\n\
             My CA                                                        CT,C,C\n";
         assert_eq!(certutil_names(list), vec![("Ada Lovelace".to_string(), true), ("Mallory".to_string(), false)]);
+    }
+
+    /// A reading that fails leaves the file as it was, distrusted certificates included; one that finds nothing empties it.
+    #[test]
+    fn a_failed_reading_keeps_the_file() {
+        let dir = std::env::temp_dir().join(format!("brevduva-certs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("trusted-certs.pem");
+        let found = vec![("-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----".to_string(), true)];
+        assert_eq!(sync_from(&file, || Some(found)), Some(1));
+        let before = std::fs::read_to_string(&file).unwrap();
+        assert!(before.contains("BEGIN DISTRUSTED CERTIFICATE"), "{before}");
+        assert_eq!(sync_from(&file, || None), None);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(sync_from(&file, || Some(Vec::new())), Some(0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
