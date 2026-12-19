@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The option to follow your Nextcloud's theme, which never worked in Brevduva, is gone. The colour themes under
+  Settings › Appearance are unchanged.
+
 ### Fixed
 
 - **A message moved while offline is no longer lost when its folder is deleted elsewhere.** If you moved mail into a
@@ -16,6 +21,11 @@ All notable changes to Brevduva are documented here. The format follows
 - **Damaged certificates and key files no longer crash Brevduva.** A signed message carrying a certificate with an
   empty extension, or an imported key file with an unusual letter in its header, made the app quit; an RSA key with an
   empty number showed a nonsense size when imported. Such input is now refused or described plainly.
+
+### Security
+
+- An old copy of the Nextcloud app password, left behind in the database when 1.5.0 moved to several Nextclouds, is
+  now deleted when Brevduva starts.
 
 ## [1.6.0] - 2026-12-19
 

@@ -150,6 +150,13 @@ pub fn change_of(line: &str) -> Option<Change> {
     }
 }
 
+/// Whether a folder Brevduva keeps as `path` is the one a STATUS announcement named. A name with letters such as å
+/// comes in plain UTF-8 there, while a folder the server listed in raw UTF-8 is kept with private marks: compared
+/// without them.
+pub fn is_announced(path: &str, announced: &str) -> bool {
+    path == announced || utf7::display(path) == utf7::display(announced)
+}
+
 fn push(changes: &mut Vec<Change>, c: Change) {
     if !changes.contains(&c) {
         changes.push(c);
@@ -321,6 +328,11 @@ mod tests {
         // a name some other program wrote oddly stays as the server sent it, for the folder to be found
         assert_eq!(change_of("* STATUS Foo&bar (MESSAGES 1)").map(|c| match c { Change::Folder(p) => utf7::encode(&p), _ => String::new() }), Some("Foo&bar".into()));
         assert_eq!(change_of("* 3 EXISTS"), None);
+        // a folder listed in raw UTF-8 is kept with marks; its STATUS name in plain UTF-8 still finds it
+        let Some(Change::Folder(raw)) = change_of("* STATUS \"R\u{e4}kningar\" (MESSAGES 1)") else { panic!() };
+        assert!(is_announced(&utf7::decode("R\u{e4}kningar"), &raw));
+        assert!(is_announced(&utf7::decode("R&AOQ-kningar"), &raw));
+        assert!(!is_announced(&utf7::decode("Rakningar"), &raw));
         assert_eq!(change_of("+ idling"), None);
     }
 

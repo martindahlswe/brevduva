@@ -1,4 +1,4 @@
-//! The routes answer as NCMail's service does (its desktop.test.ts, limits.test.ts and the health check).
+//! The routes: the app's token, the health check, the event stream and their limits, accounts and identities.
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -48,7 +48,8 @@ async fn answers_with_it_and_says_it_is_the_desktop_app() {
     assert_eq!(r.status(), StatusCode::OK);
     let h = json(r).await;
     assert_eq!(h["ok"], true);
-    assert_eq!(h["minAppVersion"], "0.1.0");
+    // only what the app reads: the oldest-app version was a leftover nothing asked for
+    assert_eq!(h, serde_json::json!({ "ok": true, "version": brevduva_core::VERSION }));
     assert_eq!(h["version"], brevduva_core::VERSION);
     let me = json(app.clone().oneshot(get("/api/auth/me", Some(TOKEN))).await.unwrap()).await;
     assert_eq!(me, serde_json::json!({ "authRequired": false, "user": null, "desktop": true }));
@@ -76,7 +77,7 @@ async fn frame(body: &mut Body) -> String {
 }
 
 #[tokio::test]
-async fn streams_events_as_ncmail_does() {
+async fn streams_events_to_each_window() {
     let (core, _dir) = core().await;
     let app = router(core.clone(), Some(TOKEN.into()));
     let r = app.oneshot(get("/api/events", Some(TOKEN))).await.unwrap();
@@ -130,7 +131,7 @@ fn send(method: &str, path: &str, body: serde_json::Value) -> Request<Body> {
 /// Step 2: an account with its identities, from adding to removing (the servers aren't contacted: only the test route
 /// does that, and adapters/http/conformance/compare.mjs runs it against the test stack).
 #[tokio::test]
-async fn accounts_and_identities_answer_as_ncmail() {
+async fn accounts_and_identities_answer() {
     use serde_json::json;
     let (core, _dir) = core().await;
     let app = router(core, None);
@@ -164,8 +165,8 @@ async fn accounts_and_identities_answer_as_ncmail() {
     assert_eq!(json(app.oneshot(get("/api/accounts", None)).await.unwrap()).await, json!([]));
 }
 
-/// A sender address's place for sent mail must be one of the account's folders; without one the answer is as NCMail's
-/// (no sentFolder field). No thanks to a shared mailbox is answered without asking the mail server.
+/// A sender address's place for sent mail must be one of the account's folders; without one the answer has
+/// no sentFolder field. No thanks to a shared mailbox is answered without asking the mail server.
 #[tokio::test]
 async fn sent_folders_and_shared_senders_have_routes() {
     use serde_json::json;

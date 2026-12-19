@@ -96,8 +96,6 @@ const sv: Catalogue = {
   "Headings for Today, Yesterday, earlier this week and so on, when the list is sorted by date.": "Rubriker för Idag, Igår, tidigare i veckan och så vidare, när listan sorteras efter datum.",
   "Theme": "Tema",
   "The theme is kept on this computer. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.": "Temat sparas på den här datorn. Meddelanden följer det också: i ett mörkt tema kan ett meddelande ändå visas i sina egna färger med Visa original.",
-  "Automatic: accent colour, logo and dark mode follow your Nextcloud instance ({name}).": "Automatiskt: accentfärg, logotyp och mörkt läge följer din Nextcloud ({name}).",
-  "Automatic: accent colour, logo and dark mode follow your Nextcloud instance.": "Automatiskt: accentfärg, logotyp och mörkt läge följer din Nextcloud.",
   "Automatic: a built-in blue accent, light or dark as your system is set.": "Automatiskt: en inbyggd blå accentfärg, ljust eller mörkt som ditt system är inställt.",
   "Keyboard": "Tangentbord",
   "{palette} opens the command palette: type what you want to do, a folder, a label or a person. {help} lists every shortcut. Change one by clicking Change and pressing the new keys; for a sequence, press them one after the other.": "{palette} öppnar kommandopaletten: skriv vad du vill göra, en mapp, en etikett eller en person. {help} visar alla kortkommandon. Ändra ett genom att klicka på Ändra och trycka på de nya tangenterna; för en sekvens trycker du dem efter varandra.",
