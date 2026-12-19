@@ -51,6 +51,13 @@ impl Adapter {
             // streamed, so it can't be answered whole: the window reads it through forward_events
             return plain(StatusCode::NOT_FOUND, "The events come over the app's channel");
         }
+        if from_elsewhere(&parts.method, &parts.headers) {
+            // as the routes refuse a request without the app's token (brevduva-http)
+            let mut r = http::Response::new(br#"{"error":"This request did not come from the app","code":"desktop"}"#.to_vec());
+            *r.status_mut() = StatusCode::FORBIDDEN;
+            r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            return r;
+        }
         let mut builder = http::Request::builder().method(parts.method).uri(path);
         for (k, v) in &parts.headers {
             builder = builder.header(k, v);
@@ -99,6 +106,17 @@ impl Adapter {
     }
 }
 
+/// A request that would change something, sent by a page that isn't the app's own: its Origin names another page, or
+/// is "null" (a sandboxed frame, a data: page). The app's own requests carry the app's origin, or no Origin at all
+/// (WebKit on macOS sends none to a custom scheme, nor does the shell when it asks the routes itself); there, JSON
+/// bodies having to say they are JSON (brevduva-http) is what keeps other pages out.
+fn from_elsewhere(method: &Method, headers: &http::HeaderMap) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return false;
+    }
+    headers.get_all(header::ORIGIN).iter().any(|o| o.as_bytes() != origin().as_bytes())
+}
+
 fn plain(status: StatusCode, text: &str) -> http::Response<Vec<u8>> {
     let mut r = http::Response::new(text.as_bytes().to_vec());
     *r.status_mut() = status;
@@ -140,6 +158,29 @@ mod tests {
             .unwrap();
         let r = a.answer(post).await;
         assert!(r.status().is_success(), "{} {}", r.status(), String::from_utf8_lossy(r.body()));
+
+        // with the app's own origin too; another page's (or a sandboxed frame's "null") changes nothing
+        let patch = |origin: &str, value: bool| {
+            http::Request::builder()
+                .method("PATCH")
+                .uri(format!("{}/api/prefs", super::origin()))
+                .header("origin", origin)
+                .header("content-type", "application/json")
+                .body(format!(r#"{{"notifyNewMail":{value}}}"#).into_bytes())
+                .unwrap()
+        };
+        let r = a.answer(patch(&origin(), true)).await;
+        assert!(r.status().is_success(), "{} {}", r.status(), String::from_utf8_lossy(r.body()));
+        let other = if cfg!(windows) { "brevduva-app://localhost" } else { "http://brevduva-app.localhost" };
+        for o in ["null", "https://example.com", "tauri://localhost", other] {
+            let r = a.answer(patch(o, false)).await;
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{o}");
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(r.body()).unwrap()["error"], "This request did not come from the app");
+        }
+        assert_eq!(a.json(Method::GET, "/api/prefs").await.unwrap()["notifyNewMail"], true);
+        // a GET changes nothing, so it is answered as before
+        let get = http::Request::builder().uri(format!("{}/api/health", origin())).header("origin", "null").body(Vec::new()).unwrap();
+        assert_eq!(a.answer(get).await.status(), StatusCode::OK);
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         a.forward_events(move |s| tx.send(s).is_ok());

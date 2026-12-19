@@ -476,8 +476,14 @@ fn enc(status: EncryptionStatus, message: impl Into<String>) -> EncryptionInfo {
     EncryptionInfo { protocol: Protocol::Pgp, status, message: message.into(), authenticated: None }
 }
 
-/// The key a signature names (by key ID) among those you have, with the (sub)key that made it.
-fn find_signer<'a>(sig: &Signature, known: &'a [(StoredKey, SignedPublicKey)]) -> (String, Option<&'a (StoredKey, SignedPublicKey)>) {
+type Known = (StoredKey, SignedPublicKey);
+/// How checking a signature with one key went: the failure and whether the key had expired.
+type Checked = Result<(), (String, bool)>;
+
+/// The keys a signature names (by key ID) among those you have: your own first, then ones you imported, made or got
+/// from their provider, then ones that only came with mail. A 64-bit key ID isn't unique (a key can be made to have
+/// anyone's), so every key with it is a candidate.
+fn find_signers<'a>(sig: &Signature, known: &'a [Known]) -> (String, Vec<&'a Known>) {
     let ids: Vec<String> = sig.issuer_key_id().iter().map(|i| hex(i.as_ref())).collect();
     let fp_ids: Vec<String> = sig.issuer_fingerprint().iter().map(|f| {
         let b = f.as_bytes();
@@ -485,8 +491,25 @@ fn find_signer<'a>(sig: &Signature, known: &'a [(StoredKey, SignedPublicKey)]) -
         if b.len() == 20 { hex(&b[12..]) } else { hex(&b[..8.min(b.len())]) }
     }).collect();
     let key_id = ids.first().or(fp_ids.first()).cloned().unwrap_or_default();
-    let found = known.iter().find(|(s, _)| s.key_ids.contains(&key_id));
+    let mut found: Vec<&Known> = known.iter().filter(|(s, _)| s.key_ids.contains(&key_id)).collect();
+    found.sort_by_key(|(s, _)| (!s.has_private, s.from_mail_only()));
     (key_id, found)
+}
+
+/// Checks `sig` with each candidate in turn: the first key it verifies with, else the first whose signature was right
+/// but that can't vouch (expired, revoked, not bound), else the first candidate with its failure. A key that merely
+/// shares the ID never turns a good signature into a bad one.
+fn check_signers<'a>(sig: &Signature, candidates: &[&'a Known], key_id: &str, verify: impl Fn(Vk<'_>) -> pgp::errors::Result<()>) -> Option<(&'a Known, Checked)> {
+    let mut tried: Vec<(&Known, Checked)> = Vec::new();
+    for k in candidates {
+        let r = check_with(sig, &k.1, key_id, &verify);
+        if r.is_ok() {
+            return Some((k, r));
+        }
+        tried.push((k, r));
+    }
+    let best = tried.iter().position(|(_, r)| r.as_ref().is_err_and(|(e, _)| e != DIGEST)).unwrap_or(0);
+    (!tried.is_empty()).then(|| tried.swap_remove(best))
 }
 
 /// The (sub)key a signature is checked with.
@@ -496,7 +519,7 @@ enum Vk<'a> {
 }
 
 /// Checks `sig` with the (sub)key of `k` it names: Ok, or the error and whether the key had expired.
-fn check_with(sig: &Signature, k: &SignedPublicKey, key_id: &str, verify: impl Fn(Vk<'_>) -> pgp::errors::Result<()>) -> Result<(), (String, bool)> {
+fn check_with(sig: &Signature, k: &SignedPublicKey, key_id: &str, verify: &impl Fn(Vk<'_>) -> pgp::errors::Result<()>) -> Result<(), (String, bool)> {
     let at = sig.created().map(secs).unwrap_or_else(now_secs);
     let sub = k.public_subkeys.iter().find(|s| hex(s.key.legacy_key_id().as_ref()) == key_id);
     let r = match sub {
@@ -541,13 +564,14 @@ fn signer_of(k: &StoredKey) -> Signer {
     Signer { name: k.name.clone(), email: k.emails.first().cloned().unwrap_or_default(), fingerprint: k.fingerprint.clone(), emails: k.emails.clone() }
 }
 
-fn judge(sig: Option<&Signature>, checked: Option<Result<(), (String, bool)>>, known: &[(StoredKey, SignedPublicKey)], from: &str) -> SignatureInfo {
+/// What a signature says: `checked` is the key it was judged by and how that went (None: no key has its ID).
+fn judge(sig: Option<&Signature>, checked: Option<(&Known, Checked)>, known: &[Known], from: &str) -> SignatureInfo {
     let Some(s) = sig else { return SignatureInfo::new(Protocol::Pgp, SignatureStatus::Invalid, "The signature is empty.") };
-    let (key_id, found) = find_signer(s, known);
-    let result = match (found, checked) {
-        (None, _) => Err((String::new(), false)),
-        (Some(_), Some(r)) => r,
-        (Some(_), None) => Err(("no data".into(), false)),
+    let (key_id, _) = find_signers(s, known);
+    let found = checked.as_ref().map(|(k, _)| *k);
+    let result = match checked {
+        None => Err((String::new(), false)),
+        Some((_, r)) => r,
     };
     if let Err((e, expired)) = result {
         let Some((key, _)) = found else {
@@ -670,15 +694,12 @@ fn decrypt_limited(armored: &str, mine: &[StoredKey], known: &[StoredKey], from:
         {
             let known = parse_known(known);
             let sig = reader.signature(0);
-            let checked = sig.map(|s| {
-                let (key_id, found) = find_signer(s, &known);
-                match found {
-                    Some((_, k)) => check_with(s, k, &key_id, |vk| match vk {
-                        Vk::Primary(p) => m.verify(p).map(|_| ()),
-                        Vk::Sub(p) => m.verify(p).map(|_| ()),
-                    }),
-                    None => Err((String::new(), false)),
-                }
+            let checked = sig.and_then(|s| {
+                let (key_id, found) = find_signers(s, &known);
+                check_signers(s, &found, &key_id, |vk| match vk {
+                    Vk::Primary(p) => m.verify(p).map(|_| ()),
+                    Vk::Sub(p) => m.verify(p).map(|_| ()),
+                })
             });
             signature = Some(judge(sig, checked, &known, from));
         }
@@ -700,11 +721,11 @@ pub fn pgp_verify(signed: &[u8], armored_signature: &str, known: &[StoredKey], f
     };
     let known = parse_known(known);
     let s = &sig.signature;
-    let (key_id, found) = find_signer(s, &known);
-    let checked = found.map(|(_, k)| check_with(s, k, &key_id, |vk| match vk {
+    let (key_id, found) = find_signers(s, &known);
+    let checked = check_signers(s, &found, &key_id, |vk| match vk {
         Vk::Primary(p) => s.verify(p, signed),
         Vk::Sub(p) => s.verify(p, signed),
-    }));
+    });
     judge(Some(s), checked, &known, from)
 }
 
@@ -945,6 +966,30 @@ mod tests {
         let v = check(&rebind(encrypt, Some(back)));
         assert_eq!(v.status, SignatureStatus::Invalid);
         assert!(v.message.contains("not meant for signing"), "{}", v.message);
+    }
+
+    /// Another key with the same 64-bit key ID (one that came with mail, or even one of your own) doesn't make a good
+    /// signature show as bad: every key with the ID is tried. A bad signature stays bad.
+    #[test]
+    fn a_key_sharing_the_id_does_not_spoil_a_signature() {
+        let me = stored(&pgp_generate("Ida", &["ida@example.org".into()], "a long passphrase").unwrap().key);
+        let other = stored(&pgp_generate("Ida", &["ida@example.org".into()], "a long passphrase").unwrap().key);
+        let sig = pgp_sign(b"signed", &me).unwrap();
+        // the other key, as if its ID were the same as mine
+        let twin = |has_private: bool, origin: Option<&str>| StoredKey {
+            key_ids: me.key_ids.clone(),
+            has_private,
+            origin: origin.map(str::to_string),
+            ..other.clone()
+        };
+        let mine = StoredKey { has_private: false, ..me.clone() };
+        for known in [vec![twin(false, Some("autocrypt")), mine.clone()], vec![twin(true, None), me.clone()], vec![me.clone(), twin(true, None)]] {
+            let v = pgp_verify(b"signed", &sig, &known, "ida@example.org");
+            assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
+            assert_eq!(v.signer.unwrap().fingerprint, me.fingerprint);
+        }
+        let v = pgp_verify(b"signed, then changed", &sig, &[twin(true, None), me.clone()], "ida@example.org");
+        assert_eq!(v.status, SignatureStatus::Invalid);
     }
 
     #[test]

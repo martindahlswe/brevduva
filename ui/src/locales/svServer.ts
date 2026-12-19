@@ -141,6 +141,7 @@ export const EXACT: Record<string, string> = {
   "This request did not come from the app": "Den här begäran kom inte från appen",
   "Not Found": "Hittades inte",
   "Invalid input": "Ogiltig indata",
+  "The request's body must be JSON": "Begärans innehåll måste vara JSON",
   "Try again.": "Försök igen.",
   "Reload and try again.": "Läs in igen och försök på nytt.",
   "It was changed somewhere else in the meantime.": "Det ändrades någon annanstans under tiden.",

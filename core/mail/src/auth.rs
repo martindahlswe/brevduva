@@ -324,9 +324,35 @@ pub fn parse_auth(values: &[String], received_spf: Option<&str>, trusted: &[Stri
     }
 }
 
-/// Same domain, or one under the other (relaxed alignment, without a public suffix list).
+/// Same domain, or one under the other within the same organisation's domain (relaxed alignment). x.github.io is not
+/// aligned with github.io, nor shop.co.uk with co.uk: the names under a public suffix belong to different people.
 fn aligned(a: &str, b: &str) -> bool {
-    !a.is_empty() && !b.is_empty() && (a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}")))
+    !a.is_empty()
+        && !b.is_empty()
+        && (a == b || a.ends_with(&format!(".{b}")) || b.ends_with(&format!(".{a}")))
+        && organisational(a) == organisational(b)
+}
+
+/// Suffixes under which anyone can have a name of their own (shared hosting), on top of the country ones
+/// (co.uk, com.au, ...) that `discover::base_domain` knows. Not a full public suffix list: the common ones.
+const SHARED_SUFFIXES: [&str; 16] = [
+    "github.io", "gitlab.io", "herokuapp.com", "netlify.app", "vercel.app", "pages.dev", "workers.dev", "web.app",
+    "firebaseapp.com", "appspot.com", "blogspot.com", "azurewebsites.net", "cloudfront.net", "onrender.com", "fly.dev",
+    "glitch.me",
+];
+
+/// The organisation's domain: the name just under the public suffix (example.com, shop.co.uk, x.github.io); a
+/// suffix itself stays as it is.
+fn organisational(domain: &str) -> String {
+    let d = domain.trim_end_matches('.').to_ascii_lowercase();
+    if let Some(s) = SHARED_SUFFIXES.iter().find(|s| d == **s || d.ends_with(&format!(".{s}"))) {
+        let rest = d[..d.len() - s.len()].trim_end_matches('.');
+        return match rest.rsplit('.').next().filter(|l| !l.is_empty()) {
+            Some(name) => format!("{name}.{s}"),
+            None => s.to_string(),
+        };
+    }
+    crate::discover::base_domain(&d)
 }
 
 /// The receiving server positively confirmed the From domain: DMARC passed for that very domain, or a DKIM signature
@@ -408,13 +434,9 @@ pub fn skeleton(s: &str) -> String {
         .collect()
 }
 
-fn sld(d: &str) -> &str {
-    let parts: Vec<&str> = d.split('.').collect();
-    if parts.len() >= 2 { parts[parts.len() - 2] } else { d }
-}
-fn registrable(d: &str) -> String {
-    let parts: Vec<&str> = d.split('.').collect();
-    parts[parts.len().saturating_sub(2)..].join(".")
+/// The name an organisation's domain is known by: paypal in paypal.com and in paypal.co.uk.
+fn name_of(org: &str) -> &str {
+    org.split('.').next().unwrap_or(org)
 }
 
 pub fn domain_warnings(domain: &str, known: &[String]) -> Vec<Warning> {
@@ -423,7 +445,7 @@ pub fn domain_warnings(domain: &str, known: &[String]) -> Vec<Warning> {
     if BRAND_TLDS.contains(&tld) || TRUSTED_INFRA.iter().any(|t| domain == *t || domain.ends_with(&format!(".{t}"))) {
         return Vec::new();
     }
-    let reg = registrable(&domain);
+    let reg = organisational(&domain);
     let mut out = Vec::new();
     if !domain.is_ascii() || domain.split('.').any(|l| l.starts_with("xn--")) {
         out.push(Warning { kind: "lookalike", level: "warn", message: format!("The sender's domain ({domain}) uses unusual characters that can imitate a familiar name.") });
@@ -432,7 +454,8 @@ pub fn domain_warnings(domain: &str, known: &[String]) -> Vec<Warning> {
         return out;
     }
     for k in known {
-        let (a, b) = (sld(&reg), sld(k));
+        let k_org = organisational(k);
+        let (a, b) = (name_of(&reg), name_of(&k_org));
         if a == b || b.chars().count() < 5 || a.chars().count() < 5 {
             continue;
         }
@@ -591,6 +614,37 @@ mod tests {
         // a name that can't be one
         let odd: Vec<Received> = (0..6).map(|i| received("\"mx google.com\"; none", &format!("s{i}.test"))).collect();
         assert_eq!(suggest_authserv_id(&odd), None);
+    }
+
+    /// A pass for a parent or child domain counts only within one organisation's domain: not across a public suffix
+    /// (x.github.io and github.io, shop.co.uk and co.uk belong to different people).
+    #[test]
+    fn alignment_stops_at_public_suffixes() {
+        let pass = |d: &str| parse_auth(&[format!("mx.example.test; dkim=pass header.d={d}")], None, &trusted());
+        assert!(sender_authenticated(&pass("bank.test"), "mail.bank.test"));
+        assert!(sender_authenticated(&pass("mail.bank.test"), "bank.test"));
+        assert!(sender_authenticated(&pass("shop.co.uk"), "news.shop.co.uk"));
+        assert!(sender_authenticated(&pass("x.github.io"), "mail.x.github.io"));
+        assert!(!sender_authenticated(&pass("github.io"), "x.github.io"));
+        assert!(!sender_authenticated(&pass("x.github.io"), "github.io"));
+        assert!(!sender_authenticated(&pass("co.uk"), "shop.co.uk"));
+        assert!(!sender_authenticated(&pass("com.au"), "bank.com.au"));
+        let spf = parse_auth(&["mx.example.test; spf=pass smtp.mailfrom=x@co.uk".into()], None, &trusted());
+        assert!(!sender_authenticated(&spf, "shop.co.uk"));
+        assert_eq!(organisational("a.b.shop.co.uk"), "shop.co.uk");
+        assert_eq!(organisational("Mail.X.GitHub.io."), "x.github.io");
+        assert_eq!(organisational("github.io"), "github.io");
+        assert_eq!(organisational("mail.example.com"), "example.com");
+    }
+
+    #[test]
+    fn look_alikes_under_country_suffixes() {
+        let known = vec!["paypal.co.uk".to_string(), "barclays.co.uk".to_string()];
+        assert_eq!(domain_warnings("paypa1.co.uk", &known)[0].kind, "lookalike");
+        assert_eq!(domain_warnings("barc1ays.co.uk", &known)[0].level, "bad");
+        assert!(domain_warnings("mail.barclays.co.uk", &known).is_empty());
+        // and a .co.uk lookalike of a .com name
+        assert_eq!(domain_warnings("paypa1.co.uk", &["paypal.com".to_string()])[0].kind, "lookalike");
     }
 
     #[test]

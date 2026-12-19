@@ -143,6 +143,12 @@ pub(crate) enum SignIn {
     Login,
 }
 
+/// Whether the greeting's PREAUTH (already signed in) holds. Not with STARTTLS: that greeting came before the
+/// encryption, so anyone on the way could have written it, and nothing after the upgrade says the same.
+pub(crate) fn signed_in_by_greeting(preauth: bool, security: Security) -> bool {
+    preauth && security != Security::Starttls
+}
+
 /// How to sign in, from what the server lists before signing in: AUTHENTICATE PLAIN where it lists AUTH=PLAIN, else
 /// LOGIN. A server that says LOGINDISABLED takes no LOGIN (RFC 9051 §6.2.3), and on an unencrypted connection it is
 /// asking for no password at all: nothing is sent then.
@@ -286,7 +292,7 @@ impl Session {
             // after STARTTLS there's no second greeting; what was learnt before the upgrade can't be trusted
             s = Session::new(Conn::Tls(Box::new(upgrade(tcp, &server.host).await?)), true);
         }
-        if greeting.kind != GreetingKind::PreAuth {
+        if !signed_in_by_greeting(greeting.kind == GreetingKind::PreAuth, server.security) {
             // what may be done before signing in: unknown when the greeting didn't say, and after STARTTLS
             if s.capabilities.is_empty() {
                 s.ask_capabilities().await?;
@@ -1015,6 +1021,15 @@ pub(crate) fn describe(code: &str, text: &str, what: &str) -> ImapError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preauth_before_starttls_is_not_trusted() {
+        assert!(signed_in_by_greeting(true, Security::Tls));
+        assert!(signed_in_by_greeting(true, Security::None));
+        assert!(!signed_in_by_greeting(true, Security::Starttls));
+        assert!(!signed_in_by_greeting(false, Security::Tls));
+        assert!(!signed_in_by_greeting(false, Security::Starttls));
+    }
 
     #[test]
     fn words_for_refusals() {

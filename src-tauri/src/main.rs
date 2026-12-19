@@ -722,7 +722,7 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
         service::download(app, url.clone());
         return false;
     }
-    if is_own(app, url) || matches!(url.scheme(), "tauri" | "about" | "data") || url.host_str() == Some("tauri.localhost") {
+    if is_own(app, url) || stays_in_window(url) {
         return true;
     }
     if matches!(url.scheme(), "http" | "https") {
@@ -731,6 +731,13 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
         navigate(app, mailto(url));
     }
     false
+}
+
+/// The bundle's own pages (the splash page, old-data.html) and about: pages (about:blank, a frame's about:srcdoc). Not
+/// data: pages: none of the app's windows needs one (the print window has its own rule), and a page made up in a link
+/// shouldn't load in a window that can reach the app's scheme and commands.
+fn stays_in_window(url: &Url) -> bool {
+    matches!(url.scheme(), "tauri" | "about") || url.host_str() == Some("tauri.localhost")
 }
 
 /// The app's own page, as the main window or a window opened from it (a message being written in a window of its own).
@@ -1686,6 +1693,37 @@ mod tests {
         let d = std::env::temp_dir().join(format!("brevduva-config-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// The app's windows get the app's commands; the old loopback origin only the one command its page sends
+    /// (pagemove.rs); the checks' hooks are in a file of their own, which build.rs leaves out of release builds.
+    #[test]
+    fn capabilities_grant_only_what_each_page_needs() {
+        let read = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+        let perms = |v: &serde_json::Value| v["permissions"].as_array().unwrap().iter().map(|p| p.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let main = read(include_str!("../capabilities/default.json"));
+        assert!(main.get("remote").is_none(), "the app's windows' commands are for their own pages only");
+        assert!(perms(&main).iter().all(|p| !p.starts_with("allow-spike-") && p != "allow-page-memory"), "{main}");
+        let loopback = read(include_str!("../capabilities/loopback.json"));
+        assert_eq!(loopback["local"], false);
+        assert_eq!(perms(&loopback), ["allow-page-memory"]);
+        assert_eq!(loopback["windows"], serde_json::json!(["main"]));
+        let checks = read(include_str!("../capabilities/checks/checks.json"));
+        assert!(checks.get("remote").is_none());
+        assert_eq!(perms(&checks).len(), 7);
+        assert!(perms(&checks).iter().all(|p| p.starts_with("allow-spike-")), "{checks}");
+    }
+
+    #[test]
+    fn data_pages_stay_out_of_the_windows() {
+        let ok = |u: &str| super::stays_in_window(&tauri::Url::parse(u).unwrap());
+        assert!(ok("tauri://localhost/index.html"));
+        assert!(ok("http://tauri.localhost/old-data.html"));
+        assert!(ok("about:blank"));
+        assert!(ok("about:srcdoc"));
+        assert!(!ok("data:text/html,<p>hi</p>"));
+        assert!(!ok("data:text/html;base64,PHA+aGk8L3A+"));
+        assert!(!ok("https://example.com/"));
     }
 
     #[test]
