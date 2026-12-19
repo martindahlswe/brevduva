@@ -1,4 +1,4 @@
-//! The Tauri adapter: brevduva-core inside the app's window with no port and no token (docs/rust-tauri-plan.md, Core
+//! The Tauri adapter: brevduva-core inside the app's window with no port and no token (docs/history/rust-tauri-plan.md, Core
 //! API and adapters, 2). The window's page is loaded from a URI scheme of the app's own, [`SCHEME`], and everything it
 //! asks there (the routes, the page's files, attachments and pictures it loads by address, uploads) is answered by the
 //! HTTP adapter's router, called in-process: the same routes, JSON and checks the conformance runs test, with no socket

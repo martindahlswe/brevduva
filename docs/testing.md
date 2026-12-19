@@ -1,0 +1,80 @@
+# Testing
+
+Brevduva has four kinds of checks. CI runs the first three on every pull request (see `.github/workflows/ci.yml`);
+the window checks are partly run by CI and partly by hand.
+
+| Kind | Where | Run with | Needs |
+| --- | --- | --- | --- |
+| Rust tests | inside each crate (`#[cfg(test)]`, `tests/`) | `cargo test -p <crate>` | nothing; some need the test servers or a model file (below) |
+| UI and script tests | `test/*.test.ts` | `pnpm test` | Node only |
+| Conformance | `adapters/http/conformance/` | `node adapters/http/conformance/compare.mjs` | the test servers, a debug build of `brevduva-http` |
+| Window checks | `src-tauri/checks/` | see below | a bench or debug build of the app |
+
+Before a pull request, also run `pnpm version:check`, `pnpm typecheck` and `bash scripts/check-core.sh`
+([CONTRIBUTING.md](../CONTRIBUTING.md#before-opening-a-pull-request)).
+
+## The test servers
+
+`testing/docker-compose.yml` starts throwaway servers on local ports: Dovecot (IMAP, ManageSieve), Mailpit (catches
+what is sent) and Radicale (CalDAV, CardDAV). Everything is kept in memory, so nothing touches a real server.
+
+```bash
+pnpm test:up      # start
+pnpm test:down    # stop
+```
+
+## Rust tests
+
+```bash
+cargo test --workspace
+```
+
+Tests that need more than the code are marked `#[ignore]` with the reason, and run with `-- --ignored`:
+
+- "needs the test stack's Dovecot": start the test servers first.
+- "needs a model file": set `BREVDUVA_TEST_MODEL` to the path of a GGUF model.
+
+CI uses `--profile ci` (release optimisation without LTO), which is much faster to build than `--release`.
+
+## UI and script tests
+
+`pnpm test` runs `test/*.test.ts` with Node's own test runner (`node --test`, TypeScript by stripping types). Most test
+logic from `ui/src/` that doesn't need a browser (calendar drag, shortcuts, fuzzy search…); a few test the update notice.
+
+## Conformance
+
+`compare.mjs` holds the Rust routes to the answers the earlier Node service gave the same requests, recorded in
+`adapters/http/conformance/recorded/`. Run it when you change how the core answers the UI:
+
+```bash
+pnpm test:up
+cargo build -p brevduva-http
+node adapters/http/conformance/compare.mjs
+```
+
+[adapters/http/conformance/README.md](../adapters/http/conformance/README.md) explains what is recorded and why.
+
+## Window checks
+
+The app has no WebDriver (WKWebView doesn't offer one). Instead, a debug build, or a release build with
+`--features bench`, runs the script named in `BREVDUVA_SPIKE_SCRIPT` inside the window each time the page is ready.
+Other switches:
+
+- `BREVDUVA_SPIKE_DATA`: a data folder of its own. Only ever point it at a **copy** of a real one.
+- `BREVDUVA_SPIKE_DOWNLOADS`: save downloads without asking.
+
+From `src-tauri/`:
+
+```bash
+BREVDUVA_SPIKE_SCRIPT=checks/popout-and-look.js cargo run
+```
+
+CI runs two of them on every system:
+
+- `node src-tauri/checks/smoke.mjs`: a bench build starts on an empty data folder and draws its window (on Linux under
+  `xvfb-run -a dbus-run-session`).
+- `bash src-tauri/checks/bundle-contents.sh`: the packages carry no PostgreSQL and no Node.
+
+The others (`views.js`, `themes.js`, `capture-themes.mjs`, `heavy-screens.js`, `notifications.js`, …) are run by hand;
+each starts with a comment saying what it checks and how to run it. `src-tauri/linux/run.sh` runs them on Linux in a
+container with a virtual display. Checking an update end to end is described in [releasing.md](releasing.md).

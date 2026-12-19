@@ -1,4 +1,4 @@
-//! Brevduva on Tauri (docs/rust-tauri-plan.md).
+//! Brevduva on Tauri (docs/history/rust-tauri-plan.md).
 //!
 //! What it does, in the order src/main.ts did it under Electron:
 //!  1. opens the window on a splash page, with the page's header as the title bar on a Mac (inset traffic lights, vibrancy);

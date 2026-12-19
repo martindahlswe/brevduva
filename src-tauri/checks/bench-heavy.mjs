@@ -1,5 +1,5 @@
 // Runs checks/heavy-screens.js in both shells, a few times each, on fresh copies of a seeded data folder, and prints the
-// results side by side (docs/webview-spike.md). From src-tauri/:
+// results side by side (docs/history/webview-spike.md). From src-tauri/:
 //   a seeded data folder in <dir>/seeded/"Brevduva (development)" (until 1.3 made by legacy/seed.mjs on PostgreSQL; now a
 //   bench build seeds an Inbox itself with BREVDUVA_BENCH_SEED, core/src/seed.rs)
 //   cargo build --release --features bench
