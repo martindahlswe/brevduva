@@ -300,7 +300,16 @@ impl FakeImap {
                     if !matches!(n, Ok(n) if n > 0) {
                         return false;
                     }
-                    self.lock().commands.push(String::from_utf8_lossy(&line).trim_end().to_string());
+                    let done = String::from_utf8_lossy(&line).trim_end().to_string();
+                    let hang_up = {
+                        let mut st = self.lock();
+                        st.commands.push(done.clone());
+                        let at = st.hang_ups.iter().position(|p| done.to_ascii_uppercase().starts_with(p.as_str()));
+                        at.map(|i| st.hang_ups.remove(i)).is_some()
+                    };
+                    if hang_up {
+                        return false;
+                    }
                     return w.write_all(format!("{tag} OK idle done\r\n").as_bytes()).await.is_ok();
                 }
                 c = changes.changed() => {
