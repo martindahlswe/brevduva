@@ -511,7 +511,8 @@ pub fn build_script(cfg: &Config, own_addresses: &[String]) -> String {
                 "read" => flags.push("\\Seen".into()),
                 "star" => flags.push("\\Flagged".into()),
                 "label" if is_label(&a.value) => flags.push(format!("$ncl_{}", a.value)),
-                "move" if !a.value.is_empty() => folder = a.value.clone(),
+                // the folder is kept by Brevduva's own path; Sieve wants its plain UTF-8 name, or `:create` makes a new one
+                "move" if !a.value.is_empty() => folder = brevduva_mail::mailbox::plain_name(&a.value),
                 "discard" => discard = true,
                 "forward" if is_address(&a.value) => {
                     add(&mut need, "copy");
@@ -632,6 +633,25 @@ mod tests {
         assert!(parse_config(&json!({ "rules": [{ "id": "x", "conditions": [], "actions": [{ "type": "read" }] }] })).is_err());
         assert_eq!(js_int(1e22), "1e+22");
         assert_eq!(js_int(12345678901234567890.0), "12345678901234567000");
+    }
+
+    /// A folder the server listed in raw UTF-8 (or with a bare "&") is kept with private marks; the script names it
+    /// the way the server does, not as a new folder with those marks in it.
+    #[test]
+    fn move_names_the_folder_without_private_marks() {
+        let cfg = parse_config(&json!({
+            "rules": [{ "id": "r1", "name": "Bills", "conditions": [{ "field": "subject", "op": "contains", "value": "faktura" }],
+                        "actions": [{ "type": "move", "value": "R\u{E000}\u{e4}kningar" }] },
+                      { "id": "r2", "name": "Cartoons", "conditions": [{ "field": "subject", "op": "contains", "value": "tv" }],
+                        "actions": [{ "type": "move", "value": "Tom \u{E000}& Jerry" }] }]
+        }))
+        .unwrap();
+        let s = build_script(&cfg, &[]);
+        assert!(s.contains("fileinto :create \"R\u{e4}kningar\";"), "{s}");
+        assert!(s.contains("fileinto :create \"Tom & Jerry\";"), "{s}");
+        assert!(!s.contains('\u{E000}'), "{s}");
+        // the rule itself keeps the path, so the folder picker still finds it
+        assert_eq!(read_config(Some(&s)), Some(cfg));
     }
 
     #[test]
