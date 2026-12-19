@@ -38,6 +38,28 @@ const SNOOZE_RETRY_MS: i64 = 10 * 60_000;
 /// Messages moved by one command, as the mail library sends them.
 const MOVE_CHUNK: usize = 500;
 
+/// How long one command of a bulk change may go unanswered before the connection counts as lost
+/// (`BREVDUVA_STALL_MS`): a server that goes silent part-way doesn't hold the change for ever.
+fn stall_limit() -> Duration {
+    #[cfg(test)]
+    if let Ok(ms) = STALL_MS.try_with(|ms| *ms) {
+        return Duration::from_millis(ms);
+    }
+    Duration::from_millis(std::env::var("BREVDUVA_STALL_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(120_000))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// A shorter stall limit for one test.
+    static STALL_MS: u64;
+}
+
+/// One server command, as lost when it stalls past [`stall_limit`]. The connection, cut off mid-command, is not
+/// handed to another job (`Session::reusable`).
+async fn stall_guard<T>(command: impl Future<Output = Result<T, ImapError>>) -> Result<T, ImapError> {
+    tokio::time::timeout(stall_limit(), command).await.unwrap_or_else(|_| Err(ImapError::Lost("The mail server stopped answering.".into())))
+}
+
 /// Where moved messages landed, to move them back.
 #[derive(Debug, Clone)]
 struct UndoEntry {
@@ -777,7 +799,7 @@ impl Core {
             let unread = if unread_only { "and not m.seen" } else { "" };
             let fname = flag_name.clone();
             self.read(move |c| {
-                let sql = format!("select {cols} from messages m join folders f on f.id = m.folder_id where m.folder_id = ?1 and {READABLE} {unread} {needs} and ?2 = ?2 {cap}");
+                let sql = format!("select {cols} from messages m join folders f on f.id = m.folder_id where m.folder_id = ?1 and {READABLE} {unread} {needs} and ?2 = ?2 order by m.id {cap}");
                 c.prepare(&sql)?.query_map(params![fid, fname], of)?.collect()
             })
             .await?
@@ -789,7 +811,7 @@ impl Core {
             self.read(move |c| {
                 let sql = format!(
                     "select {cols} from messages m join folders f on f.id = m.folder_id
-                     where (m.id in (select value from json_each(?1)) or (m.folder_id = ?2 and m.thread_id in (select value from json_each(?3)))) and {READABLE} {cap}"
+                     where (m.id in (select value from json_each(?1)) or (m.folder_id = ?2 and m.thread_id in (select value from json_each(?3)))) and {READABLE} order by m.id {cap}"
                 );
                 c.prepare(&sql)?.query_map(params![ids, fid, tids], of)?.collect()
             })
@@ -919,7 +941,7 @@ impl Core {
                 let path = &list[0].path;
                 let in_trash = list[0].special_use.as_deref() == Some("\\Trash");
                 // the UIDs are the mirror's: only while the folder keeps its UIDVALIDITY (RFC 3501 §2.3.1.1)
-                let opened = s.select_kept(path, crate::sync::kept_uidvalidity(list[0].uidvalidity)).await;
+                let opened = stall_guard(s.select_kept(path, crate::sync::kept_uidvalidity(list[0].uidvalidity))).await;
                 self.resync_if_renumbered(&opened, *fid);
                 opened?;
                 let uids: Vec<u32> = list.iter().map(|r| r.t.uid as u32).collect();
@@ -929,7 +951,7 @@ impl Core {
                     let lock = self.folder_flags_lock(*fid);
                     let _held = lock.lock().await;
                     let (add, remove): (Vec<&str>, Vec<&str>) = if adding { (vec![flag_name.as_str()], vec![]) } else { (vec![], vec![flag_name.as_str()]) };
-                    s.store_flags_many(&uids, &add, &remove).await?;
+                    stall_guard(s.store_flags_many(&uids, &add, &remove)).await?;
                     let (add, remove): (Vec<String>, Vec<String>) = (add.iter().map(|x| x.to_string()).collect(), remove.iter().map(|x| x.to_string()).collect());
                     let ids = ids.clone();
                     self.read(move |c| {
@@ -944,7 +966,7 @@ impl Core {
                 } else if action == "copy" {
                     let d = dest.as_ref().expect("a destination");
                     if d.0 != *fid {
-                        s.copy_many(&uids, &d.1).await?;
+                        stall_guard(s.copy_many(&uids, &d.1)).await?;
                         touched.push(d.0);
                     }
                 } else if action == "snooze" && dest.as_ref().is_some_and(|d| d.0 == *fid) {
@@ -957,18 +979,18 @@ impl Core {
                     let d = dest.as_ref().expect("a destination");
                     if d.0 != *fid {
                         if action == "spam" {
-                            s.store_flags_many(&uids, &["$Junk"], &[]).await?;
+                            stall_guard(s.store_flags_many(&uids, &["$Junk"], &[])).await?;
                         }
                         if action == "notspam" {
-                            s.store_flags_many(&uids, &[], &["$Junk"]).await?;
-                            s.store_flags_many(&uids, &["$NotJunk"], &[]).await?;
+                            stall_guard(s.store_flags_many(&uids, &[], &["$Junk"])).await?;
+                            stall_guard(s.store_flags_many(&uids, &["$NotJunk"], &[])).await?;
                         }
                         let (mut dest_uids, mut landed_under) = (Vec::new(), None);
                         // a few hundred at a time, each kept as moved once the server has moved it
                         for part in list.chunks(MOVE_CHUNK) {
                             let uids: Vec<u32> = part.iter().map(|r| r.t.uid as u32).collect();
                             let ids: Vec<i64> = part.iter().map(|r| r.t.id).collect();
-                            let landed = s.move_many(&uids, &d.1).await?;
+                            let landed = stall_guard(s.move_many(&uids, &d.1)).await?;
                             landed_under = s.copied_into();
                             let du: Vec<u32> = landed.iter().map(|p| p.1).collect();
                             let snooze = (action == "snooze").then(|| (account.clone(), d.0, d.1.clone(), if in_trash { "INBOX".to_string() } else { path.clone() }, until_ms.unwrap_or_default()));
@@ -1008,7 +1030,7 @@ impl Core {
                     }
                 } else {
                     // deleted for good: there's no Trash, or it's already there (can't be undone)
-                    s.delete_many(&uids).await?;
+                    stall_guard(s.delete_many(&uids)).await?;
                     self.read(move |c| c.execute("delete from messages where id in (select value from json_each(?1))", [ids_json]))
                         .await
                         .map_err(|e| ImapError::Refused(e.to_string()))?;
@@ -1473,5 +1495,25 @@ mod tests {
         assert_eq!(count(&core, "select count(*) from messages where uid < 0").await, 0);
         assert_eq!(count(&core, "select count(*) from messages where folder_id = 1 and uid = 5").await, 1);
         assert_eq!(count(&core, "select count(*) from pending_failures").await, 1);
+    }
+
+    /// A server that stops answering part-way through a bulk move: the stalled command is cut off, the messages it
+    /// already moved stay moved, and only the rest is queued for when it answers again.
+    #[tokio::test]
+    async fn a_stalled_move_queues_only_the_rest() {
+        let answer: Answer = Arc::new(|tag, rest| rest.starts_with("UID MOVE 8 ").then(|| format!("SLEEP 5000\n{tag} OK done\r\n")));
+        let (port, _) = server("IMAP4rev1 UIDPLUS MOVE", 100, answer).await;
+        let (_dir, core) = core_with_renumbered_folders(port).await;
+        core.read(|c| c.execute("insert into messages (id, folder_id, uid, date) values (13, 3, 8, 0)", [])).await.unwrap();
+        let started = Instant::now();
+        let done = STALL_MS.scope(300, core.bulk(json!({ "action": "move", "messageIds": ["10", "11", "13"], "targetFolderId": "2" }))).await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+        assert_eq!(done.queued, Some(true));
+        assert!(core.is_down("a"));
+        // INBOX's two were moved; the one in Snoozed waits, shown in the Trash meanwhile
+        assert_eq!(count(&core, "select count(*) from messages where id in (10, 11)").await, 0);
+        assert_eq!(count(&core, "select count(*) from pending_changes where action = 'move' and message_id = 13 and dest_folder_id = 2").await, 1);
+        assert_eq!(count(&core, "select count(*) from pending_changes").await, 1);
+        assert_eq!(count(&core, "select count(*) from messages where id = 13 and folder_id = 2 and uid < 0").await, 1);
     }
 }
