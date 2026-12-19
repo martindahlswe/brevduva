@@ -244,14 +244,29 @@ pub fn answer(app: &AppHandle, req: tauri::http::Request<Vec<u8>>, responder: ta
 /// channel's callback went with the old page and sending to it would go on succeeding.
 #[tauri::command]
 pub async fn events(app: AppHandle, webview: tauri::Webview, channel: tauri::ipc::Channel<String>) -> Result<(), String> {
-    static STREAMS: std::sync::Mutex<Option<std::collections::HashMap<String, tokio::task::AbortHandle>>> = std::sync::Mutex::new(None);
     let a = adapter(&app).ok_or("Brevduva is starting")?;
     let handle = a.forward_events(move |data| channel.send(data).is_ok());
+    keep_stream(webview.label(), handle);
+    Ok(())
+}
+
+/// The webview's stream from now on, in place of the one it had.
+fn keep_stream(label: &str, handle: tokio::task::AbortHandle) {
     let mut streams = STREAMS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(old) = streams.get_or_insert_with(Default::default).insert(webview.label().to_string(), handle) {
+    if let Some(old) = streams.get_or_insert_with(Default::default).insert(label.to_string(), handle) {
         old.abort();
     }
-    Ok(())
+}
+
+/// Each webview's live updates (`events`), by its label.
+static STREAMS: std::sync::Mutex<Option<std::collections::HashMap<String, tokio::task::AbortHandle>>> = std::sync::Mutex::new(None);
+
+/// A window closed: its stream stops, and is forgotten (each window has a label of its own, so it would stay forever).
+pub fn window_gone(label: &str) {
+    let gone = STREAMS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|s| s.remove(label));
+    if let Some(h) = gone {
+        h.abort();
+    }
 }
 
 /// Stops the core: the window's requests get 503 from now on.
@@ -349,6 +364,18 @@ mod tests {
         assert!(is_download(&u("brevduva-app://localhost/api/messages/1/attachments/0")));
         assert!(!is_download(&u("brevduva-app://localhost/api/messages/1/attachments/0?inline=1")));
         assert!(!is_download(&u("brevduva-app://localhost/inbox")));
+    }
+
+    /// A closed window's live updates stop and its entry goes (labels aren't reused, so entries would pile up).
+    #[tokio::test]
+    async fn a_closed_windows_stream_stops_and_is_forgotten() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        keep_stream("window-stream-test", task.abort_handle());
+        super::window_gone("window-stream-test");
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!super::STREAMS.lock().unwrap().as_ref().is_some_and(|s| s.contains_key("window-stream-test")));
+        // a window with no stream: nothing happens
+        super::window_gone("window-never-streamed");
     }
 
     /// A keychain in memory: the real one is never reached from a test.

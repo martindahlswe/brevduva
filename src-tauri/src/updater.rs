@@ -73,6 +73,9 @@ pub struct Updates {
     dismissed: Mutex<HashSet<String>>,
     relaunch: AtomicBool,
     installed: AtomicBool,
+    /// The newest version this copy said was available but couldn't install (once is enough: a check every six hours
+    /// would say it again).
+    announced: Mutex<Option<String>>,
     items: Mutex<Option<(MenuItem<tauri::Wry>, CheckMenuItem<tauri::Wry>)>>,
 }
 
@@ -298,7 +301,12 @@ pub async fn check(app: AppHandle, manual: bool) {
     if let Some(why) = cannot_install() {
         crate::log(&format!("update check: {version} is newer than {current}, and this copy cannot install it: {why}"));
         set(&app, State::Available { version: version.clone() });
-        if manual { reveal(&app) } else { notify(&app, &crate::lang::trf("Brevduva {0} is available", &[&version]), crate::lang::tr("Click to download it.")) }
+        let tell = announce(&mut app.state::<Updates>().announced.lock().unwrap(), &version);
+        if manual {
+            reveal(&app)
+        } else if tell {
+            notify(&app, &crate::lang::trf("Brevduva {0} is available", &[&version]), crate::lang::tr("Click to download it."))
+        }
         return;
     }
     crate::log(&format!("update check: {version} is newer than {current}: downloading"));
@@ -317,6 +325,15 @@ pub async fn check(app: AppHandle, manual: bool) {
             }
         }
     }
+}
+
+/// Whether to say that `version` is available, given the newest one said so far (noted): only a version newer than that.
+fn announce(announced: &mut Option<String>, version: &str) -> bool {
+    if announced.as_deref().is_some_and(|a| !is_newer(version, a)) {
+        return false;
+    }
+    *announced = Some(version.to_string());
+    true
 }
 
 /// Restarts into the downloaded version (Restart now, the menu, the notification).
@@ -533,6 +550,18 @@ mod tests {
         assert!(!is_newer("0.11.3", "0.12.0"));
         assert!(!is_newer("0.12.0-beta.1", "0.11.3"));
         assert!(!is_newer("0.12", "0.11.3"));
+    }
+
+    /// A copy that can't install an update says it's available once per version, not at every check.
+    #[test]
+    fn an_available_version_is_announced_once() {
+        let mut said = None;
+        assert!(announce(&mut said, "1.6.1"));
+        assert!(!announce(&mut said, "1.6.1"));
+        assert!(!announce(&mut said, "1.6.0"));
+        assert!(announce(&mut said, "1.7.0"));
+        assert!(!announce(&mut said, "1.7.0"));
+        assert_eq!(said.as_deref(), Some("1.7.0"));
     }
 
     #[test]
