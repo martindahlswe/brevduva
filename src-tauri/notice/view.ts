@@ -3,7 +3,7 @@
 // variables on the root element (--color-main-background, --color-primary-element and the rest, light or dark, with the
 // system's accent colour when the theme follows it), and variables are inherited into a shadow root. Before the page has
 // set them (or in another page) the system's light or dark colours are used.
-import type { Notice } from "./notice.ts";
+import type { Notice } from "./state.ts";
 
 export type NoticeAction = "download" | "notes" | "restart" | "later" | "changes" | "close";
 

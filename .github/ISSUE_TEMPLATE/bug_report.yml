@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in Brevduva doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please don't paste real mail, passwords, keys or server addresses you'd rather keep
+        private: describe them instead. Security problems go to [private reporting](https://github.com/martindahlswe/brevduva/security/advisories/new), not here.
+  - type: input
+    id: version
+    attributes:
+      label: Brevduva version
+      description: In "About Brevduva".
+      placeholder: "1.6.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - macOS
+        - Windows
+        - Linux (.deb)
+        - Linux (.rpm)
+        - Linux (Nix)
+    validations:
+      required: true
+  - type: input
+    id: system-version
+    attributes:
+      label: System version
+      placeholder: "macOS 26.2, Windows 11 24H2, Fedora 43, GNOME 49…"
+  - type: dropdown
+    id: account
+    attributes:
+      label: Account type
+      description: The kinds of account involved, if any.
+      multiple: true
+      options:
+        - IMAP/SMTP
+        - Nextcloud (mail, calendar, contacts or Talk)
+        - Another CalDAV/CardDAV server
+        - Not related to an account
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Open …
+        2. Click …
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: Help > Show Data Folder, then logs/. Paste only the lines around the problem, and remove anything private.
+      render: text
