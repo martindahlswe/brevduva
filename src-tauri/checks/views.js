@@ -1,4 +1,4 @@
-// Every view and Settings page in turn, for side-by-side pictures of both shells (docs/rust-tauri-plan.md, the Phase 0
+// Every view and Settings page in turn, for side-by-side pictures of both shells (docs/history/rust-tauri-plan.md, the Phase 0
 // visual baseline). From src-tauri/:  node checks/capture-themes.mjs <dir> views.js
 // Each step starts from a fresh page (its place in the list is kept in localStorage across the reloads), gets the screen
 // up, says "capture <name>" and waits 3 s for the picture to be taken. Theme: macOS, the one a Mac user sees.

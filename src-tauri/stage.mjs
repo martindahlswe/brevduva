@@ -7,7 +7,7 @@
 //                                       beside the installed Brevduva
 //   node src-tauri/stage.mjs --release [--version 0.12.0]
 //       the real app (the Electron app's name and bundle ID, package.json's version unless given) and its release files
-//       in release/tauri/ (docs/releasing-tauri.md):
+//       in release/tauri/ (docs/releasing.md):
 //         macOS    Brevduva-<v>-<arch>-mac.zip              what Electron's Brevduva (0.11) downloads and swaps itself for
 //                  Brevduva-<v>-<arch>-mac.dmg              for a first install
 //                  Brevduva-<v>-<arch>-mac.app.tar.gz(.sig) what this app's updater (updater.rs) takes from 0.12 on
@@ -47,7 +47,7 @@ const tauriConf = JSON.parse(readFileSync(join(here, "tauri.conf.json"), "utf8")
 // the updater's key, built into the binary (updater.rs PUBKEY): without one the app updates nothing
 const pubFile = join(here, "updater.pub");
 const pubkey = process.env.BREVDUVA_UPDATER_PUBKEY || (existsSync(pubFile) ? readFileSync(pubFile, "utf8").trim() : "");
-if (release && !pubkey) throw new Error("--release needs the release key's public half in src-tauri/updater.pub (see docs/releasing-tauri.md)");
+if (release && !pubkey) throw new Error("--release needs the release key's public half in src-tauri/updater.pub (see docs/releasing.md)");
 if (release && !process.env.TAURI_SIGNING_PRIVATE_KEY && !process.env.TAURI_SIGNING_PRIVATE_KEY_PATH) throw new Error("--release needs TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH");
 // Tauri's command-line tool: `cargo tauri`, or another (BREVDUVA_TAURI, e.g. the npm package's where cargo can't build it)
 const tauriCli = process.env.BREVDUVA_TAURI ? [process.env.BREVDUVA_TAURI] : ["cargo", "tauri"];

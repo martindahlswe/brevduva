@@ -1,5 +1,8 @@
 # Brevduva on Rust and Tauri: decisions
 
+> **History.** This page records the move from Electron to Tauri and a Rust core (December 2026). How the app works
+> today is in [../architecture.md](../architecture.md).
+
 Brevduva 0.11 was an Electron app around NCMail's Node service and a bundled PostgreSQL. In December 2026 it moved to
 Tauri (0.12) and then to a Rust core on SQLite (1.0). This page records what was decided and why. Code comments point
 at its sections, so keep the headings.
@@ -34,7 +37,7 @@ than ported route by route behind a proxy (which would have meant writing the st
 
 ## Repository layout
 
-One Cargo workspace at the root, next to the UI. See the table in [CONTRIBUTING.md](../CONTRIBUTING.md#how-the-code-is-laid-out).
+One Cargo workspace at the root, next to the UI. See [../architecture.md](../architecture.md).
 
 ## Core API and adapters
 
@@ -76,7 +79,7 @@ One `brevduva.sqlite` in the data folder, in WAL mode, with numbered migrations 
 were replaced like this: `pg_trgm` by FTS5 with the trigram tokenizer, `tsvector` by FTS5 `unicode61`, arrays and
 `jsonb` by JSON text, `timestamptz` by integer milliseconds.
 
-Search and list speed was the risk, so it was measured early (`adapters/http/conformance/speed.mjs`): 17 list and search
+Search and list speed was the risk, so it was measured early (with a script, `speed.mjs`, no longer in the repository): 17 list and search
 requests on a 500,000-message Inbox. All 17 are at least as fast on SQLite as on PostgreSQL, for example a search for a
 common word 188 ms against 388 ms.
 
@@ -105,12 +108,12 @@ S/MIME, (11) Nextcloud, (12) the app running the core in-process, with the data 
 0.12 had to take over a 0.11 install without the user doing anything:
 
 1. **The update.** 0.11's own updater downloads files by name, so each release still carries files with those names
-   holding the Tauri app (see [releasing-tauri.md](releasing-tauri.md)). The Windows installer removes the Electron app
+   holding the Tauri app (see [electron-to-tauri-updates.md](electron-to-tauri-updates.md)). The Windows installer removes the Electron app
    and keeps its data.
 2. **The data folder** keeps its old path, so nothing has to move.
 3. **The keychain key.** Electron kept it in `secret-key.enc`, encrypted by Chromium. The shell reads it once (macOS
    Keychain, Windows DPAPI, Linux Secret Service or Chromium's fixed key) and keeps it under its own keychain entry
-   (`keystore.rs`). 1.0 can still read it (`migrate/src/safestorage.rs`), so a 0.11 folder opens.
+   (`keystore.rs`). 1.0 can still read it (`src-tauri/src/safestorage.rs`), so a 0.11 folder opens.
 4. **What the page remembered** in Chromium's `localStorage` is read once from the old profile and handed to the new
    page (`pagestore.rs`).
 5. **Cleanup.** On the second clean start, Chromium's leftover folders are deleted (`leftovers.rs`). `Local State` and

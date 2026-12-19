@@ -1,5 +1,5 @@
 // In the updated app (BREVDUVA_SPIKE_SCRIPT, a --bench build): waits for the downloaded update, presses Restart now,
-// and in the new version reports its "updated" notice and quits (docs/releasing-tauri.md). The version it expects to
+// and in the new version reports its "updated" notice and quits (docs/releasing.md). The version it expects to
 // end on is in NEXT (linux/inside.sh update1 writes a copy with another). The page is on http: up to 0.12 (and on Windows),
 // on the app's own scheme from 1.0.
 const NEXT = "0.12.1";
