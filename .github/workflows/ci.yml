@@ -300,11 +300,12 @@ jobs:
         run: node adapters/http/conformance/compare.mjs
       # the Rust tests that need these servers (marked #[ignore] so a plain cargo test runs without them); the other
       # ignored tests need a model file, the internet or a stack of their own, and stay out
+      # (one at a time: some share a test user on the same server)
       - name: The Rust tests against the test stack
         run: |
-          cargo test -p brevduva-core --lib -- --ignored live_sync:: live_shared::
-          cargo test -p brevduva-mail --lib -- --ignored notify::tests::dovecot_takes_the_shared_namespaces notify::live::
-          cargo test -p brevduva-sieve --lib -- --ignored managesieve::
+          cargo test -p brevduva-core --lib -- --ignored --test-threads=1 live_sync:: live_shared::
+          cargo test -p brevduva-mail --lib -- --ignored --test-threads=1 notify::tests::dovecot_takes_the_shared_namespaces notify::live::
+          cargo test -p brevduva-sieve --lib -- --ignored --test-threads=1 managesieve::
           cargo test -p brevduva-dav --lib -- --ignored client::live::
 
   passed:
