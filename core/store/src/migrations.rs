@@ -627,68 +627,317 @@ pub(crate) fn run(conn: &mut rusqlite::Connection) -> Result<(), StoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::Connection;
+    use rusqlite::types::Value;
+
+    /// A database as a release with `version` migrations left it: opened as `Store::open` opens one (foreign keys on,
+    /// the "text" collation that migration 14's indexes use).
+    fn at_version(version: usize) -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("pragma foreign_keys = on;").unwrap();
+        c.create_collation("text", crate::text_order).unwrap();
+        for sql in &MIGRATIONS[..version] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.pragma_update(None, "user_version", version as i64).unwrap();
+        c
+    }
+
+    /// A database at `version` holding `rows`, upgraded to the latest schema: the way to check that a migration keeps
+    /// (or reshapes) what was there. Foreign keys are off while the rows go in, so a row needs only the columns the
+    /// test is about; the upgrade runs with them on, as it does in the app.
+    fn upgraded(version: usize, rows: &str) -> Connection {
+        let mut c = at_version(version);
+        c.execute_batch(&format!("pragma foreign_keys = off; {rows} pragma foreign_keys = on;")).unwrap();
+        run(&mut c).unwrap();
+        assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), latest());
+        c
+    }
+
+    fn one<T: rusqlite::types::FromSql>(c: &Connection, sql: &str) -> T {
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn column_list<T: rusqlite::types::FromSql>(c: &Connection, sql: &str) -> Vec<T> {
+        c.prepare(sql).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// The tables of the schema (not SQLite's own, nor the full-text indexes and their shadow tables).
+    fn tables(c: &Connection) -> Vec<String> {
+        column_list(c, "select name from pragma_table_list where schema = 'main' and type = 'table' and name not like 'sqlite_%' order by name")
+    }
+
+    /// Everything the schema is made of: each table, index, trigger and view as SQLite keeps it, and each table's
+    /// columns as `pragma table_info` gives them (name, type, not null, default, primary key).
+    fn schema(c: &Connection) -> Vec<String> {
+        let mut out: Vec<String> = c
+            .prepare("select type, name, tbl_name, coalesce(sql, '') from sqlite_master order by type, name")
+            .unwrap()
+            .query_map([], |r| Ok(format!("{} {} on {}: {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for t in tables(c) {
+            let cols = c
+                .prepare("select name, type, \"notnull\", coalesce(dflt_value, ''), pk from pragma_table_info(?1) order by cid")
+                .unwrap()
+                .query_map([&t], |r| Ok(format!("{t}.{} {} notnull={} default={} pk={}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect::<Vec<_>>();
+            out.extend(cols);
+        }
+        out
+    }
+
+    /// The value a column without a default gets in [`fill_every_table`]: what its check allows, else one of its type.
+    fn sample(table: &str, column: &str, ty: &str) -> &'static str {
+        match (table, column) {
+            ("outbox", "status") => "'pending'",
+            ("pending_changes", "action") => "'move'",
+            ("dav_collections", "kind") => "'addressbook'",
+            ("pending_dav_changes", "kind") => "'update'",
+            ("screener", "decision") => "'yes'",
+            _ if ty.eq_ignore_ascii_case("integer") => "1",
+            _ if ty.eq_ignore_ascii_case("blob") => "x'01'",
+            _ => "'x'",
+        }
+    }
+
+    /// One row in every table the database has: columns with a default get it, the others a value of their type. The
+    /// tables filled, with each one's row as it went in.
+    fn fill_every_table(c: &Connection) -> Vec<(String, Vec<String>, Vec<Value>)> {
+        c.execute_batch("pragma foreign_keys = off;").unwrap();
+        let mut filled = Vec::new();
+        for t in tables(c) {
+            let cols: Vec<(String, String, bool)> = c
+                .prepare("select name, type, dflt_value is not null from pragma_table_info(?1) order by cid")
+                .unwrap()
+                .query_map([&t], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            let given: Vec<&(String, String, bool)> = cols.iter().filter(|(_, _, has_default)| !has_default).collect();
+            let sql = if given.is_empty() {
+                format!("insert into \"{t}\" default values")
+            } else {
+                format!(
+                    "insert into \"{t}\" ({}) values ({})",
+                    given.iter().map(|(n, _, _)| format!("\"{n}\"")).collect::<Vec<_>>().join(", "),
+                    given.iter().map(|(n, ty, _)| sample(&t, n, ty)).collect::<Vec<_>>().join(", ")
+                )
+            };
+            c.execute(&sql, []).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            let names: Vec<String> = cols.into_iter().map(|(n, _, _)| n).collect();
+            let row = row_of(c, &t, &names);
+            filled.push((t, names, row));
+        }
+        c.execute_batch("pragma foreign_keys = on;").unwrap();
+        filled
+    }
+
+    fn row_of(c: &Connection, table: &str, columns: &[String]) -> Vec<Value> {
+        let cols = columns.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+        c.query_row(&format!("select {cols} from \"{table}\""), [], |r| (0..columns.len()).map(|i| r.get::<_, Value>(i)).collect()).unwrap()
+    }
+
+    /// Tables a migration drops and makes again (their rows are let go: a mirror that syncs again, a cache), by the
+    /// migration that does it.
+    const REMADE: &[(usize, &str)] = &[(5, "folders"), (5, "messages"), (26, "smart_cache")];
+
+    /// A database last opened by any release, with a row in every table it had, upgrades to the latest schema: the
+    /// same schema a new database gets, with every row kept as it was (but those of the tables a migration makes
+    /// again). A migration whose SQL depends on what is in the database, or that loses or changes rows by mistake,
+    /// fails here.
+    #[test]
+    fn every_older_database_with_data_upgrades_to_the_same_schema_as_a_new_one() {
+        let new = schema(&at_version(MIGRATIONS.len()));
+        for version in 0..=MIGRATIONS.len() {
+            let mut c = at_version(version);
+            let filled = fill_every_table(&c);
+            run(&mut c).unwrap_or_else(|e| panic!("upgrading from {version}: {e}"));
+            assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), latest());
+            assert_eq!(schema(&c), new, "the schema upgraded from {version}");
+            for (t, columns, before) in filled {
+                if REMADE.iter().any(|(m, r)| *r == t && version < *m) {
+                    assert_eq!(one::<i64>(&c, &format!("select count(*) from \"{t}\"")), 0, "{t} upgraded from {version}");
+                    continue;
+                }
+                assert_eq!(row_of(&c, &t, &columns), before, "the row of {t} upgraded from {version}");
+            }
+        }
+    }
+
+    /// A database from a newer release is left alone: this one doesn't know its schema.
+    #[test]
+    fn a_database_from_a_newer_release_is_refused() {
+        let mut c = at_version(MIGRATIONS.len());
+        c.pragma_update(None, "user_version", latest() + 1).unwrap();
+        assert!(matches!(run(&mut c), Err(StoreError::Newer { found, known }) if found == latest() + 1 && known == latest()));
+    }
+
+    /// A migration that fails changes nothing: not its first statements, nor the version. The ones before it stay done.
+    #[test]
+    fn a_migration_that_fails_leaves_the_database_as_it_was() {
+        let mut c = at_version(30);
+        // in the way of migration 32's first table, so its last statement (a column of accounts) must not stay either
+        c.execute_batch("create table nextcloud_links (id text);").unwrap();
+        assert!(run(&mut c).is_err());
+        assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 31);
+        assert_eq!(one::<i64>(&c, "select count(*) from pragma_table_info('messages') where name = 'unverified'"), 1);
+        assert_eq!(one::<i64>(&c, "select count(*) from pragma_table_info('accounts') where name = 'nextcloud_id'"), 0);
+    }
+
+    /// Migration 5 makes the mirror again with ids that are never handed out twice: the accounts and their sender
+    /// addresses stay, the folders and messages of before go (the next sync mirrors them again).
+    #[test]
+    fn the_mirror_made_again_keeps_accounts_and_their_sender_addresses() {
+        let c = upgraded(
+            4,
+            "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+               smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+             values ('a', 'Work', 'me@example.test', 'imap.example.test', 993, 'tls', 'me', 'sealed', 'smtp.example.test', 465, 'tls', 'me', 'sealed', 1);
+             insert into identities (id, account_id, name, email, is_default, created_at) values ('i', 'a', 'Me', 'me@example.test', 1, 1);
+             insert into folders (id, account_id, path, name) values (7, 'a', 'INBOX', 'INBOX');
+             insert into messages (folder_id, uid, date) values (7, 1, 0);",
+        );
+        assert_eq!(one::<String>(&c, "select email from accounts"), "me@example.test");
+        assert_eq!(one::<String>(&c, "select email from identities where account_id = 'a' and is_default"), "me@example.test");
+        assert_eq!(one::<i64>(&c, "select count(*) from folders") + one::<i64>(&c, "select count(*) from messages"), 0);
+        // a folder mirrored again never takes an id one had before it was removed
+        c.execute_batch("insert into folders (account_id, path, name) values ('a', 'INBOX', 'INBOX'); delete from folders;").unwrap();
+        c.execute_batch("insert into folders (account_id, path, name) values ('a', 'INBOX', 'INBOX');").unwrap();
+        assert_eq!(one::<i64>(&c, "select id from folders"), 2);
+    }
+
+    /// Migration 14's header search index is built from the mail already mirrored, and kept in step from then on.
+    #[test]
+    fn mail_mirrored_before_the_header_search_index_is_found_by_it() {
+        let c = upgraded(
+            13,
+            "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+               smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+             values ('a', 'Work', 'me@example.test', 'h', 993, 'tls', 'me', 's', 'h', 465, 'tls', 'me', 's', 1);
+             insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
+             insert into messages (id, folder_id, uid, date, search_text) values (10, 1, 1, 0, 'quarterly report from anna'), (11, 1, 2, 0, 'lunch on friday');",
+        );
+        let found = |q: &str| column_list::<i64>(&c, &format!("select rowid from messages_trigram where search_text like '%{q}%' order by rowid"));
+        assert_eq!(found("report"), [10]);
+        assert_eq!(found("friday"), [11]);
+        c.execute_batch("update messages set search_text = 'dinner on friday' where id = 11; delete from messages where id = 10;").unwrap();
+        assert_eq!(found("dinner"), [11]);
+        assert!(found("lunch").is_empty() && found("report").is_empty());
+    }
+
+    /// Migration 18 forgets the ETags of the copied cards, so the next sync reads them all again and fills in their
+    /// photos; until then they have none.
+    #[test]
+    fn copied_cards_are_read_again_for_their_photos() {
+        let c = upgraded(
+            17,
+            "insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', 'https://dav.example.test/', 0);
+             insert into dav_collections (id, dav_account_id, kind, url, name) values ('b', 'd', 'addressbook', 'https://dav.example.test/b/', 'B');
+             insert into dav_contacts (collection_id, href, name, emails, etag) values ('b', 'https://dav.example.test/b/1.vcf', 'Anna', '[\"anna@example.test\"]', '\"v7\"');",
+        );
+        let kept: (String, String, String, String) = c.query_row("select name, emails, etag, photo from dav_contacts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(kept, ("Anna".into(), "[\"anna@example.test\"]".into(), String::new(), String::new()));
+    }
+
+    /// Migration 20: a Screener decision made before counts from the newest message mirrored at the upgrade (by id),
+    /// and a message waiting in the outbox has had nothing of it sent yet.
+    #[test]
+    fn screener_decisions_from_before_count_from_the_newest_message() {
+        let accounts = "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+               smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+             values ('a', 'Work', 'me@example.test', 'h', 993, 'tls', 'me', 's', 'h', 465, 'tls', 'me', 's', 1);
+             insert into screener (address, decision, decided_at) values ('news@example.test', 'newsletter', 5);";
+        let c = upgraded(
+            19,
+            &format!(
+                "{accounts}
+                 insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
+                 insert into messages (id, folder_id, uid, date) values (4, 1, 1, 0), (9, 1, 2, 0);
+                 insert into outbox (account_id, from_addr, to_addrs, send_at, created_at) values ('a', 'me@example.test', '[]', 1, 1);"
+            ),
+        );
+        assert_eq!(one::<i64>(&c, "select decided_id from screener where address = 'news@example.test'"), 9);
+        assert_eq!(one::<i64>(&c, "select main_sent from outbox"), 0);
+        // nothing mirrored yet: every message to come is after the decision
+        let c = upgraded(19, accounts);
+        assert_eq!(one::<i64>(&c, "select decided_id from screener"), 0);
+    }
+
+    /// Migration 26 lets the language model's kept answers go: they said nothing of whose mail they came from.
+    #[test]
+    fn the_smart_cache_from_before_is_let_go() {
+        let c = upgraded(25, "insert into smart_cache (key, sealed, made_at) values ('summary:1', x'00', 1);");
+        assert_eq!(one::<i64>(&c, "select count(*) from smart_cache"), 0);
+        assert_eq!(one::<i64>(&c, "select count(*) from pragma_table_info('smart_cache') where name = 'account_id'"), 1);
+    }
+
+    /// Mail mirrored before the columns of migrations 17, 23 and 31 has no kind yet, counts as not encrypted and as
+    /// from a confirmed sender; its account has had no sender confirmed and no Authentication-Results names set.
+    #[test]
+    fn mail_mirrored_before_gets_the_later_columns_defaults() {
+        let c = upgraded(
+            16,
+            "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+               smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+             values ('a', 'Work', 'me@example.test', 'h', 993, 'tls', 'me', 's', 'h', 465, 'tls', 'me', 's', 1);
+             insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
+             insert into messages (id, folder_id, uid, date, subject) values (3, 1, 1, 0, 'Hello');",
+        );
+        let m: (String, Option<String>, i64, i64) = c.query_row("select subject, category, encrypted, unverified from messages", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(m, ("Hello".into(), None, 0, 0));
+        let a: (Option<String>, i64, Option<String>) = c.query_row("select authserv_ids, senders_checked, nextcloud_id from accounts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(a, (None, 0, None));
+    }
 
     /// An account whose invitations were stopped before the choice was kept on its own still has them stopped.
     #[test]
     fn stopped_invitations_stay_stopped_after_the_upgrade() {
-        let mut c = rusqlite::Connection::open_in_memory().unwrap();
-        c.create_collation("text", crate::text_order).unwrap();
         // every migration before 30, which keeps the choice on its own
-        let before = 29;
-        for sql in &MIGRATIONS[..before] {
-            c.execute_batch(sql).unwrap();
-        }
-        c.pragma_update(None, "user_version", before as i64).unwrap();
-        c.execute_batch(
-            "pragma foreign_keys = off;
+        let c = upgraded(
+            29,
+            "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+               smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+             values ('off', 'A', 'a@example.test', 'h', 993, 'tls', 'a', 's', 'h', 465, 'tls', 'a', 's', 1),
+                    ('on', 'B', 'b@example.test', 'h', 993, 'tls', 'b', 's', 'h', 465, 'tls', 'b', 's', 2);
              insert into calendar_links (account_id, auto_import, created_at) values ('off', 0, 0), ('on', 1, 0);",
-        )
-        .unwrap();
-        run(&mut c).unwrap();
-        let off: Vec<String> = c.prepare("select account_id from invite_import_off").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
-        assert_eq!(off, ["off"]);
+        );
+        assert_eq!(column_list::<String>(&c, "select account_id from invite_import_off"), ["off"]);
     }
 
     /// A database from before 27 keeps its queued changes and snoozes; they have no UIDVALIDITY (null).
     #[test]
     fn queued_changes_and_snoozes_survive_the_uidvalidity_columns() {
-        let mut c = rusqlite::Connection::open_in_memory().unwrap();
-        c.create_collation("text", crate::text_order).unwrap();
-        for sql in &MIGRATIONS[..26] {
-            c.execute_batch(sql).unwrap();
-        }
-        c.pragma_update(None, "user_version", 26).unwrap();
-        c.execute_batch(
-            "pragma foreign_keys = off;
-             insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at) values ('a', 1, 2, 30, 'expunge', 0);
+        let c = upgraded(
+            26,
+            "insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at) values ('a', 1, 2, 30, 'expunge', 0);
              insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until) values ('a', 3, 'Snoozed', 40, 'INBOX', 9);",
-        )
-        .unwrap();
-        run(&mut c).unwrap();
+        );
         let kept: (i64, Option<i64>) = c.query_row("select uid, uidvalidity from pending_changes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (30, None));
         let kept: (i64, Option<i64>) = c.query_row("select dest_uid, uidvalidity from snoozes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (40, None));
-        assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), latest());
     }
 
     /// The Nextcloud connected before 32 is kept, as the first of the list; mail accounts use the main one until set.
     #[test]
     fn the_nextcloud_connection_moves_to_the_list() {
-        let mut c = rusqlite::Connection::open_in_memory().unwrap();
-        c.create_collation("text", crate::text_order).unwrap();
-        let before = 31;
-        for sql in &MIGRATIONS[..before] {
-            c.execute_batch(sql).unwrap();
-        }
-        c.pragma_update(None, "user_version", before as i64).unwrap();
-        c.execute_batch("insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://cloud.example.com', 'me', 'sealed');").unwrap();
-        run(&mut c).unwrap();
+        let c = upgraded(31, "insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://cloud.example.com', 'me', 'sealed');");
         let kept: (String, String, String, String, usize) = c
             .query_row("select base_url, username, password_enc, label, length(id) from nextcloud_links", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
             .unwrap();
         assert_eq!(kept, ("https://cloud.example.com".into(), "me".into(), "sealed".into(), String::new(), 16));
-        let set: i64 = c.query_row("select count(*) from pragma_table_info('accounts') where name = 'nextcloud_id'", [], |r| r.get(0)).unwrap();
+        let set: i64 = one(&c, "select count(*) from pragma_table_info('accounts') where name = 'nextcloud_id'");
         assert_eq!(set, 1);
+    }
+
+    /// Without a Nextcloud connected before 32, the list starts empty.
+    #[test]
+    fn no_nextcloud_connection_before_means_an_empty_list() {
+        let c = upgraded(31, "");
+        assert_eq!(one::<i64>(&c, "select count(*) from nextcloud_links"), 0);
     }
 }

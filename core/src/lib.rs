@@ -73,8 +73,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn set_trusted_certs(file: std::path::PathBuf, source: &str) {
     brevduva_secure::smime::set_system_certs(file, source);
 }
-/// The oldest app this service works with (NCMail's `MIN_APP_VERSION`).
-pub const MIN_APP_VERSION: &str = "0.1.0";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -84,7 +82,7 @@ pub enum Error {
     Secret(#[from] store::SecretError),
     #[error("the core stopped while working: {0}")]
     Stopped(String),
-    /// The request doesn't have the right shape (NCMail answers these 400 "Invalid input", with zod's issues).
+    /// The request doesn't have the right shape (answered 400 "Invalid input", with the issues).
     #[error("Invalid input")]
     Invalid(Vec<Issue>),
     /// Refused, with the reason in words for the user.
@@ -128,7 +126,6 @@ pub enum Refusal {
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Health {
     pub version: &'static str,
-    pub min_app_version: &'static str,
 }
 
 /// The mail servers' alerts kept for windows that open later.
@@ -182,7 +179,7 @@ impl Core {
     pub async fn health(&self) -> Result<Health, Error> {
         let store = self.store.clone();
         blocking(move || store.with(|c| c.query_row("select 1", [], |r| r.get::<_, i64>(0)))).await?.map_err(store::StoreError::from)?;
-        Ok(Health { version: VERSION, min_app_version: MIN_APP_VERSION })
+        Ok(Health { version: VERSION })
     }
 
     /// What happens from now on: a sync finished, the outbox changed, a search pulled in older mail.
@@ -252,6 +249,8 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 }
 
 #[cfg(test)]
+mod fake_dav;
+#[cfg(test)]
 mod live_sync;
 #[cfg(test)]
 pub(crate) mod testkit;
@@ -286,7 +285,7 @@ mod tests {
     async fn opens_answers_and_tells_every_listener() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        assert_eq!(core.health().await.unwrap(), Health { version: VERSION, min_app_version: "0.1.0" });
+        assert_eq!(core.health().await.unwrap(), Health { version: VERSION });
         assert!(dir.path().join(store::FILE).exists());
 
         let (mut a, mut b) = (core.events(), core.clone().events());

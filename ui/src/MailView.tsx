@@ -22,7 +22,7 @@ import { nextAfter } from "./nextAfter.ts";
 import { useContextMenu } from "./ContextMenu.tsx";
 import { forwardAsAttachmentInit, forwardInit, replyInit, replyToListInit } from "./replies.ts";
 import { MakeFilter, PickTime, SourceModal } from "./modals.tsx";
-import { acrossAccounts, smartScope } from "./extras.ts";
+import { acrossAccounts } from "./extras.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { cancelReminder, followUpMenu, followUpOf, remindMe, useFollowUps } from "./followUps.ts";
 import { labelChipStyle, refreshLabels, useLabels, type Label } from "./labels.ts";
@@ -39,31 +39,17 @@ import { openMessageWindow, ownWindows } from "./popout.ts";
 import { listWaitsForSplit } from "./splitStore.ts";
 import { useVips, vipMenuItem, VIP_FOLDER } from "./vips.tsx";
 import { fmtNumber, serverText, t, tn, tNode, useLang } from "./i18n.ts";
-import { locale } from "./format.ts";
 import { BULK, MESSAGE, startMailDrag } from "./mailDrag.ts";
+import { LATER_PAGE, PAGE, bulkDoneText, bulkIds, byAccount, dateEntries, extendTo, folderLabel, keepList, keysBetween, listQuery, lists, mergeHead, reconcile, removesRows, rowAfter, rowKey, toggledChecks } from "./mailList.ts";
 
-const PAGE = 50;
-const LATER_PAGE = 150;
 /** Run `fn` when the browser has nothing else to do (soon at the latest); returns a cancel function. */
 const whenIdle = (fn: () => void) => {
   const w = window as any;
   if (w.requestIdleCallback) { const h = w.requestIdleCallback(fn, { timeout: 2000 }); return () => w.cancelIdleCallback(h); }
   const tm = setTimeout(fn, 300); return () => clearTimeout(tm);
 };
-/**
- * Lists scrolled further than their first page, kept for this session: going back to a folder shows (and keeps) what was
- * loaded, and the fresh first page is merged in at the top, instead of fetching the later pages again. Bounded: a few lists.
- */
-const MAX_LISTS = 8, MAX_LIST_ROWS = 1000;
 /** The split inbox's tab last shown, kept for coming back to the Inbox in this session. */
 let lastTab: InboxTab = "important";
-const lists = new Map<string, { items: MessageItem[]; next: ListPage["next"] }>();
-const keepList = (path: string, items: MessageItem[], next: ListPage["next"]) => {
-  lists.delete(path);
-  if (items.length <= PAGE) return;
-  lists.set(path, { items: items.slice(0, MAX_LIST_ROWS), next: items.length > MAX_LIST_ROWS ? null : next });
-  for (const k of lists.keys()) { if (lists.size <= MAX_LISTS) break; lists.delete(k); }
-};
 
 /** Checkbox that can show the indeterminate ("some selected") state. */
 function TriCheck({ state, onChange }: { state: "none" | "some" | "all"; onChange: () => void }) {
@@ -75,37 +61,6 @@ function TriCheck({ state, onChange }: { state: "none" | "some" | "all"; onChang
 interface Selection { key: string; messageId: string; threadId: string | null; item: MessageItem }
 /** A function that keeps one identity but always runs the latest `fn` (props for memoized children). */
 function useStableFn<A extends unknown[], R>(fn: (...a: A) => R) { const r = useRef(fn); r.current = fn; return useCallback((...a: A) => r.current(...a), []); }
-/** Whether a row would look and act the same: every field equal (lists item by item). */
-const sameItem = (a: MessageItem, b: MessageItem) => {
-  const ka = Object.keys(a) as (keyof MessageItem)[];
-  if (ka.length !== Object.keys(b).length) return false;
-  return ka.every((k) => { const x = a[k], y = b[k]; return x === y || (Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((v, i) => v === y[i])); });
-};
-/** `fresh`, keeping each unchanged item (and the whole list, when nothing changed) as the object already on screen, so memoized rows and the reader skip redrawing. */
-const reconcile = (cur: MessageItem[], fresh: MessageItem[]) => {
-  const old = new Map(cur.map((i) => [i.id, i]));
-  let same = cur.length === fresh.length;
-  const out = fresh.map((i, n) => { const o = old.get(i.id); const r = o && sameItem(o, i) ? o : i; if (r !== cur[n]) same = false; return r; });
-  return same ? cur : out;
-};
-
-/**
- * Put a fresh first page on top of what is shown: everything newer than its oldest row must be in it (otherwise it is gone);
- * older rows stay. (Other orders: only the rows already there are updated.)
- */
-const mergeHead = (cur: MessageItem[], p: ListPage, keyOf: (i: MessageItem) => string, newestFirst: boolean) => {
-  if (!p.next) return reconcile(cur, p.items); // the page covers the whole folder
-  if (!newestFirst) {
-    const fresh = new Map(p.items.map((i) => [keyOf(i), i]));
-    return reconcile(cur, cur.map((i) => fresh.get(keyOf(i)) ?? i));
-  }
-  const last = p.items[p.items.length - 1];
-  const newer = (i: MessageItem) => !last || i.date > last.date || (i.date === last.date && Number(i.id) > Number(last.id));
-  const fresh = new Set(p.items.map(keyOf));
-  const kept = cur.filter((i) => !newer(i) && !fresh.has(keyOf(i)));
-  return reconcile(cur, [...p.items, ...kept]);
-};
-
 /** What a row's controls do: MailView's latest handlers behind one object that never changes, so rows can be memoized. */
 interface RowFns {
   open: (e: React.MouseEvent, index: number) => void; toggle: (index: number, shift: boolean) => void; context: (e: React.MouseEvent, m: MessageItem, key: string) => void;
@@ -121,22 +76,6 @@ interface RowLook { layout: ListLayout; pictures: boolean; previewLines: 1 | 2; 
   /** Sent or Drafts (not a search of every folder): rows show who the mail went to, and the Table's From column is headed To */ sent: boolean;
   /** the Sent and Drafts folders: a row that names its folder (search, unified and smart lists) shows its recipients when it is in one */ sentFolders: ReadonlySet<string> }
 const GROUP_HEAD = 30;
-
-/** The date heading a message falls under ("Today", "Last week", "November 2026"); weeks start on Monday. */
-export function dateGroup(iso: string, now = new Date()): string {
-  const d = new Date(iso);
-  if (Number.isNaN(+d)) return "";
-  const day = (y: number, m: number, n: number) => new Date(y, m, n).getTime();
-  const [y, mo, n] = [now.getFullYear(), now.getMonth(), now.getDate()];
-  const ts = +d, monday = day(y, mo, n - ((now.getDay() + 6) % 7));
-  if (ts >= day(y, mo, n)) return t("Today");
-  if (ts >= day(y, mo, n - 1)) return t("Yesterday");
-  if (ts >= monday) return t("Earlier this week");
-  if (ts >= monday - 7 * 86_400_000) return t("Last week");
-  if (d.getFullYear() === y && d.getMonth() === mo) return t("Earlier this month");
-  const month = d.toLocaleDateString(locale(), { month: "long", year: d.getFullYear() === y ? undefined : "numeric" });
-  return month.charAt(0).toLocaleUpperCase() + month.slice(1); // a heading: Swedish writes months in lower case ("december 2026")
-}
 
 /** One list row. Memo: scrolling only moves rows (start), and a refresh that changed nothing keeps the same item objects. */
 const MessageRow = memo(function MessageRow({ m, index, rowKey, start, height, many, isChecked, anyChecked, ctx, active, showFolder, showAccount, allLabels, look, fns }: {
@@ -215,10 +154,7 @@ const MessageList = memo(function MessageList({ items, keyOf, rowHeight, scrolle
   // with date headings: the list is headings and rows (`index` into items); without, rows only
   const entries = useMemo(() => {
     if (!grouped) return null;
-    const out: ({ head: string } | { index: number })[] = [];
-    let last: string | null = null;
-    items.forEach((m, index) => { const g = dateGroup(m.date); if (g !== last) { out.push({ head: g }); last = g; } out.push({ index }); });
-    return out;
+    return dateEntries(items);
   }, [items, grouped, lang]);
   const rowOf = useMemo(() => entries && new Map(entries.flatMap((e, i) => ("index" in e ? [[e.index, i] as const] : []))), [entries]);
   // (no flushSync: a new visible range is drawn with the next frame instead of synchronously inside the scroll event)
@@ -384,19 +320,13 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const gen = useRef(0); // guards against stale responses after switching folder/filter
 
   // In conversation mode a row stands for a whole thread; its newest message can change, the thread does not.
-  const keyOf = useCallback((i: MessageItem) => (threadMode && i.threadId ? `t${i.threadId}` : `m${i.id}`), [threadMode]);
+  const keyOf = useCallback((i: MessageItem) => rowKey(i, threadMode), [threadMode]);
   /** What opening this row in the reader looks like (a conversation row with more than one message opens as a conversation). */
   const selectionOf = (m: MessageItem): Selection => ({ key: keyOf(m), messageId: m.id, threadId: threadMode && (m.count ?? 1) > 1 ? m.threadId ?? null : null, item: m });
 
   // The first page is small (fastest first paint); later pages are bigger, so fast scrolling needs fewer round trips.
-  const query = (cursor?: ListPage["next"], limit = PAGE) => {
-    if (search) {
-      return `/accounts/${folder.accountId}/search?q=${encodeURIComponent(search.q)}&scope=${search.scope}&folderId=${folder.id}${search.text ? "&text=1" : ""}&limit=${limit}` +
-        (cursor ? `&beforeDate=${encodeURIComponent(cursor.date)}&beforeId=${cursor.id}` : "");
-    }
-    return `${folder.id === VIP_FOLDER ? "/vips" : isUnified ? "/unified" : `/folders/${folder.id}`}/messages?limit=${limit}${filter !== "all" ? `&filter=${filter}` : ""}${sort !== "date_desc" ? `&sort=${sort}` : ""}${threadMode ? "&threads=1" : ""}${wantPreview ? "&preview=1" : ""}${category ? `&category=${category}` : ""}${smartScope(folder.id) ? `&scope=${smartScope(folder.id)}` : ""}` +
-      (cursor ? `&cursor=${encodeURIComponent(JSON.stringify({ v: cursor.v ?? cursor.date, id: cursor.id }))}` : "");
-  };
+  const query = (cursor?: ListPage["next"], limit = PAGE) => listQuery({ folderId: folder.id, accountId: folder.accountId, search, filter, sort, threadMode,
+    preview: wantPreview, category, unified: isUnified, vip: folder.id === VIP_FOLDER }, cursor, limit);
 
   const firstPath = listPath(folder.id, { filter, sort, threads: threadMode, preview: wantPreview, category });
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -633,36 +563,19 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const toggleRow = (index: number, shift: boolean) => {
     setWholeFolder(false);
     const from = anchor.current; // read now: the updater below runs later, after the anchor has moved
-    setChecked((cur) => {
-      const nx = new Set(cur);
-      const key = keyOf(items[index]!);
-      if (shift && from != null) {
-        const [a, b] = [Math.min(from, index), Math.max(from, index)];
-        for (let i = a; i <= b; i++) nx.add(keyOf(items[i]!));
-      } else if (nx.has(key)) nx.delete(key); else nx.add(key);
-      return nx;
-    });
+    setChecked((cur) => toggledChecks(cur, items, keyOf, index, from, shift));
     anchor.current = index; rangeCursor.current = index;
   };
 
-  // What a bulk action looks like on a row, so the screen can change before the server has answered.
+  // What a bulk action looks like on a row, so the screen can change before the server has answered (rowAfter): the label it adds or removes.
   const extraLabel = useRef("");
-  const rowAfter = (i: MessageItem, action: string): MessageItem =>
-    action === "read" ? { ...i, seen: true, unseenCount: 0 } : action === "unread" ? { ...i, seen: false, unseenCount: Math.max(1, i.unseenCount ?? 0) }
-    : action === "star" ? { ...i, flagged: true } : action === "unstar" ? { ...i, flagged: false }
-    : action === "label" ? { ...i, labels: [...new Set([...(i.labels ?? []), extraLabel.current])] } : action === "unlabel" ? { ...i, labels: (i.labels ?? []).filter((l) => l !== extraLabel.current) } : i;
 
   /** Run a bulk action on the server, then say what happened, with Undo where it can be undone. */
   const perform = async (body: Record<string, unknown>, action: BulkAction, target?: Folder) => {
     const r = await bulk(body);
     recheckPending();
     const n = r.affected;
-    const msg =
-      action === "move" ? (target?.specialUse === "\\Archive" ? tn("Archived {count} message", "Archived {count} messages", n) : tn("Moved {count} message to {folder}", "Moved {count} messages to {folder}", n, { folder: target ? folderPath(target) : "" }))
-      : action === "copy" ? tn("Copied {count} message to {folder}", "Copied {count} messages to {folder}", n, { folder: target ? folderPath(target) : "" })
-      : action === "delete" ? (r.undo ? tn("Moved {count} message to Trash", "Moved {count} messages to Trash", n) : tn("Deleted {count} message forever", "Deleted {count} messages forever", n))
-      : action === "spam" ? tn("Reported {count} message as spam", "Reported {count} messages as spam", n) : action === "notspam" ? tn("Moved {count} message to Inbox", "Moved {count} messages to Inbox", n)
-      : action === "snooze" ? tn("Snoozed {count} message until {when}", "Snoozed {count} messages until {when}", n, { when: whenLabel(new Date(String(body.until))) }) : "";
+    const msg = bulkDoneText(action, n, { target, undo: !!r.undo, when: () => whenLabel(new Date(String(body.until))) });
     if (msg) {
       const undo = r.undo ? () => undoMove(r.undo!).then(() => { onFolderUpdate(); setReloadTick((t) => t + 1); clearLastUndo(); }).catch((e) => toast({ message: e.message, kind: "error" })) : undefined;
       toast({ message: msg, action: undo ? { label: t("Undo"), run: undo } : undefined });
@@ -675,26 +588,23 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const runBulk = async (action: BulkAction, target?: Folder, rows: MessageItem[] = selectedItems, extra: Record<string, unknown> = {}) => {
     const { __archive, ...rest } = extra as { __archive?: boolean } & Record<string, unknown>;
     if (!isUnified) return runBulkOne(action, __archive ? archive : target, rows, rest);
-    const byAccount = new Map<string, MessageItem[]>();
-    for (const r of rows) byAccount.set(r.accountId ?? "", [...(byAccount.get(r.accountId ?? "") ?? []), r]);
-    for (const [acc, list] of byAccount) { const t = __archive ? archiveFor(acc) : target; if (__archive && !t) continue; await runBulkOne(action, t, list, rest); }
+    for (const [acc, list] of byAccount(rows)) { const t = __archive ? archiveFor(acc) : target; if (__archive && !t) continue; await runBulkOne(action, t, list, rest); }
   };
   const runBulkOne = async (action: BulkAction, target?: Folder, rows: MessageItem[] = selectedItems, extra: Record<string, unknown> = {}) => {
     setBulkBusy(true);
     extraLabel.current = String(extra.label ?? "");
     const body: Record<string, unknown> = { action, targetFolderId: target?.id, ...extra };
     const snapshot = items;
-    const gone = action === "move" || action === "delete" || action === "spam" || action === "notspam" || action === "snooze";
+    const gone = removesRows(action);
     const whole = wholeFolder && rows === selectedItems;
     if (whole) Object.assign(body, { scope: "folder", folderId: folder.id, unreadOnly: filter === "unread" });
     else {
       // In conversation mode a row is a whole thread (its messages in this folder); otherwise individual messages.
-      body.messageIds = rows.filter((i) => !(threadMode && i.threadId)).map((i) => i.id);
-      body.threadIds = rows.filter((i) => threadMode && i.threadId).map((i) => i.threadId);
+      Object.assign(body, bulkIds(rows, threadMode));
       if (!isUnified) body.folderId = folder.id;
       // Optimistic: show the result now; the server confirms, or we put the rows back and say why.
       const keys = new Set(rows.map(keyOf));
-      setItems((cur) => (gone ? cur.filter((i) => !keys.has(keyOf(i))) : cur.map((i) => (keys.has(keyOf(i)) ? rowAfter(i, action) : i))));
+      setItems((cur) => (gone ? cur.filter((i) => !keys.has(keyOf(i))) : cur.map((i) => (keys.has(keyOf(i)) ? rowAfter(i, action, extraLabel.current) : i))));
       if (gone) { const nx = nextAfter(items, keyOf, selection?.key, keys); setSelection((s) => (s && keys.has(s.key) ? (nx ? selectionOf(nx) : null) : s)); }
       clearSel();
     }
@@ -958,10 +868,10 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
   const extendSelection = (d: number) => {
     if (!items.length) return;
     const start = anchor.current ?? (curIndex >= 0 ? curIndex : 0);
-    const to = Math.max(0, Math.min(items.length - 1, (rangeCursor.current ?? start) + d));
+    const to = extendTo(items.length, rangeCursor.current ?? start, d);
     anchor.current = start; rangeCursor.current = to;
     setWholeFolder(false);
-    setChecked(new Set(items.slice(Math.min(start, to), Math.max(start, to) + 1).map(keyOf)));
+    setChecked(new Set(keysBetween(items, keyOf, start, to)));
     scrollToRow.current?.(to);
   };
   const curIndex = selection ? items.findIndex((i) => keyOf(i) === selection.key) : -1;
@@ -1265,5 +1175,4 @@ function MailViewImpl({ folder, folders, accounts, search, onFolderUpdate, onUns
 
 const syncPage = (a?: AccountSummary) => settingsPath(a?.name, t("Sync and search"));
 
-export const folderLabel = (f: { id?: string; name: string; specialUse: string | null }) => (f.specialUse === "\\Inbox" && f.id !== "unified" ? t("Inbox") : f.id === "unified" ? f.name : folderName(f));
 const folderIconFor = (f: Folder): IconName => folderIcon(f.specialUse);

@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
-import { theme } from "./theme.ts";
 import { clearPersisted } from "./cache.ts";
 import { AccountForm } from "./AccountForm.tsx";
 import { IdentityEditor } from "./IdentityEditor.tsx";
@@ -24,33 +23,16 @@ import { THEMES, type ThemeOption } from "./themes.ts";
 import { setReadReceipts, stopImagesFrom, useReaderPrefs } from "./readerPrefs.ts";
 import { EmptyState, useDialog } from "./ui.tsx";
 import { Field, confirmDiscard, useRun, useSavedPref } from "./settingsKit.tsx";
-import { N_, intlLocale, systemLang, t, tn, tNode, useLang } from "./i18n.ts";
+import { N_, systemLang, t, tn, tNode, useLang } from "./i18n.ts";
 import { QuickComposeSetting, ShortcutSettings } from "./ShortcutSettings.tsx";
+import { PREFS, TABS, accountInitial, dateStyleExample, ncSubtitle, samePage, sectionOf, tabOf, type AccountTab, type PrefPage } from "./settingsPages.ts";
 import { Notifications } from "./NotifySettings.tsx";
 import { Keys } from "./Help.tsx";
 import { SmartSettings } from "./SmartSettings.tsx";
 import { useKeyMap } from "./commands.ts";
 
-export type AccountTab = "account" | "senders" | "filters" | "labels" | "encryption" | "search";
-type PrefPage = "reading" | "writing" | "privacy" | "look" | "smart";
+export type { AccountTab };
 export type SettingsPage = { kind: PrefPage } | { kind: "nextcloud" } | { kind: "dav" } | { kind: "add" } | { kind: "account"; id: string; tab: AccountTab; draft?: FilterDraft };
-
-const PREFS: { id: PrefPage; label: string; blurb: string }[] = [
-  { id: "reading", label: N_("Reading"), blurb: N_("How messages are listed, the split inbox, and what happens when a sender asks for a read receipt.") },
-  { id: "writing", label: N_("Writing"), blurb: N_("Sending, rich or plain text, read receipts you ask for, templates and signatures.") },
-  { id: "privacy", label: N_("Notifications and privacy"), blurb: N_("Notifications for new mail and calendar events, quiet hours, VIPs, what is kept on this computer, and whose images load by themselves.") },
-  { id: "look", label: N_("Appearance and keyboard"), blurb: N_("Theme, message list, language, dates and times, and keyboard shortcuts.") },
-  { id: "smart", label: N_("Smart features"), blurb: N_("Summaries, suggested replies, what you need to do, writing help, translation and search in plain words, by a language model on this computer. Off until you turn them on.") },
-];
-
-const TABS: { id: AccountTab; label: string; blurb: string }[] = [
-  { id: "account", label: N_("Account and servers"), blurb: N_("How this account is labelled, its main address, and where mail is read from and sent through.") },
-  { id: "senders", label: N_("Sender addresses"), blurb: N_("The names and addresses you send from, and their signatures.") },
-  { id: "filters", label: N_("Filters and vacation"), blurb: N_("Rules that sort incoming mail, and an automatic out-of-office reply. They run on your mail server.") },
-  { id: "labels", label: N_("Labels and saved searches"), blurb: N_("Tags for your messages, and searches you want to keep.") },
-  { id: "encryption", label: N_("Encryption"), blurb: N_("PGP keys and S/MIME certificates for signing and encrypting mail.") },
-  { id: "search", label: N_("Sync and search"), blurb: N_("How much mail is kept in sync, and searching inside message text.") },
-];
 
 /** Templates: made from the composer ("Save this message as a template"), renamed or removed here. */
 function Templates() {
@@ -307,7 +289,7 @@ function CrashReportsSetting() {
 function DateStyleField() {
   const [style, setStyle] = useSavedPref("dateStyle");
   const sample = new Date(2026, 11, 7, 14, 30);
-  const example = (v: "auto" | "24h" | "12h") => new Intl.DateTimeFormat(intlLocale() ?? (v === "24h" ? "en-GB" : v === "12h" ? "en-US" : []), { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", ...(v === "24h" ? { hourCycle: "h23" as const } : v === "12h" ? { hourCycle: "h12" as const } : {}) }).format(sample);
+  const example = (v: "auto" | "24h" | "12h") => dateStyleExample(v, sample);
   return (
     <Field label={t("Dates and times")} hint={t("Used everywhere: the message list, the reader, the calendar and contacts.")}>
       <select className="w-auto" value={style} onChange={(e) => setStyle(e.target.value as typeof style)}>
@@ -390,8 +372,6 @@ function Look() {
         <p className="hint">
           {themeId !== "auto"
             ? t("The theme is kept on this computer. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.")
-            : theme.enabled
-            ? (theme.name ? tNode("Automatic: accent colour, logo and dark mode follow your Nextcloud instance ({name}).", { name: <b>{theme.name}</b> }) : t("Automatic: accent colour, logo and dark mode follow your Nextcloud instance."))
             : t("Automatic: a built-in blue accent, light or dark as your system is set.")}
         </p>
         <LanguageField />
@@ -429,8 +409,6 @@ function RemoveAccount({ account, onRemoved }: { account: AccountSummary; onRemo
   );
 }
 
-const samePage = (a: SettingsPage, b: SettingsPage) => JSON.stringify(a) === JSON.stringify(b);
-
 export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, onRemoved }: {
   accounts: AccountSummary[]; page: SettingsPage; onPage: (p: SettingsPage) => void;
   onChanged: () => void; onAdded: (a: AccountSummary) => void; onRemoved: () => void;
@@ -466,7 +444,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
     title = t("Add an account"); blurb = t("Connect a mail account with its address and password: the servers are found for you. Passwords are stored encrypted.");
     panel = <AccountForm mode="add" onDone={onAdded} onCancel={accounts.length ? () => onPage({ kind: "reading" }) : undefined} />;
   } else if (page.kind === "account" && account) {
-    const tab = TABS.find((x) => x.id === page.tab) ?? TABS[0]!;
+    const tab = tabOf(page.tab);
     title = `${account.name} · ${t(tab.label)}`; blurb = t(tab.blurb);
     panel = tab.id === "account" ? (
       <div className="stack">
@@ -483,9 +461,8 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
       : <IndexSettings key={account.id} account={account} onChanged={onChanged} />;
   }
 
-  const section = pref ? t("Preferences") : page.kind === "nextcloud" || page.kind === "dav" ? t("Connections") : t("Accounts");
-  const ncSub = !ncState.available ? t("Not set up") : !ncState.connected ? t("Not connected") : ncState.connections.some((c) => c.valid === false) ? t("Needs reconnecting")
-    : ncState.connections.length > 1 ? t("{count} connected", { count: ncState.connections.length }) : t("Connected as {user}", { user: ncState.user });
+  const section = sectionOf(page.kind);
+  const ncSub = ncSubtitle(ncState);
   return (
     <div className="settings">
       <nav className="settings-nav" aria-label={t("Settings")}>
@@ -501,7 +478,7 @@ export function Settings({ accounts, page, onPage: setPage, onChanged, onAdded, 
             return (
               <div key={a.id}>
                 {nav(false, () => onPage({ kind: "account", id: a.id, tab: open ? page.tab : "account" }),
-                  <span className="snav-account"><span className="snav-initial" aria-hidden="true">{(a.name || a.email).trim().charAt(0).toUpperCase()}</span>{a.name}</span>, a.name === a.email ? undefined : a.email, open)}
+                  <span className="snav-account"><span className="snav-initial" aria-hidden="true">{accountInitial(a)}</span>{a.name}</span>, a.name === a.email ? undefined : a.email, open)}
                 {open && <div className="snav-tabs">{TABS.map((x) => <div key={x.id}>{nav(page.kind === "account" && page.tab === x.id, () => onPage({ kind: "account", id: a.id, tab: x.id }), t(x.label))}</div>)}</div>}
               </div>
             );

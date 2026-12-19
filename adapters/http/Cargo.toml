@@ -21,7 +21,7 @@ serde_json = { workspace = true }
 serde = { workspace = true }
 futures-util = { workspace = true }
 base64 = { workspace = true }
-# compression and ETags for the routes (compress.rs), as NCMail's @fastify/compress and @fastify/etag
+# compression and ETags for the routes (compress.rs)
 brotli = "9"
 flate2 = "1"
 sha1 = { workspace = true }

@@ -1,12 +1,12 @@
-// The Rust service (adapters/http, brevduva-service) held to NCMail's service (as the app ran it: one person, with the
-// app's token), answer by answer: status, JSON and the event stream's start. NCMail's answers were recorded by the last
-// run with its service beside the Rust one (--record, before 1.3 took NCMail out of the repository) and are kept in
-// recorded/answers.json, in the order of the checks below; the keys and signed or encrypted mail of step 10 in
+// Brevduva's routes end to end: the service (adapters/http, brevduva-service: one person, with the app's token) against
+// the test stack's real mail and DAV servers, each answer held to Brevduva's reference answer: status, JSON and the
+// event stream's start. The reference answers are kept in recorded/answers.json, in the order of the checks below, and
+// change only on purpose, when the API does (README.md says how); the keys and signed or encrypted mail of step 10 in
 // recorded/test-only-keys-and-mail.json. Step 2's run as one story against the test stack's mail servers (add an account, its
 // identities, edit it, remove it); step 3's sync runs against a mailbox seeded here (user u02: folders, messages with
 // flags and an attachment), then after changes on the server. Ids and times differ by nature: ids are numbered in the
 // order they first appear, and times are left out. Needs the test stack (pnpm test:up, testing/) and a build of the
-// Rust service (cargo build -p brevduva-http). Run from the repository:
+// service (cargo build -p brevduva-http). Run from the repository:
 //   node adapters/http/conformance/compare.mjs
 // (SHOW=<part of a check's label> also prints the answers that match.)
 import { spawn } from "node:child_process";
@@ -22,7 +22,7 @@ const root = join(import.meta.dirname, "..", "..", "..");
 const TOKEN = "conformance-token-0123456789abcdefghijklmnopqrstuvwxyz";
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const data = mkdtempSync(join(tmpdir(), "brevduva-conformance-"));
-const RECORDED = join(import.meta.dirname, "recorded", "answers.json");
+const REFERENCE = join(import.meta.dirname, "recorded", "answers.json");
 
 /** Starts a service and waits until it answers its health check (with the token). */
 async function start(name, cmd, args, opts, url, header) {
@@ -47,7 +47,7 @@ async function start(name, cmd, args, opts, url, header) {
 // mail server, which here is 127.0.0.1)
 const AUTHSERV_ID = "mx.example.test";
 
-const rust = await start("Rust", join(process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target"), "debug", "brevduva-service"), [], {
+const rust = await start("brevduva-service", join(process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target"), "debug", "brevduva-service"), [], {
   env: { ...process.env, BREVDUVA_DATA: data, BREVDUVA_KEY: KEY, BREVDUVA_TOKEN: TOKEN, BREVDUVA_PORT: "0", BREVDUVA_MAX_MESSAGE_MB: "3",
     BREVDUVA_SNOOZE_TICK_MS: "1000", BREVDUVA_AUTHSERV_ID: AUTHSERV_ID },
 }, (log) => log.match(/listening on (http:\/\/\S+)/)?.[1], "x-brevduva-desktop");
@@ -98,7 +98,7 @@ function strip(a, ids) {
     }
     if (key === "version" && typeof v === "string") return "(version)";
     if (key === "createdAt" && typeof v === "string") return "(time)";
-    // 1.2 syncs every folder (NOTIFY, extra IDLE), NCMail only some: whether one was synced yet differs by design
+    // every folder is synced (NOTIFY, extra IDLE), the reference saw only some: whether one was synced yet may differ
     if (key === "lastSyncedAt" && (typeof v === "string" || v === null)) return "(time)";
     if (key === "lastEvent" && typeof v === "string") return "(time)";
     if (key === "sendAt" && typeof v === "string") return "(time)";
@@ -133,7 +133,7 @@ function strip(a, ids) {
       const outer = kind;
       kind = "uid" in v || "v" in v || ("date" in v && "id" in v) ? "m" : key === undefined || "path" in v ? "f" : kind;
       // in the order of the keys, so ids are numbered the same whatever order each service writes its keys in
-      // what Brevduva says that NCMail's answers never did: whether a valid S/MIME signature's certificate was checked for
+      // what Brevduva says that the reference answers never did: whether a valid S/MIME signature's certificate was checked for
       // revocation, and whether a message's sender was confirmed (both 1.3.1); an invitation's people, moments and
       // whether it is a newer version not applied (1.3.2); whether you organize an event (1.3.6, for dragging it)
       // and on the filter page, how filters are reached: directly or through Nextcloud Mail, and what Nextcloud says (1.5.0)
@@ -155,7 +155,7 @@ const imap = (password) => server(11143, password), smtp = (password) => server(
 const account = { name: "Work", senderName: "Uno Uno", email: "u01@example.test", imap: imap(), smtp: smtp() };
 const nobody = "00000000-0000-4000-8000-000000000000";
 
-// step 3: a mailbox of its own for the sync, seeded with imapflow (NCMail's IMAP library) straight on the server
+// step 3: a mailbox of its own for the sync, seeded with imapflow straight on the server
 const { ImapFlow } = createRequire(import.meta.url)("imapflow");
 const U2 = { host: "127.0.0.1", port: 11143, secure: false, auth: { user: "u02@example.test", pass: "test" }, logger: false };
 async function onServer(f) {
@@ -317,7 +317,7 @@ await onServer(async (c) => {
   await c.mailboxCreate("Kvitto");
   for (const m of [asking("node"), asking("rust"), listMail]) await c.append("Kvitto", m, []);
 });
-// step 7: a mailbox of its own (u06; NCMail's was u05), reached through a proxy of its own
+// step 7: a mailbox of its own (u06), reached through a proxy of its own
 // that can be cut, so changes made while the mail server can't be reached are queued and sent later
 const ch = (date, subject, id) => crlf([`Date: ${date} Jan 2027 10:00:00 +0000`, "From: Bo <bo@example.test>", "To: me@example.test",
   `Subject: ${subject}`, `Message-ID: <${id}@example.test>`, "", `Om ${subject}.`, ""]);
@@ -337,7 +337,7 @@ for (const user of ["u06@example.test"]) {
   } finally { await c.logout(); }
 }
 const net = await import("node:net");
-// step 9: another mailbox of its own (u08; NCMail's was u07) with no folders of its own, no filters and a
+// step 9: another mailbox of its own (u08) with no folders of its own, no filters and a
 // fresh "Delad" (so it is shared with nobody)
 async function sieveReset(user) {
   const sock = net.connect(14190, "127.0.0.1");
@@ -363,8 +363,8 @@ for (const user of ["u08@example.test"]) {
   } finally { await c.logout(); }
   await sieveReset(user);
 }
-// step 10: signed and encrypted mail (secure-fixtures.mjs: the recorded test keys and messages), in a mailbox of its own
-// (u42; NCMail's was u41) whose account sends as uno@example.test, the address the keys are issued for
+// step 10: signed and encrypted mail (secure-fixtures.mjs: the kept test keys and messages), in a mailbox of its own
+// (u42) whose account sends as uno@example.test, the address the keys are issued for
 const { secureFixtures } = await import("./secure-fixtures.mjs");
 const sec10 = await secureFixtures();
 for (const user of ["u42@example.test"]) {
@@ -397,7 +397,7 @@ async function judged(n) {
   return out;
 }
 const sentOnly = (a) => ({ status: a.status, body: a.body, judged: a.judged });
-/** The reader's answer, but for the text of HTML-only mail: the known difference of step 4 (html-to-text in NCMail). */
+/** The reader's answer, but for the text of HTML-only mail: the known difference of step 4 (the reference made it with html-to-text). */
 const htmlOnly = (a) => ({ ...a, body: a.body?.html ? { ...a.body, text: "(made from the HTML)" } : a.body });
 
 /** A TCP proxy to the IMAP server that can be cut (connections refused, open ones dropped) and joined again. */
@@ -442,7 +442,7 @@ const bySubject = (prefix) => (b) => Object.fromEntries(b.items.map((i) => [`${p
 /** A message waiting for an offline move has a placeholder UID of its own row (minus its id). */
 const waiting = (a) => ({ ...a, body: a.body && { ...a.body, items: a.body.items?.map((i) => ({ ...i, uid: Number(i.uid) < 0 ? "(waiting)" : i.uid })) } });
 
-// step 8: a calendar and an address book on the test stack's Radicale (dav2; NCMail's was dav1),
+// step 8: a calendar and an address book on the test stack's Radicale (dav2),
 // the same in both
 const RADICALE = "http://127.0.0.1:15232";
 async function radicale(user, path, method, body, headers = {}) {
@@ -630,7 +630,7 @@ const checks = [
   { path: "/api/folders/{inbox}/messages?sort=size&limit=1", save: (b) => ({ sizeCursor: encodeURIComponent(JSON.stringify(b.next)) }) },
   { path: "/api/folders/{inbox}/messages?sort=size&limit=1&cursor={sizeCursor}" },
   { path: "/api/folders/{inbox}/messages?cursor=nonsense" },
-  { path: '/api/folders/{inbox}/messages?cursor={"v":"x","id":"1"}', known: "NCMail fails (500) on a cursor whose date isn't one; Brevduva says it's invalid (400)" },
+  { path: '/api/folders/{inbox}/messages?cursor={"v":"x","id":"1"}', known: "the reference fails (500) on a cursor whose date isn't one; Brevduva says it's invalid (400)" },
   { path: "/api/folders/{skrap}/messages" },
   { method: "POST", path: "/api/folders/{inbox}/sync?ifStale=1" },
   { path: "/api/accounts/{u2}/sync-window" },
@@ -690,11 +690,11 @@ const checks = [
   { path: "/api/messages/{rik}" },
   { path: "/api/messages/{konto}", compare: (a) => ({ ...a, body: a.body && { ...a.body, text: "(from the HTML)" } }) },
   { path: "/api/messages/{konto}", compare: (a) => ({ status: a.status, text: a.body?.text }),
-    known: "the text of HTML-only mail (used only where HTML isn't): html-to-text in NCMail lists image addresses and wraps lines, mail-parser doesn't" },
+    known: "the text of HTML-only mail (used only where HTML isn't): the reference's html-to-text listed image addresses and wrapped lines, mail-parser doesn't" },
   { path: "/api/messages/{faktura}" },
   { path: "/api/messages/{lunch}" },
   { path: "/api/messages/999999999" },
-  { path: "/api/messages/abc", known: "NCMail fails (500) on an id that isn't a number; Brevduva says it isn't found (404)" },
+  { path: "/api/messages/abc", known: "the reference fails (500) on an id that isn't a number; Brevduva says it isn't found (404)" },
   { path: "/api/messages/{rik}/source" },
   { path: "/api/messages/{rik}/source?download=1" },
   { path: "/api/messages/{rik}/attachments/1" },
@@ -751,7 +751,7 @@ const checks = [
   { path: "/api/threads/{t_re_offert_till_bo}?folderId={sent2}" },
   { path: "/api/threads/{t_re_offert_till_bo}" },
   { path: "/api/threads/999999999?folderId={samtal}" },
-  { path: "/api/threads/abc?folderId={samtal}", known: "NCMail fails (500) on a conversation id that isn't a number; Brevduva says it's invalid (400)" },
+  { path: "/api/threads/abc?folderId={samtal}", known: "the reference fails (500) on a conversation id that isn't a number; Brevduva says it's invalid (400)" },
   // step 5: search
   { path: "/api/accounts/{u2}/search?q=" },
   { path: "/api/accounts/{u2}/search?q=räkning" },
@@ -788,7 +788,7 @@ const checks = [
   { path: "/api/accounts/{u2}/search?q=r%C3%A4kning&limit=2&beforeDate={nd}&beforeId={ni}" },
   { path: `/api/accounts/{u2}/search?q=${"a%20".repeat(31)}` },
   { path: `/api/accounts/{u2}/search?q=${"a".repeat(1001)}` },
-  { path: "/api/accounts/nope/search?q=x", known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (an empty result)" },
+  { path: "/api/accounts/nope/search?q=x", known: "the reference fails (500) on an account id that isn't a UUID (its database refused the type); Brevduva finds no such account (an empty result)" },
   // the local index of message text
   { path: "/api/accounts/{u2}/index" },
   { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: "yes" } },
@@ -803,8 +803,8 @@ const checks = [
   { path: "/api/accounts/{u2}/search?q=from:shop%20v%C3%A4lk&text=1" },
   { method: "PATCH", path: "/api/accounts/{u2}/index", body: { enabled: false } },
   { path: "/api/accounts/{u2}/search?q=v%C3%A4lkommen" },
-  { path: "/api/accounts/nope/index", known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
-  { method: "PATCH", path: "/api/accounts/nope/index", body: { enabled: true }, known: "NCMail fails (500) on an account id that isn't a UUID (PostgreSQL refuses the type); Brevduva finds no such account (404)" },
+  { path: "/api/accounts/nope/index", known: "the reference fails (500) on an account id that isn't a UUID (its database refused the type); Brevduva finds no such account (404)" },
+  { method: "PATCH", path: "/api/accounts/nope/index", body: { enabled: true }, known: "the reference fails (500) on an account id that isn't a UUID (its database refused the type); Brevduva finds no such account (404)" },
   // step 6: writing mail; what each service sent is read back from Mailpit
   { method: "PATCH", path: "/api/prefs", body: { readReceipts: "ask" } },
   { method: "POST", path: "/api/accounts/{u2}/identities", save: (b) => ({ two: b.id }),
@@ -888,11 +888,11 @@ const checks = [
   { method: "PATCH", path: "/api/prefs", body: { readReceipts: "ask" } },
   { method: "POST", path: "/api/messages/{kv}/receipt", body: {} },
   { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true }, mail: true,
-    // the report names the program that sent it (NCMail, Brevduva), so its size differs by that much
+    // the report names the program that sent it, so its size differs by that much
     compare: (a) => JSON.parse(JSON.stringify({ ...a, mail: a.mail?.map((m) => ({ ...m, attachments: m.attachments.map(({ size, ...f }) => f) })) }).replace(/node|rust/g, "(who)")) },
   { method: "POST", path: "/api/messages/{kv}/receipt", body: { send: true } },
   { method: "POST", path: "/api/messages/{lista}/unsubscribe", mail: true,
-    known: "the list's mailto asks for the subject \"bye\": Brevduva sends it (some lists need it to act), NCMail always wrote \"unsubscribe\" (1.3.3)" },
+    known: "the list's mailto asks for the subject \"bye\": Brevduva sends it (some lists need it to act), the reference always wrote \"unsubscribe\" (1.3.3)" },
   // step 7: labels, saved searches, bulk changes, Undo, snoozing, the combined inbox, working offline
   { method: "POST", path: "/api/accounts", body: ch1, save: (b) => ({ ch: b.id }), compare: (a) => ({ status: a.status }) },
   { path: "/api/accounts/{ch}/folders", until: synced, compare: (a) => ({ status: a.status }),
@@ -1015,7 +1015,7 @@ const checks = [
   { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}" } },
   { method: "POST", path: "/api/addressbook/cards", body: { bookId: "{book}", name: "Ny Person", emails: [{ type: "work", value: "ny@example.test" }],
     phones: [{ type: "Stugan", value: "070-222" }], birthday: "--05-06", categories: ["Vänner"] }, save: (b) => ({ c_ny: b.id }) },
-  { path: "/api/addressbook/card?id={c_ny}", known: "a name given in one field gets a real N (family and given name) in Brevduva; NCMail wrote an empty one" },
+  { path: "/api/addressbook/card?id={c_ny}", known: "a name given in one field gets a real N (family and given name) in Brevduva; the reference wrote an empty one" },
   { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { etag: "\"old\"", name: "Åsa B" } },
   { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "" } },
   { method: "PUT", path: "/api/addressbook/card?id={c_asa}", body: { name: "Åsa Berg-Ek", given: "Åsa", family: "Berg-Ek", org: "Acme, Sälj", emails: [{ type: "work", value: "asa@example.test" }] } },
@@ -1070,7 +1070,7 @@ const checks = [
   { method: "PATCH", path: "/api/calendar/event", body: { title: "x" } },
   { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "MAYBE" } },
   { method: "POST", path: "/api/calendar/event/answer?id={e_lunch_0110}", body: { answer: "ACCEPTED" } },
-  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "TENTATIVE" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
+  { method: "POST", path: "/api/calendar/event/answer?id={e_styrelsemote_0120}", body: { answer: "TENTATIVE" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; the reference left it to the server" },
   { path: "/api/calendar/events?from=2030-01-01&to=2030-02-06",
     save: (b) => Object.fromEntries(b.events.map((e) => [`f_${e.title.split(" ")[0].toLowerCase().replace("ö", "o")}_${e.start.slice(5, 10).replace("-", "")}`, e.id])) },
   { method: "DELETE", path: "/api/calendar/event?id={f_morgonmote_0130}&scope=occurrence" },
@@ -1100,18 +1100,18 @@ const checks = [
   { path: "/api/messages/{i_inbjudan}/invite" },
   { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "maybe" } },
   { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: {} },
-  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "accepted" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
+  { method: "POST", path: "/api/messages/{i_inbjudan}/invite/answer", body: { answer: "accepted" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; the reference left it to the server" },
   { path: "/api/messages/{i_inbjudan}/invite" },
   { method: "POST", path: "/api/messages/{i_ndrad}/invite/add" },
   { path: "/api/messages/{i_ndrad}/invite" },
   { path: "/api/messages/{i_gammalkalender}/invite" },
-  { method: "POST", path: "/api/messages/{i_gammalkalender}/invite/answer", body: { answer: "declined" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
+  { method: "POST", path: "/api/messages/{i_gammalkalender}/invite/answer", body: { answer: "declined" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; the reference left it to the server" },
   { path: "/api/messages/{i_outlook}/invite" },
-  { method: "POST", path: "/api/messages/{i_outlook}/invite/answer", body: { answer: "tentative" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; NCMail left it to the server" },
+  { method: "POST", path: "/api/messages/{i_outlook}/invite/answer", body: { answer: "tentative" }, known: "the organizer is told: Brevduva mails your answer (REPLY) when the calendar server doesn't send it itself; the reference left it to the server" },
   { path: "/api/calendar/events?from=2030-01-24&to=2030-01-28", compare: tiesByUid },
   { path: "/api/calendar/events?from=2026-07-24&to=2026-07-25" },
   { method: "POST", path: "/api/accounts/{u2}/calendar/sync" },
-  { path: "/api/folders/{inbj}/messages", known: "an answered invitation is marked read; in the desktop app NCMail's own internal request for that is refused (no desktop token)" },
+  { path: "/api/folders/{inbj}/messages", known: "an answered invitation is marked read; the reference's own internal request for that was refused (no desktop token)" },
   { method: "POST", path: "/api/messages/{i_instlld}/invite/answer", body: { answer: "accepted" } },
   { method: "POST", path: "/api/messages/{i_instlld}/invite/add" },
   { path: "/api/messages/{i_instlld}/invite" },
@@ -1120,12 +1120,12 @@ const checks = [
   { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "x" } },
   { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: {} },
   { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "00000000-0000-4000-8000-000000000000" } },
-  { method: "PUT", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar/collection", body: { collectionId: "{home}" }, known: "an unknown account: 404 here, a server error (500) in NCMail" },
+  { method: "PUT", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar/collection", body: { collectionId: "{home}" }, known: "an unknown account: 404 here, a server error (500) in the reference" },
   { method: "PUT", path: "/api/accounts/{u2}/calendar/collection", body: { collectionId: "{home}", autoImport: true } },
   { path: "/api/accounts/{u2}/calendar", compare: davUser },
   { method: "DELETE", path: "/api/accounts/{u2}/calendar" },
   { path: "/api/accounts/{u2}/calendar", compare: davUser },
-  { method: "DELETE", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar", known: "an unknown account: 404 here, a server error (500) in NCMail" },
+  { method: "DELETE", path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar", known: "an unknown account: 404 here, a server error (500) in the reference" },
   { path: "/api/accounts/00000000-0000-4000-8000-000000000000/calendar" },
   { method: "PUT", path: "/api/accounts/{u2}/calendar", body: {} },
   { method: "PUT", path: "/api/accounts/{u2}/calendar", body: { calendarUrl: "", autoImport: "yes" } },
@@ -1345,7 +1345,7 @@ const checks = [
   { path: "/api/nextcloud/talk/meeting/x!x!" },
   { path: "/api/nextcloud/talk/meeting/missing1" },
   { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { name: "Planering 2" },
-    known: "NCMail asks Talk to rename an event's room, which Talk refuses, so the change fails; Brevduva leaves the name (1.0, #32)" },
+    known: "the reference asks Talk to rename an event's room, which Talk refuses, so the change fails; Brevduva leaves the name (1.0, #32)" },
   { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { public: false, lobby: false } },
   { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { public: true, password: "kort" } },
   { method: "PATCH", path: "/api/nextcloud/talk/meeting/{room}", body: { lobby: true, start: 1900007200 } },
@@ -1395,9 +1395,9 @@ const checks = [
     // keys sorted: each service writes a request body's keys in its own order
     const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
     const b = JSON.stringify(sorted(ncs[0].state.written)).replace(/dav[12]/g, "(user)");
-    const a = recorded.written;
+    const a = reference.written;
     if (a !== b) failed++;
-    console.log(`${a === b ? "same" : "DIFFERENT"}  what each service wrote to its Nextcloud${a === b ? "" : `\n  NCMail: ${a}\n  Rust:   ${b}`}`);
+    console.log(`${a === b ? "same" : "DIFFERENT"}  what each service wrote to its Nextcloud${a === b ? "" : `\n  reference: ${a}\n  Brevduva:  ${b}`}`);
     if (a === b && process.env.SHOW === "written") console.log(`  both:   ${a}`);
   } },
   { method: "DELETE", path: "/api/accounts/{k10}" },
@@ -1405,13 +1405,13 @@ const checks = [
   { path: "/api/accounts/{u2}/folders" },
   { path: "/api/idle", until: (b) => Array.isArray(b) && b.length === 0 },
 ];
-/** Brevduva's answer without what it added after NCMail, which NCMail has no counterpart for: 1.1.2, an event's time zone
+/** Brevduva's answer without what it added after the reference answers were recorded: 1.1.2, an event's time zone
  * and reminder; 1.2, an event's repeat rule and free/busy transparency, the outbox's retries, the encryption hints (a
  * key's backup, where a recipient's key came from, the composer's suggestion), how new mail is watched (`mode`), what a
  * calendar holds (`events`, `tasks`), the Sieve server's extensions (`extensions`, and `body` when it is a yes/no) and
  * 1.5's several Nextclouds (`connections`, `accounts` set to one, a calendar's `nextcloudId`) and 1.6's calendar
  * subscriptions and sharing (a calendar's `subscription`, `canShare`, `canPublish`). Only taken out of
- * Brevduva's side: if NCMail ever has one of these, the answers still differ. */
+ * Brevduva's side: if the reference ever has one of these, the answers still differ. */
 const NEWER_FIELDS = new Set([
   "timeZone", "reminder", "rrule", "transparent", "retry", "attempts",
   "hasBackup", "pgpFrom", "pgpStale", "pgpUnverified", "looking", "suggest", "autoEncrypt",
@@ -1419,7 +1419,7 @@ const NEWER_FIELDS = new Set([
 ]);
 /** Only inside a calendar (what it holds): `events` and `tasks` are other things elsewhere. */
 const NEWER_CALENDAR_FIELDS = new Set(["events", "tasks"]);
-/** 1.2 writes a calendar's colour to its server; NCMail keeps it here only, so once a colour was set (below) the server's
+/** 1.2 writes a calendar's colour to its server; the reference kept it here only, so once a colour was set (below) the server's
  * listing differs by design and the calendars' colours are left out on both sides. */
 let colourWritten = false;
 const noCalendarColour = (v, key) => Array.isArray(v) ? v.map((x) => noCalendarColour(x, key))
@@ -1430,15 +1430,15 @@ const newer = (v, key) => Array.isArray(v) ? v.map((x) => newer(x, key))
     .filter(([k, x]) => !NEWER_FIELDS.has(k) && !(k === "body" && typeof x === "boolean") && !(key === "calendars" && NEWER_CALENDAR_FIELDS.has(k)))
     .map(([k, x]) => [k, newer(x, k)]))
   : v;
-/** A contact's photo: NCMail has it on one card, 1.2 on the list too. Left out on both sides. */
+/** A contact's photo: the reference has it on one card, 1.2 on the list too. Left out on both sides. */
 const noPhoto = (v) => Array.isArray(v) ? v.map(noPhoto)
   : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).filter(([k]) => k !== "photo").map(([k, x]) => [k, noPhoto(x)]))
   : v;
 let failed = 0;
-// NCMail's answers, as the last run with its service recorded them, in the order of the checks: each with how many ids
-// it had numbered by then (where that drifts, the answers after it can't match), what it wrote to its Nextcloud, and the
-// date that run called a day ago
-const recorded = JSON.parse(readFileSync(RECORDED, "utf8"));
+// The reference answers, in the order of the checks: each with how many ids had been numbered by then (where that
+// drifts, the answers after it can't match), what was written to the Nextcloud, and the date the recording called a
+// day ago
+const reference = JSON.parse(readFileSync(REFERENCE, "utf8"));
 let at = 0, drifted = false;
 /**
  * An answer as kept (JSON: no undefined), with its UIDs numbered by first appearance in it and the day-old date of this
@@ -1468,8 +1468,8 @@ try {
     const { method = "GET", path, body, save, compare = (x) => x, token = "ok", until, known, mail, upload, before } = Array.isArray(c) ? { path: c[0], token: c[1] } : c;
     const label = `${method} ${path}${body ? ` ${JSON.stringify(body).slice(0, 70)}` : ""}${token === "ok" ? "" : ` (token: ${token})`}`;
     const answers = [];
-    const r = recorded.answers[at++];
-    if (r?.label !== label) throw new Error(`the recorded answers are for other checks: ${JSON.stringify(r?.label)} where this run asks ${label}`);
+    const r = reference.answers[at++];
+    if (r?.label !== label) throw new Error(`the reference answers are for other checks: ${JSON.stringify(r?.label)} where this run asks ${label}`);
     answers.push(r.answer);
     for (const svc of [rust]) {
       const st = state.get(svc);
@@ -1487,25 +1487,25 @@ try {
       if (save && a.status < 300) Object.assign(st.vars, save(a.body, st.vars));
       // what reached the mail server (Mailpit, the test stack's catch-all), as Mailpit reads it
       if (mail) a = { ...a, mail: await caught(mail === true ? 1 : mail) };
-      // and opened by the judge (NCMail's own code, with every party's keys)
+      // and opened by the judge (judge/, with every party's keys)
       if (c.inspect) a = { ...a, judged: await judged(c.inspect) };
       const own = noPhoto(svc === rust ? newer(a) : a);
       // only what is compared is numbered: ids in what a check leaves out (a list it only asks the status of) would
-      // otherwise count, and the recorded side saw those lists in a mailbox both services shared
+      // otherwise count, and the reference saw those lists in a mailbox shared with another service
       answers.push(strip(compare(colourWritten ? noCalendarColour(own) : own), st.ids));
     }
     if (state.get(rust).ids.size !== r.ids && !drifted) {
       drifted = true;
-      console.log(`numbering drifts at ${label}: ${r.ids} ids recorded by now, ${state.get(rust).ids.size} here`);
+      console.log(`numbering drifts at ${label}: ${r.ids} ids in the reference by now, ${state.get(rust).ids.size} here`);
     }
-    const [a, b] = answers.map((x, i) => settled(x, i === 0 ? recorded.dayAgo : DAY_AGO));
+    const [a, b] = answers.map((x, i) => settled(x, i === 0 ? reference.dayAgo : DAY_AGO));
     const same = isDeepStrictEqual(a, b);
     if (!same && known) {
       console.log(`known     ${method} ${path}: ${known}`);
       continue;
     }
     if (!same) failed++;
-    console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  NCMail: ${JSON.stringify(a)}\n  Rust:   ${JSON.stringify(b)}`}`);
+    console.log(`${same ? "same" : "DIFFERENT"}  ${label}${same ? "" : `\n  reference: ${JSON.stringify(a)}\n  Brevduva:  ${JSON.stringify(b)}`}`);
     // SHOW=<text>: print the (matching) answer of checks whose label contains it
     if (same && process.env.SHOW && label.includes(process.env.SHOW)) console.log(`  both:   ${String(JSON.stringify(a)).slice(0, Number(process.env.SHOW_CHARS) || 600)}`);
   }
@@ -1516,6 +1516,6 @@ try {
   rmSync(data, { recursive: true, force: true });
 }
 const asked = checks.filter((c) => !c.run).length;
-if (at !== recorded.answers.length) { failed++; console.log(`${recorded.answers.length - at} recorded answers were not asked for`); }
+if (at !== reference.answers.length) { failed++; console.log(`${reference.answers.length - at} reference answers were not asked for`); }
 console.log(failed ? `${failed} of ${asked} answers differ` : `all ${asked} answers are the same`);
 process.exit(failed ? 1 : 0);

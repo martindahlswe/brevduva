@@ -1,7 +1,7 @@
 // The smart folders' ids, "Make a filter from this message" and the Tasks view's order and due dates (ui/src/extras.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acrossAccounts, dueDay, dueLabel, picksOf, priorityName, smartScope, taskOrder, type TaskLike } from "../ui/src/extras.ts";
+import { acrossAccounts, clockOf, dueDay, dueFrom, dueLabel, picksOf, priorityName, smartScope, stepTo, taskOrder, taskWords, tasksShown, type TaskLike } from "../ui/src/extras.ts";
 
 test("smart folders are lists across accounts, as All inboxes is", () => {
   assert.equal(smartScope("unified:starred"), "starred");
@@ -43,4 +43,36 @@ test("due dates are said plainly", () => {
   assert.deepEqual(dueLabel(new Date(2027, 0, 20, 15).toISOString(), now, fmt), { text: "20/1 15h", late: false });
   assert.equal(dueDay("2027-01-03"), "2027-01-03");
   assert.deepEqual([0, 1, 4, 5, 6, 9].map(priorityName), ["", "High", "High", "Medium", "Low", "Low"]);
+});
+
+test("tasks: a list's (or every list's) tasks, those the search finds, in order", () => {
+  const tk = (id: string, listId: string, title: string, more: Partial<TaskLike & { note: string; categories: string[] }> = {}) =>
+    ({ id, listId, title, note: "", categories: [] as string[], done: false, due: null, priority: 0, completed: null, ...more });
+  const all = [tk("1", "home", "Buy milk"), tk("2", "work", "Write report", { due: "2027-01-02" }), tk("3", "work", "Call Bo", { note: "about the Report" }),
+    tk("4", "home", "Paint", { categories: ["Summer"], done: true, completed: "2027-01-01T00:00:00Z" })];
+  assert.deepEqual(tasksShown(all, null, []).map((x) => x.id), ["2", "1", "3", "4"]);
+  assert.deepEqual(tasksShown(all, "work", []).map((x) => x.id), ["2", "3"]);
+  assert.deepEqual(tasksShown(all, null, taskWords("  REPORT ")).map((x) => x.id), ["2", "3"]);
+  assert.deepEqual(tasksShown(all, null, taskWords("summer paint")).map((x) => x.id), ["4"]);
+  assert.deepEqual(tasksShown(all, "home", taskWords("report")), []);
+  assert.deepEqual(taskWords(""), []);
+});
+
+test("tasks: j and k step through the list, from the first or the last when none is chosen", () => {
+  const rows = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  assert.equal(stepTo(rows, "a", 1)!.id, "b");
+  assert.equal(stepTo(rows, "c", 1)!.id, "c");
+  assert.equal(stepTo(rows, "a", -1)!.id, "a");
+  assert.equal(stepTo(rows, null, 1)!.id, "a");
+  assert.equal(stepTo(rows, "gone", -1)!.id, "c");
+  assert.equal(stepTo([], "a", 1), null);
+});
+
+test("tasks: a due date from the detail's fields, and its time back", () => {
+  assert.equal(dueFrom("", "09:30"), null);
+  assert.equal(dueFrom("2027-01-02", ""), "2027-01-02");
+  const at = dueFrom("2027-01-02", "09:30")!;
+  assert.equal(at, new Date(2027, 0, 2, 9, 30).toISOString());
+  assert.equal(clockOf(new Date(at)), "09:30");
+  assert.equal(clockOf(new Date(2027, 0, 2, 7, 5)), "07:05");
 });

@@ -8,6 +8,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Removed
 
+- The option to follow your Nextcloud's theme, which never worked in Brevduva, is gone. The colour themes under
+  Settings › Appearance are unchanged.
 - The old NCMail environment variables are no longer read: NCMAIL_AUTHSERV_ID (use BREVDUVA_AUTHSERV_ID instead),
   NCMAIL_TRUSTED_CERTS and NCMAIL_TRUSTED_CERTS_SOURCE (the app itself tells Brevduva where the computer's
   certificates are).
@@ -17,6 +19,13 @@ All notable changes to Brevduva are documented here. The format follows
 - **A message moved while offline is no longer lost when its folder is deleted elsewhere.** If you moved mail into a
   folder while the server couldn't be reached, and that folder was deleted (for example in webmail) before Brevduva
   reconnected, the message disappeared from Brevduva although the server still had it. It now stays where it was.
+- **Odd characters in a link or a download's name no longer crash Brevduva.** A brevduva: link or a file name with a
+  percent sign followed by a non-English letter made the app quit, and some sequences were read wrongly.
+
+### Security
+
+- An old copy of the Nextcloud app password, left behind in the database when 1.5.0 moved to several Nextclouds, is
+  now deleted when Brevduva starts.
 
 ## [1.6.0] - 2026-12-19
 
