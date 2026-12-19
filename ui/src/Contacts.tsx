@@ -9,18 +9,19 @@ import { EmptyState, IconButton, Skeleton, useDialog, useToast, isTyping, type M
 import { useContextMenu } from "./ContextMenu.tsx";
 import "./contacts.css";
 import { FloatWindow, inFloat } from "./FloatWindow.tsx";
-import { fmtLongDate } from "./format.ts";
 import { PhotoCrop } from "./PhotoCrop.tsx";
 import { contactPhotoUrl, refreshContactPhotos } from "./contactPhotos.ts";
 import { DuplicateList, MergePanel, dupKey, type DupSet } from "./ContactMerge.tsx";
 import { contactKey } from "./contactKeys.ts";
 import { addVips, isVip, removeVips, useVips } from "./vips.tsx";
-import { N_, fmtNumber, intlLocale, lang, serverText, t, tn } from "./i18n.ts";
+import { fmtNumber, serverText, t, tn } from "./i18n.ts";
 import { useNc } from "./nc.ts";
 import { useIntegrations } from "./integrations.ts";
 import { usePerson } from "./people.ts";
 import { messageInTalk } from "./talk.ts";
 import { StatusDot, WithStatus, showsStatus, statusWords } from "./PersonStatus.tsx";
+import { EMAIL_TYPES, PHONE_TYPES, PLACE_TYPES, addressLines, birthdayText, cardToSave, cleanName, collator, emptyAddress, fieldsOf, groupKey, groupsOf, hasWords, letterHeads, people, safeUrl, searchWords, shownRows, typeText,
+  type Address, type AppleGroup, type Card, type Fields, type Group, type GroupRef, type Row } from "./contactList.ts";
 
 /**
  * Contacts: the people in the address books connected under Settings > Calendars and contacts (Nextcloud or any CardDAV
@@ -35,45 +36,8 @@ import { StatusDot, WithStatus, showsStatus, statusWords } from "./PersonStatus.
  */
 
 interface Book { id: string; name: string; accountId?: string; account: string; nextcloud: boolean; enabled: boolean; readOnly: boolean; count: number; syncedAt: string | null }
-interface Row { id: string; bookId: string; name: string; emails: string[]; phones: string[]; org: string; categories: string[]; /** the photo's fingerprint, when it has one */ photo?: string | null }
-/** A group card (made here or by Apple's Contacts), with the contacts it names that were found, and how many were not. */
-interface AppleGroup { id: string; bookId: string; name: string; members: string[]; missing: number }
+// the cards, groups and their words: contactList.ts
 interface Team { id: string; name: string; description: string; members: { name: string; email: string; kind: string }[] }
-/** What the list is narrowed to: a group of one address book (a CATEGORIES name or an Apple group card), or a team. */
-type GroupRef = { kind: "category"; bookId: string; name: string } | { kind: "apple"; id: string } | { kind: "team"; id: string };
-interface Group { key: string; ref: GroupRef; bookId: string; name: string; members: Row[]; apple: boolean; missing: number }
-const groupKey = (g: GroupRef) => (g.kind === "category" ? `c\n${g.bookId}\n${g.name}` : `${g.kind}\n${g.id}`);
-const people = (n: number) => tn("{count} contact", "{count} contacts", n, { count: fmtNumber(n) });
-const cleanName = (s: string) => s.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
-interface Typed { type: string; value: string }
-interface Address { type: string; street: string; city: string; region: string; postcode: string; country: string }
-interface Card {
-  id: string; bookId: string; readOnly: boolean; etag: string; uid: string;
-  name: string; given: string; family: string; nickname: string; org: string; title: string;
-  emails: Typed[]; phones: Typed[]; addresses: Address[]; urls: Typed[]; birthday: string; note: string; photo: string | null;
-  categories: string[];
-}
-type Fields = Omit<Card, "id" | "bookId" | "readOnly" | "etag" | "uid" | "photo">;
-
-const TYPE_TEXT: Record<string, string> = { home: N_("Home"), work: N_("Work"), mobile: N_("Mobile"), other: N_("Other"), fax: N_("Fax"), pager: N_("Pager"), main: N_("Main"), iphone: "iPhone" };
-const typeText = (ty: string) => (TYPE_TEXT[ty] ? t(TYPE_TEXT[ty]!) : ty ? ty[0]!.toUpperCase() + ty.slice(1) : "");
-const EMAIL_TYPES = ["", "home", "work", "other"], PHONE_TYPES = ["", "mobile", "home", "work", "main", "fax", "other"], PLACE_TYPES = ["", "home", "work", "other"];
-function birthdayText(b: string): string {
-  if (/^--\d{2}-\d{2}$/.test(b)) return fmtLongDate(new Date(2000, Number(b.slice(2, 4)) - 1, Number(b.slice(5, 7))), false);
-  const m = b.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  return m ? fmtLongDate(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : b;
-}
-/** The letter a contact is filed under (accents folded, so Ö is not after Z on its own unless the language says so). */
-const letterOf = (name: string) => { const c = name.trim().charAt(0).toLocaleUpperCase(); return /\p{L}/u.test(c) ? c : "#"; };
-/** For searching: lower case without accents, so "emile" finds Émile. */
-const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-/** Names in the language's order (in Swedish Å, Ä and Ö come after Z). */
-let coll: { l: string; c: Intl.Collator } | null = null;
-const collator = { compare: (a: string, b: string) => {
-  const l = lang();
-  if (coll?.l !== l) coll = { l, c: new Intl.Collator(intlLocale() ?? [], { sensitivity: "base", numeric: true }) };
-  return coll.c.compare(a, b);
-} };
 /** A .vcf file of an address book, or of chosen contacts, downloaded the way a message's .eml is. */
 const exportVcf = (what: { book: string } | { ids: string[] }) => {
   window.location.href = `/api/addressbook/export?${"book" in what ? `book=${encodeURIComponent(what.book)}` : `ids=${what.ids.map(encodeURIComponent).join(",")}`}`;
@@ -86,7 +50,6 @@ function RowAvatar({ r }: { r: Pick<Row, "id" | "name" | "emails" | "photo"> }) 
     ? <img className="avatar sm" src={contactPhotoUrl(r.id, r.photo)} alt="" aria-hidden loading="lazy" onError={() => setBroken(true)} />
     : <span className="avatar sm" style={{ background: avatarColor(r.emails[0] || r.name) }} aria-hidden>{initials(r.name || r.emails[0] || "?")}</span>}</WithStatus>;
 }
-const safeUrl = (u: string) => (/^https?:\/\//i.test(u) ? u : /^[\w.-]+\.[a-z]{2,}(\/|$)/i.test(u) ? `https://${u}` : null);
 
 /** `tools`: the place in the app's header for this view's search and Refresh (the same place in every view). */
 export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }: { navOpen: boolean; onCloseNav: () => void; onManage: () => void; onCompose: (to: string, note?: string) => void; tools?: HTMLElement | null }) {
@@ -154,56 +117,22 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
   }, [toast]);
 
   // each address book's groups: the names in its cards' CATEGORIES (and new ones with no one in them yet), and Apple's group cards
-  const groupsByBook = useMemo(() => {
-    const out = new Map<string, Group[]>();
-    const add = (g: Group) => { const l = out.get(g.bookId) ?? []; l.push(g); out.set(g.bookId, l); };
-    const cats = new Map<string, Row[]>();
-    for (const r of rows) for (const c of r.categories) { const k = `${r.bookId}\n${c}`; const l = cats.get(k); if (l) l.push(r); else cats.set(k, [r]); }
-    for (const [k, members] of cats) {
-      const [bookId, name] = k.split("\n") as [string, string];
-      const ref: GroupRef = { kind: "category", bookId, name };
-      add({ key: groupKey(ref), ref, bookId, name, members, apple: false, missing: 0 });
-    }
-    const byId = new Map(rows.map((r) => [r.id, r]));
-    for (const a of appleGroups) {
-      const ref: GroupRef = { kind: "apple", id: a.id };
-      const members = a.members.map((id) => byId.get(id)).filter((r): r is Row => !!r);
-      // a member in an address book that is switched off counts as not found too
-      add({ key: groupKey(ref), ref, bookId: a.bookId, name: a.name, members, apple: true, missing: a.missing + a.members.length - members.length });
-    }
-    for (const l of out.values()) l.sort((x, y) => collator.compare(x.name, y.name));
-    return out;
-  }, [rows, appleGroups]);
+  const groupsByBook = useMemo(() => groupsOf(rows, appleGroups), [rows, appleGroups]);
   const allGroups = useMemo(() => [...groupsByBook.values()].flat(), [groupsByBook]);
   const current = group && group.kind !== "team" ? (groupsByBook.get(group.kind === "category" ? group.bookId : appleGroups.find((a) => a.id === group.id)?.bookId ?? "") ?? []).find((g) => g.key === groupKey(group)) ?? null : null;
   const team = group?.kind === "team" ? teams.find((tm) => tm.id === group.id) ?? null : null;
   /** A team's members that match the search: the search box filters a team as it does a group. */
   const teamShown = useMemo(() => {
-    const words = fold(q.trim()).split(/\s+/).filter(Boolean);
-    return (team?.members ?? []).filter((m) => { const hay = fold(`${m.name} ${m.email}`); return words.every((w) => hay.includes(w)); });
+    const words = searchWords(q);
+    return (team?.members ?? []).filter((m) => hasWords(`${m.name} ${m.email}`, words));
   }, [team, q]);
 
   const shown = useMemo(() => {
     if (team) return [];
-    const words = fold(q.trim()).split(/\s+/).filter(Boolean);
-    const inGroup = current ? new Set(current.members.map((r) => r.id)) : null;
-    return rows
-      // a group card's members may be in other address books of its server: in a group, the group decides
-      .filter((r) => (inGroup ? inGroup.has(r.id) : !bookFilter || r.bookId === bookFilter))
-      .filter((r) => { const hay = fold(`${r.name} ${r.org} ${r.emails.join(" ")} ${r.phones.join(" ")}`); return words.every((w) => hay.includes(w)); })
-      .sort((a, b) => collator.compare(a.name || a.emails[0] || "", b.name || b.emails[0] || ""));
+    return shownRows(rows, { q, bookFilter, group: current });
   }, [rows, q, bookFilter, current, team]);
-  const letters = useMemo(() => {
-    // letters the sort counts as one (E and É) are one heading, so a heading never comes twice; keys are unique all the same,
-    // as a repeated key made React keep rows that were no longer in the list
-    const out: { key: string; letter: string; rows: Row[] }[] = [];
-    for (const r of shown) {
-      const l = letterOf(r.name || r.emails[0] || ""), last = out.at(-1);
-      if (last && collator.compare(last.letter, l) === 0) last.rows.push(r);
-      else out.push({ key: `${out.length}:${l}`, letter: l, rows: [r] });
-    }
-    return out;
-  }, [shown]);
+  // letters the sort counts as one (E and É) are one heading (letterHeads)
+  const letters = useMemo(() => letterHeads(shown), [shown]);
 
   const writable = (books ?? []).filter((b) => b.enabled && !b.readOnly);
   const bookName = (id: string) => books?.find((b) => b.id === id);
@@ -731,7 +660,7 @@ function Detail({ card, book, onBack, onCompose, onEdit, onDelete, onExport, gro
       <dl className="con-fields">
         {card.emails.map((e, i) => <Field key={`e${i}`} icon="mail" label={typeText(e.type) || t("Email")}><a href={`mailto:${e.value}`} onClick={(x) => { x.preventDefault(); onCompose(recipientOf(card.name, e.value)); }}>{e.value}</a></Field>)}
         {card.phones.map((p, i) => <Field key={`p${i}`} icon="phone" label={typeText(p.type) || t("Phone")}><a href={`tel:${p.value.replace(/[^\d+*#,;]/g, "")}`}>{p.value}</a></Field>)}
-        {card.addresses.map((a, i) => <Field key={`a${i}`} icon="mapPin" label={typeText(a.type) || t("Address")}><span className="con-pre">{[a.street, [a.postcode, a.city].filter(Boolean).join(" "), a.region, a.country].filter(Boolean).join("\n")}</span></Field>)}
+        {card.addresses.map((a, i) => <Field key={`a${i}`} icon="mapPin" label={typeText(a.type) || t("Address")}><span className="con-pre">{addressLines(a)}</span></Field>)}
         {card.urls.map((u, i) => { const href = safeUrl(u.value); return <Field key={`u${i}`} icon="link" label={typeText(u.type) || t("Website")}>{href ? <a href={href} target="_blank" rel="noopener noreferrer">{u.value}</a> : u.value}</Field>; })}
         {card.birthday && <Field icon="calendar" label={t("Birthday")}>{birthdayText(card.birthday)}</Field>}
         {card.note && <Field icon="file" label={t("Notes")}><span className="con-pre">{card.note}</span></Field>}
@@ -772,16 +701,6 @@ function Field({ icon, label, children }: { icon: string; label: string; childre
   return <div className="con-field"><Icon name={icon} size={15} /><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
-const emptyAddress = (): Address => ({ type: "", street: "", city: "", region: "", postcode: "", country: "" });
-function fieldsOf(c?: Card, init?: Partial<Fields>): Fields {
-  const f: Fields = { name: "", given: "", family: "", nickname: "", org: "", title: "", emails: [], phones: [], addresses: [], urls: [], birthday: "", note: "", categories: [], ...(c ?? {}), ...init };
-  // a card with only a shown name (no first and last name): start from that name
-  if (c && !f.given && !f.family && f.name && f.name !== f.org && !f.name.includes("@")) {
-    const parts = f.name.split(/\s+/);
-    f.given = parts.length > 1 ? parts.slice(0, -1).join(" ") : f.name; f.family = parts.length > 1 ? parts.at(-1)! : "";
-  }
-  return { ...f, emails: f.emails.length ? f.emails : [{ type: "", value: "" }], phones: f.phones.length ? f.phones : [{ type: "", value: "" }] };
-}
 
 export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved, groupNames }: { card?: Card; init?: Partial<Fields>; books: Book[]; defaultBook?: string; onClose: () => void; onSaved: (id: string) => void; groupNames?: (bookId: string) => string[] }) {
   const toast = useToast();
@@ -815,12 +734,10 @@ export function ContactEditor({ card, init, books, defaultBook, onClose, onSaved
 
   const save = async () => {
     setErr("");
-    const joined = [f.given.trim(), f.family.trim()].filter(Boolean).join(" ");
-    // the shown name follows the first and last name, unless the card had its own that they did not make
-    const keepOwn = card && card.name && card.name !== [card.given, card.family].filter(Boolean).join(" ") && f.given === fieldsOf(card).given && f.family === fieldsOf(card).family;
-    const body = { ...f, name: keepOwn ? card!.name : joined || f.org.trim(), emails: f.emails.filter((e) => e.value.trim()), phones: f.phones.filter((p) => p.value.trim()), urls: f.urls.filter((u) => u.value.trim()),
-      ...(photo !== undefined ? { photo } : {}) };
-    if (!body.name && !body.emails.length && !body.phones.length) { setErr(t("Give the contact a name, an email address or a phone number.")); return; }
+    // the shown name follows the first and last name, unless the card had its own that they did not make (cardToSave)
+    const fields = cardToSave(f, card);
+    if (!fields) { setErr(t("Give the contact a name, an email address or a phone number.")); return; }
+    const body = { ...fields, ...(photo !== undefined ? { photo } : {}) };
     setBusy(true);
     try {
       const r = card
