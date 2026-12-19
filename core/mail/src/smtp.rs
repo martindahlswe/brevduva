@@ -571,4 +571,121 @@ mod tests {
         tcp.read_exact(&mut rest).await.unwrap();
         assert_eq!(&rest, b"next");
     }
+
+    fn to(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The message arrives as it was written: lines starting with a dot come through (dot-stuffing is undone by the
+    /// server), and the envelope is the one given, not the headers.
+    #[tokio::test]
+    async fn a_message_arrives_whole_with_its_envelope() {
+        use crate::fake_smtp::FakeSmtp;
+        let fake = FakeSmtp::start().await;
+        let raw = b"From: me@example.test\r\nTo: bo@example.test\r\nSubject: Dots\r\n\r\n.starts with a dot\r\n..two\r\n.\r\nend\r\n";
+        send(&fake.server(), "me@example.test", &to(&["bo@example.test", "hidden@example.test"]), raw).await.unwrap();
+        let taken = fake.taken();
+        assert_eq!(taken.len(), 1);
+        assert_eq!((taken[0].from.as_str(), taken[0].to.clone()), ("me@example.test", to(&["bo@example.test", "hidden@example.test"])));
+        assert_eq!(taken[0].data, raw);
+        // no sign-in offered: none tried; the session ends with QUIT
+        let commands = fake.commands();
+        assert!(!commands.iter().any(|c| c.starts_with("AUTH")), "{commands:?}");
+        assert_eq!(commands.last().map(String::as_str), Some("QUIT"));
+    }
+
+    /// One recipient refused: nothing is sent to the others either, and the error says who, as a refusal to stop at.
+    #[tokio::test]
+    async fn a_refused_recipient_sends_nothing() {
+        use crate::fake_smtp::{FakeSmtp, Reply};
+        let fake = FakeSmtp::start().await;
+        fake.on("RCPT nobody@example.test", Reply::Say("550 5.1.1 <nobody@example.test>: Recipient address rejected: User unknown".into()));
+        let e = send(&fake.server(), "me@example.test", &to(&["bo@example.test", "nobody@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        assert_eq!(e.1, Failure::Permanent, "{}", e.0);
+        assert_eq!(e.0, "The server refused nobody@example.test: no such address. Check the address, then send it again.");
+        assert!(fake.taken().is_empty());
+        assert!(!fake.commands().iter().any(|c| c == "DATA"), "{:?}", fake.commands());
+    }
+
+    /// The server's own answers decide: busy before the message (421, 451) may pass and is tried again; a refusal
+    /// of the message itself once it was sent (554) is not, and says the server refused it, not that it may have gone.
+    #[tokio::test]
+    async fn the_servers_answer_says_whether_to_try_again() {
+        use crate::fake_smtp::{FakeSmtp, Reply};
+        let raw = b"Subject: x\r\n\r\nx\r\n";
+        for (at, said, kind) in [
+            ("CONNECT", "421 4.3.2 too busy, come back later", Failure::Temporary),
+            ("MAIL", "451 4.3.0 try again", Failure::Temporary),
+            ("DATA", "554 5.7.1 not from you", Failure::Permanent),
+            (".", "554 5.7.1 looks like spam", Failure::Permanent),
+            (".", "452 4.3.1 out of room", Failure::Temporary),
+        ] {
+            let fake = FakeSmtp::start().await;
+            fake.on(at, Reply::Say(said.into()));
+            let e = send(&fake.server(), "me@example.test", &to(&["bo@example.test"]), raw).await.unwrap_err();
+            assert_eq!(e.1, kind, "{at} {said}: {}", e.0);
+            assert!(!e.0.contains(MAYBE_SENT), "{at}: {}", e.0);
+            assert!(fake.taken().is_empty());
+        }
+    }
+
+    /// A sign-in the server offers is made (to 127.0.0.1 without encryption, which may be given a password); a refused
+    /// one stops sending, as a sign-in problem, before any message goes.
+    #[tokio::test]
+    async fn a_refused_sign_in_stops_before_the_message() {
+        use crate::fake_smtp::{FakeSmtp, Reply};
+        let fake = FakeSmtp::with_extensions(&["8BITMIME", "AUTH PLAIN"]).await;
+        send(&fake.server(), "me@example.test", &to(&["bo@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap();
+        assert!(fake.commands().iter().any(|c| c.starts_with("AUTH PLAIN")), "{:?}", fake.commands());
+        check(&fake.server()).await.unwrap();
+        fake.on("AUTH", Reply::Say("535 5.7.8 Authentication credentials invalid".into()));
+        let e = send(&fake.server(), "me@example.test", &to(&["bo@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        assert_eq!(e.1, Failure::Permanent);
+        assert!(e.0.contains("sign-in"), "{}", e.0);
+        assert_eq!(fake.taken().len(), 1);
+        let e = check(&fake.server()).await.unwrap_err();
+        assert!(e.0.contains("sign-in"), "{}", e.0);
+    }
+
+    /// 8-bit text and addresses outside English need the server to say it takes them; asked for when it does, and
+    /// refused before anything goes when it doesn't.
+    #[tokio::test]
+    async fn eight_bit_mail_needs_the_server_to_take_it() {
+        use crate::fake_smtp::FakeSmtp;
+        let raw = "Subject: Hälsningar\r\n\r\nGrüße\r\n".as_bytes();
+        let plain = FakeSmtp::with_extensions(&[]).await;
+        let e = send(&plain.server(), "me@example.test", &to(&["bo@example.test"]), raw).await.unwrap_err();
+        assert_eq!(e.1, Failure::Permanent);
+        assert!(e.0.contains("8BITMIME"), "{}", e.0);
+        let e = send(&plain.server(), "me@example.test", &to(&["björn@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        assert!(e.0.contains("SMTPUTF8"), "{}", e.0);
+        assert!(plain.taken().is_empty());
+        let full = FakeSmtp::with_extensions(&["8BITMIME", "SMTPUTF8"]).await;
+        send(&full.server(), "me@example.test", &to(&["björn@example.test"]), raw).await.unwrap();
+        let mail = full.commands().into_iter().find(|c| c.starts_with("MAIL")).unwrap();
+        assert!(mail.contains("BODY=8BITMIME") && mail.contains("SMTPUTF8"), "{mail}");
+        assert_eq!(full.taken()[0].data, raw);
+    }
+
+    /// No server at the address: the connection is refused, a failure that may pass.
+    #[tokio::test]
+    async fn no_server_listening_is_tried_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let server = Server { host: "127.0.0.1".into(), port, security: Security::None, username: "u".into(), password: "p".into() };
+        let e = send(&server, "me@example.test", &to(&["bo@example.test"]), b"Subject: x\r\n\r\nx\r\n").await.unwrap_err();
+        assert_eq!(e.1, Failure::Temporary, "{}", e.0);
+    }
+
+    /// Addresses that can't be given to a server are refused before connecting.
+    #[tokio::test]
+    async fn a_bad_envelope_is_refused_before_connecting() {
+        use crate::fake_smtp::FakeSmtp;
+        let fake = FakeSmtp::start().await;
+        let e = send(&fake.server(), "me@example.test", &to(&["not an address"]), b"x").await.unwrap_err();
+        assert_eq!(e.1, Failure::Permanent);
+        assert!(e.0.contains("\"not an address\""), "{}", e.0);
+        assert_eq!(fake.connections(), 0);
+    }
 }

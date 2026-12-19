@@ -30,6 +30,8 @@ pub mod smtp;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake_imap;
 #[cfg(any(test, feature = "test-support"))]
+pub mod fake_smtp;
+#[cfg(any(test, feature = "test-support"))]
 pub mod scripted;
 mod special_use;
 mod special_use_names;
