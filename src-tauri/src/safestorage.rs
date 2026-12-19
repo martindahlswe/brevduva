@@ -1,5 +1,5 @@
 //! Reads what Electron's safeStorage wrote (Chromium's os_crypt): the data key of a folder the Electron app (0.11 and
-//! before) made, kept in `secret-key.enc` (docs/rust-tauri-plan.md, "Moving people over from Electron", 3). Read only:
+//! before) made, kept in `secret-key.enc` (docs/history/rust-tauri-plan.md, "Moving people over from Electron", 3). Read only:
 //! nothing is written back, so an Electron Brevduva could still read the folder.
 //!
 //! Still needed with PostgreSQL gone (1.3): a folder 1.x moved over from Electron keeps its key here where the app's

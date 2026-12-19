@@ -16,7 +16,7 @@
 //!
 //! macOS: UNUserNotificationCenter, which reports clicks and buttons (categories with actions; Reply and Join bring the
 //! app forward, the others don't). It works only in an app bundle (the binary on its own has no bundle identifier,
-//! and the framework then throws instead of failing): run the spike as an .app (see docs/webview-spike.md).
+//! and the framework then throws instead of failing): run the spike as an .app (see docs/history/webview-spike.md).
 //! Linux: the desktop's notification service (notify-rust), with a default action for the click and an action per
 //! button (shown by desktops that show actions: GNOME and KDE do).
 //! Windows: toasts that open a brevduva: link when clicked, brevduva:message/<id>, and from their buttons

@@ -1,4 +1,4 @@
-//! Brevduva on Tauri (docs/rust-tauri-plan.md).
+//! Brevduva on Tauri (docs/history/rust-tauri-plan.md).
 //!
 //! What it does, in the order src/main.ts did it under Electron:
 //!  1. opens the window on a splash page, with the page's header as the title bar on a Mac (inset traffic lights, vibrancy);
@@ -1156,7 +1156,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .disable_drag_drop_handler()
         .initialization_script(bridge_script())
         .initialization_script(page_memory(app))
-        // the update notice, drawn by Brevduva over the page (updater.rs, src/noticeview.ts)
+        // the update notice, drawn by Brevduva over the page (updater.rs, src-tauri/notice/view.ts)
         .initialization_script(include_str!("notice.js"))
         .initialization_script(splash_words())
         .on_navigation(move |url| allow_navigation(&nav, url))

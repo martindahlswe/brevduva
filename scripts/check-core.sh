@@ -1,5 +1,5 @@
 #!/bin/bash
-# The core knows nothing about serving HTTP, Tauri or the UI (docs/rust-tauri-plan.md, "Core API and adapters"): none of
+# The core knows nothing about serving HTTP, Tauri or the UI (docs/history/rust-tauri-plan.md, "Core API and adapters"): none of
 # these may be among the normal dependencies of brevduva-core and the crates it re-exports. An HTTP client is allowed
 # (reqwest, and the http, hyper and tower-http crates under it, client side: discovery, Nextcloud, CalDAV and CardDAV fetch things), as long as
 # no request or response type shows in the core's API. Run from the repository.

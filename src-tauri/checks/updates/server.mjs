@@ -1,4 +1,4 @@
-// A stand-in for GitHub on 127.0.0.1, for checking updates (docs/releasing-tauri.md): the releases API that Electron
+// A stand-in for GitHub on 127.0.0.1, for checking updates (docs/releasing.md): the releases API that Electron
 // Brevduva 0.11 asks, latest.json that the Tauri app asks, and the files. <dir> holds files-<version>/ folders, each a
 // copy of release/tauri/ from src-tauri/stage.mjs --release --version <version>.
 //   node server.mjs <dir> <port> <version for 0.11> <version for latest.json>
@@ -12,7 +12,7 @@ const file = (v, name) => join(dir, `files-${v}`, name);
 createServer((req, res) => {
   console.log(req.method, req.url);
   if (req.url === "/repos/martindahlswe/brevduva/releases/latest") {
-    // this system's package for 0.11, by the names its updater looks for (src/update.ts pickAsset)
+    // this system's package for 0.11, by the names its updater looks for (src-tauri/notice/electron-update.ts pickAsset)
     const name = readdirSync(join(dir, `files-${apiVersion}`)).find((n) => /-mac\.zip$|-setup\.exe$|\.AppImage$/.test(n)), f = file(apiVersion, name);
     const digest = "sha256:" + createHash("sha256").update(readFileSync(f)).digest("hex");
     res.setHeader("content-type", "application/json");
