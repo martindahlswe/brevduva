@@ -70,6 +70,8 @@ export const EXACT: Record<string, string> = {
   "The user name or password has characters the mail server can't be sent.": "Användarnamnet eller lösenordet innehåller tecken som inte kan skickas till e-postservern.",
   "Importing this folder took too long; it continues with the next sync": "Importen av den här mappen tog för lång tid; den fortsätter vid nästa synkning",
   "Waking snoozed messages took too long": "Det tog för lång tid att väcka snoozade meddelanden",
+  "The mail server stopped answering.": "E-postservern slutade svara.",
+  "A change made offline was not made: the message had been moved, and the mail server did not say where it went.": "En ändring som gjordes offline blev inte av: meddelandet hade flyttats, och e-postservern sa inte vart.",
   "Could not create the Snoozed folder on the mail server": "Mappen Snoozade kunde inte skapas på e-postservern",
   "The connection closed": "Anslutningen stängdes",
   "Could not connect": "Kunde inte ansluta",
