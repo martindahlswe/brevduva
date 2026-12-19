@@ -114,7 +114,8 @@ impl PublicKey {
     pub fn describe(&self) -> String {
         match self {
             PublicKey::Rsa { n, .. } => {
-                let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+                // saturating: an empty modulus (a broken key) is 0 bits, not 0 - 8
+                let bits = (n.len() * 8).saturating_sub(n.first().map_or(8, |b| b.leading_zeros() as usize));
                 format!("{} {bits}", self.kind())
             }
             PublicKey::Ec { curve, .. } => {
@@ -777,5 +778,16 @@ mod tests {
         // the same certificate with its extensions as they were still reads
         let fields: Vec<Vec<u8>> = tbs.children().unwrap().iter().map(|f| f.raw.to_vec()).collect();
         assert!(Cert::from_der(&der::seq(&[der::seq(&fields), top[1].raw.to_vec(), top[2].raw.to_vec()])).is_ok());
+    }
+
+    /// An RSA key whose modulus is an empty INTEGER made `describe` take 8 from 0: a panic in a debug build, and a
+    /// nonsense bit count ("rsa 18446744073709551608") in a release one. It is 0 bits now.
+    #[test]
+    fn rsa_key_with_an_empty_modulus_is_described() {
+        let rsa_key = der::seq(&[der::element(UNIVERSAL, false, der::INTEGER, &[]), der::small_int(65537)]);
+        let bits = der::element(UNIVERSAL, false, der::BIT_STRING, &[&[0u8][..], &rsa_key].concat());
+        let spki = der::seq(&[der::algorithm("1.2.840.113549.1.1.1", None), bits]);
+        let k = PublicKey::from_spki(der::parse(&spki).unwrap()).unwrap();
+        assert_eq!(k.describe(), "rsa 0");
     }
 }
