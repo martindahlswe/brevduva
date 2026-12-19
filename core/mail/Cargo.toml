@@ -13,7 +13,6 @@ publish = false
 imap-next = { workspace = true }
 mail-parser = { workspace = true }
 chrono = { workspace = true }
-serde_json = { workspace = true }
 base64 = { workspace = true }
 sha2 = { workspace = true }
 quoted_printable = { workspace = true }
@@ -39,4 +38,4 @@ thiserror = { workspace = true }
 test-support = []
 
 [dev-dependencies]
-tokio = { workspace = true }
+serde_json = { workspace = true }

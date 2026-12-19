@@ -42,7 +42,6 @@ const sv: Catalogue = {
   "If you discard them, the draft stays as it was last saved.": "Om du slänger dem blir utkastet kvar som det senast sparades.",
   "If you discard it, the message is deleted.": "Om du slänger det raderas meddelandet.",
   "Save draft": "Spara utkast",
-  "Save draft ({keys})": "Spara utkast ({keys})",
   "Discard changes": "Släng ändringarna",
   "Discard": "Släng",
   "Template": "Mall",
@@ -102,7 +101,6 @@ const sv: Catalogue = {
   "If nobody replies by {date}, the message comes back to your Inbox.": "Om ingen har svarat senast {date} kommer meddelandet tillbaka till din inkorg.",
   "Don't remind me": "Påminn mig inte",
   "A read receipt is requested. The recipient's mail program may ask them first, or not send one.": "Ett läskvitto begärs. Mottagarens e-postprogram kan fråga först, eller låta bli att skicka något.",
-  "Send ({keys})": "Skicka ({keys})",
   "Sending…": "Skickar…",
   "Uploading…": "Laddar upp…",
   "Send": "Skicka",
@@ -136,9 +134,6 @@ const sv: Catalogue = {
 
   // ---- the rich-text editor (RichEditor.tsx, plainText.ts, htmlSignature.ts)
   "Formatting": "Formatering",
-  "Bold ({keys})": "Fet ({keys})",
-  "Italic ({keys})": "Kursiv ({keys})",
-  "Underline ({keys})": "Understruken ({keys})",
   "Strikethrough": "Genomstruken",
   "Font": "Typsnitt",
   "Text size": "Textstorlek",

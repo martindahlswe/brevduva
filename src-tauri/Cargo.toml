@@ -14,7 +14,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # the mail service (phase 2 step 12): the core and its routes in the app
 brevduva-core = { workspace = true }
-brevduva-http = { workspace = true }
 brevduva-tauri-adapter = { workspace = true }
 tauri = { version = "2", features = ["macos-private-api", "devtools", "tray-icon", "image-png", "webview-data-url"] }
 serde = { version = "1", features = ["derive"] }

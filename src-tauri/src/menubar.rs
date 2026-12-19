@@ -1,5 +1,5 @@
 //! The menu bar icon (a Mac) and the tray icon (Windows, Linux): what they show, worked out from what the page tells the
-//! app (window.brevduvaDesktop.setMenuBar). A line-for-line port of `src/menubar.ts`, with the same tests: the page sends
+//! app (window.brevduvaDesktop.setMenuBar). The page sends
 //! each Inbox's unread count and the meetings from now to the end of tomorrow, and the countdown is worked out here every
 //! minute, so the page needs no timer. Nothing here uses Tauri; main.rs draws it.
 

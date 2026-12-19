@@ -1,9 +1,6 @@
 import { useState } from "react";
 import { avatarColor, initials } from "./api.ts";
-import { Icon } from "./icons.tsx";
 import { useContactPhoto } from "./contactPhotos.ts";
-
-export const ThreadIcon = ({ size = 14 }: { size?: number }) => <Icon name="thread" size={size} />;
 
 export function Avatar({ name, address, small, className = "" }: { name: string; address: string; small?: boolean; className?: string }) {
   const label = name || address;

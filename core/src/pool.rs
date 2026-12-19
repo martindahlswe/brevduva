@@ -132,8 +132,8 @@ impl Core {
         self.pool.waiting.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
-    /// How many connections wait now (for tests and /api/sync/status).
-    #[allow(dead_code)]
+    /// How many connections wait now.
+    #[cfg(test)]
     pub(crate) fn imap_waiting(&self) -> usize {
         self.pool.waiting.lock().unwrap_or_else(|p| p.into_inner()).values().map(Vec::len).sum()
     }

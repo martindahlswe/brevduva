@@ -11,7 +11,6 @@ const DIRECT = "@direct";
 const TITLE: Record<ToKind, string> = { task: N_("Create a task"), event: N_("Create an event"), talk: N_("Share to Talk") };
 const pad = (n: number) => String(n).padStart(2, "0");
 const localDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const localTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 /** Turn a message into a task or an event, or share it to a Talk conversation, in `conn` (the message's account's Nextcloud). */
 export function ToNextcloud({ kind, message, conn, onDone, onClose }: { kind: ToKind; message: MessageFull; conn?: NcConn | null; onDone: (text: string, openUrl?: string) => void; onClose: () => void }) {
