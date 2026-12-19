@@ -1113,7 +1113,7 @@ fn build_window(app: &AppHandle) -> tauri::Result<()> {
         .disable_drag_drop_handler()
         .initialization_script(bridge_script())
         .initialization_script(page_memory(app))
-        // the update notice, drawn by Brevduva over the page (updater.rs, src/noticeview.ts)
+        // the update notice, drawn by Brevduva over the page (updater.rs, src-tauri/notice/view.ts)
         .initialization_script(include_str!("notice.js"))
         .initialization_script(splash_words())
         .on_navigation(move |url| allow_navigation(&nav, url))

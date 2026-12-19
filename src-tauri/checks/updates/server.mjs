@@ -12,7 +12,7 @@ const file = (v, name) => join(dir, `files-${v}`, name);
 createServer((req, res) => {
   console.log(req.method, req.url);
   if (req.url === "/repos/martindahlswe/brevduva/releases/latest") {
-    // this system's package for 0.11, by the names its updater looks for (src/update.ts pickAsset)
+    // this system's package for 0.11, by the names its updater looks for (src-tauri/notice/electron-update.ts pickAsset)
     const name = readdirSync(join(dir, `files-${apiVersion}`)).find((n) => /-mac\.zip$|-setup\.exe$|\.AppImage$/.test(n)), f = file(apiVersion, name);
     const digest = "sha256:" + createHash("sha256").update(readFileSync(f)).digest("hex");
     res.setHeader("content-type", "application/json");
