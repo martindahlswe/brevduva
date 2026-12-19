@@ -6,6 +6,12 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A message moved while offline is no longer lost when its folder is deleted elsewhere.** If you moved mail into a
+  folder while the server couldn't be reached, and that folder was deleted (for example in webmail) before Brevduva
+  reconnected, the message disappeared from Brevduva although the server still had it. It now stays where it was.
+
 ## [1.6.0] - 2026-12-19
 
 ### Added

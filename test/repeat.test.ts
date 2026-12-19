@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultForm, describe, describeRule, parseRule, simpleOf, toRule, type RepeatForm } from "../ui/src/repeat.ts";
+import { dayName, defaultForm, describe, describeRule, monthName, ordinal, parseRule, simpleOf, toRule, type RepeatForm } from "../ui/src/repeat.ts";
+import { setLangOverride } from "../ui/src/i18n.ts";
 
 /** The custom repeat dialog: RRULE to the form and back, and in words. */
 
@@ -69,4 +70,41 @@ test("forms to rules", () => {
   assert.equal(simpleOf({ ...defaultForm(tue), freq: "MONTHLY" }, tue), "monthly");
   assert.equal(simpleOf({ ...defaultForm(tue), days: ["MO", "TU"] }, tue), null);
   assert.equal(simpleOf({ ...defaultForm(tue), freq: "DAILY", end: "count" }, tue), null);
+});
+
+test("ordinals in English", () => {
+  assert.deepEqual([1, 2, 3, 4, 11, 12, 13, 21, 22, 23, -1].map(ordinal), ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "last"]);
+});
+
+test("in Swedish a rule is said the Swedish way", () => {
+  setLangOverride("sv");
+  try {
+    const rules: [string, Date, string][] = [
+      ["FREQ=DAILY", tue, "Varje dag"],
+      ["FREQ=DAILY;INTERVAL=2", tue, "Varannan dag"],
+      ["FREQ=DAILY;INTERVAL=3;COUNT=1", tue, "Var 3:e dag, en gång"],
+      ["FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE", tue, "Varannan vecka på måndag och onsdag"],
+      ["FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", tue, "Varje vardag"],
+      ["FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA,SU", tue, "Varje dag"],
+      ["FREQ=WEEKLY;INTERVAL=21;BYDAY=MO,WE,FR;COUNT=10", tue, "Var 21:a vecka på måndag, onsdag och fredag, 10 gånger"],
+      ["FREQ=WEEKLY;INTERVAL=11", tue, "Var 11:e vecka på tisdag"],
+      ["FREQ=MONTHLY", tue, "Varje månad den 13:e"],
+      ["FREQ=MONTHLY;INTERVAL=2;BYDAY=2TU", tue, "Varannan månad på den andra tisdagen"],
+      ["FREQ=MONTHLY;BYDAY=-1FR;UNTIL=20261231", fri, "Varje månad på den sista fredagen, till och med 31 december 2026"],
+      ["FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", fri, "Varje månad på den sista vardagen"],
+      ["FREQ=MONTHLY;BYMONTHDAY=-1", fri, "Varje månad på den sista dagen"],
+      ["FREQ=YEARLY", tue, "Varje år den 13 januari"],
+      ["FREQ=YEARLY;INTERVAL=2", tue, "Vartannat år den 13 januari"],
+      ["FREQ=YEARLY;INTERVAL=3;BYMONTH=1;BYDAY=2TU", tue, "Vart 3:e år på den andra tisdagen i januari"],
+    ];
+    for (const [rule, start, words] of rules) assert.equal(describeRule(rule, start), words, rule);
+    assert.equal(describeRule("FREQ=HOURLY", tue), "Anpassad upprepning");
+    assert.deepEqual([1, 2, 5, 6, -1].map(ordinal), ["första", "andra", "femte", "6:e", "sista"]);
+    assert.equal(dayName("MO"), "måndag");
+    assert.equal(monthName(0), "januari");
+  } finally {
+    setLangOverride(null);
+  }
+  assert.equal(dayName("MO"), "Monday");
+  assert.equal(monthName(11), "December");
 });

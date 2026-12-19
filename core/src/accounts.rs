@@ -766,4 +766,202 @@ mod tests {
             assert!(!valid_email(bad), "{bad}");
         }
     }
+
+    /// A server on this computer at a port where nothing answers: whatever is started in the background (the first
+    /// sync, IDLE) fails at once, without the network.
+    async fn nowhere() -> ServerInput {
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        ServerInput { host: "127.0.0.1".into(), port: port.into(), security: "none".into(), username: "me".into(), password: "pw".into() }
+    }
+
+    async fn local_account(core: &Core, email: &str) -> Account {
+        let s = nowhere().await;
+        core.add_account_now(AccountInput { name: "Work".into(), sender_name: None, email: email.into(), imap: s.clone(), smtp: s, sync_months: Some(6) }).await.unwrap()
+    }
+
+    fn issue_paths(r: Result<impl std::fmt::Debug, Error>) -> Vec<String> {
+        match r {
+            Err(Error::Invalid(issues)) => issues.into_iter().map(|i| i.path.join(".")).collect(),
+            other => panic!("not invalid: {other:?}"),
+        }
+    }
+
+    fn emails(list: &[Identity]) -> Vec<(String, bool)> {
+        list.iter().map(|i| (i.email.clone(), i.is_default)).collect()
+    }
+
+    #[tokio::test]
+    async fn an_account_is_checked_before_it_is_added_and_twenty_is_the_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let bad = ServerInput { host: String::new(), port: 0, security: "ssl".into(), username: String::new(), password: String::new() };
+        let r = core.add_account_now(AccountInput { name: String::new(), sender_name: Some(String::new()), email: "me".into(), imap: bad.clone(), smtp: bad, sync_months: Some(601) }).await;
+        assert_eq!(
+            issue_paths(r),
+            [
+                "name", "senderName", "email", "imap.host", "imap.port", "imap.security", "imap.username", "imap.password", "smtp.host", "smtp.port",
+                "smtp.security", "smtp.username", "smtp.password", "syncMonths"
+            ]
+        );
+        let first = local_account(&core, "me0@example.test").await;
+        // without a sender name, the account's name is the sender's
+        assert_eq!((first.identities[0].name.as_str(), first.imap.security.as_str()), ("Work", "none"));
+        for n in 1..MAX_ACCOUNTS {
+            local_account(&core, &format!("me{n}@example.test")).await;
+        }
+        let s = nowhere().await;
+        let r = core.add_account_now(AccountInput { name: "One more".into(), sender_name: None, email: "more@example.test".into(), imap: s.clone(), smtp: s, sync_months: None }).await;
+        assert!(matches!(r, Err(Error::Refused(Refusal::Conflict, _))));
+        assert_eq!(core.accounts().await.unwrap().len(), MAX_ACCOUNTS as usize);
+    }
+
+    /// The account's address is also one of its sender addresses: when it changes, the sender address follows, or
+    /// is folded into one that already has the new address, or is added.
+    #[tokio::test]
+    async fn the_sender_addresses_follow_a_new_account_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let a = local_account(&core, "me@example.test").await;
+        let (imap, smtp) = (a.imap.clone(), a.smtp.clone());
+        let same = |s: &ServerSummary| ServerInput { host: s.host.clone(), port: s.port, security: s.security.clone(), username: s.username.clone(), password: String::new() };
+        let update = |email: &str| AccountUpdate { name: "Work".into(), email: email.into(), imap: same(&imap), smtp: same(&smtp) };
+        core.add_identity(&a.id, IdentityInput { name: Some("Alias".into()), email: Some("alias@example.test".into()), ..Default::default() }).await.unwrap();
+
+        // to an address that is a sender address already: the old one goes, and the other becomes the default
+        let u = core.update_account(&a.id, update("ALIAS@example.test")).await.unwrap();
+        assert_eq!(emails(&u.account.identities), [("alias@example.test".into(), true)]);
+        // from an address that is no sender address (any more) to a new one: added, not the default
+        let alias = u.account.identities[0].id.clone();
+        core.update_identity(&a.id, &alias, IdentityInput { email: Some("other@example.test".into()), ..Default::default() }).await.unwrap();
+        let u = core.update_account(&a.id, update("new@example.test")).await.unwrap();
+        assert_eq!(emails(&u.account.identities), [("other@example.test".into(), true), ("new@example.test".into(), false)]);
+        // from such an address to one that is a sender address: nothing to do
+        let new = u.account.identities[1].id.clone();
+        core.update_identity(&a.id, &new, IdentityInput { email: Some("third@example.test".into()), ..Default::default() }).await.unwrap();
+        let u = core.update_account(&a.id, update("other@example.test")).await.unwrap();
+        assert_eq!(emails(&u.account.identities), [("other@example.test".into(), true), ("third@example.test".into(), false)]);
+        assert!(!u.resynced);
+
+        // a new outgoing server needs its password; an account that isn't there, or a form that isn't right, is refused
+        let mut moved = update("other@example.test");
+        moved.smtp.host = "localhost".into();
+        let r = core.update_account(&a.id, moved).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("outgoing")), "{r:?}");
+        assert!(matches!(core.update_account("00000000-0000-4000-8000-000000000000", update("x@example.test")).await, Err(Error::Refused(Refusal::NotFound, _))));
+        assert_eq!(issue_paths(core.update_account(&a.id, AccountUpdate { name: String::new(), ..update("nope") }).await), ["name", "email"]);
+    }
+
+    /// Another IMAP server or login is another mailbox: the mirror of the old one goes (and is synced again). A filter
+    /// login of its own saved without a server stays with the server it was for.
+    #[tokio::test]
+    async fn another_mail_server_means_another_mirror() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let a = local_account(&core, "me@example.test").await;
+        let id = a.id.clone();
+        core.read(move |c| {
+            c.execute("insert into folders (account_id, path, name) values (?1, 'INBOX', 'INBOX')", [&id])?;
+            c.execute("insert into sieve_settings (account_id, host, username, password_enc) values (?1, '', 'filters', 'sealed')", [&id])
+        })
+        .await
+        .unwrap();
+        let server = |host: &str, user: &str, pw: &str| ServerInput { host: host.into(), port: a.imap.port, security: "none".into(), username: user.into(), password: pw.into() };
+        let smtp = server("127.0.0.1", "me", "");
+        // the same server in other letters, with a new password: the same mailbox
+        let u = core.update_account(&a.id, AccountUpdate { name: "Work".into(), email: "me@example.test".into(), imap: server("127.0.0.1", "ME", "new"), smtp: smtp.clone() }).await.unwrap();
+        assert!(!u.resynced);
+        assert_eq!(core.account_servers(&a.id).await.unwrap().0.password, "new");
+        let u = core.update_account(&a.id, AccountUpdate { name: "Work".into(), email: "me@example.test".into(), imap: server("localhost", "me", "pw2"), smtp }).await.unwrap();
+        assert!(u.resynced);
+        let id = a.id.clone();
+        let (host, kept): (String, i64) = core
+            .read(move |c| Ok((c.query_row("select host from sieve_settings where account_id = ?1", [&id], |r| r.get(0))?, c.query_row("select count(*) from folders where account_id = ?1", [&id], |r| r.get(0))?)))
+            .await
+            .unwrap();
+        assert_eq!((host.as_str(), kept), ("127.0.0.1", 0));
+    }
+
+    /// Removing an account forgets what is kept of it in the settings too; other accounts' stay.
+    #[tokio::test]
+    async fn a_removed_account_leaves_no_settings_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (a, b) = (local_account(&core, "a@example.test").await, local_account(&core, "b@example.test").await);
+        let keys = |id: &str| {
+            [crate::sync::prefix_key(id), crate::filters_nc::route_key(id), crate::filters_nc::nc_account_key(id), format!("sieve-via:{id}"), crate::reading::offline_key(id)]
+        };
+        let all: Vec<String> = keys(&a.id).into_iter().chain(keys(&b.id)).collect();
+        core.read(move |c| {
+            for k in &all {
+                c.execute("insert into settings (key, value) values (?1, 'x')", [k])?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        core.remove_account(&a.id).await.unwrap();
+        // already gone: nothing to do
+        core.remove_account(&a.id).await.unwrap();
+        let left: Vec<String> = core.read(|c| c.prepare("select key from settings order by key")?.query_map([], |r| r.get(0))?.collect()).await.unwrap();
+        let mut want = keys(&b.id).to_vec();
+        want.sort();
+        let left: Vec<String> = left.into_iter().filter(|k| want.contains(k) || k.contains(&a.id)).collect();
+        assert_eq!(left, want);
+        assert_eq!(core.accounts().await.unwrap().iter().map(|x| x.email.as_str()).collect::<Vec<_>>(), ["b@example.test"]);
+    }
+
+    /// Testing servers when editing: a blank password is the stored one, but only for the server and login it was
+    /// entered for.
+    #[tokio::test]
+    async fn a_stored_password_is_tested_only_with_its_own_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let a = local_account(&core, "me@example.test").await;
+        let blank = |s: &ServerSummary| ServerInput { host: s.host.clone(), port: s.port, security: s.security.clone(), username: s.username.clone(), password: String::new() };
+        let t = |account_id: Option<&str>, imap: ServerInput| TestInput { account_id: account_id.map(String::from), imap, smtp: blank(&a.smtp) };
+        assert_eq!(issue_paths(core.test_servers(t(Some("nope"), blank(&a.imap))).await), ["accountId"]);
+        assert!(matches!(core.test_servers(t(None, blank(&a.imap))).await, Err(Error::Refused(Refusal::BadInput, _))));
+        let elsewhere = ServerInput { host: "localhost".into(), ..blank(&a.imap) };
+        assert!(matches!(core.test_servers(t(Some(&a.id), elsewhere)).await, Err(Error::Refused(Refusal::BadInput, _))));
+        // the stored ones: tried (here nothing answers, which is what the result says)
+        let r = core.test_servers(t(Some(&a.id), blank(&a.imap))).await.unwrap();
+        assert!(serde_json::to_string(&r).unwrap().contains("false"));
+    }
+
+    /// Sender addresses: what is required, where sent mail goes, and that the account keeps a default.
+    #[tokio::test]
+    async fn sender_addresses_are_checked_and_one_stays_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let a = local_account(&core, "me@example.test").await;
+        let id = a.id.clone();
+        core.read(move |c| c.execute("insert into folders (account_id, path, name) values (?1, 'Shared/team/Sent', 'Sent')", [&id])).await.unwrap();
+        assert_eq!(issue_paths(core.add_identity(&a.id, IdentityInput::default()).await), ["name", "email"]);
+        let long = IdentityInput {
+            name: Some("A".into()),
+            email: Some("a@example.test".into()),
+            signature_html: Some("x".repeat(400_001)),
+            signature_text: Some("x".repeat(20_001)),
+            reply_to: Some("not an address".into()),
+            ..Default::default()
+        };
+        assert_eq!(issue_paths(core.add_identity(&a.id, long).await), ["signatureHtml", "signatureText", "replyTo"]);
+        let team = |sent: &str| IdentityInput { name: Some("Team".into()), email: Some("team@example.test".into()), sent_folder: Some(sent.into()), shared_root: Some("Shared/team".into()), ..Default::default() };
+        assert!(matches!(core.add_identity("00000000-0000-4000-8000-000000000000", team("")).await, Err(Error::Refused(Refusal::NotFound, _))));
+        assert!(matches!(core.add_identity(&a.id, team("Nowhere")).await, Err(Error::Refused(Refusal::BadInput, _))));
+        let t = core.add_identity(&a.id, team("Shared/team/Sent")).await.unwrap();
+        assert_eq!((t.sent_folder.as_deref(), t.is_default), (Some("Shared/team/Sent"), false));
+        // back to your own Sent
+        let t = core.update_identity(&a.id, &t.id, IdentityInput { sent_folder: Some(String::new()), reply_to: Some("desk@example.test".into()), ..Default::default() }).await.unwrap();
+        assert_eq!((t.sent_folder, t.reply_to.as_str()), (None, "desk@example.test"));
+        let taken = IdentityInput { email: Some("ME@example.test".into()), ..Default::default() };
+        assert!(matches!(core.update_identity(&a.id, &t.id, taken).await, Err(Error::Refused(Refusal::Conflict, _))));
+        assert!(matches!(core.update_identity(&a.id, "nope", IdentityInput::default()).await, Err(Error::Refused(Refusal::NotFound, _))));
+        assert_eq!(issue_paths(core.update_identity(&a.id, &t.id, IdentityInput { name: Some(String::new()), ..Default::default() }).await), ["name"]);
+
+        // the default removed: the next oldest takes its place
+        core.remove_identity(&a.id, &a.identities[0].id).await.unwrap();
+        assert_eq!(emails(&core.identities(&a.id).await.unwrap()), [("team@example.test".into(), true)]);
+        assert!(matches!(core.remove_identity(&a.id, "nope").await, Err(Error::Refused(Refusal::NotFound, _))));
+    }
 }

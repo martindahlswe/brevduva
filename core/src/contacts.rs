@@ -1415,4 +1415,285 @@ mod tests {
         core.update_card(&id, json!({ "etag": "\"v2\"", "name": "Phone Name, edited" })).await.unwrap();
         assert_eq!(puts.load(Ordering::SeqCst), 1);
     }
+
+    use crate::fake_dav::{ACCOUNT, core_with_books, fake_dav, vcard};
+
+    fn refused_as<T: std::fmt::Debug>(r: &Result<T, Error>, why: Refusal) -> bool {
+        matches!(r, Err(Error::Refused(w, _)) if *w == why)
+    }
+
+    async fn count(core: &Core, sql: &'static str) -> i64 {
+        core.read(move |c| c.query_row(sql, [], |r| r.get(0))).await.unwrap()
+    }
+
+    /// The names in the copy, in order.
+    async fn copied(core: &Core) -> Vec<String> {
+        core.read(|c| c.prepare("select name from dav_contacts order by name")?.query_map([], |r| r.get(0))?.collect()).await.unwrap()
+    }
+
+    /// Connecting a server finds its address books (by discovery) and copies their cards; the connection can be
+    /// renamed, given a new password (tried on the server first), refreshed when the server changed, and removed.
+    #[tokio::test]
+    async fn a_server_connected_has_its_address_books_kept_and_their_cards_copied() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false), ("/books/company/", "Company", true)]).await;
+        dav.put("/books/friends/anna.vcf", &vcard("anna", "FN:Anna Berg\r\nEMAIL:anna@example.test\r\n"));
+        dav.put("/books/company/desk.vcf", &vcard("desk", "FN:Help Desk\r\nEMAIL:help@example.test\r\n"));
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        assert!(refused_as(&core.add_dav_account(json!({ "url": dav.base(), "username": "me" })).await, Refusal::BadInput));
+        assert!(matches!(core.add_dav_account(json!({ "url": 5 })).await, Err(Error::Invalid(_))));
+
+        let a = core.add_dav_account(json!({ "url": dav.base(), "username": "me", "password": "pw" })).await.unwrap();
+        assert_eq!(a["name"], "127.0.0.1");
+        assert_eq!(a["calendars"], json!([]));
+        let books: Vec<(String, bool, i64)> = a["addressBooks"].as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap().to_string(), b["enabled"].as_bool().unwrap(), b["contacts"].as_i64().unwrap())).collect();
+        assert_eq!(books, [("Company".into(), true, 1), ("Friends".into(), true, 1)]);
+        let listed = core.address_books().await.unwrap();
+        assert_eq!(listed.as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["readOnly"].as_bool().unwrap())).collect::<Vec<_>>(), [("Company", true), ("Friends", false)]);
+        // the same server and user once only
+        assert!(refused_as(&core.add_dav_account(json!({ "url": dav.base(), "username": "me", "password": "pw" })).await, Refusal::Conflict));
+
+        let id = a["id"].as_str().unwrap().to_string();
+        let changed = core.update_dav_account(&id, json!({ "name": " Home ", "password": "new" })).await.unwrap();
+        assert_eq!(changed["name"], "Home");
+        let i2 = id.clone();
+        let enc: String = core.read(move |c| c.query_row("select password_enc from dav_accounts where id = ?1", [i2], |r| r.get(0))).await.unwrap();
+        assert_eq!(core.secrets.open(&enc).unwrap(), "new");
+        assert!(matches!(core.update_dav_account(&id, json!({ "name": "" })).await, Err(Error::Invalid(_))));
+        assert!(refused_as(&core.update_dav_account("not-an-id", json!({})).await, Refusal::NotFound));
+
+        // on the server: a card added, a book gone
+        dav.put("/books/friends/bo.vcf", &vcard("bo", "FN:Bo Ek\r\nEMAIL:bo@example.test\r\n"));
+        dav.with(|s| s.books.retain(|b| b.1 != "Company"));
+        let r = core.refresh_dav_account(&id).await.unwrap();
+        assert_eq!(r["synced"], 2);
+        assert_eq!(r["addressBooks"].as_array().unwrap().len(), 1);
+        assert_eq!(copied(&core).await, ["Anna Berg", "Bo Ek"]);
+
+        core.remove_dav_account(&id).await.unwrap();
+        assert_eq!(core.dav_accounts().await.unwrap(), json!([]));
+        assert_eq!(count(&core, "select count(*) from dav_contacts").await, 0);
+        assert!(refused_as(&core.remove_dav_account(&id).await, Refusal::NotFound));
+    }
+
+    /// A book whose state (CTag) is as at its last sync isn't read again; otherwise only the cards whose ETag changed
+    /// are fetched, those gone are removed, and a server without multiget is read in one request. A book that can't
+    /// be read keeps its copy and says why.
+    #[tokio::test]
+    async fn a_book_is_read_again_only_where_it_changed() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false)]).await;
+        dav.put("/books/friends/anna.vcf", &vcard("anna", "FN:Anna Berg\r\n"));
+        dav.put("/books/friends/bo.vcf", &vcard("bo", "FN:Bo Ek\r\n"));
+        let (_dir, core, _) = core_with_books(&dav).await;
+        let a = core.dav_account(ACCOUNT).await.unwrap();
+        assert_eq!(core.sync_contacts(&a, false).await.unwrap(), 2);
+        let reports = dav.sent("REPORT").len();
+        assert_eq!(core.sync_contacts(&a, false).await.unwrap(), 2);
+        assert_eq!(dav.sent("REPORT").len(), reports, "nothing changed: nothing fetched");
+
+        dav.put("/books/friends/bo.vcf", &vcard("bo", "FN:Bo Lind\r\n"));
+        dav.with(|s| s.cards.remove("/books/friends/anna.vcf"));
+        assert_eq!(core.sync_contacts(&a, false).await.unwrap(), 1);
+        assert_eq!(copied(&core).await, ["Bo Lind"]);
+
+        dav.with(|s| s.multiget = false);
+        dav.put("/books/friends/carl.vcf", &vcard("carl", "FN:Carl Ek\r\n"));
+        assert_eq!(core.sync_contacts(&a, false).await.unwrap(), 2);
+        assert_eq!(copied(&core).await, ["Bo Lind", "Carl Ek"]);
+
+        dav.put("/books/friends/dana.vcf", &vcard("dana", "FN:Dana\r\n"));
+        dav.with(|s| s.fail.extend([("PROPFIND", 500), ("PROPFIND", 500)]));
+        assert!(refused_as(&core.sync_contacts(&a, false).await, Refusal::Unavailable));
+        assert_eq!(copied(&core).await, ["Bo Lind", "Carl Ek"]);
+        let error: Option<String> = core.read(|c| c.query_row("select last_error from dav_collections", [], |r| r.get(0))).await.unwrap();
+        assert!(error.is_some_and(|e| e.contains("500")));
+        // refreshed on request, with the error said per connection
+        dav.with(|s| s.fail.extend([("PROPFIND", 500), ("PROPFIND", 500)]));
+        let all = core.address_cards(true).await.unwrap();
+        assert_eq!(all["errors"].as_array().unwrap().len(), 1);
+        let all = core.address_cards(true).await.unwrap();
+        assert_eq!((all["errors"].as_array().unwrap().len(), all["cards"].as_array().unwrap().len()), (0, 3));
+    }
+
+    /// A card is created only where nothing is (If-None-Match), changed only as the version opened (If-Match) and
+    /// deleted only as the version known: what another app changed meanwhile is never overwritten or deleted unseen.
+    #[tokio::test]
+    async fn a_contact_is_added_edited_and_deleted_only_as_the_version_known() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false)]).await;
+        let (_dir, core, books) = core_with_books(&dav).await;
+        let made = core
+            .add_card(json!({ "bookId": books[0], "name": "Anna Berg", "emails": [{ "type": "work", "value": "anna@example.test" }], "categories": ["Family"] }))
+            .await
+            .unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        assert!(dav.sent("PUT")[0].ends_with("if-none-match=*"));
+        let path = dav.with(|s| s.cards.keys().next().unwrap().clone());
+        let card = core.address_card(&id).await.unwrap();
+        assert_eq!((card["name"].as_str(), card["emails"][0]["value"].as_str(), card["categories"].clone()), (Some("Anna Berg"), Some("anna@example.test"), json!(["Family"])));
+        let etag = card["etag"].as_str().unwrap().to_string();
+
+        core.update_card(&id, json!({ "etag": etag, "name": "Anna Ek", "emails": [{ "type": "work", "value": "anna@example.test" }] })).await.unwrap();
+        assert!(dav.sent("PUT")[1].ends_with(&format!("if-match={etag}")));
+        assert!(dav.card(&path).unwrap().contains("FN:Anna Ek"));
+        assert_eq!(copied(&core).await, ["Anna Ek"]);
+
+        // changed in another app meanwhile: refused, and the copy is now the server's
+        let stale = core.address_card(&id).await.unwrap()["etag"].as_str().unwrap().to_string();
+        dav.put(&path, &vcard(card["uid"].as_str().unwrap(), "FN:Anna Elsewhere\r\n"));
+        let r = core.update_card(&id, json!({ "etag": stale, "name": "Anna Mine" })).await;
+        assert!(refused_as(&r, Refusal::Conflict), "{r:?}");
+        assert_eq!(dav.sent("PUT").len(), 2);
+        assert_eq!(core.address_card(&id).await.unwrap()["name"], "Anna Elsewhere");
+
+        // and deleted only as known
+        dav.put(&path, &vcard("x", "FN:Anna Again\r\n"));
+        assert!(refused_as(&core.remove_card(&id).await, Refusal::Conflict));
+        assert!(dav.card(&path).is_some());
+        let a = core.dav_account(ACCOUNT).await.unwrap();
+        core.sync_contacts(&a, false).await.unwrap();
+        core.remove_card(&id).await.unwrap();
+        assert!(dav.card(&path).is_none() && copied(&core).await.is_empty());
+        let deleted = dav.sent("DELETE");
+        assert!(deleted.last().unwrap().contains("if-match="));
+        // gone from the server too: said so
+        assert!(refused_as(&core.address_card(&id).await, Refusal::NotFound));
+        assert!(refused_as(&core.update_card(&id, json!({ "name": "A" })).await, Refusal::NotFound));
+        // a copy without its ETag asks the server for it before deleting
+        let again = core.add_card(json!({ "bookId": books[0], "name": "Bo" })).await.unwrap()["id"].as_str().unwrap().to_string();
+        core.read(|c| c.execute("update dav_contacts set etag = ''", [])).await.unwrap();
+        core.remove_card(&again).await.unwrap();
+        assert!(dav.sent("DELETE").last().unwrap().contains("if-match=\""));
+    }
+
+    /// What a card needs, and where it may go, is checked before the server is asked.
+    #[tokio::test]
+    async fn a_contact_is_checked_before_the_server_is_asked() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false), ("/books/company/", "Company", true)]).await;
+        let (_dir, core, books) = core_with_books(&dav).await;
+        let (friends, company) = (books[0].as_str(), books[1].as_str());
+        assert_eq!(
+            core.add_card(json!({ "bookId": friends, "note": "no name" })).await.unwrap_err().to_string(),
+            "Give the contact a name, an email address or a phone number."
+        );
+        for input in [
+            json!({ "name": "A" }),
+            json!({ "bookId": friends, "name": "A", "emails": "a@example.test" }),
+            json!({ "bookId": friends, "name": "A", "emails": [{ "type": "home" }] }),
+            json!({ "bookId": friends, "name": "A", "photo": "data:text/plain;base64,AAAA" }),
+            json!({ "bookId": friends, "name": "A", "photo": 1 }),
+            json!({ "bookId": friends, "name": "x".repeat(501) }),
+        ] {
+            assert!(matches!(core.add_card(input.clone()).await, Err(Error::Invalid(_))), "{input}");
+        }
+        assert!(refused_as(&core.add_card(json!({ "bookId": company, "name": "A" })).await, Refusal::Forbidden));
+        assert!(refused_as(&core.add_card(json!({ "bookId": "00000000-0000-4000-8000-000000000099", "name": "A" })).await, Refusal::NotFound));
+        // an id that leads out of its book, or isn't one
+        let outside = card_id(friends, &dav.url("/books/friends/"), &dav.url("/books/company/x.vcf"));
+        assert!(refused_as(&core.address_card(&outside).await, Refusal::NotFound));
+        assert!(refused_as(&core.remove_card("garbage").await, Refusal::NotFound));
+        // a book switched off: its copy goes, and it takes no cards
+        assert!(matches!(core.update_collection(friends, json!({ "color": "red" })).await, Err(Error::Invalid(_))));
+        core.update_collection(friends, json!({ "enabled": false })).await.unwrap();
+        assert!(refused_as(&core.add_card(json!({ "bookId": friends, "name": "A" })).await, Refusal::BadInput));
+        assert!(dav.sent("PUT").is_empty());
+        // a connection made through a Nextcloud that's no longer connected
+        core.update_collection(friends, json!({ "enabled": true })).await.unwrap();
+        core.read(|c| c.execute("update dav_accounts set use_nextcloud = 1", [])).await.unwrap();
+        let r = core.add_card(json!({ "bookId": friends, "name": "A" })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("Connect Nextcloud again")), "{r:?}");
+    }
+
+    /// A contact's groups are its CATEGORIES, changed on the card as the server has it: a change made elsewhere
+    /// between reading and writing is read again and the change made once more; a second clash is refused. Group
+    /// cards (Apple's) name their members by UID, from books of the same server.
+    #[tokio::test]
+    async fn groups_are_categories_or_group_cards() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false)]).await;
+        dav.put("/books/friends/anna.vcf", &vcard("anna", "FN:Anna Berg\r\nEMAIL:anna@example.test\r\n"));
+        dav.put("/books/friends/bo.vcf", &vcard("bo", "FN:Bo Ek\r\nEMAIL:bo@example.test\r\n"));
+        dav.put("/books/friends/nouid.vcf", "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:No Uid\r\nEND:VCARD\r\n");
+        let (_dir, core, books) = core_with_books(&dav).await;
+        let friends = books[0].clone();
+        core.sync_contacts(&core.dav_account(ACCOUNT).await.unwrap(), false).await.unwrap();
+        let book_url = dav.url("/books/friends/");
+        let id = |n: &str| card_id(&friends, &book_url, &dav.url(&format!("/books/friends/{n}.vcf")));
+        let (anna, bo) = (id("anna"), id("bo"));
+
+        assert_eq!(core.card_groups(&anna, json!({ "add": ["Family"] })).await.unwrap()["categories"], json!(["Family"]));
+        dav.with(|s| s.fail.push(("PUT", 412)));
+        let both = core.card_groups(&anna, json!({ "add": ["Climbing"] })).await.unwrap();
+        assert_eq!(both["categories"], json!(["Family", "Climbing"]));
+        dav.with(|s| s.fail.extend([("PUT", 412), ("PUT", 412)]));
+        assert!(refused_as(&core.card_groups(&anna, json!({ "add": ["Chess"] })).await, Refusal::Conflict));
+        assert!(refused_as(&core.card_groups(&anna, json!({ "add": [" "] })).await, Refusal::BadInput));
+        // nothing to change: nothing written
+        let puts = dav.sent("PUT").len();
+        core.card_groups(&anna, json!({ "remove": ["Chess"] })).await.unwrap();
+        assert_eq!(dav.sent("PUT").len(), puts);
+        let found = core.find_groups(Some("fam")).await.unwrap();
+        assert_eq!(found, json!([{ "name": "Family", "book": "", "members": [{ "name": "Anna Berg", "email": "anna@example.test" }], "skipped": 0 }]));
+        assert_eq!(core.find_groups(Some(" ")).await.unwrap(), json!([]));
+
+        let team = core.add_group(json!({ "bookId": friends, "name": "Team", "members": [anna] })).await.unwrap()["id"].as_str().unwrap().to_string();
+        core.update_group(&team, json!({ "add": [bo], "name": "Crew" })).await.unwrap();
+        let g = core.address_cards(false).await.unwrap()["groups"][0].clone();
+        assert_eq!((g["name"].clone(), g["members"].clone()), (json!("Crew"), json!([anna, bo])));
+        core.update_group(&team, json!({ "remove": [anna] })).await.unwrap();
+        assert_eq!(core.address_cards(false).await.unwrap()["groups"][0]["members"], json!([bo]));
+        let crew = core.find_groups(Some("crew")).await.unwrap();
+        assert_eq!(crew[0]["members"], json!([{ "name": "Bo Ek", "email": "bo@example.test" }]));
+        assert!(refused_as(&core.card_groups(&team, json!({ "add": ["X"] })).await, Refusal::BadInput));
+        assert!(refused_as(&core.update_group(&team, json!({ "name": "  " })).await, Refusal::BadInput));
+        assert!(refused_as(&core.add_group(json!({ "bookId": friends, "name": " " })).await, Refusal::BadInput));
+        assert!(matches!(core.add_group(json!({ "name": "A" })).await, Err(Error::Invalid(_))));
+        let r = core.add_group(json!({ "bookId": friends, "name": "A", "members": [id("nouid")] })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("no UID")), "{r:?}");
+        assert!(refused_as(&core.add_group(json!({ "bookId": friends, "name": "A", "members": [id("gone")] })).await, Refusal::NotFound));
+        // a member from another server's book
+        core.read(|c| {
+            c.execute_batch(
+                "insert into dav_accounts (id, name, base_url, created_at) values ('other', 'Other', 'https://dav.example.test/', 1);
+                 insert into dav_collections (id, dav_account_id, kind, url, name, enabled) values ('00000000-0000-4000-8000-000000000077', 'other', 'addressbook', 'https://dav.example.test/b/', 'B', 1);",
+            )
+        })
+        .await
+        .unwrap();
+        let far = card_id("00000000-0000-4000-8000-000000000077", "https://dav.example.test/b/", "https://dav.example.test/b/x.vcf");
+        let r = core.update_group(&team, json!({ "add": [far] })).await;
+        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("its own server")), "{r:?}");
+    }
+
+    /// Recipient suggestions: the address books first, then the people you wrote with, each address once, never
+    /// your own.
+    #[tokio::test]
+    async fn suggestions_come_from_the_address_books_first_then_from_mail() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false)]).await;
+        dav.put("/books/friends/anna.vcf", &vcard("anna", "FN:Anna Berg\r\nEMAIL:anna@example.test\r\nORG:Annex\r\n"));
+        let (_dir, core, _) = core_with_books(&dav).await;
+        core.sync_contacts(&core.dav_account(ACCOUNT).await.unwrap(), false).await.unwrap();
+        core.read(|c| {
+            c.execute_batch(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'annette@example.test', 'h', 1, 'none', 'u', 'x', 'h', 1, 'none', 'u', 'x', 0);
+                 insert into identities (id, account_id, name, email, is_default, created_at) values ('i', 'a', 'Me', 'annette@example.test', 1, 0);
+                 insert into contacts (account_id, email, name, to_count, from_count, last_date) values
+                   ('a', 'anna@example.test', 'Anna from mail', 1, 0, 1), ('a', 'annika@example.test', 'Annika', 3, 0, 2),
+                   ('a', 'annette@example.test', 'Me', 9, 9, 3);",
+            )
+        })
+        .await
+        .unwrap();
+        let found = core.contacts(Some(" ANN"), None, None).await.unwrap();
+        assert_eq!(
+            found,
+            json!([{ "email": "anna@example.test", "name": "Anna Berg", "sentTo": 0, "source": "contacts" }, { "email": "annika@example.test", "name": "Annika", "sentTo": 3, "source": "mail" }])
+        );
+        assert_eq!(core.contacts(Some("ann"), Some("1"), None).await.unwrap().as_array().unwrap().len(), 1);
+        // a limit that isn't a number is none; NaN is 20, as in NCMail
+        assert_eq!(core.contacts(Some("ann"), Some("many"), None).await.unwrap(), json!([]));
+        assert_eq!(core.contacts(Some("ann"), Some("NaN"), None).await.unwrap().as_array().unwrap().len(), 2);
+        assert_eq!(core.contacts(Some("ann"), None, Some("other")).await.unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(core.contacts(None, None, None).await.unwrap(), json!([]));
+    }
 }

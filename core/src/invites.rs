@@ -1709,3 +1709,334 @@ mod tests {
         assert_eq!(left, 0);
     }
 }
+
+/// Invitations put into a calendar on a CalDAV server that runs in the test (on 127.0.0.1, its objects in memory), as
+/// they come by mail: requests, changes, cancellations, answers and counter-proposals, and the queue of new mail that
+/// [`Core::process_invites`] works through with a mail server that runs in the test too.
+#[cfg(test)]
+mod importing {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    /// The calendar's objects by path: their text and ETag.
+    type Objects = Arc<Mutex<HashMap<String, (String, u32)>>>;
+
+    /// A CalDAV server with one calendar: OPTIONS (no scheduling of its own), GET, PUT with If-Match and If-None-Match,
+    /// and an empty answer to REPORT. Each answer closes the connection.
+    async fn fake_caldav() -> (u16, Objects) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let objects: Objects = Arc::default();
+        let store = objects.clone();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let store = store.clone();
+                tokio::spawn(async move {
+                    let mut io = BufReader::new(tcp);
+                    let mut head = Vec::new();
+                    let mut line = String::new();
+                    while io.read_line(&mut line).await.unwrap_or(0) > 0 && line != "\r\n" {
+                        head.push(line.trim_end().to_string());
+                        line.clear();
+                    }
+                    let Some((method, path)) = head.first().and_then(|l| l.split_once(' ')).map(|(m, rest)| (m.to_string(), rest.split(' ').next().unwrap_or_default().to_string())) else { return };
+                    let header = |name: &str| head.iter().find_map(|h| h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_string()));
+                    let mut body = vec![0u8; header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0)];
+                    let _ = io.read_exact(&mut body).await;
+                    let (status, extra, text) = {
+                        let mut objects = store.lock().unwrap();
+                        match method.as_str() {
+                            "OPTIONS" => ("200 OK", "DAV: 1, 2, 3, calendar-access\r\n".to_string(), String::new()),
+                            "GET" => match objects.get(&path) {
+                                Some((data, tag)) => ("200 OK", format!("ETag: \"{tag}\"\r\nContent-Type: text/calendar\r\n"), data.clone()),
+                                None => ("404 Not Found", String::new(), String::new()),
+                            },
+                            "PUT" => {
+                                let current = objects.get(&path).map(|o| format!("\"{}\"", o.1));
+                                let conflict = (header("if-none-match").is_some() && current.is_some()) || header("if-match").is_some_and(|m| Some(m) != current);
+                                if conflict {
+                                    ("412 Precondition Failed", String::new(), String::new())
+                                } else {
+                                    let tag = objects.get(&path).map(|o| o.1 + 1).unwrap_or(1);
+                                    objects.insert(path, (String::from_utf8_lossy(&body).into_owned(), tag));
+                                    ("201 Created", format!("ETag: \"{tag}\"\r\n"), String::new())
+                                }
+                            }
+                            "REPORT" => ("207 Multi-Status", "Content-Type: application/xml\r\n".into(), r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>"#.into()),
+                            _ => ("405 Method Not Allowed", String::new(), String::new()),
+                        }
+                    };
+                    let answer = format!("HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                    let _ = io.get_mut().write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        (port, objects)
+    }
+
+    /// A mail server with one message (UID 5) in INBOX, whose source is `raw`.
+    async fn fake_imap(raw: Vec<u8>) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let raw = raw.clone();
+                tokio::spawn(async move {
+                    let mut io = BufReader::new(tcp);
+                    io.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
+                    let mut line = String::new();
+                    while io.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        let (tag, rest) = line.trim_end().split_once(' ').unwrap_or(("*", ""));
+                        let (tag, rest) = (tag.to_string(), rest.to_ascii_uppercase());
+                        let answer = if rest.starts_with("CAPABILITY") {
+                            format!("* CAPABILITY IMAP4rev1\r\n{tag} OK done\r\n").into_bytes()
+                        } else if rest.starts_with("UID FETCH 5 ") {
+                            [format!("* 1 FETCH (UID 5 BODY[] {{{}}}\r\n", raw.len()).as_bytes(), &raw, format!(")\r\n{tag} OK done\r\n").as_bytes()].concat()
+                        } else if rest.starts_with("LOGOUT") {
+                            format!("* BYE\r\n{tag} OK bye\r\n").into_bytes()
+                        } else {
+                            format!("{tag} OK done\r\n").into_bytes()
+                        };
+                        if io.get_mut().write_all(&answer).await.is_err() {
+                            break;
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    const CAL: &str = "/remote.php/dav/calendars/me/invitations/";
+
+    /// A Core with one mail account (me@example.test, its mail server on `imap_port`) whose invitations go to the
+    /// calendar on the fake CalDAV server, with its own saved password.
+    async fn core_with_calendar(dav_port: u16, imap_port: u16) -> (tempfile::TempDir, Core) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let pw = core.secrets.seal("pw").unwrap();
+        let base = format!("http://127.0.0.1:{dav_port}");
+        core.read(move |c| {
+            c.execute(
+                "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                   smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                 values ('a', 'Me', 'me@example.test', '127.0.0.1', ?1, 'none', 'me', ?2, '127.0.0.1', 1, 'none', 'me', ?2, 0)",
+                params![imap_port, pw],
+            )?;
+            c.execute("insert into identities (id, account_id, name, email, is_default, created_at) values ('i', 'a', 'Me', 'me@example.test', 1, 0)", [])?;
+            c.execute(
+                "insert into calendar_links (account_id, base_url, username, password_enc, calendar_href, calendar_name, auto_import, created_at)
+                 values ('a', ?1, 'me', ?2, ?3, 'Invitations', 1, 0)",
+                params![base, pw, format!("{base}{CAL}")],
+            )
+        })
+        .await
+        .unwrap();
+        (dir, core)
+    }
+
+    /// An invitation from Bo (bo@example.test) to me, with this METHOD, SEQUENCE and extra lines.
+    fn invitation(method: &str, uid: &str, seq: i64, extra: &str) -> String {
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Example//Test//EN\r\nMETHOD:{method}\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nSEQUENCE:{seq}\r\n\
+             DTSTAMP:20261201T080000Z\r\nDTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\nSUMMARY:Planning\r\n\
+             ORGANIZER;CN=Bo Ek:mailto:bo@example.test\r\nATTENDEE;CN=Me;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.test\r\n{extra}END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+    }
+
+    /// The calendar's object for this UID, under the name it is put with (the UID encoded: "@" as "%40").
+    fn stored(objects: &Objects, uid: &str) -> Option<String> {
+        objects.lock().unwrap().get(&format!("{CAL}{}.ics", encode_component(uid))).map(|o| o.0.clone())
+    }
+
+    async fn import(core: &Core, text: &str, how: How, sender: &str, verified: bool, confirmed: bool) -> ImportResult {
+        let link = core.get_link("a").await.unwrap().expect("a calendar for invitations");
+        let mine = core.invite_mine(&link).await.unwrap();
+        core.import_ics(&link, text, &mine, None, how, sender, verified, confirmed).await.unwrap()
+    }
+
+    fn said(r: &ImportResult) -> (&'static str, String) {
+        (r.action, r.reason.clone().unwrap_or_default())
+    }
+
+    /// A request is added once, tentatively with my answer open; a newer one from the organizer (as the receiving
+    /// server proved) updates it, a cancellation marks it cancelled, and older or unproven ones change nothing.
+    #[tokio::test]
+    async fn a_request_is_added_then_updated_then_cancelled() {
+        let (dav, objects) = fake_caldav().await;
+        let (_dir, core) = core_with_calendar(dav, 1).await;
+        let r = import(&core, &invitation("REQUEST", "plan-1@example.test", 0, ""), How::Auto, "bo@example.test", false, true).await;
+        assert_eq!(said(&r), ("added", String::new()));
+        assert_eq!(r.uid.as_deref(), Some("plan-1@example.test"));
+        let obj = stored(&objects, "plan-1@example.test").expect("put in the calendar");
+        assert!(obj.contains("PARTSTAT=NEEDS-ACTION") && !obj.contains("METHOD:"), "{obj}");
+        let row: (i64, String) = core.read(|c| c.query_row("select sequence, status from calendar_imports where uid = 'plan-1@example.test'", [], |r| Ok((r.get(0)?, r.get(1)?)))).await.unwrap();
+        assert_eq!(row, (0, "tentative".to_string()));
+        // the same again: nothing to do
+        let r = import(&core, &invitation("REQUEST", "plan-1@example.test", 0, ""), How::Auto, "bo@example.test", true, true).await;
+        assert_eq!(said(&r), ("skipped", "already added".into()));
+        // a change, but nothing proves it came from Bo
+        let moved = invitation("REQUEST", "plan-1@example.test", 1, "LOCATION:Room 4\r\n");
+        let r = import(&core, &moved, How::Auto, "bo@example.test", false, true).await;
+        assert!(said(&r).1.starts_with("not sent by the organizer"), "{r:?}");
+        // nor from someone else claiming to be him, even proven
+        let r = import(&core, &moved, How::Auto, "eve@example.test", true, true).await;
+        assert!(said(&r).1.starts_with("not sent by the organizer"), "{r:?}");
+        let r = import(&core, &moved, How::Auto, "bo@example.test", true, true).await;
+        assert_eq!(said(&r), ("updated", String::new()));
+        assert!(stored(&objects, "plan-1@example.test").unwrap().contains("LOCATION:Room 4"));
+        // an older cancellation than the stored version: not applied
+        let r = import(&core, &invitation("CANCEL", "plan-1@example.test", 0, ""), How::Auto, "bo@example.test", true, true).await;
+        assert_eq!(said(&r), ("skipped", "already added".into()));
+        let r = import(&core, &invitation("CANCEL", "plan-1@example.test", 2, ""), How::Auto, "bo@example.test", true, true).await;
+        assert_eq!(said(&r), ("cancelled", String::new()));
+        assert!(stored(&objects, "plan-1@example.test").unwrap().contains("STATUS:CANCELLED"));
+        let status: String = core.read(|c| c.query_row("select status from calendar_imports where uid = 'plan-1@example.test'", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(status, "cancelled");
+    }
+
+    /// What is not added by itself: a counter-proposal, your own event, a cancellation of something never added,
+    /// several events in one, a new event from a sender the mail server didn't confirm, and one you deleted.
+    #[tokio::test]
+    async fn what_is_not_added_by_itself() {
+        let (dav, objects) = fake_caldav().await;
+        let (_dir, core) = core_with_calendar(dav, 1).await;
+        let bo = "bo@example.test";
+        let counter = invitation("COUNTER", "c@example.test", 0, "").replace("DTSTART:20261215T090000Z", "DTSTART:20261216T090000Z");
+        assert_eq!(said(&import(&core, &counter, How::Auto, bo, true, true).await), ("skipped", "counter messages are not added".into()));
+        assert_eq!(said(&import(&core, &counter, How::Button, bo, true, true).await), ("skipped", "counter messages are not added".into()));
+        let mine = invitation("REQUEST", "m@example.test", 0, "").replace("ORGANIZER;CN=Bo Ek:mailto:bo@example.test", "ORGANIZER:mailto:ME@example.test");
+        assert_eq!(said(&import(&core, &mine, How::Button, bo, true, true).await), ("skipped", "you organized this".into()));
+        assert_eq!(said(&import(&core, &invitation("CANCEL", "never@example.test", 3, ""), How::Auto, bo, true, true).await), ("skipped", "cancelled, and it was never in your calendar".into()));
+        let two = invitation("REQUEST", "x@example.test", 0, "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:y@example.test\r\n");
+        assert_eq!(said(&import(&core, &two, How::Button, bo, true, true).await), ("skipped", "the invitation mixes different events".into()));
+        assert_eq!(said(&import(&core, "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nEND:VCALENDAR\r\n", How::Button, bo, true, true).await), ("skipped", "no event".into()));
+        // unconfirmed: waits for the button, which adds it
+        let new = invitation("REQUEST", "n@example.test", 0, "");
+        assert_eq!(said(&import(&core, &new, How::Auto, bo, false, false).await), ("skipped", UNCONFIRMED_SENDER.into()));
+        assert!(stored(&objects, "n@example.test").is_none());
+        assert_eq!(said(&import(&core, &new, How::Button, bo, false, false).await).0, "added");
+        // deleted from the calendar: a newer version doesn't bring it back by itself, the button does
+        objects.lock().unwrap().clear();
+        let newer = invitation("REQUEST", "n@example.test", 1, "");
+        assert_eq!(said(&import(&core, &newer, How::Auto, bo, true, true).await), ("skipped", "you removed it from your calendar".into()));
+        assert_eq!(said(&import(&core, &newer, How::Button, bo, false, false).await).0, "added");
+        // no METHOD: an event to add as it is
+        let published = invitation("PUBLISH", "p@example.test", 0, "").replace("METHOD:PUBLISH\r\n", "");
+        assert_eq!(said(&import(&core, &published, How::Button, bo, false, false).await).0, "added");
+    }
+
+    /// An answer to an invitation: only from the one who answers, only to one of mine, from a confirmed sender, and
+    /// only when the event is in one of my calendars.
+    #[tokio::test]
+    async fn answers_to_my_invitations() {
+        let (dav, _objects) = fake_caldav().await;
+        let (_dir, core) = core_with_calendar(dav, 1).await;
+        let reply = |organizer: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:mine-1@example.test\r\nSEQUENCE:0\r\nDTSTART:20261215T090000Z\r\n\
+                 ORGANIZER:mailto:{organizer}\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:bo@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        let r = import(&core, &reply("me@example.test"), How::Auto, "eve@example.test", true, true).await;
+        assert_eq!(said(&r), ("skipped", "an answer not sent by the person who answers".into()));
+        let r = import(&core, &reply("dana@example.test"), How::Auto, "bo@example.test", true, true).await;
+        assert_eq!(said(&r), ("skipped", "an answer to an invitation of someone else's".into()));
+        let r = import(&core, &reply("me@example.test"), How::Auto, "BO@example.test", false, false).await;
+        assert_eq!(said(&r), ("skipped", UNCONFIRMED_SENDER.into()));
+        // proven, but no calendar here has the event
+        let r = import(&core, &reply("me@example.test"), How::Auto, "bo@example.test", true, false).await;
+        assert_eq!(said(&r), ("skipped", "no event of yours has it".into()));
+    }
+
+    fn mail_with(ics: &str, method: &str) -> Vec<u8> {
+        format!(
+            "From: Bo Ek <bo@example.test>\r\nTo: me@example.test\r\nSubject: Invitation: Planning\r\nMessage-ID: <inv-1@example.test>\r\n\
+             MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nYou are invited.\r\n\
+             --b\r\nContent-Type: text/calendar; charset=utf-8; method={method}\r\n\r\n{ics}--b--\r\n"
+        )
+        .into_bytes()
+    }
+
+    async fn queue_message(core: &Core) {
+        let now = store::now_ms();
+        core.read(move |c| {
+            c.execute_batch(&format!(
+                "insert into folders (id, account_id, path, name, special_use, uidvalidity, selectable) values (1, 'a', 'INBOX', 'INBOX', '\\Inbox', 1, 1);
+                 insert into messages (id, folder_id, uid, message_id, date, size) values (10, 1, 5, '<inv-1@example.test>', {now}, 900);
+                 insert into invite_queue (message_id, account_id, attempts, next_at, created_at) values (10, 'a', 0, 0, {now});"
+            ))
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn queue(core: &Core) -> Vec<(i64, String)> {
+        core.read(|c| c.prepare("select attempts, last_error from invite_queue")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await.unwrap()
+    }
+
+    /// A queued message with an invitation is fetched from the mail server and the invitation put in the calendar;
+    /// the message leaves the queue, and the import remembers which message it came from.
+    #[tokio::test]
+    async fn queued_mail_with_an_invitation_is_added() {
+        let (dav, objects) = fake_caldav().await;
+        let raw = mail_with(&invitation("REQUEST", "queued@example.test", 0, ""), "REQUEST");
+        let imap = fake_imap(raw).await;
+        let (_dir, core) = core_with_calendar(dav, imap).await;
+        queue_message(&core).await;
+        core.process_invites(Some("a")).await.unwrap();
+        assert_eq!(queue(&core).await, []);
+        assert!(stored(&objects, "queued@example.test").is_some());
+        let m: Option<i64> = core.read(|c| c.query_row("select message_id from calendar_imports where uid = 'queued@example.test'", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(m, Some(10));
+        // nothing left to do
+        core.process_invites(None).await.unwrap();
+    }
+
+    /// A plain attached calendar file (no method on the part) is not added by itself, but the message is done with.
+    #[tokio::test]
+    async fn queued_mail_with_a_calendar_file_is_left_for_the_button() {
+        let (dav, objects) = fake_caldav().await;
+        let raw = String::from_utf8(mail_with(&invitation("REQUEST", "file@example.test", 0, ""), "REQUEST")).unwrap().replace("; method=REQUEST", "").into_bytes();
+        let imap = fake_imap(raw).await;
+        let (_dir, core) = core_with_calendar(dav, imap).await;
+        queue_message(&core).await;
+        core.process_invites(Some("a")).await.unwrap();
+        assert_eq!(queue(&core).await, []);
+        assert!(objects.lock().unwrap().is_empty());
+    }
+
+    /// The mail server can't be reached: the message stays queued, to be tried again later.
+    #[tokio::test]
+    async fn queued_mail_waits_when_the_mail_server_is_out_of_reach() {
+        let (dav, _objects) = fake_caldav().await;
+        // a port nothing listens on any more
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let (_dir, core) = core_with_calendar(dav, closed).await;
+        queue_message(&core).await;
+        core.process_invites(Some("a")).await.unwrap();
+        let q = queue(&core).await;
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].0, 1, "one attempt");
+        assert!(!q[0].1.is_empty());
+        let next: i64 = core.read(|c| c.query_row("select next_at from invite_queue", [], |r| r.get(0))).await.unwrap();
+        assert!(next > store::now_ms(), "not due again at once");
+        // not yet due: left alone
+        core.process_invites(Some("a")).await.unwrap();
+        assert_eq!(queue(&core).await[0].0, 1);
+    }
+
+    /// Adding invitations by themselves switched off: the queue is emptied without fetching anything.
+    #[tokio::test]
+    async fn queued_mail_is_dropped_when_invitations_are_switched_off() {
+        let (dav, objects) = fake_caldav().await;
+        let (_dir, core) = core_with_calendar(dav, 1).await;
+        queue_message(&core).await;
+        core.stop_invite_import("a").await.unwrap();
+        core.process_invites(Some("a")).await.unwrap();
+        assert_eq!(queue(&core).await, []);
+        assert!(objects.lock().unwrap().is_empty());
+    }
+}

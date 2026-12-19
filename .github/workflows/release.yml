@@ -70,6 +70,8 @@ jobs:
     permissions:
       contents: write
     strategy:
+      # one system failing (a runner that isn't there) doesn't cancel the others: only the failed job is run again
+      fail-fast: false
       matrix:
         # the systems 0.11 was released for (macOS arm64, Windows x64, Linux x64), which its updater looks for; Linux
         # on the oldest supported Ubuntu, so the .deb and .rpm link against libraries every supported system has

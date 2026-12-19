@@ -946,12 +946,12 @@ impl Core {
             .read(move |c| {
                 let q = if days > 0 {
                     "select m.id, m.uid, f.path, f.uidvalidity, m.size from messages m join folders f on f.id = m.folder_id
-                     where f.account_id = ?1 and m.size < ?3 and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')
+                     where f.account_id = ?1 and m.uid > 0 and m.size < ?3 and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk')
                        and m.date > ?4 and not exists (select 1 from message_bodies b where b.message_id = m.id)
                      order by (f.special_use = '\\Inbox') desc, m.date desc, m.id desc limit max(?2, 300)"
                 } else {
                     "select m.id, m.uid, f.path, f.uidvalidity, m.size from messages m join folders f on f.id = m.folder_id
-                     where f.account_id = ?1 and f.special_use = '\\Inbox' and m.size < ?3 and ?4 = ?4
+                     where f.account_id = ?1 and m.uid > 0 and f.special_use = '\\Inbox' and m.size < ?3 and ?4 = ?4
                        and not exists (select 1 from message_bodies b where b.message_id = m.id)
                      order by m.date desc, m.id desc limit ?2"
                 };

@@ -252,7 +252,11 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 }
 
 #[cfg(test)]
+mod fake_dav;
+#[cfg(test)]
 mod live_sync;
+#[cfg(test)]
+pub(crate) mod testkit;
 #[cfg(test)]
 mod live_shared;
 

@@ -417,4 +417,156 @@ mod tests {
         assert!(object_name("urn:uuid:1 2").ends_with(".vcf") && !object_name("urn:uuid:1 2").contains(':'));
         assert!(!object_name("../x").starts_with('.'));
     }
+
+    use crate::fake_dav::{Dav, core_with_books, fake_dav, vcard};
+
+    fn refused_as<T: std::fmt::Debug>(r: &Result<T, Error>, why: Refusal) -> bool {
+        matches!(r, Err(Error::Refused(w, _)) if *w == why)
+    }
+
+    /// The id of the card at /books/{book}/{name}.vcf of the fake server.
+    fn id_at(dav: &Dav, book_id: &str, book: &str, name: &str) -> String {
+        card_id(book_id, &dav.url(&format!("/books/{book}/")), &dav.url(&format!("/books/{book}/{name}.vcf")))
+    }
+
+    /// A contact's photo comes from the copy, as its type and bytes; the mail list finds it by each address of the
+    /// card, with the photo's fingerprint.
+    #[tokio::test]
+    async fn a_contacts_photo_is_served_from_the_copy() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false)]).await;
+        let (_dir, core, books) = core_with_books(&dav).await;
+        let with = core
+            .add_card(json!({ "bookId": books[0], "name": "Pia", "emails": [{ "value": "pia@example.test" }, { "value": "p@example.test" }], "photo": "data:image/png;base64,iVBORw0KGgo=" }))
+            .await
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let without = core.add_card(json!({ "bookId": books[0], "name": "Nils", "emails": [{ "value": "nils@example.test" }] })).await.unwrap()["id"].as_str().unwrap().to_string();
+        let (mime, bytes) = core.card_photo(&with).await.unwrap();
+        assert_eq!((mime.as_str(), bytes.as_slice()), ("image/png", b"\x89PNG\r\n\x1a\n".as_slice()));
+        assert!(refused_as(&core.card_photo(&without).await, Refusal::NotFound));
+        let photos = core.contact_photos().await.unwrap();
+        let v = vcard::fingerprint("data:image/png;base64,iVBORw0KGgo=");
+        assert_eq!(photos, json!({ "pia@example.test": { "id": with, "v": v }, "p@example.test": { "id": with, "v": v } }));
+    }
+
+    /// Cards in one book with the same address are offered as duplicates; merged, the kept card gets everything of
+    /// both (written as the version read) and the other is deleted (as the version read); the merge can be undone.
+    #[tokio::test]
+    async fn duplicates_are_merged_into_one_card_and_the_merge_can_be_undone() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false)]).await;
+        let one = vcard("a1", "FN:Anna Berg\r\nEMAIL:anna@example.test\r\nTEL:+46 70 123 45 67\r\n");
+        let two = vcard("a2", "FN:Anna B\r\nEMAIL:ANNA@example.test\r\nORG:Example AB\r\n");
+        dav.put("/books/friends/a1.vcf", &one);
+        dav.put("/books/friends/a2.vcf", &two);
+        dav.put("/books/friends/carl.vcf", &vcard("carl", "FN:Carl\r\nEMAIL:carl@example.test\r\n"));
+        let (_dir, core, books) = core_with_books(&dav).await;
+        core.address_cards(true).await.unwrap();
+        let (a1, a2) = (id_at(&dav, &books[0], "friends", "a1"), id_at(&dav, &books[0], "friends", "a2"));
+        let dups = core.duplicate_cards().await.unwrap();
+        assert_eq!(dups.as_array().unwrap().len(), 1);
+        let mut ids: Vec<&str> = dups[0]["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        ids.sort();
+        let mut want = [a1.as_str(), a2.as_str()];
+        want.sort();
+        assert_eq!(ids, want);
+
+        let merged = core.merge_cards(json!({ "ids": [a2, a1, a2], "keep": a1 })).await.unwrap();
+        assert_eq!((merged["id"].as_str(), merged["notDeleted"].as_i64()), (Some(a1.as_str()), Some(0)));
+        let kept = dav.card("/books/friends/a1.vcf").unwrap();
+        assert!(kept.contains("FN:Anna Berg") && kept.contains("Example AB") && kept.contains("123 45 67"), "{kept}");
+        assert!(dav.card("/books/friends/a2.vcf").is_none());
+        assert!(dav.sent("PUT").last().unwrap().contains("if-match="));
+        assert!(dav.sent("DELETE").last().unwrap().contains("if-match="));
+        assert!(core.duplicate_cards().await.unwrap().as_array().unwrap().is_empty());
+
+        let r = core.restore_cards(json!({ "cards": merged["undo"] })).await.unwrap();
+        assert_eq!(r["restored"], 2);
+        assert_eq!((dav.card("/books/friends/a1.vcf").unwrap(), dav.card("/books/friends/a2.vcf").unwrap()), (one, two));
+        assert_eq!(core.duplicate_cards().await.unwrap().as_array().unwrap().len(), 1);
+    }
+
+    /// A merge is checked before anything is written: two to ten cards of one book, the kept one and the photo's
+    /// among them, no group cards, all still on the server.
+    #[tokio::test]
+    async fn a_merge_is_checked_before_anything_is_written() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false), ("/books/work/", "Work", false)]).await;
+        dav.put("/books/friends/a.vcf", &vcard("a", "FN:A\r\n"));
+        dav.put("/books/friends/team.vcf", &vcard("team", "FN:Team\r\nX-ADDRESSBOOKSERVER-KIND:group\r\n"));
+        let (_dir, core, books) = core_with_books(&dav).await;
+        let id = |book: usize, name: &str| id_at(&dav, &books[book], if book == 0 { "friends" } else { "work" }, name);
+        let (a, b, team, w) = (id(0, "a"), id(0, "b"), id(0, "team"), id(1, "w"));
+        let bad = |r: Result<Value, Error>, words: &str| assert!(matches!(&r, Err(Error::Refused(_, m)) if m.contains(words)), "{words}: {r:?}");
+        bad(core.merge_cards(json!({ "ids": [a], "keep": a })).await, "at least two");
+        let many: Vec<String> = (0..11).map(|i| id(0, &format!("c{i}"))).collect();
+        bad(core.merge_cards(json!({ "ids": many, "keep": many[0] })).await, "At most 10");
+        bad(core.merge_cards(json!({ "ids": [a, b], "keep": team })).await, "must be one of those merged");
+        bad(core.merge_cards(json!({ "ids": [a, b], "keep": a, "photoFrom": team })).await, "photo must be one");
+        bad(core.merge_cards(json!({ "ids": [a, w], "keep": a })).await, "same address book");
+        bad(core.merge_cards(json!({ "ids": [a, b], "keep": a })).await, "not found");
+        bad(core.merge_cards(json!({ "ids": [a, team], "keep": a, "photoFrom": null })).await, "group card");
+        assert!(matches!(core.merge_cards(json!({ "ids": [a, b] })).await, Err(Error::Invalid(_))));
+        assert!(matches!(core.merge_cards(json!({ "ids": [a, b], "keep": a, "photoFrom": 1 })).await, Err(Error::Invalid(_))));
+        assert!(dav.sent("PUT").is_empty() && dav.sent("DELETE").is_empty());
+        // and what is put back must be one card each
+        bad(core.restore_cards(json!({ "cards": [] })).await, "Nothing to put back");
+        bad(core.restore_cards(json!({ "cards": [{ "id": a, "data": "hello" }] })).await, "not a contact card");
+        assert!(matches!(core.restore_cards(json!({ "cards": [{ "id": a }] })).await, Err(Error::Invalid(_))));
+    }
+
+    /// An address book, or the cards chosen, as one .vcf file, every card as the server has it.
+    #[tokio::test]
+    async fn cards_are_exported_as_the_server_has_them() {
+        let dav = fake_dav(&[("/books/friends/", "Friends: close", false)]).await;
+        let (anna, bo) = (vcard("anna", "FN:Anna Berg\r\nX-CUSTOM:kept\r\n"), vcard("bo", "FN:Bo Ek\r\n"));
+        dav.put("/books/friends/anna.vcf", &anna);
+        dav.put("/books/friends/bo.vcf", &bo);
+        let (_dir, core, books) = core_with_books(&dav).await;
+        let id = |n: &str| id_at(&dav, &books[0], "friends", n);
+        // not copied yet: read from the server
+        let (name, text) = core.export_cards(None, Some(&id("anna"))).await.unwrap();
+        assert_eq!((name.as_str(), text.as_str()), ("Anna Berg.vcf", anna.as_str()));
+        core.address_cards(true).await.unwrap();
+        let (name, text) = core.export_cards(Some(&books[0]), None).await.unwrap();
+        assert_eq!((name.as_str(), text), ("Friends_ close.vcf", format!("{anna}{bo}")));
+        let (name, _) = core.export_cards(None, Some(&format!("{}, {}", id("anna"), id("bo")))).await.unwrap();
+        assert_eq!(name, "2 contacts.vcf");
+        assert!(refused_as(&core.export_cards(None, Some(" , ")).await, Refusal::BadInput));
+        assert!(refused_as(&core.export_cards(None, Some(&id("gone"))).await, Refusal::NotFound));
+        assert!(refused_as(&core.export_cards(Some("00000000-0000-4000-8000-000000000099"), None).await, Refusal::NotFound));
+    }
+
+    /// An import adds each card of the file; one whose UID the book has (or that is already on the server under its
+    /// name) replaces that one; the last of the same UID twice wins. What fails is said by the card's name.
+    #[tokio::test]
+    async fn an_import_adds_new_cards_and_replaces_those_with_the_same_uid() {
+        let dav = fake_dav(&[("/books/friends/", "Friends", false), ("/books/company/", "Company", true)]).await;
+        dav.put("/books/friends/anna-on-server.vcf", &vcard("anna", "FN:Anna Old\r\n"));
+        let (_dir, core, books) = core_with_books(&dav).await;
+        core.address_cards(true).await.unwrap();
+        // on the server under its name, but not copied here yet
+        dav.put("/books/friends/clash.vcf", &vcard("clash", "FN:Clash Old\r\n"));
+        let file = [
+            vcard("anna", "FN:Anna New\r\n"),
+            vcard("new-1", "FN:First Try\r\n"),
+            vcard("new-1", "FN:Second Try\r\n"),
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Without Uid\r\nEND:VCARD\r\n".to_string(),
+            vcard("clash", "FN:Clash New\r\n"),
+        ]
+        .concat();
+        let r = core.import_cards(json!({ "bookId": books[0], "text": file })).await.unwrap();
+        assert_eq!(r, json!({ "added": 2, "updated": 2, "failedCount": 0, "failed": [] }));
+        assert!(dav.card("/books/friends/anna-on-server.vcf").unwrap().contains("FN:Anna New"));
+        assert!(dav.card("/books/friends/new-1.vcf").unwrap().contains("FN:Second Try"));
+        assert!(dav.card("/books/friends/clash.vcf").unwrap().contains("FN:Clash New"));
+        assert_eq!(dav.with(|s| s.cards.len()), 4);
+
+        dav.with(|s| s.fail.push(("PUT", 500)));
+        let r = core.import_cards(json!({ "bookId": books[0], "text": vcard("z", "FN:Zed\r\n") })).await.unwrap();
+        assert_eq!((r["failedCount"].as_i64(), r["failed"][0]["name"].as_str()), (Some(1), Some("Zed")));
+        assert!(refused_as(&core.import_cards(json!({ "bookId": books[0], "text": "not a card" })).await, Refusal::BadInput));
+        assert!(refused_as(&core.import_cards(json!({ "bookId": books[1], "text": file })).await, Refusal::Forbidden));
+        assert!(matches!(core.import_cards(json!({ "text": file })).await, Err(Error::Invalid(_))));
+    }
 }
