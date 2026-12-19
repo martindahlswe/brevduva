@@ -596,7 +596,14 @@ fn convert_time(tt: &mut Time, from: &Zone, to: &Zone) {
     }
     let off = from.offset_for(tt);
     tt.adjust(0, 0, 0, -off);
-    let off = to.offset_for(tt);
+    // the offset of the moment itself: read as a wall-clock time, a UTC time near a clock change got the wrong one
+    let off = match to {
+        Zone::Tz(z) => {
+            tt.norm();
+            z.utc_offset_of_utc(&tt.t).unwrap_or_else(|| z.utc_offset(&tt.t))
+        }
+        _ => to.offset_for(tt),
+    };
     tt.adjust(0, 0, 0, off);
 }
 
@@ -793,6 +800,15 @@ impl Tz {
             }
         }
         let mut zone_change = changes[use_ as usize];
+        // a time the clocks skip (02:30 when they go from 02:00 to 03:00) is read with the offset from before the
+        // change, so it lands an hour later (03:30), as RFC 5545 3.3.5 says; ical.js used the new offset (01:30)
+        if zone_change.utc_offset > zone_change.prev_utc_offset {
+            let mut tmp = zone_change;
+            adjust(&mut tmp.r, 0, 0, 0, tmp.utc_offset);
+            if cmp_change(&tt, &tmp.r) < 0 {
+                return zone_change.prev_utc_offset;
+            }
+        }
         if zone_change.utc_offset - zone_change.prev_utc_offset < 0 && use_ > 0 {
             let mut tmp = zone_change;
             adjust(&mut tmp.r, 0, 0, 0, tmp.prev_utc_offset);
@@ -804,6 +820,16 @@ impl Tz {
             }
         }
         zone_change.utc_offset
+    }
+
+    /// The offset from UTC (seconds) at a moment given in UTC, which is never in a gap or twice in an overlap; None
+    /// before the zone's first change.
+    pub fn utc_offset_of_utc(&self, u: &Raw) -> Option<i64> {
+        self.ensure_coverage(u.year);
+        let changes = self.changes.borrow();
+        let u = Raw { is_date: false, ..*u };
+        let n = changes.partition_point(|c| cmp_change(&c.r, &u) <= 0);
+        n.checked_sub(1).map(|i| changes[i].utc_offset)
     }
 }
 
@@ -979,5 +1005,46 @@ mod tests {
         assert_eq!(Time::new(2024, 3, 31, 4, 0, 0, false, Zone::Tz(tz.clone())).utc_offset(), 7200);
         let mut u = summer.convert_to_zone(&Zone::Utc);
         assert_eq!(u.to_string(), "2024-07-01T10:00:00Z");
+    }
+
+    const STOCKHOLM: &str = "BEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\nBEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nDTSTART:19700329T020000\r\n\
+            RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\nEND:DAYLIGHT\r\nBEGIN:STANDARD\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nDTSTART:19701025T030000\r\n\
+            RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
+
+    fn stockholm() -> Rc<Tz> {
+        let root = super::super::parse(&format!("BEGIN:VCALENDAR\r\n{STOCKHOLM}END:VCALENDAR")).unwrap();
+        Rc::new(Tz::new("Europe/Stockholm", root.comps[0].clone()))
+    }
+
+    #[test]
+    fn a_time_the_clocks_skip_moves_forward() {
+        // 29 March 2026 the clocks go from 02:00 to 03:00: 02:30 is read with winter time, so it is 03:30 summer time
+        let z = Zone::Tz(stockholm());
+        let gap = Time::new(2026, 3, 29, 2, 30, 0, false, z.clone());
+        assert_eq!(gap.convert_to_zone(&Zone::Utc).to_string(), "2026-03-29T01:30:00Z");
+        assert_eq!(gap.convert_to_zone(&Zone::Utc).convert_to_zone(&z).to_string(), "2026-03-29T03:30:00");
+        // the hours around it are as before
+        assert_eq!(Time::new(2026, 3, 29, 1, 59, 0, false, z.clone()).convert_to_zone(&Zone::Utc).to_string(), "2026-03-29T00:59:00Z");
+        assert_eq!(Time::new(2026, 3, 29, 3, 0, 0, false, z.clone()).convert_to_zone(&Zone::Utc).to_string(), "2026-03-29T01:00:00Z");
+        // a daily series at 02:30
+        let src = format!("BEGIN:VCALENDAR\r\n{STOCKHOLM}BEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=Europe/Stockholm:20260328T023000\r\nRRULE:FREQ=DAILY;COUNT=3\r\nEND:VEVENT\r\nEND:VCALENDAR");
+        let root = super::super::parse(&src).unwrap();
+        let zones = super::super::Zones::of(&root);
+        let ev = &root.comps[1];
+        let start = ev.first("dtstart").unwrap().time(&zones, &ev.name).unwrap();
+        let mut x = super::super::RecurExpansion::new(ev, &zones, &start).unwrap();
+        let utc: Vec<String> = std::iter::from_fn(|| x.next().unwrap()).map(|t| t.convert_to_zone(&Zone::Utc).to_string()).collect();
+        assert_eq!(utc, ["2026-03-28T01:30:00Z", "2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"]);
+    }
+
+    #[test]
+    fn utc_times_near_a_clock_change_get_the_offset_of_their_moment() {
+        let z = Zone::Tz(stockholm());
+        let local = |s: &str| Time::from_string(s).unwrap().convert_to_zone(&z).to_string();
+        assert_eq!(local("2026-03-29T00:59:00Z"), "2026-03-29T01:59:00");
+        assert_eq!(local("2026-03-29T01:00:00Z"), "2026-03-29T03:00:00");
+        assert_eq!(local("2026-03-29T02:30:00Z"), "2026-03-29T04:30:00");
+        assert_eq!(local("2026-10-25T00:30:00Z"), "2026-10-25T02:30:00");
+        assert_eq!(local("2026-10-25T01:30:00Z"), "2026-10-25T02:30:00");
     }
 }
