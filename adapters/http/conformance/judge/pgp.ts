@@ -1,5 +1,7 @@
-// Copied unchanged from NCMail 0.11.3 (apps/api/src/secure/pgp.ts, Apache-2.0, https://github.com/martindahlswe/ncmail):
-// the judge in compare.mjs reads what each service sent with the same code that recorded NCMail's answers.
+// The judge of compare.mjs's step 10: it opens the signed and encrypted mail the service sends (with every party's test
+// keys), so the checks compare what a reader would see, and secure-fixtures.mjs builds that step's test mail with it.
+// It is independent of Brevduva's own Rust code on purpose. Not part of the app. Taken unchanged from NCMail 0.11.3
+// (apps/api/src/secure/pgp.ts, Apache-2.0, https://github.com/martindahlswe/ncmail).
 
 import * as openpgp from "openpgp";
 import { EMAIL, usable, type EncryptionInfo, type ParsedKey, type ParseResult, type SignatureInfo, type StoredKey } from "./types.ts";

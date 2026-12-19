@@ -1,6 +1,5 @@
-//! The core behind the routes NCMail's service has (`/api/...`): the same paths, JSON and event stream, so the page
-//! doesn't change while the service underneath does (phase 2, docs/history/rust-tauri-plan.md). On loopback, for one person:
-//! every request has to carry the app's token.
+//! The core behind the page's routes (`/api/...`): paths, JSON and the event stream, for one person. The app serves
+//! them in-process; `brevduva-service` serves them on loopback, where every request has to carry the app's token.
 //!
 //! So far: the health check, who is asking (`/api/auth/me`) and the live updates (`/api/events`) (step 1); accounts,
 //! identities, preferences, the add-account form's server lookup and the Nextcloud address (step 2, [`routes`]).
@@ -28,7 +27,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 /// The header the app's own requests carry its token in.
 pub const TOKEN_HEADER: &str = "x-brevduva-desktop";
-/// Open live-update streams at once (each window has one); more get a 429, as NCMail's `NCMAIL_MAX_EVENT_STREAMS`.
+/// Open live-update streams at once (each window has one); more get a 429.
 pub const MAX_STREAMS: usize = 10;
 
 pub(crate) struct App {
@@ -82,7 +81,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .route("/api/accounts/{id}/sieve/route", put(routes::set_sieve_route))
         .route("/api/accounts/{id}/sieve/nextcloud", post(routes::enable_nc_sieve))
         .route("/api/accounts/{id}/sieve/script", get(routes::sieve_script))
-        // files of up to 30 MB, as NCMail allows (base64 in JSON)
+        // files of up to 30 MB (base64 in JSON)
         .route("/api/accounts/{id}/keys/import", post(routes::import_keys).layer(axum::extract::DefaultBodyLimit::max(30 * 1024 * 1024)))
         .route("/api/accounts/{id}/keys", get(routes::keys))
         .route("/api/keys/{id}", delete(routes::remove_key))
@@ -254,7 +253,7 @@ pub fn router_with_page(core: Core, token: Option<String>, web: Option<std::path
         .with_state(app)
 }
 
-/// Refuses requests without the app's token, as NCMail does (its `desktopAllowed`).
+/// Refuses requests without the app's token (when there is one: `brevduva-service`).
 async fn from_the_app(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     if let Some(want) = &app.token {
         let got = req.headers().get(TOKEN_HEADER).map(HeaderValue::as_bytes).unwrap_or_default();
@@ -270,7 +269,7 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
-/// An error as NCMail's service answers one: `{ "error": ..., "code"?: ... }`.
+/// An error as the page reads one: `{ "error": ..., "code"?: ... }`.
 pub(crate) fn error(status: StatusCode, message: &str, code: Option<&str>) -> Response {
     let body = match code {
         Some(c) => json!({ "error": message, "code": c }),
@@ -285,7 +284,7 @@ async fn not_found() -> Response {
 
 async fn health(State(app): State<Arc<App>>) -> Response {
     match app.core.health().await {
-        Ok(h) => Json(json!({ "ok": true, "version": h.version, "minAppVersion": h.min_app_version })).into_response(),
+        Ok(h) => Json(json!({ "ok": true, "version": h.version })).into_response(),
         Err(e) => error(StatusCode::SERVICE_UNAVAILABLE, &e.to_string(), None),
     }
 }
@@ -305,7 +304,7 @@ impl Drop for Open {
 
 /// The live updates, as server-sent events: `retry: 3000` first, then each event as `data: <json>`, and a comment every
 /// 25 seconds so nothing in between closes a quiet connection. A window that falls too far behind is disconnected,
-/// reconnects and reloads (as NCMail's service does with a slow reader).
+/// reconnects and reloads.
 async fn events(State(app): State<Arc<App>>) -> Response {
     if app.streams.fetch_add(1, Ordering::SeqCst) >= MAX_STREAMS {
         app.streams.fetch_sub(1, Ordering::SeqCst);
@@ -332,7 +331,7 @@ async fn events(State(app): State<Arc<App>>) -> Response {
     let mut r = Sse::new(stream::StreamExt::chain(first, rest))
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(25)).text("keep-alive"))
         .into_response();
-    // as NCMail: no caching or transforming, and no buffering in a proxy
+    // no caching or transforming, and no buffering in a proxy
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
     r.headers_mut().insert("x-accel-buffering", HeaderValue::from_static("no"));
     r

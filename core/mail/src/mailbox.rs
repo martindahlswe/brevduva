@@ -102,8 +102,17 @@ impl Selected {
     }
 }
 
-fn mailbox(path: &str) -> Mailbox<'static> {
-    Mailbox::try_from(utf7::encode(path)).unwrap_or(Mailbox::Inbox)
+/// A folder's path as plain UTF-8, the way a Sieve script names it (RFC 5228 2.7.2, RFC 5232): without the marks
+/// Brevduva keeps on parts of a name the server sent as raw UTF-8 or with a bare "&". A name in modified UTF-7 is
+/// already decoded; a raw one comes back as the server sent it.
+pub fn plain_name(path: &str) -> String {
+    utf7::display(path)
+}
+
+/// A folder path as a command's mailbox. A name that can't be sent (a NUL in it) is an error, never the Inbox.
+fn mailbox(path: &str) -> Result<Mailbox<'static>, ImapError> {
+    Mailbox::try_from(utf7::encode(path))
+        .map_err(|_| ImapError::Refused(format!("The folder name \"{}\" can't be sent to the mail server. Nothing was changed.", utf7::display(path).replace('\0', ""))))
 }
 
 fn mailbox_path(m: &Mailbox<'_>) -> String {
@@ -122,9 +131,13 @@ fn prefix(s: &IString<'_>) -> String {
     utf7::decode(&istr(s))
 }
 
-fn uid_set(uids: &[u32]) -> SequenceSet {
+/// UIDs as a command's set. A 0 (no message has it; only a damaged copy kept here could hold one) or no UIDs at all is
+/// an error rather than a crash.
+fn uid_set(uids: &[u32]) -> Result<SequenceSet, ImapError> {
     let text = uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    SequenceSet::try_from(text.as_str()).expect("UIDs make a valid set")
+    SequenceSet::try_from(text.as_str()).map_err(|_| {
+        ImapError::Refused("Brevduva has a message here without a valid number on the mail server, so nothing was done with it. Sync the folder and try again.".into())
+    })
 }
 
 impl Session {
@@ -222,12 +235,11 @@ impl Session {
 
     /// Each folder's counts, asked all at once (pipelined STATUS). A folder the server refuses is left out.
     pub async fn counts(&mut self, paths: &[String]) -> Result<HashMap<String, Counts>, ImapError> {
+        // a name that can't be sent is left out, like one the server refuses
         let bodies = paths
             .iter()
-            .map(|p| CommandBody::Status {
-                mailbox: mailbox(p),
-                item_names: vec![StatusDataItemName::Messages, StatusDataItemName::Unseen].into(),
-            })
+            .filter_map(|p| mailbox(p).ok())
+            .map(|mailbox| CommandBody::Status { mailbox, item_names: vec![StatusDataItemName::Messages, StatusDataItemName::Unseen].into() })
             .collect();
         let mut out = HashMap::new();
         for answer in self.run_many(bodies).await? {
@@ -267,7 +279,7 @@ impl Session {
     /// [`Session::select_kept`], read-only (EXAMINE): for reading messages by UIDs kept in the mirror.
     pub async fn examine_kept(&mut self, path: &str, kept: Option<u32>) -> Result<Selected, ImapError> {
         self.untagged_codes.clear();
-        let (data, ok) = self.run(CommandBody::Examine { mailbox: mailbox(path), parameters: Vec::new() }).await?;
+        let (data, ok) = self.run(CommandBody::Examine { mailbox: mailbox(path)?, parameters: Vec::new() }).await?;
         let sel = self.selected_of(&data, ok.code.as_ref());
         sel.check_uids(path, kept)?;
         Ok(sel)
@@ -275,7 +287,7 @@ impl Session {
 
     async fn open_folder(&mut self, path: &str, parameters: Vec<SelectParameter>) -> Result<(Selected, Vec<Data<'static>>), ImapError> {
         self.untagged_codes.clear();
-        let (data, ok) = self.run(CommandBody::Select { mailbox: mailbox(path), parameters }).await?;
+        let (data, ok) = self.run(CommandBody::Select { mailbox: mailbox(path)?, parameters }).await?;
         Ok((self.selected_of(&data, ok.code.as_ref()), data))
     }
 
@@ -356,7 +368,7 @@ impl Session {
 
     /// Opens a folder read-only (EXAMINE): for watching it, and for checking someone else's folder can be opened.
     pub async fn examine(&mut self, path: &str) -> Result<(), ImapError> {
-        self.run(CommandBody::Examine { mailbox: mailbox(path), parameters: Vec::new() }).await.map(|_| ())
+        self.run(CommandBody::Examine { mailbox: mailbox(path)?, parameters: Vec::new() }).await.map(|_| ())
     }
 
     /// Leaves the folder without expunging (UNSELECT where the server has it).
@@ -420,7 +432,7 @@ impl Session {
         ];
         let (data, _) = self
             .run(CommandBody::Fetch {
-                sequence_set: uid_set(uids),
+                sequence_set: uid_set(uids)?,
                 macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(items),
                 uid: true,
                 modifiers: Vec::new(),
@@ -502,7 +514,7 @@ impl Session {
         ];
         let (data, _) = self
             .run(CommandBody::Fetch {
-                sequence_set: uid_set(uids),
+                sequence_set: uid_set(uids)?,
                 macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(items),
                 uid: true,
                 modifiers: Vec::new(),
@@ -546,7 +558,7 @@ impl Session {
         ];
         let (data, _) = self
             .run(CommandBody::Fetch {
-                sequence_set: uid_set(uids),
+                sequence_set: uid_set(uids)?,
                 macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(items),
                 uid: true,
                 modifiers: Vec::new(),
@@ -598,7 +610,7 @@ impl Session {
         }
         let (data, _) = self
             .run(CommandBody::Fetch {
-                sequence_set: uid_set(uids),
+                sequence_set: uid_set(uids)?,
                 macro_or_item_names: MacroOrMessageDataItemNames::MessageDataItemNames(vec![
                     MessageDataItemName::Uid,
                     MessageDataItemName::BodyExt { section: None, partial: None, peek: true },
@@ -634,7 +646,7 @@ impl Session {
             if flags.is_empty() {
                 continue;
             }
-            self.run(CommandBody::Store { sequence_set: uid_set(&[uid]), kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() })
+            self.run(CommandBody::Store { sequence_set: uid_set(&[uid])?, kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() })
                 .await?;
         }
         Ok(())
@@ -643,7 +655,7 @@ impl Session {
     /// Adds a message to `path` with `flags`; its new UID when the server says (UIDPLUS), else None.
     pub async fn append(&mut self, path: &str, flags: &[&str], raw: &[u8]) -> Result<Option<u32>, ImapError> {
         let flags: Vec<Flag<'static>> = flags.iter().filter_map(|f| Flag::try_from(*f).ok().map(IntoStatic::into_static)).collect();
-        let body = CommandBody::append(mailbox(path), flags, None, raw.to_vec())
+        let body = CommandBody::append(mailbox(path)?, flags, None, raw.to_vec())
             .map_err(|_| ImapError::Refused("The message could not be saved on the mail server (it isn't valid mail).".into()))?;
         let (_, status) = self.run(body.into_static()).await?;
         Ok(match status.code {
@@ -666,7 +678,7 @@ impl Session {
                 if flags.is_empty() {
                     continue;
                 }
-                self.run(CommandBody::Store { sequence_set: uid_set(part), kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() }).await?;
+                self.run(CommandBody::Store { sequence_set: uid_set(part)?, kind, response: StoreResponse::Silent, flags, uid: true, modifiers: Vec::new() }).await?;
             }
         }
         Ok(())
@@ -721,7 +733,7 @@ impl Session {
         let mut out = Vec::new();
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
-            let (_, status) = self.run(CommandBody::Copy { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
+            let (_, status) = self.run(CommandBody::Copy { sequence_set: uid_set(part)?, mailbox: mailbox(dest)?, uid: true }).await?;
             out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
@@ -738,7 +750,7 @@ impl Session {
         let mut out = Vec::new();
         for part in uids.chunks(500) {
             self.untagged_codes.clear();
-            let (_, status) = self.run(CommandBody::Move { sequence_set: uid_set(part), mailbox: mailbox(dest), uid: true }).await?;
+            let (_, status) = self.run(CommandBody::Move { sequence_set: uid_set(part)?, mailbox: mailbox(dest)?, uid: true }).await?;
             out.extend(self.landed(status.code.map(IntoStatic::into_static), part.len()));
         }
         Ok(out)
@@ -762,7 +774,7 @@ impl Session {
         self.store_flags_many(uids, &["\\Deleted"], &[]).await?;
         if self.has("UIDPLUS") {
             for part in uids.chunks(500) {
-                self.run(CommandBody::ExpungeUid { sequence_set: uid_set(part) }).await?;
+                self.run(CommandBody::ExpungeUid { sequence_set: uid_set(part)? }).await?;
             }
             return Ok(true);
         }
@@ -777,23 +789,23 @@ impl Session {
 
     /// Makes a folder.
     pub async fn create_folder(&mut self, path: &str) -> Result<(), ImapError> {
-        self.run(CommandBody::Create { mailbox: mailbox(path) }).await?;
+        self.run(CommandBody::Create { mailbox: mailbox(path)? }).await?;
         Ok(())
     }
 
     /// Makes a folder, keeping the server's response code when it refuses.
     pub async fn create_coded(&mut self, path: &str) -> Result<(), crate::imap::Coded> {
-        self.run_coded(CommandBody::Create { mailbox: mailbox(path) }).await.map(|_| ())
+        self.run_coded(CommandBody::Create { mailbox: mailbox(path)? }).await.map(|_| ())
     }
 
     /// Renames (or moves) a folder; its subfolders come along.
     pub async fn rename_coded(&mut self, from: &str, to: &str) -> Result<(), crate::imap::Coded> {
-        self.run_coded(CommandBody::Rename { from: mailbox(from), to: mailbox(to) }).await.map(|_| ())
+        self.run_coded(CommandBody::Rename { from: mailbox(from)?, to: mailbox(to)? }).await.map(|_| ())
     }
 
     /// Deletes one folder (not what's inside it).
     pub async fn delete_coded(&mut self, path: &str) -> Result<(), crate::imap::Coded> {
-        self.run_coded(CommandBody::Delete { mailbox: mailbox(path) }).await.map(|_| ())
+        self.run_coded(CommandBody::Delete { mailbox: mailbox(path)? }).await.map(|_| ())
     }
 
     /// The prefix and delimiter of your own folders (NAMESPACE): ("", None) when the server doesn't say.
@@ -815,10 +827,10 @@ impl Session {
     /// Moves a message from the open folder to `dest`: MOVE where the server has it, else a copy and a delete.
     pub async fn move_to(&mut self, uid: u32, dest: &str) -> Result<(), ImapError> {
         if self.has("MOVE") {
-            self.run(CommandBody::Move { sequence_set: uid_set(&[uid]), mailbox: mailbox(dest), uid: true }).await?;
+            self.run(CommandBody::Move { sequence_set: uid_set(&[uid])?, mailbox: mailbox(dest)?, uid: true }).await?;
             return Ok(());
         }
-        self.run(CommandBody::Copy { sequence_set: uid_set(&[uid]), mailbox: mailbox(dest), uid: true }).await?;
+        self.run(CommandBody::Copy { sequence_set: uid_set(&[uid])?, mailbox: mailbox(dest)?, uid: true }).await?;
         self.delete(uid).await
     }
 
@@ -1129,10 +1141,27 @@ mod tests {
     /// A raw 8-bit name (a server that doesn't encode) still names that folder in commands, never the Inbox.
     #[test]
     fn raw_names_are_sent_as_they_came() {
-        let m = mailbox(&utf7::decode("Räkningar"));
+        let m = mailbox(&utf7::decode("Räkningar")).unwrap();
         assert_ne!(m, Mailbox::Inbox);
         assert_eq!(mailbox_path(&m), utf7::decode("Räkningar"));
         assert_eq!(utf7::display(&mailbox_path(&m)), "Räkningar");
+    }
+
+    /// A name that can't be sent is an error, so a move or copy never lands in the Inbox instead.
+    #[test]
+    fn a_name_that_cannot_be_sent_is_not_the_inbox() {
+        // a NUL kept as the server sent it is the one thing a command can't carry
+        assert!(matches!(mailbox("Bad\u{E000}\0name"), Err(ImapError::Refused(m)) if m.contains("\"Badname\"")));
+        assert_eq!(mailbox("INBOX").unwrap(), Mailbox::Inbox);
+    }
+
+    /// A UID 0 kept from a damaged row is an error, not a crash.
+    #[test]
+    fn uid_zero_is_an_error() {
+        assert!(matches!(uid_set(&[0]), Err(ImapError::Refused(_))));
+        assert!(matches!(uid_set(&[4, 0, 7]), Err(ImapError::Refused(_))));
+        assert!(matches!(uid_set(&[]), Err(ImapError::Refused(_))));
+        assert_eq!(uid_set(&[4, 7]).unwrap(), SequenceSet::try_from("4,7").unwrap());
     }
 
     /// The folder list as servers with their own habits send it: a path from the root ("/Archive" with "/") keeps its

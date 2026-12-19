@@ -330,7 +330,25 @@ impl Prop {
     pub fn param(&self, name: &str) -> Option<String> {
         let raw = &self.params.iter().find(|(n, _)| n == name)?.1;
         let v = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(raw);
-        Some(v.replace("^'", "\"").replace("^n", "\n").replace("^^", "^"))
+        // one pass from the left, so the "^^" in "^^n" is a caret and the n stays a letter
+        let mut out = String::with_capacity(v.len());
+        let mut it = v.chars().peekable();
+        while let Some(c) = it.next() {
+            let decoded = match (c, it.peek()) {
+                ('^', Some('^')) => Some('^'),
+                ('^', Some('n')) => Some('\n'),
+                ('^', Some('\'')) => Some('"'),
+                _ => None,
+            };
+            match decoded {
+                Some(d) => {
+                    it.next();
+                    out.push(d);
+                }
+                None => out.push(c),
+            }
+        }
+        Some(out)
     }
 
     pub fn set_param(&mut self, name: &str, value: &str) {
@@ -621,7 +639,8 @@ impl Zones {
     }
 
     /// A TZID the object doesn't describe, from the time zone database ([`tzdb::known_zone`]), with the rules in force
-    /// around `year` (the time being read). None for a name it doesn't know.
+    /// from `year` (the time being read) on, as they change over the years ([`tzdb::history`]). None for a name it
+    /// doesn't know.
     pub(crate) fn in_database(&self, tzid: &str, year: i64) -> Option<Rc<Tz>> {
         if !self.root_is_calendar {
             return None;
@@ -630,7 +649,7 @@ impl Zones {
         if let Some(z) = self.cache.borrow().get(&key) {
             return z.clone();
         }
-        let found = tzdb::known_zone(tzid).and_then(|name| tzdb::vtimezone(&name, year)).map(|c| Rc::new(Tz::new(tzid, c)));
+        let found = tzdb::known_zone(tzid).and_then(|name| tzdb::history(&name, year)).map(|c| Rc::new(Tz::new(tzid, c)));
         let mut cache = self.cache.borrow_mut();
         // a few hundred years and names at most per object, so a file can't fill memory with them
         if cache.len() < 1000 {
@@ -666,6 +685,25 @@ mod tests {
         // the object's own description of the zone is the one used
         let own = "BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0300\r\nTZOFFSETTO:+0300\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\n";
         assert_eq!(offset("America/New_York", "20260115T100000", own), (10800, false));
+    }
+
+    /// RFC 6868: "^^" is a caret, so "^^n" is a caret and an n, not a caret and a line break.
+    #[test]
+    fn parameter_escapes_are_undone_in_one_pass() {
+        let cn = |raw: &str| {
+            let mut p = Prop::new("attendee", "mailto:a@b.test");
+            p.params.push(("cn".into(), raw.into()));
+            p.param("cn").unwrap()
+        };
+        assert_eq!(cn("a^^nb"), "a^nb");
+        assert_eq!(cn("a^^'b"), "a^'b");
+        assert_eq!(cn("\"a^nb ^'q^' ^^\""), "a\nb \"q\" ^");
+        assert_eq!(cn("a^b^"), "a^b^");
+        for v in ["a^nb", "x^^'\ny\"", "^"] {
+            let mut p = Prop::new("attendee", "");
+            p.set_param("cn", v);
+            assert_eq!(p.param("cn").unwrap(), v);
+        }
     }
 
     #[test]
