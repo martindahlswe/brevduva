@@ -5,7 +5,6 @@ import { t } from "./i18n.ts";
  * ⌘ on Apple devices and Ctrl elsewhere ("⌘ Enter", "Ctrl S", "Shift I").
  */
 export const MOD = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
-export const withMod = (key: string) => `${MOD} ${key}`;
 
 /** Where something is set, with the names the Settings menu uses: "Settings › Work › Labels and saved searches". */
 export const settingsPath = (...pages: (string | undefined)[]) => [t("Settings"), ...pages.filter(Boolean)].join(" › ");

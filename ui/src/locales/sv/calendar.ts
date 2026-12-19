@@ -53,12 +53,9 @@ const sv: Catalogue = {
   // events
   "Event": "Händelse",
   "New event": "Ny händelse",
-  "New event (c)": "Ny händelse (c)",
   "New event on {day}": "Ny händelse {day}",
   "New event at {time}": "Ny händelse kl. {time}",
   "Edit event": "Redigera händelse",
-  "Edit (e)": "Redigera (e)",
-  "Delete (Delete)": "Radera (Delete)",
   "Delete…": "Radera…",
   "Email the attendees": "Mejla deltagarna",
   "Join meeting": "Anslut till mötet",

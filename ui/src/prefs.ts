@@ -19,7 +19,7 @@ const DEFAULTS = {
   composeFormat: "rich" as "rich" | "plain",
   /** A reply to a plain-text message starts as plain text, one to a rich message as rich text. */
   replyInOriginalFormat: true,
-  undoSend: 10, threads: true, persist: true, confirmDelete: false, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
+  undoSend: 10, threads: true, persist: true, readReceipt: false, theme: "auto" as ThemeId, dateStyle: "auto" as "auto" | "24h" | "12h",
   /** The smart folders in the sidebar: every account's starred mail, and every account's unread mail. */
   smartStarred: true, smartUnread: true,
   /** At the start, offer the crash report the last run left (kept on this computer; nothing is sent by itself). */
