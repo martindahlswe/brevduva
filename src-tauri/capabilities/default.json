@@ -1,17 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The app's windows: the splash page from the bundle (and the screen for a 0.x data folder, old-data.html), then the app's own page on its own scheme (brevduva-app), and windows it opens; the loopback origin only for moving what the page remembered there before 1.0 (pagemove.rs)",
+  "description": "The app's windows: the splash page from the bundle (and the screen for a 0.x data folder, old-data.html), then the app's own page on its own scheme (brevduva-app), and windows it opens",
   "windows": [
     "main",
     "window-*"
   ],
-  "remote": {
-    "urls": [
-      "http://127.0.0.1:*/*",
-      "http://127.0.0.1:*"
-    ]
-  },
   "permissions": [
     "core:default",
     "core:window:allow-internal-toggle-maximize",
@@ -32,16 +26,8 @@
     "allow-set-view",
     "allow-set-native-look",
     "allow-set-menubar",
-    "allow-spike-log",
-    "allow-spike-menu",
-    "allow-spike-notify",
-    "allow-spike-delivered",
-    "allow-spike-snapshot",
-    "allow-spike-buttons",
-    "allow-spike-theme",
     "allow-events",
     "allow-pick-model-file",
-    "allow-page-memory",
     "allow-quick-compose",
     "allow-old-folder",
     "allow-old-folder-start-fresh"

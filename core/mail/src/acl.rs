@@ -104,7 +104,7 @@ impl AclSession {
                 (s, g.0)
             }
         };
-        if !greeting.to_ascii_uppercase().starts_with("* PREAUTH") {
+        if !crate::imap::signed_in_by_greeting(greeting.to_ascii_uppercase().starts_with("* PREAUTH"), server.security) {
             // what may be done before signing in: from the greeting, else (and always after STARTTLS) by asking
             let said = if server.security == Security::Starttls { None } else { capabilities_in(&greeting) };
             let caps = match said {
