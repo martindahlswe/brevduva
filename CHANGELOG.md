@@ -12,6 +12,11 @@ All notable changes to Brevduva are documented here. The format follows
   folder while the server couldn't be reached, and that folder was deleted (for example in webmail) before Brevduva
   reconnected, the message disappeared from Brevduva although the server still had it. It now stays where it was.
 
+### Security
+
+- An old copy of the Nextcloud app password, left behind in the database when 1.5.0 moved to several Nextclouds, is
+  now deleted when Brevduva starts.
+
 ## [1.6.0] - 2026-12-19
 
 ### Added
