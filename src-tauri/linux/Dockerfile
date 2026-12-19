@@ -1,4 +1,4 @@
-# The webview spike on Linux (WebKitGTK), in a container with a virtual display (docs/webview-spike.md). Software
+# The webview spike on Linux (WebKitGTK), in a container with a virtual display (docs/history/webview-spike.md). Software
 # rendering without a GPU: right for "does it work, and how does it compare with Electron under the same conditions",
 # not for absolute frame times. Build and run with linux/run.sh.
 FROM debian:trixie

@@ -1,8 +1,11 @@
 # Webview spike: findings
 
+> **History.** The spike that decided the move to Tauri (December 2026). Code comments cite its finding numbers, so
+> keep them. How to run the window checks today is in [../testing.md](../testing.md).
+
 Before moving to Tauri ([rust-tauri-plan.md](rust-tauri-plan.md)), the 0.11 UI was run in each system's own web view
 and measured against Electron: WKWebView on macOS, WebView2 on Windows, WebKitGTK on Linux. The spike grew into the
-app's shell in `src-tauri/`, and its checks are still in [`src-tauri/checks/`](../src-tauri/checks).
+app's shell in `src-tauri/`, and its checks are still in [`src-tauri/checks/`](../../src-tauri/checks).
 
 ## Decision
 
@@ -28,7 +31,8 @@ window each time the page is ready. This stands in for WebDriver, which WKWebVie
 BREVDUVA_SPIKE_SCRIPT=checks/popout-and-look.js cargo run
 ```
 
-The heavy screens, on a seeded data folder (the folder goes in a scratch directory of your choice):
+The heavy screens, on a seeded data folder. The seeding scripts (`legacy/build.mjs`, `legacy/seed.mjs`) are no longer
+in the repository, so the first line below no longer runs; it is kept as a record of how the numbers were made:
 
 ```bash
 node legacy/build.mjs && node legacy/dist/seed.mjs "/tmp/bench/seeded/Brevduva (development)"

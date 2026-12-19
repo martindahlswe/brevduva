@@ -1,4 +1,4 @@
-// The heavy-screen timings (docs/webview-spike.md), run inside the page so both shells run the very same code: in the
+// The heavy-screen timings (docs/history/webview-spike.md), run inside the page so both shells run the very same code: in the
 // Tauri spike through its test hook, in Electron through the DevTools protocol (checks/bench-heavy.mjs does both).
 // Needs a seeded data folder (a bench build with BREVDUVA_BENCH_SEED=50000, core/src/seed.rs: 50,000 messages and a heavy newsletter at the top).
 //

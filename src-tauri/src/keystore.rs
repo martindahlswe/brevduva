@@ -1,4 +1,4 @@
-//! The key that encrypts stored passwords, in the app's own keychain entry (docs/rust-tauri-plan.md, "Moving people over
+//! The key that encrypts stored passwords, in the app's own keychain entry (docs/history/rust-tauri-plan.md, "Moving people over
 //! from Electron", item 3). Under Electron it's in `secret-key.enc`, encrypted with Chromium's safeStorage; the app
 //! reads that once (safestorage.rs, service.rs `data_key`) and keeps it here. From then on Electron's keychain item and
 //! `Local State` (Windows) are no longer needed. `secret-key.enc` stays as it is, so an Electron Brevduva could still

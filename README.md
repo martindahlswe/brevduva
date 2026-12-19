@@ -77,7 +77,7 @@ node src-tauri/stage.mjs --bundle   # or a packaged test app, "Brevduva Test"
 ```
 
 Both builds keep their data apart from an installed Brevduva. [CONTRIBUTING.md](CONTRIBUTING.md) covers the checks,
-the code layout and pull requests; [docs/releasing-tauri.md](docs/releasing-tauri.md) covers releases.
+the code layout and pull requests; [docs/releasing.md](docs/releasing.md) covers releases.
 
 ## License
 

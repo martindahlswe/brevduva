@@ -1,4 +1,4 @@
-// A long message in the composer window (docs/webview-spike.md, finding 14): WebKit lays the whole message out again when
+// A long message in the composer window (docs/history/webview-spike.md, finding 14): WebKit lays the whole message out again when
 // something above or below the editor changes its height. Times, each until the frame after the change is drawn:
 //  - dropping a file on an empty message (the attachment row appears)
 //  - then, with three 140 KB tables pasted in: typing at the end, dropping a file, removing it, showing Cc / Bcc

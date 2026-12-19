@@ -1,4 +1,4 @@
-// A stand-in for GitHub on 127.0.0.1, for checking updates (docs/releasing-tauri.md): the releases API that Electron
+// A stand-in for GitHub on 127.0.0.1, for checking updates (docs/releasing.md): the releases API that Electron
 // Brevduva 0.11 asks, latest.json that the Tauri app asks, and the files. <dir> holds files-<version>/ folders, each a
 // copy of release/tauri/ from src-tauri/stage.mjs --release --version <version>.
 //   node server.mjs <dir> <port> <version for 0.11> <version for latest.json>
