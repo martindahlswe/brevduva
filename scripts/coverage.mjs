@@ -1,7 +1,7 @@
 // How much of the code the tests run, per crate and per UI folder, from LCOV files (CI's coverage job; by hand too):
 //   node scripts/coverage.mjs rust.lcov [ui.lcov …]
-// Rust: lines from a file's #[cfg(test)] module on, tests/ folders and the live_*.rs test files are left out, so the
-// tests themselves don't count as covered code. Prints a Markdown table, also to $GITHUB_STEP_SUMMARY when set.
+// Rust: lines from a file's #[cfg(test)] module on, tests/ folders and the test-only files (live_*, fake_*, scripted.rs,
+// testkit.rs) are left out, so the tests themselves don't count as covered code. Prints a Markdown table, also to $GITHUB_STEP_SUMMARY when set.
 // Report only: it fails on nothing.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
@@ -37,7 +37,8 @@ for (const path of process.argv.slice(2)) {
   for (const [file, lines] of read(path)) {
     const rel = relative(root, file);
     if (rel.startsWith("..") || rel.includes("node_modules") || rel.startsWith("test/") || rel.includes("/tests/")) continue;
-    if (basename(rel).startsWith("live_") || !existsSync(file)) continue;
+    // test-only files: live tests, and the fake servers and kits other crates' tests use (test-support feature)
+    if (/^(live_|fake_)|^(scripted|testkit)\.rs$/.test(basename(rel)) || !existsSync(file)) continue;
     const area = areas.find(([p]) => rel.startsWith(p))?.[1];
     if (!area) continue;
     let cut = Infinity;
