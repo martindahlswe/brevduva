@@ -606,7 +606,218 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::invite::ics::parse_ics;
     use crate::limit_tests::quickly;
+
+    /// 10 December 2026, 12:00 UTC: the DTSTAMP written when a file has none.
+    const NOW: i64 = 1_796_904_000_000;
+
+    fn lines(ics: &str) -> Vec<&str> {
+        ics.split("\r\n").filter(|l| !l.is_empty()).collect()
+    }
+
+    /// What Outlook 2003 saves as a .vcs: UTC times, quoted-printable text in Windows-1252, no organizer or attendees.
+    /// Without people invited it is an event to add as it is (PUBLISH), and the mail's sender stands in as organizer.
+    #[test]
+    fn an_outlook_vcs_file_becomes_an_event_to_add() {
+        let vcs = "BEGIN:VCALENDAR\r\nPRODID:-//Microsoft Corporation//Outlook 11.0 MIMEDIR//EN\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\n\
+            DTSTART:20261210T090000Z\r\nDTEND:20261210T100000Z\r\nLOCATION;ENCODING=QUOTED-PRINTABLE:Room 4, floor 2\r\n\
+            UID:040000008200E00074C5B7101A82E00800000000\r\n\
+            DESCRIPTION;CHARSET=Windows-1252;ENCODING=QUOTED-PRINTABLE:Agenda:=0D=0A1. Budget=\r\n for 2027=0D=0A2. Caf=E9\r\n\
+            SUMMARY;CHARSET=Windows-1252;ENCODING=QUOTED-PRINTABLE:Planning; Q1=\r\n review\r\nPRIORITY:3\r\n\
+            BEGIN:VALARM\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nAALARM:20261210T084500Z;;0;\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        assert!(is_vcalendar1(vcs));
+        let from = Addr { email: "dana@example.test".into(), name: "Dana Lind".into() };
+        let out = from_vcalendar_at(vcs, Some(&from), NOW);
+        assert_eq!(
+            lines(&out),
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "PRODID:-//Brevduva//vCalendar 1.0//EN",
+                "METHOD:PUBLISH",
+                "BEGIN:VEVENT",
+                "DTSTART:20261210T090000Z",
+                "DTEND:20261210T100000Z",
+                "LOCATION:Room 4\\, floor 2",
+                "UID:040000008200E00074C5B7101A82E00800000000",
+                "DESCRIPTION:Agenda:\\n1. Budget for 2027\\n2. Café",
+                "SUMMARY:Planning\\; Q1 review",
+                "PRIORITY:3",
+                "DTSTAMP:20261210T120000Z",
+                "ORGANIZER;CN=Dana Lind:mailto:dana@example.test",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        );
+        // and it reads as any other invitation
+        let p = parse_ics(&out);
+        assert_eq!((p.method.as_str(), p.events.len()), ("PUBLISH", 1));
+        assert_eq!(p.events[0].summary, "Planning; Q1 review");
+        assert_eq!(p.events[0].description, "Agenda:\n1. Budget for 2027\n2. Café");
+    }
+
+    /// What Lotus Notes sends: local times with the file's TZ and DAYLIGHT offsets, the organizer as an attendee with
+    /// ROLE=OWNER, people with STATUS and EXPECT, a 1.0 repeat rule and base64 text. With people invited and someone to
+    /// answer to, it is an invitation (REQUEST).
+    #[test]
+    fn a_lotus_notes_invitation_becomes_a_request_in_utc() {
+        let vcs = "BEGIN:VCALENDAR\nVERSION:1.0\nPRODID:-//Lotus Development Corporation//NONSGML Notes 8.5//EN\n\
+            TZ:+01:00\nDAYLIGHT:TRUE;+02:00;20260329T020000;20261025T030000;CEST;CET\nBEGIN:VEVENT\n\
+            DTSTART:20261008T100000\nDTEND:20261008T110000\n\
+            SUMMARY;ENCODING=BASE64;CHARSET=UTF-8:U3R5cmVsc2Vtw7Z0ZQ==\n\
+            ATTENDEE;ROLE=OWNER;STATUS=CONFIRMED:Ann Berg <ann@example.test>\n\
+            ATTENDEE;ROLE=ATTENDEE;STATUS=NEEDS ACTION;RSVP=YES;EXPECT=REQUIRE:Bo Ek <MAILTO:bo@example.test>\n\
+            ATTENDEE;EXPECT=FYI;STATUS=ACCEPTED;CN=Cy, the intern:cy@example.test\n\
+            ATTENDEE;TENTATIVE;EXPECT=REQUEST:dag@example.test\n\
+            ATTENDEE:not an address\n\
+            RRULE:W1 MO TH #10\nEXDATE:20261012T100000;20261105T100000\n\
+            CATEGORIES:Business; Meeting\nCLASS:PUBLIC\nTRANSP:0\nSTATUS:tentative\nSEQUENCE:2\nDCREATED:20261001T080000\n\
+            END:VEVENT\nEND:VCALENDAR\n";
+        assert!(is_vcalendar1(vcs));
+        // the sender isn't used: the file names its organizer
+        let out = from_vcalendar_at(vcs, Some(&Addr { email: "relay@example.test".into(), name: String::new() }), NOW);
+        let l = lines(&out);
+        assert_eq!(l[3], "METHOD:REQUEST");
+        // October is summer time (+02:00), November is not (+01:00)
+        assert!(l.contains(&"DTSTART:20261008T080000Z") && l.contains(&"DTEND:20261008T090000Z"), "{out}");
+        assert!(l.contains(&"EXDATE:20261012T080000Z,20261105T090000Z"), "{out}");
+        assert!(l.contains(&"SUMMARY:Styrelsemöte"), "{out}");
+        assert!(l.contains(&"ORGANIZER;CN=Ann Berg:mailto:ann@example.test"), "{out}");
+        assert!(l.contains(&"ATTENDEE;CN=Bo Ek;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bo@example.test"), "{out}");
+        assert!(l.contains(&"ATTENDEE;CN=\"Cy, the intern\";ROLE=NON-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:cy@example.test"), "{out}");
+        assert!(l.contains(&"ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:dag@example.test"), "{out}");
+        assert!(!out.contains("relay@example.test") && !out.contains("not an address"), "{out}");
+        assert!(l.contains(&"RRULE:FREQ=WEEKLY;BYDAY=MO,TH;COUNT=10"), "{out}");
+        assert!(l.contains(&"CATEGORIES:Business,Meeting") && l.contains(&"CLASS:PUBLIC") && l.contains(&"TRANSP:OPAQUE"), "{out}");
+        assert!(l.contains(&"STATUS:TENTATIVE") && l.contains(&"SEQUENCE:2") && l.contains(&"CREATED:20261001T060000Z"), "{out}");
+        // no UID in the file: one made from what the event is, the same each time
+        let uid = l.iter().find(|x| x.starts_with("UID:vcal-")).expect("a UID");
+        assert_eq!(uid.len(), "UID:vcal-".len() + 32);
+        assert!(from_vcalendar_at(vcs, None, NOW).contains(uid));
+        let p = parse_ics(&out);
+        assert_eq!(p.events[0].attendees.len(), 3);
+        assert_eq!(p.events[0].organizer.as_ref().map(|o| o.email.as_str()), Some("ann@example.test"));
+    }
+
+    /// All-day events (dates only), times already in UTC with seconds, and several events in one file; alarms and
+    /// to-dos are left out.
+    #[test]
+    fn dates_seconds_and_several_events() {
+        let vcs = "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VTODO\r\nSUMMARY:not an event\r\nEND:VTODO\r\n\
+            BEGIN:VEVENT\r\nUID:a@example.test\r\nDTSTART:20261224\r\nDTEND:20261226\r\nSUMMARY:Holiday\r\nEXDATE:20261225\r\nRRULE:YM1 12 #0\r\n\
+            TRANSP:1\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:b@example.test\r\nDTSTART:20261201T083015Z\r\nDTEND:2026-12-01\r\nSUMMARY:Second\r\n\
+            RRULE:D2 20261231T235959Z\r\nPRIORITY:high\r\nSTATUS:maybe\r\nURL: https://example.test/x \r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let out = from_vcalendar_at(vcs, None, NOW);
+        let l = lines(&out);
+        assert_eq!(l.iter().filter(|x| **x == "BEGIN:VEVENT").count(), 2);
+        assert!(!out.contains("not an event"));
+        assert!(l.contains(&"DTSTART;VALUE=DATE:20261224") && l.contains(&"DTEND;VALUE=DATE:20261226"), "{out}");
+        assert!(l.contains(&"EXDATE;VALUE=DATE:20261225") && l.contains(&"RRULE:FREQ=YEARLY;BYMONTH=12") && l.contains(&"TRANSP:TRANSPARENT"), "{out}");
+        assert!(l.contains(&"DTSTART:20261201T083015Z") && l.contains(&"RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20261231T235959Z") && l.contains(&"URL:https://example.test/x"), "{out}");
+        // what can't be read is left out: the end in another form, a priority that isn't a number, an unknown status
+        assert!(!out.contains("DTEND:2026") && !out.contains("PRIORITY") && !out.contains("STATUS"), "{out}");
+        assert_eq!(l[3], "METHOD:PUBLISH");
+    }
+
+    /// Nothing to add: no event, not vCalendar 1.0 at all, or empty.
+    #[test]
+    fn files_without_events_give_nothing() {
+        assert_eq!(from_vcalendar_at("BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VTODO\r\nSUMMARY:x\r\nEND:VTODO\r\nEND:VCALENDAR\r\n", None, NOW), "");
+        assert_eq!(from_vcalendar_at("", None, NOW), "");
+        assert_eq!(from_vcalendar_at("garbage\r\n:::\r\n;;;\r\n", None, NOW), "");
+        assert!(!is_vcalendar1("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"));
+        assert!(!is_vcalendar1("BEGIN:VCALENDAR\r\nVERSION:1.01\r\nEND:VCALENDAR\r\n"));
+        assert!(!is_vcalendar1("VERSION:1.0\r\n"), "no VCALENDAR");
+        assert!(is_vcalendar1("begin:vcalendar\nversion:1.0 \nend:vcalendar"));
+        // an event that never ends is still closed, and an unfinished one is left out
+        assert_eq!(from_vcalendar_at("BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nSUMMARY:x\r\n", None, NOW), "");
+    }
+
+    /// The 1.0 repeat rules (vCalendar 1.0 section 3.7) and their RRULEs; the ones that can't be read give None.
+    #[test]
+    fn repeat_rules_in_the_old_syntax() {
+        let until = |u: &str| Some(if u.len() == 8 { u.to_string() } else { format!("{}Z", u.trim_end_matches('Z')) });
+        for (rule, want) in [
+            ("D1 #5", Some("FREQ=DAILY;COUNT=5")),
+            ("D1 #0", Some("FREQ=DAILY")),
+            ("D1", Some("FREQ=DAILY")),
+            ("D7 20261231", Some("FREQ=DAILY;INTERVAL=7;UNTIL=20261231")),
+            ("W2 MO WE FR 20261231T000000Z", Some("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;UNTIL=20261231T000000Z")),
+            ("w1 mo$ tu$ #4", Some("FREQ=WEEKLY;BYDAY=MO,TU;COUNT=4")),
+            ("MD1 1 LD #0", Some("FREQ=MONTHLY;BYMONTHDAY=1,-1")),
+            ("MD1 7- #3", Some("FREQ=MONTHLY;BYMONTHDAY=-7;COUNT=3")),
+            ("MD3 15+", Some("FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=15")),
+            ("MP1 1+ MO 1- FR", Some("FREQ=MONTHLY;BYDAY=1MO,-1FR")),
+            ("MP2 2+ TU WE #6", Some("FREQ=MONTHLY;INTERVAL=2;BYDAY=2TU,2WE;COUNT=6")),
+            ("MP1 3 TH", Some("FREQ=MONTHLY;BYDAY=3TH")),
+            ("YM1 6 7 #4", Some("FREQ=YEARLY;BYMONTH=6,7;COUNT=4")),
+            ("YD1 1 100 200", Some("FREQ=YEARLY;BYYEARDAY=1,100,200")),
+            ("YM1", Some("FREQ=YEARLY")),
+            // what can't be read
+            ("", None),
+            ("X1", None),
+            ("D", None),
+            ("Dx", None),
+            ("W1 XX", None),
+            ("D1 MO", None),
+            ("MP1 MO", None),
+            ("MP1 1+", None),
+            ("MP1 12+ MO", None),
+            ("MD1 1x", None),
+            ("YM1 13", None),
+            ("YM1 06", None),
+            ("YD1 1000", None),
+        ] {
+            assert_eq!(rrule1(rule, until).as_deref(), want, "{rule:?}");
+        }
+        // an end date the file can't convert: no rule
+        assert_eq!(rrule1("D1 20261231", |_| None), None);
+    }
+
+    /// Offsets as the TZ property writes them.
+    #[test]
+    fn time_zone_offsets() {
+        for (v, want) in [("+01:00", Some(60)), ("-0500", Some(-300)), ("+1", Some(60)), ("-05", Some(-300)), (" +0530 ", Some(330)), ("+5:30", Some(330)), ("+123", Some(83))] {
+            assert_eq!(offset_minutes(v), want, "{v:?}");
+        }
+        for v in ["", "0100", "+", "+abc", "+01:0", "+01:000", "+12345"] {
+            assert_eq!(offset_minutes(v), None, "{v:?}");
+        }
+    }
+
+    /// People's addresses in the forms 1.0 files use; anything that isn't one address is left out.
+    #[test]
+    fn addresses_in_the_forms_old_files_use() {
+        let a = |v: &str, cn: Option<&str>| address(v, cn).map(|a| (a.email, a.name));
+        assert_eq!(a("Jane Doe <jane@example.test>", None), Some(("jane@example.test".into(), "Jane Doe".into())));
+        assert_eq!(a("\"Doe, Jane\" <MAILTO:jane@example.test>", None), Some(("jane@example.test".into(), "Doe, Jane".into())));
+        assert_eq!(a("mailto:jane@example.test", Some("J")), Some(("jane@example.test".into(), "J".into())));
+        assert_eq!(a("jane@example.test", None), Some(("jane@example.test".into(), String::new())));
+        for bad in ["", "jane", "a@b@c", "jane doe@example.test", "<>", "x <a@b> <c@d>", "@example.test"] {
+            assert_eq!(a(bad, None), None, "{bad:?}");
+        }
+    }
+
+    /// Text escaped and parameters quoted as RFC 5545 wants them.
+    #[test]
+    fn text_and_parameters_are_escaped() {
+        assert_eq!(escape_text("a\\b;c,d\r\ne\nf"), "a\\\\b\\;c\\,d\\ne\\nf");
+        assert_eq!(quote_param("Ann Berg"), "Ann Berg");
+        assert_eq!(quote_param("Berg, Ann \"AB\""), "\"Berg, Ann 'AB'\"");
+    }
+
+    /// Text in another charset, base64 that isn't quite right (as Node reads it) and a charset no one knows.
+    #[test]
+    fn encoded_values_are_decoded_leniently() {
+        assert_eq!(parse_line("SUMMARY;ENCODING=BASE64:SGVq-_8").unwrap().value.as_bytes()[..3], *b"Hej");
+        assert_eq!(parse_line("SUMMARY;BASE64;CHARSET=ISO-8859-1:5Q==").unwrap().value, "å");
+        assert_eq!(parse_line("SUMMARY;ENCODING=BASE64;CHARSET=x-unknown:SGVq").unwrap().value, "SGVq", "left as it is");
+        assert_eq!(parse_line("SUMMARY;QUOTED-PRINTABLE;CHARSET=ISO-8859-1:Sm=E5land =ZZ").unwrap().value, "Småland =ZZ");
+        assert_eq!(parse_line("SUMMARY;CHARSET=nonsense;ENCODING=QUOTED-PRINTABLE:a=41").unwrap().value, "aA");
+        assert!(parse_line(":no name").is_none() && parse_line("no colon").is_none());
+    }
 
     #[test]
     fn millions_of_continuation_lines_are_read_in_linear_time() {
