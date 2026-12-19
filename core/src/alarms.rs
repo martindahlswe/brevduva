@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use crate::compose::In;
 use crate::contacts::{b64, name_in};
 use crate::dav::events::{self, Budget};
-use crate::dav::ical::{self, Comp, Duration, R, Time, Zone, Zones};
+use crate::dav::ical::{self, Comp, Duration, R, Rules, Time, Zone, Zones};
 use crate::notices::EVENTS;
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::store::now_ms;
@@ -140,8 +140,9 @@ pub fn occurrence_ms(s: &str, all_day: bool) -> Option<i64> {
 }
 
 /// The alarms of one calendar object's events that go off in [from, to).
-/// `me`: your own addresses (lower case); an event you declined has no alarms, unless you organise it.
-pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashSet<String>) -> R<Vec<Alarm>> {
+/// `me`: your own addresses (lower case); an event you declined has no alarms, unless you organise it. `rules`: how its
+/// repeat rules are read (Nextcloud's server's for a calendar on a Nextcloud connection).
+pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashSet<String>, rules: Rules) -> R<Vec<Alarm>> {
     if !data.contains("VALARM") && !data.to_ascii_uppercase().contains("BEGIN:VALARM") {
         return Ok(Vec::new());
     }
@@ -172,7 +173,7 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashS
     }
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for o in events::expand(data, from - MAX_AFTER, to + MAX_LEAD, budget)? {
+    for o in events::expand_by(data, from - MAX_AFTER, to + MAX_LEAD, budget, rules)? {
         let declined = o.attendees.iter().any(|a| a.status == "DECLINED" && me.contains(&a.email.to_lowercase()))
             && !me.contains(&o.organizer.to_lowercase());
         if o.status == "CANCELLED" || declined {
@@ -478,14 +479,15 @@ impl Core {
     /// id, calendar address, object address), for the event's id.
     pub(crate) async fn alarms_between(&self, from: i64, to: i64) -> Result<Vec<(Alarm, (String, String, String))>, Error> {
         let store = self.store.clone();
-        let rows: Vec<(String, String, String, Vec<u8>)> = blocking(move || {
+        let rows: Vec<(String, String, String, Vec<u8>, bool)> = blocking(move || {
             store.with(|c| -> rusqlite::Result<_> {
                 c.prepare(
-                    "select c.id, c.url, o.url, o.sealed from dav_objects o join dav_collections c on c.id = o.collection_id
+                    "select c.id, c.url, o.url, o.sealed, a.use_nextcloud from dav_objects o join dav_collections c on c.id = o.collection_id
+                       join dav_accounts a on a.id = c.dav_account_id
                       where c.kind = 'calendar' and c.enabled and (o.starts_at is null or o.starts_at < ?2)
                         and (o.ends_at is null or o.ends_at > ?1 or o.ends_at = o.starts_at)",
                 )?
-                .query_map(params![from - MAX_AFTER, to + MAX_LEAD], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .query_map(params![from - MAX_AFTER, to + MAX_LEAD], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
                 .collect()
             })
         })
@@ -493,12 +495,12 @@ impl Core {
         .map_err(sql)?;
         let me: HashSet<String> = self.my_addresses(Vec::new()).await?.into_iter().collect();
         let mut out = Vec::new();
-        for (cal, cal_url, url, sealed) in rows {
+        for (cal, cal_url, url, sealed, on_nextcloud) in rows {
             let Ok(bytes) = self.secrets.open_for("dav", &sealed, &url) else { continue };
             let data = String::from_utf8_lossy(&bytes);
             // each object its own budget (a series is expanded from its start, so a few old daily ones mustn't use up
             // everyone's); one the engine can't read, or that is too much to expand, doesn't hide the rest
-            let found = match alarms_in(&data, from, to, &mut Budget::new(PER_OBJECT_STEPS, PER_OBJECT_MS), &me) {
+            let found = match alarms_in(&data, from, to, &mut Budget::new(PER_OBJECT_STEPS, PER_OBJECT_MS), &me, Rules::for_calendar(on_nextcloud)) {
                 Ok(found) => found,
                 Err(e) => {
                     skipped(&url, &e.to_string());
@@ -560,7 +562,7 @@ mod tests {
     }
 
     fn all(data: &str, from: &str, to: &str) -> Vec<Alarm> {
-        alarms_in(data, utc(from), utc(to), &mut Budget::default(), &HashSet::new()).unwrap()
+        alarms_in(data, utc(from), utc(to), &mut Budget::default(), &HashSet::new(), Rules::Standard).unwrap()
     }
 
     #[test]
@@ -568,7 +570,7 @@ mod tests {
         let when = "DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\n";
         let people = |organizer: &str| format!("{when}ORGANIZER:mailto:{organizer}\r\nATTENDEE;PARTSTAT=DECLINED:mailto:Me@Example.com\r\n");
         let me: HashSet<String> = ["me@example.com".to_string()].into();
-        let got = |extra: String| alarms_in(&ics(&event("d", &extra, &alarm("TRIGGER:-PT15M"))), utc("2026-12-15T08:00:00Z"), utc("2026-12-15T09:00:00Z"), &mut Budget::default(), &me).unwrap();
+        let got = |extra: String| alarms_in(&ics(&event("d", &extra, &alarm("TRIGGER:-PT15M"))), utc("2026-12-15T08:00:00Z"), utc("2026-12-15T09:00:00Z"), &mut Budget::default(), &me, Rules::Standard).unwrap();
         assert!(got(people("boss@example.com")).is_empty());
         assert_eq!(got(people("me@example.com")).len(), 1);
         assert_eq!(got(when.to_string()).len(), 1);
@@ -657,7 +659,7 @@ mod tests {
     fn all_day_events_begin_at_midnight_here() {
         let d = ics(&event("d", "DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\n", &(alarm("TRIGGER:-PT15H") + &alarm("TRIGGER:PT9H"))));
         let midnight = ical::time::local_ms(2026, 12, 14, 0, 0, 0);
-        let got: Vec<Alarm> = alarms_in(&d, midnight - DAY, midnight + DAY, &mut Budget::default(), &HashSet::new()).unwrap();
+        let got: Vec<Alarm> = alarms_in(&d, midnight - DAY, midnight + DAY, &mut Budget::default(), &HashSet::new(), Rules::Standard).unwrap();
         // the evening before at 9 (local), and at 9 in the morning (local)
         assert_eq!(got.iter().map(|a| a.trigger).collect::<Vec<_>>(), vec![midnight - 15 * H, midnight + 9 * H]);
         assert!(got[0].all_day);

@@ -19,6 +19,12 @@ All notable changes to Brevduva are documented here. The format follows
 - **A message moved while offline is no longer lost when its folder is deleted elsewhere.** If you moved mail into a
   folder while the server couldn't be reached, and that folder was deleted (for example in webmail) before Brevduva
   reconnected, the message disappeared from Brevduva although the server still had it. It now stays where it was.
+- **Repeating events follow the calendar standard (RFC 5545)** in a few rare cases. An event repeating yearly from
+  29 February comes only in leap years, not on 1 March. An event with extra dates (RDATE) but no repeat rule also
+  shows on its own first date. An event with several repeat rules goes on after one of them ends. A time that the
+  clocks skip in spring (02:30 on the night summer time starts) moves forward to 03:30 instead of an hour early.
+  Calendars on a Nextcloud connection follow Nextcloud's server instead, so they show the same dates its reminders
+  use: the same as above, except that only an event's first repeat rule counts.
 - **Odd characters in a link or a download's name no longer crash Brevduva.** A brevduva: link or a file name with a
   percent sign followed by a non-English letter made the app quit, and some sequences were read wrongly.
 - **Damaged certificates and key files no longer crash Brevduva.** A signed message carrying a certificate with an

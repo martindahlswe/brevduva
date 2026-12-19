@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-pub use recur::{Recur, RecurExpansion};
+pub use recur::{Recur, RecurExpansion, Rules};
 pub use time::{Duration, Time, Tz, Zone};
 
 /// What calendar data from other people (an invitation, a shared calendar, an .ics file) can make this code do. A real
