@@ -937,7 +937,7 @@ impl Core {
             let _ = self.ocs(&l, "PUT", &format!("{at}/description"), Some(json!({ "description": d }))).await;
         }
         let shown = if room["displayName"].is_null() { name } else { js_string(&room["displayName"]) };
-        Ok(json!({ "token": token, "name": shown, "url": format!("{}/call/{token}", l.base), "public": public, "hasPassword": !password.is_empty(), "lobby": lobby && has_lobby }))
+        Ok(json!({ "token": token, "name": shown, "url": ocs::talk_link(&l.base, &token), "public": public, "hasPassword": !password.is_empty(), "lobby": lobby && has_lobby }))
     }
 
     /// `GET /api/nextcloud/talk/meeting/:token`: a meeting's settings as Talk has them (never its password).
@@ -1183,7 +1183,7 @@ impl Core {
             Some(n) if n.fract() == 0.0 => format!("#message_{}", ocs::num(n)),
             _ => String::new(),
         };
-        let url = format!("{}/call/{}{anchor}", l.base.trim_end_matches('/'), text::enc(&token));
+        let url = format!("{}{anchor}", ocs::talk_link(&l.base, &token));
         let conversation = if room["displayName"].is_null() { token.clone() } else { js_string(&room["displayName"]) };
         Ok(json!({ "ok": true, "conversation": conversation, "url": url }))
     }
