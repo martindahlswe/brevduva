@@ -115,7 +115,6 @@
    "label": "GET /api/health",
    "answer": {
     "body": {
-     "minAppVersion": "0.1.0",
      "ok": true,
      "version": "(version)"
     },
