@@ -50,6 +50,9 @@ bash scripts/check-core.sh
 node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
 
+`pnpm test` also renders some of the UI's screens (`test/components/`: React Testing Library on happy-dom, with the
+server stood in for at `fetch`); `pnpm test:components` runs only those.
+
 When you change how the core answers the UI, also run the conformance comparison, and for changes to windows, menus
 or the tray, the window checks: both are in [docs/testing.md](docs/testing.md).
 
