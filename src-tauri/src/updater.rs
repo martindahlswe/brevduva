@@ -63,6 +63,26 @@ enum State {
     Ready { version: String, update: Box<Update>, bytes: Vec<u8> },
 }
 
+/// The state, without the update itself: what the menu, the notice and the notification follow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pending<'a> {
+    Idle,
+    Busy(&'a str),
+    Available(&'a str),
+    Ready(&'a str),
+}
+
+impl State {
+    fn pending(&self) -> Pending<'_> {
+        match self {
+            State::Idle => Pending::Idle,
+            State::Busy(what) => Pending::Busy(what),
+            State::Available { version } => Pending::Available(version),
+            State::Ready { version, .. } => Pending::Ready(version),
+        }
+    }
+}
+
 /// What lives as long as the app (managed by main.rs).
 #[derive(Default)]
 pub struct Updates {
@@ -159,13 +179,9 @@ fn current_version<R: Runtime>(app: &AppHandle<R>) -> String {
 pub fn start(app: &AppHandle) {
     let current = current_version(app);
     let config = crate::read_config(app);
-    // remembered since 0.9.1; before that, a saved port means an earlier version ran (src/notice.ts previousVersion)
-    let previous = config["lastVersion"].as_str().map(str::to_string).or_else(|| config["port"].is_u64().then(|| "0.0.0".into()));
-    if let Some(previous) = previous.as_deref().filter(|p| is_newer(&current, p)) {
-        let section = changelog_section(CHANGELOG, &current);
-        let lines = highlights(if section.is_empty() { CHANGELOG } else { &section }, 3, 110);
+    if let Some((previous, lines)) = just_updated(&current, &config, CHANGELOG) {
         *app.state::<Updates>().updated.lock().unwrap() = Some((current.clone(), lines));
-        crate::log(&format!("updated from {} to {current}", if previous == "0.0.0" { "an earlier version" } else { previous }));
+        crate::log(&format!("updated from {} to {current}", if previous == "0.0.0" { "an earlier version" } else { &previous }));
     }
     if config["lastVersion"].as_str() != Some(&current) {
         crate::write_config(app, "lastVersion", json!(current));
@@ -173,7 +189,7 @@ pub fn start(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         // (BREVDUVA_UPDATE_DELAY, in seconds, for checks of the updater)
-        let first = std::env::var("BREVDUVA_UPDATE_DELAY").ok().and_then(|s| s.parse().ok()).map_or(FIRST_CHECK, Duration::from_secs);
+        let first = first_check(std::env::var("BREVDUVA_UPDATE_DELAY").ok().as_deref());
         tokio::time::sleep(first).await;
         loop {
             if auto(&app) {
@@ -182,6 +198,21 @@ pub fn start(app: &AppHandle) {
             tokio::time::sleep(EVERY).await;
         }
     });
+}
+
+/// The first start of a newer version than the one that ran before (config.json): the version before, and a few lines of
+/// what changed (this version's section of the changelog, or the changelog's first lines when it has none).
+fn just_updated(current: &str, config: &Value, changelog: &str) -> Option<(String, Vec<String>)> {
+    // remembered since 0.9.1; before that, a saved port means an earlier version ran (src/notice.ts previousVersion)
+    let previous = config["lastVersion"].as_str().map(str::to_string).or_else(|| config["port"].is_u64().then(|| "0.0.0".into()));
+    let previous = previous.filter(|p| is_newer(current, p))?;
+    let section = changelog_section(changelog, current);
+    Some((previous, highlights(if section.is_empty() { changelog } else { &section }, 3, 110)))
+}
+
+/// When the first check is made: a minute after starting, or after BREVDUVA_UPDATE_DELAY seconds (checks of the updater).
+fn first_check(delay: Option<&str>) -> Duration {
+    delay.and_then(|s| s.parse().ok()).map_or(FIRST_CHECK, Duration::from_secs)
 }
 
 fn auto(app: &AppHandle) -> bool {
@@ -201,25 +232,32 @@ fn cannot_install() -> Option<String> {
     }
     let exe = std::env::current_exe().ok()?;
     #[cfg(target_os = "macos")]
-    {
-        let app = exe.ancestors().nth(3).filter(|a| a.extension().is_some_and(|e| e == "app"))?;
-        let s = app.to_string_lossy();
-        // started from the disk image or the Downloads folder without being moved: macOS runs a read-only copy
-        if s.contains("/AppTranslocation/") || s.starts_with("/Volumes/") {
-            return Some("move Brevduva to the Applications folder to get updates".into());
-        }
-        return app.parent().filter(|d| !writable(d)).map(|d| format!("cannot write to {}", d.display()));
-    }
-    // installed with Nix (flake.nix): the store is read-only, and Nix updates it
+    return mac_app_problem(&exe, &writable);
     #[cfg(target_os = "linux")]
-    if exe.starts_with("/nix/store") {
-        return Some("installed with Nix: update it with Nix".into());
-    }
+    return nix_problem(&exe);
     #[allow(unreachable_code)]
     {
         let _ = exe;
         None
     }
+}
+
+/// macOS: why the app `exe` runs from can't replace itself (None also when it isn't in an app bundle).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn mac_app_problem(exe: &Path, writable: &dyn Fn(&Path) -> bool) -> Option<String> {
+    let app = exe.ancestors().nth(3).filter(|a| a.extension().is_some_and(|e| e == "app"))?;
+    let s = app.to_string_lossy();
+    // started from the disk image or the Downloads folder without being moved: macOS runs a read-only copy
+    if s.contains("/AppTranslocation/") || s.starts_with("/Volumes/") {
+        return Some("move Brevduva to the Applications folder to get updates".into());
+    }
+    app.parent().filter(|d| !writable(d)).map(|d| format!("cannot write to {}", d.display()))
+}
+
+/// Linux: installed with Nix (flake.nix), the store is read-only, and Nix updates it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn nix_problem(exe: &Path) -> Option<String> {
+    exe.starts_with("/nix/store").then(|| "installed with Nix: update it with Nix".into())
 }
 
 #[allow(dead_code)]
@@ -255,16 +293,9 @@ pub async fn check(app: AppHandle, manual: bool) {
         }
     }
     let url = endpoint().unwrap_or_else(|| ENDPOINT.into());
-    if crate::bundled(&app).is_none() && endpoint().is_none() {
+    if let Some((title, text)) = not_updating(crate::bundled(&app).is_some(), app.config().identifier.ends_with(".test"), endpoint().is_some()) {
         if manual {
-            dialog(&app, false, crate::lang::tr("Development builds do not update."), crate::lang::tr("Build from the latest source instead, or set BREVDUVA_UPDATE_ENDPOINT to try the checking."));
-        }
-        return;
-    }
-    // the test app (stage.mjs --bundle) would otherwise replace itself with the published release
-    if app.config().identifier.ends_with(".test") && endpoint().is_none() {
-        if manual {
-            dialog(&app, false, crate::lang::tr("Test builds do not update."), crate::lang::tr("Build a new test app from the source instead."));
+            dialog(&app, false, crate::lang::tr(title), crate::lang::tr(text));
         }
         return;
     }
@@ -319,6 +350,21 @@ pub async fn check(app: AppHandle, manual: bool) {
     }
 }
 
+/// Why this build doesn't check for updates (what the menu's check says), unless it's pointed at a test server: a
+/// development build (not bundled), and the test app (stage.mjs --bundle), which would otherwise replace itself with the
+/// published release.
+fn not_updating(bundled: bool, test_app: bool, test_server: bool) -> Option<(&'static str, &'static str)> {
+    if test_server {
+        None
+    } else if !bundled {
+        Some(("Development builds do not update.", "Build from the latest source instead, or set BREVDUVA_UPDATE_ENDPOINT to try the checking."))
+    } else if test_app {
+        Some(("Test builds do not update.", "Build a new test app from the source instead."))
+    } else {
+        None
+    }
+}
+
 /// Restarts into the downloaded version (Restart now, the menu, the notification).
 pub fn restart_now(app: &AppHandle) {
     app.state::<Updates>().relaunch.store(true, Ordering::SeqCst);
@@ -366,16 +412,24 @@ fn changes_page(version: &str) -> String {
 /// The notice to show now (src/notice.ts noticeFor); with `all`, also one that was put off.
 fn current_notice(app: &AppHandle, all: bool) -> Option<Value> {
     let updates = app.state::<Updates>();
+    let state = updates.state.lock().unwrap();
+    let updated = updates.updated.lock().unwrap();
+    let dismissed = updates.dismissed.lock().unwrap();
+    notice_for(state.pending(), &current_version(app), updated.as_ref(), &dismissed, all)
+}
+
+/// The notice to show for this state (a version ready or available before the note about the update just made), unless
+/// put off (with `all`, also one that was).
+fn notice_for(pending: Pending, current: &str, updated: Option<&(String, Vec<String>)>, dismissed: &HashSet<String>, all: bool) -> Option<Value> {
     let mut notices = Vec::new();
-    match &*updates.state.lock().unwrap() {
-        State::Ready { version, .. } => notices.push(json!({ "kind": "ready", "version": version })),
-        State::Available { version } => notices.push(json!({ "kind": "available", "version": version, "current": current_version(app) })),
+    match pending {
+        Pending::Ready(version) => notices.push(json!({ "kind": "ready", "version": version })),
+        Pending::Available(version) => notices.push(json!({ "kind": "available", "version": version, "current": current })),
         _ => {}
     }
-    if let Some((version, lines)) = &*updates.updated.lock().unwrap() {
+    if let Some((version, lines)) = updated {
         notices.push(json!({ "kind": "updated", "version": version, "highlights": lines }));
     }
-    let dismissed = updates.dismissed.lock().unwrap();
     notices.into_iter().find(|n| all || !dismissed.contains(&key(n)))
 }
 
@@ -407,16 +461,36 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 /// A click on the notification (macOS so far, as notify.rs).
 #[cfg(target_os = "macos")]
 pub fn clicked(app: &AppHandle) {
-    let available = match &*app.state::<Updates>().state.lock().unwrap() {
-        State::Ready { .. } => None,
-        State::Available { version } => Some(version.clone()),
-        _ => return,
-    };
-    match available {
-        None => restart_now(app),
-        Some(v) => {
-            let _ = open::that_detached(release_page(&v));
+    let act = picked(app.state::<Updates>().state.lock().unwrap().pending());
+    match act {
+        Picked::Restart => restart_now(app),
+        Picked::Download(page) => {
+            let _ = open::that_detached(page);
         }
+        // nothing to install: the notification is old
+        Picked::Check | Picked::Nothing => {}
+    }
+}
+
+/// What the menu's update item (or the notification) does now.
+#[derive(Debug, PartialEq)]
+enum Picked {
+    /// Busy: nothing.
+    Nothing,
+    /// Restart into the downloaded version.
+    Restart,
+    /// The release page, to download it by hand.
+    Download(String),
+    /// Check now.
+    Check,
+}
+
+fn picked(pending: Pending) -> Picked {
+    match pending {
+        Pending::Busy(_) => Picked::Nothing,
+        Pending::Ready(_) => Picked::Restart,
+        Pending::Available(version) => Picked::Download(release_page(version)),
+        Pending::Idle => Picked::Check,
     }
 }
 
@@ -447,33 +521,57 @@ pub fn update_notice_action(app: AppHandle, webview: tauri::WebviewWindow, actio
     if n["kind"] != kind.as_str() || n["version"] != version.as_str() {
         return;
     }
-    match action.as_str() {
-        "download" | "notes" if kind == "available" => {
-            let _ = open::that_detached(release_page(&version));
+    match notice_button(&action, &kind, &version) {
+        Button::Open(page) => {
+            let _ = open::that_detached(page);
         }
-        "changes" => {
-            let _ = open::that_detached(changes_page(&version));
-        }
-        "restart" if kind == "ready" => return restart_now(&app),
-        "later" | "close" => {
+        Button::Restart => return restart_now(&app),
+        Button::PutOff => {
             app.state::<Updates>().dismissed.lock().unwrap().insert(key(&n));
             if kind == "updated" {
                 *app.state::<Updates>().updated.lock().unwrap() = None;
             }
         }
-        _ => return,
+        Button::Nothing => return,
     }
     push_notice(&app);
+}
+
+/// What a button in the notice does.
+#[derive(Debug, PartialEq)]
+enum Button {
+    /// Opens a page in the browser (the release, what changed).
+    Open(String),
+    Restart,
+    /// Later, Close: the notice goes until it changes.
+    PutOff,
+    Nothing,
+}
+
+/// The button `action` of a notice of `kind` (src/noticeview.ts) for `version`.
+fn notice_button(action: &str, kind: &str, version: &str) -> Button {
+    match action {
+        "download" | "notes" if kind == "available" => Button::Open(release_page(version)),
+        "changes" => Button::Open(changes_page(version)),
+        "restart" if kind == "ready" => Button::Restart,
+        "later" | "close" => Button::PutOff,
+        _ => Button::Nothing,
+    }
 }
 
 // ---- the menu ----
 
 fn action_label(app: &AppHandle) -> (String, bool) {
-    match &*app.state::<Updates>().state.lock().unwrap() {
-        State::Busy(what) => (what.clone(), false),
-        State::Ready { version, .. } => (crate::lang::trf("Restart to Install Brevduva {0}", &[version]), true),
-        State::Available { version } => (crate::lang::trf("Download Brevduva {0}…", &[version]), true),
-        State::Idle => (crate::lang::tr("Check for Updates…").into(), true),
+    label_for(app.state::<Updates>().state.lock().unwrap().pending())
+}
+
+/// The update item's label, and whether it can be picked.
+fn label_for(pending: Pending) -> (String, bool) {
+    match pending {
+        Pending::Busy(what) => (what.to_string(), false),
+        Pending::Ready(version) => (crate::lang::trf("Restart to Install Brevduva {0}", &[version]), true),
+        Pending::Available(version) => (crate::lang::trf("Download Brevduva {0}…", &[version]), true),
+        Pending::Idle => (crate::lang::tr("Check for Updates…").into(), true),
     }
 }
 
@@ -504,18 +602,14 @@ pub fn menu(app: &AppHandle, id: &str) {
         }
         return;
     }
-    let available = match &*app.state::<Updates>().state.lock().unwrap() {
-        State::Busy(_) => return,
-        State::Ready { .. } => None,
-        State::Available { version } => Some(Some(version.clone())),
-        State::Idle => Some(None),
-    };
-    match available {
-        None => restart_now(app),
-        Some(Some(v)) => {
-            let _ = open::that_detached(release_page(&v));
+    let act = picked(app.state::<Updates>().state.lock().unwrap().pending());
+    match act {
+        Picked::Nothing => {}
+        Picked::Restart => restart_now(app),
+        Picked::Download(page) => {
+            let _ = open::that_detached(page);
         }
-        Some(None) => {
+        Picked::Check => {
             tauri::async_runtime::spawn(check(app.clone(), true));
         }
     }
@@ -545,5 +639,118 @@ mod tests {
         let long = format!("- {}", "word ".repeat(40));
         let h = &highlights(&long, 3, 30)[0];
         assert!(h.ends_with('…') && h.chars().count() <= 30, "{h}");
+    }
+
+    /// The first start after an update notes the version before and what changed; any other start notes nothing.
+    #[test]
+    fn the_first_start_after_an_update() {
+        let log = "# Changes\n\n## [1.6.0]\n\n- New one\n- New two\n\n## [1.5.1]\n\n- Old\n";
+        assert_eq!(just_updated("1.6.0", &json!({ "lastVersion": "1.5.1" }), log), Some(("1.5.1".into(), vec!["New one".into(), "New two".into()])));
+        assert_eq!(just_updated("1.6.0", &json!({ "lastVersion": "1.6.0" }), log), None);
+        // a downgrade isn't an update
+        assert_eq!(just_updated("1.5.1", &json!({ "lastVersion": "1.6.0" }), log), None);
+        // the first start ever
+        assert_eq!(just_updated("1.6.0", &json!({}), log), None);
+        // from before 0.9.1, which only kept a port
+        assert_eq!(just_updated("1.6.0", &json!({ "port": 51234 }), log).map(|u| u.0), Some("0.0.0".into()));
+        // a version the changelog doesn't have: its first lines
+        assert_eq!(just_updated("1.7.0", &json!({ "lastVersion": "1.6.0" }), log).unwrap().1, ["New one", "New two", "Old"]);
+    }
+
+    #[test]
+    fn the_first_check_waits_a_minute_unless_told_otherwise() {
+        assert_eq!(first_check(None), FIRST_CHECK);
+        assert_eq!(first_check(Some("5")), Duration::from_secs(5));
+        assert_eq!(first_check(Some("soon")), FIRST_CHECK);
+    }
+
+    /// Development builds and the test app don't update, unless pointed at a test server.
+    #[test]
+    fn which_builds_check_for_updates() {
+        assert_eq!(not_updating(true, false, false), None);
+        assert_eq!(not_updating(false, false, false).map(|w| w.0), Some("Development builds do not update."));
+        assert_eq!(not_updating(true, true, false).map(|w| w.0), Some("Test builds do not update."));
+        assert_eq!(not_updating(false, false, true), None);
+        assert_eq!(not_updating(true, true, true), None);
+    }
+
+    /// A Mac app that can't replace itself: run from the disk image or Downloads (translocated), or from a folder it
+    /// can't write to.
+    #[test]
+    fn a_mac_app_that_cannot_replace_itself() {
+        let yes = |_: &Path| true;
+        let no = |_: &Path| false;
+        let exe = |s: &str| std::path::PathBuf::from(s);
+        assert_eq!(mac_app_problem(&exe("/Applications/Brevduva.app/Contents/MacOS/brevduva"), &yes), None);
+        assert_eq!(mac_app_problem(&exe("/Applications/Brevduva.app/Contents/MacOS/brevduva"), &no).as_deref(), Some("cannot write to /Applications"));
+        let moved = Some("move Brevduva to the Applications folder to get updates");
+        assert_eq!(mac_app_problem(&exe("/Volumes/Brevduva/Brevduva.app/Contents/MacOS/brevduva"), &yes).as_deref(), moved);
+        assert_eq!(mac_app_problem(&exe("/private/var/folders/x/T/AppTranslocation/1234/d/Brevduva.app/Contents/MacOS/brevduva"), &yes).as_deref(), moved);
+        // not in an app bundle (a build run from the repository): nothing in the way here
+        assert_eq!(mac_app_problem(&exe("/repo/target/release/brevduva"), &no), None);
+        assert_eq!(nix_problem(&exe("/nix/store/abc-brevduva-1.6.0/bin/brevduva")).as_deref(), Some("installed with Nix: update it with Nix"));
+        assert_eq!(nix_problem(&exe("/usr/bin/brevduva")), None);
+        let dir = tempfile::tempdir().unwrap();
+        assert!(writable(dir.path()));
+        assert!(!writable(&dir.path().join("missing")));
+    }
+
+    /// The notice: a version ready or available first, then the note about the update just made; one put off stays
+    /// away until asked for (Check for Updates).
+    #[test]
+    fn which_notice_shows() {
+        let none = HashSet::new();
+        let updated = ("1.6.0".to_string(), vec!["New".to_string()]);
+        assert_eq!(notice_for(Pending::Idle, "1.6.0", None, &none, false), None);
+        assert_eq!(notice_for(Pending::Busy("Checking"), "1.6.0", None, &none, false), None);
+        assert_eq!(notice_for(Pending::Ready("1.7.0"), "1.6.0", Some(&updated), &none, false), Some(json!({ "kind": "ready", "version": "1.7.0" })));
+        let available = json!({ "kind": "available", "version": "1.7.0", "current": "1.6.0" });
+        assert_eq!(notice_for(Pending::Available("1.7.0"), "1.6.0", None, &none, false), Some(available.clone()));
+        let put_off: HashSet<String> = [key(&available)].into();
+        assert_eq!(key(&available), "available:1.7.0");
+        assert_eq!(
+            notice_for(Pending::Available("1.7.0"), "1.6.0", Some(&updated), &put_off, false),
+            Some(json!({ "kind": "updated", "version": "1.6.0", "highlights": ["New"] }))
+        );
+        assert_eq!(notice_for(Pending::Available("1.7.0"), "1.6.0", None, &put_off, false), None);
+        assert_eq!(notice_for(Pending::Available("1.7.0"), "1.6.0", None, &put_off, true), Some(available));
+        // a newer version put off doesn't hide the next one
+        assert!(notice_for(Pending::Available("1.8.0"), "1.6.0", None, &put_off, false).is_some());
+    }
+
+    #[test]
+    fn the_notices_buttons() {
+        let release = "https://github.com/martindahlswe/brevduva/releases/tag/v1.7.0".to_string();
+        assert_eq!(notice_button("download", "available", "1.7.0"), Button::Open(release.clone()));
+        assert_eq!(notice_button("notes", "available", "1.7.0"), Button::Open(release));
+        assert_eq!(notice_button("download", "ready", "1.7.0"), Button::Nothing);
+        assert_eq!(notice_button("changes", "updated", "1.6.0"), Button::Open("https://github.com/martindahlswe/brevduva/blob/v1.6.0/CHANGELOG.md".into()));
+        assert_eq!(notice_button("restart", "ready", "1.7.0"), Button::Restart);
+        assert_eq!(notice_button("restart", "available", "1.7.0"), Button::Nothing);
+        assert_eq!(notice_button("later", "available", "1.7.0"), Button::PutOff);
+        assert_eq!(notice_button("close", "updated", "1.6.0"), Button::PutOff);
+        assert_eq!(notice_button("install", "ready", "1.7.0"), Button::Nothing);
+    }
+
+    /// The menu's update item follows the state: what it says, whether it can be picked, and what picking it does.
+    #[test]
+    fn the_update_item_follows_the_state() {
+        assert_eq!(label_for(Pending::Idle), ("Check for Updates…".into(), true));
+        assert_eq!(label_for(Pending::Busy("Downloading Brevduva 1.7.0…")), ("Downloading Brevduva 1.7.0…".into(), false));
+        assert_eq!(label_for(Pending::Available("1.7.0")), ("Download Brevduva 1.7.0…".into(), true));
+        assert_eq!(label_for(Pending::Ready("1.7.0")), ("Restart to Install Brevduva 1.7.0".into(), true));
+        assert_eq!(picked(Pending::Idle), Picked::Check);
+        assert_eq!(picked(Pending::Busy("Checking for Updates…")), Picked::Nothing);
+        assert_eq!(picked(Pending::Available("1.7.0")), Picked::Download(release_page("1.7.0")));
+        assert_eq!(picked(Pending::Ready("1.7.0")), Picked::Restart);
+        assert_eq!(State::Available { version: "1.7.0".into() }.pending(), Pending::Available("1.7.0"));
+        assert_eq!(State::Busy("x".into()).pending(), Pending::Busy("x"));
+        assert_eq!(State::Idle.pending(), Pending::Idle);
+    }
+
+    /// The release notes built into the app have a section for the app's own version (the note after an update).
+    #[test]
+    fn the_changelog_has_this_version() {
+        assert!(!changelog_section(CHANGELOG, env!("CARGO_PKG_VERSION")).is_empty());
     }
 }
