@@ -548,20 +548,21 @@ fn open_link(app: &AppHandle, link: &str) -> bool {
     true
 }
 
-/// %XX → the byte, for ids in brevduva: links.
+/// %XX → the byte, for ids in brevduva: links, file names and mailto: addresses; anything else stays as it is.
 fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
+    let bytes = s.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
                 i += 3;
                 continue;
             }
         }
-        out.push(b[i]);
+        out.push(bytes[i]);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -681,25 +682,8 @@ fn default_said(ok: bool, title: &'static str, how: &'static str) {
 
 /// mailto:a@example.com,b@example.com?subject=…&body=… → a new message, as openMailto in src/main.ts (same limits).
 fn mailto(url: &Url) -> Value {
-    fn decode(s: &str) -> String {
-        // percent-decoding of the address part (the query is decoded by query_pairs)
-        let bytes = s.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            let hex = |b: u8| (b as char).to_digit(16);
-            if bytes[i] == b'%' && i + 2 < bytes.len() {
-                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    out.push((hi * 16 + lo) as u8);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    }
+    // percent-decoding of the address part (the query is decoded by query_pairs)
+    let decode = percent_decode;
     let cut = |s: String, max: usize| s.chars().take(max).collect::<String>();
     let mut to = vec![decode(url.path())];
     let (mut subject, mut body) = (String::new(), String::new());
@@ -1820,6 +1804,17 @@ mod tests {
         assert_eq!(super::percent_decode("plain"), "plain");
         assert_eq!(super::percent_decode("odd%2"), "odd%2");
         assert_eq!(super::percent_decode("%zz"), "%zz");
+    }
+
+    /// A % before a character of more than one byte stays as it is (it cut that character in two, and the app panicked).
+    #[test]
+    fn percent_decoding_keeps_a_percent_before_other_letters() {
+        assert_eq!(super::percent_decode("%aé.pdf"), "%aé.pdf");
+        assert_eq!(super::percent_decode("50%é"), "50%é");
+        assert_eq!(super::percent_decode("r%C3%A9sum%C3%A9"), "résumé");
+        // only hex digits: "+1" is a number to from_str_radix, not an escape
+        assert_eq!(super::percent_decode("%+1"), "%+1");
+        assert_eq!(super::percent_decode("%-1x"), "%-1x");
     }
 
     #[test]
