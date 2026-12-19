@@ -1,10 +1,10 @@
-// The update notice drawn in the window (src/noticeview.ts): its words in Swedish when the page speaks Swedish, a card
+// The update notice drawn in the window (src-tauri/notice/view.ts): its words in Swedish when the page speaks Swedish, a card
 // in the corner or a button in the page's header that drops the card down, and what the buttons and Escape do. The page
 // here is a small stand-in with just what the notice uses.
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { HEADER_SLOT, noticeContent, showNotice, type NoticeAction } from "../src/noticeview.ts";
-import type { Notice } from "../src/notice.ts";
+import { HEADER_SLOT, noticeContent, showNotice, type NoticeAction } from "../src-tauri/notice/view.ts";
+import type { Notice } from "../src-tauri/notice/state.ts";
 
 type Listener = (e: any) => void;
 class El {

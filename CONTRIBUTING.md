@@ -50,7 +50,7 @@ bash scripts/check-core.sh
 node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
 
-`pnpm test:coverage` runs the UI tests and shows how much of each `.ts` file in `ui/src` and `src` they run. Screens
+`pnpm test:coverage` runs the UI tests and shows how much of each `.ts` file in `ui/src` and `src-tauri/notice` they run. Screens
 (`.tsx`) can't be loaded by Node's test runner, so logic worth testing goes in a `.ts` file of its own (as `mailList.ts`
 and `calendarDates.ts` do for the message list and the calendar).
 
