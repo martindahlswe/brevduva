@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { Icon, type IconName } from "./icons.tsx";
-import { theme } from "./theme.ts";
 import { clearPersisted } from "./cache.ts";
 import { AccountForm } from "./AccountForm.tsx";
 import { IdentityEditor } from "./IdentityEditor.tsx";
@@ -390,8 +389,6 @@ function Look() {
         <p className="hint">
           {themeId !== "auto"
             ? t("The theme is kept on this computer. Messages follow it too: in a dark theme, a message can still be shown in its own colours with Show original.")
-            : theme.enabled
-            ? (theme.name ? tNode("Automatic: accent colour, logo and dark mode follow your Nextcloud instance ({name}).", { name: <b>{theme.name}</b> }) : t("Automatic: accent colour, logo and dark mode follow your Nextcloud instance."))
             : t("Automatic: a built-in blue accent, light or dark as your system is set.")}
         </p>
         <LanguageField />

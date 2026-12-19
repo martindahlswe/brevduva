@@ -1,13 +1,13 @@
 /* =====================================================================================================
    NCMail design system
-   Colours come from Nextcloud's own theme variables (loaded after this file) so branding and dark mode follow your instance;
+   Colours use Nextcloud's theme variable names (set below, and by the chosen theme in themes/);
    surfaces, spacing, type and components are ours: neutral, quiet, dense where it helps, generous where it matters.
    ===================================================================================================== */
 
-/* ---- 1. Fallbacks for when no Nextcloud theme is loaded ---- */
+/* ---- 1. The built-in colours (the Automatic theme) ---- */
 :root {
   /* the browser's own parts (open dropdown lists, date pickers, scrollbars) follow the system's light or dark mode, as the
-     colours below do; a chosen theme sets its own (themes/), and Nextcloud's theme sets it from its variant (theme.ts) */
+     colours below do; a chosen theme sets its own (themes/) */
   color-scheme: light dark;
   --color-primary-element: #0b6bcb;
   --color-primary-element-text: #ffffff;
