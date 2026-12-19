@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The option to follow your Nextcloud's theme, which never worked in Brevduva, is gone. The colour themes under
+  Settings › Appearance are unchanged.
+
 ### Fixed
 
 - **A message moved while offline is no longer lost when its folder is deleted elsewhere.** If you moved mail into a
