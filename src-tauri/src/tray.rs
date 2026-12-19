@@ -121,13 +121,18 @@ pub fn toggle(app: &AppHandle) {
 
 /// A line of the menu was picked: the page opens the event, joins the meeting, opens the Inbox…
 pub fn picked(app: &AppHandle, id: &str) -> bool {
-    let Some(index) = id.strip_prefix(LINE).and_then(|i| i.parse::<usize>().ok()) else { return false };
+    let Some(index) = line_index(id) else { return false };
     let action = tray(app).actions.lock().unwrap().get(index).cloned();
     if let Some(action) = action {
         crate::show(app);
         let _ = app.emit_to(crate::MAIN, "brevduva:menubar-action", action);
     }
     true
+}
+
+/// The page's line a menu item id stands for ("mb:<index>"), or None for the app's own items.
+fn line_index(id: &str) -> Option<usize> {
+    id.strip_prefix(LINE).and_then(|i| i.parse::<usize>().ok())
 }
 
 /// The pictures in build/tray, built into the binary so a bundled app doesn't need the repository.
@@ -192,14 +197,33 @@ pictures!(
 /// The icon's picture: on a Mac the template image (the count is written next to it), elsewhere the icon with the
 /// count on it.
 fn image(unread: u64) -> Option<Image<'static>> {
-    let file = if cfg!(target_os = "macos") {
-        "trayTemplate@2x.png".to_string()
-    } else {
-        // Linux trays take the picture at its size: the sharper one, which they scale to the panel
-        let name = menubar::count_name(unread).map(|n| format!("tray-{n}")).unwrap_or_else(|| "tray".into());
-        if cfg!(target_os = "linux") { format!("{name}@2x.png") } else { format!("{name}.png") }
-    };
-    picture(&file)
+    picture(&icon_file(unread, cfg!(target_os = "macos"), cfg!(target_os = "linux")))
+}
+
+/// The icon's picture's file for `unread` (on a Mac, on Linux, or else on Windows).
+fn icon_file(unread: u64, mac: bool, linux: bool) -> String {
+    if mac {
+        return "trayTemplate@2x.png".to_string();
+    }
+    // Linux trays take the picture at its size: the sharper one, which they scale to the panel
+    let name = menubar::count_name(unread).map(|n| format!("tray-{n}")).unwrap_or_else(|| "tray".into());
+    if linux { format!("{name}@2x.png") } else { format!("{name}.png") }
+}
+
+/// Windows: the taskbar overlay's picture for `unread` (None: no overlay).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn overlay_file(unread: u64) -> Option<String> {
+    menubar::count_name(unread).map(|n| format!("overlay-{n}.png"))
+}
+
+/// What a Mac shows next to the icon: the title after a space, or nothing.
+fn mac_title(title: &str) -> String {
+    if title.is_empty() { String::new() } else { format!(" {title}") }
+}
+
+/// How long until the view is drawn again for a change at `at` (ms): a little after it, and at least every six hours.
+fn redraw_in(at: i64, now: i64) -> u64 {
+    ((at - now).max(0) as u64 + 250).min(6 * 3_600_000)
 }
 
 /// Draws the icon and its menu as things are now, and sets a timer for when they change by themselves.
@@ -245,7 +269,7 @@ pub fn draw(app: &AppHandle) {
             let _ = icon.set_menu(Some(menu));
             let _ = icon.set_tooltip(Some(&v.tooltip));
             if cfg!(target_os = "macos") {
-                let _ = icon.set_title(Some(if v.title.is_empty() { String::new() } else { format!(" {}", v.title) }));
+                let _ = icon.set_title(Some(mac_title(&v.title)));
             } else {
                 let _ = icon.set_icon(image(v.unread));
             }
@@ -262,10 +286,10 @@ pub fn draw(app: &AppHandle) {
     }
 
     if let Some(at) = v.refresh_at {
-        let wait = (at - now).max(0) as u64 + 250;
+        let wait = redraw_in(at, now);
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(wait.min(6 * 3_600_000))).await;
+            tokio::time::sleep(Duration::from_millis(wait)).await;
             if tray(&app).generation.load(Ordering::SeqCst) == generation {
                 draw(&app);
             }
@@ -277,27 +301,51 @@ fn from_page_state(state: &Option<menubar::State>) -> bool {
     state.is_some()
 }
 
-/// The page's lines once it has sent them (an older page sends none: then the icon has the count and the app's items).
-fn build_menu(app: &AppHandle, v: &menubar::View, from_page: bool) -> tauri::Result<Menu<Wry>> {
-    let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::new();
+/// An item of the tray's menu.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Separator,
+    /// One of the page's lines: with an id ("mb:<index>") when it does something, else a heading (shown dimmed).
+    Line { id: Option<String>, label: String },
+    Open,
+    Quit,
+}
+
+/// The menu's items, and the actions of the page's lines by index: the page's lines once it has sent them (an older page
+/// sends none: then the icon has the count and the app's items).
+fn menu_entries(v: &menubar::View, from_page: bool) -> (Vec<Entry>, Vec<Action>) {
+    let mut entries = Vec::new();
     let mut actions = Vec::new();
     if from_page {
         for line in &v.lines {
             match line {
-                Line::Separator => items.push(Box::new(PredefinedMenuItem::separator(app)?)),
+                Line::Separator => entries.push(Entry::Separator),
                 // (a menu item can't be bold here: "Join Meeting" is plain, unlike under Electron)
                 Line::Item { label, action: Some(action), .. } => {
-                    items.push(Box::new(MenuItem::with_id(app, format!("{LINE}{}", actions.len()), label, true, None::<&str>)?));
+                    entries.push(Entry::Line { id: Some(format!("{LINE}{}", actions.len())), label: label.clone() });
                     actions.push(action.clone());
                 }
-                Line::Item { label, action: None, .. } => items.push(Box::new(MenuItem::new(app, label, false, None::<&str>)?)),
+                Line::Item { label, action: None, .. } => entries.push(Entry::Line { id: None, label: label.clone() }),
             }
         }
-        items.push(Box::new(PredefinedMenuItem::separator(app)?));
+        entries.push(Entry::Separator);
     }
-    items.push(Box::new(MenuItem::with_id(app, OPEN, crate::lang::tr("Open Brevduva"), true, None::<&str>)?));
-    items.push(Box::new(PredefinedMenuItem::separator(app)?));
-    items.push(Box::new(MenuItem::with_id(app, QUIT, crate::lang::tr("Quit Brevduva"), true, None::<&str>)?));
+    entries.extend([Entry::Open, Entry::Separator, Entry::Quit]);
+    (entries, actions)
+}
+
+fn build_menu(app: &AppHandle, v: &menubar::View, from_page: bool) -> tauri::Result<Menu<Wry>> {
+    let (entries, actions) = menu_entries(v, from_page);
+    let mut items: Vec<Box<dyn IsMenuItem<Wry>>> = Vec::new();
+    for entry in entries {
+        items.push(match entry {
+            Entry::Separator => Box::new(PredefinedMenuItem::separator(app)?),
+            Entry::Line { id: Some(id), label } => Box::new(MenuItem::with_id(app, id, label, true, None::<&str>)?),
+            Entry::Line { id: None, label } => Box::new(MenuItem::new(app, label, false, None::<&str>)?),
+            Entry::Open => Box::new(MenuItem::with_id(app, OPEN, crate::lang::tr("Open Brevduva"), true, None::<&str>)?),
+            Entry::Quit => Box::new(MenuItem::with_id(app, QUIT, crate::lang::tr("Quit Brevduva"), true, None::<&str>)?),
+        });
+    }
     *tray(app).actions.lock().unwrap() = actions;
     let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i.as_ref()).collect();
     Menu::with_items(app, &refs)
@@ -310,8 +358,7 @@ fn badge(app: &AppHandle, unread: u64) {
     let _ = w.set_badge_count(if unread > 0 { Some(unread as i64) } else { None });
     #[cfg(target_os = "windows")]
     {
-        let img = menubar::count_name(unread)
-            .and_then(|n| picture(&format!("overlay-{n}.png")));
+        let img = overlay_file(unread).and_then(|f| picture(&f));
         let _ = w.set_overlay_icon(img);
     }
 }
@@ -378,4 +425,103 @@ pub fn start(app: &AppHandle, service: Service) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::menubar::View;
+
+    /// Every picture the icon and the taskbar overlay may ask for is built in, and decodes.
+    #[test]
+    fn every_count_has_its_picture() {
+        for unread in [0, 1, 5, 9, 10, 250] {
+            for (mac, linux) in [(true, false), (false, true), (false, false)] {
+                let file = icon_file(unread, mac, linux);
+                assert!(picture(&file).is_some(), "{file}");
+            }
+            if let Some(file) = overlay_file(unread) {
+                assert!(picture(&file).is_some(), "{file}");
+            }
+        }
+        assert!(picture("nothing.png").is_none());
+    }
+
+    /// A Mac shows the template picture (the count is written beside it); Linux the sharper one; Windows the plain one.
+    #[test]
+    fn which_picture_for_which_count() {
+        assert_eq!(icon_file(0, true, false), "trayTemplate@2x.png");
+        assert_eq!(icon_file(12, true, false), "trayTemplate@2x.png");
+        assert_eq!(icon_file(0, false, true), "tray@2x.png");
+        assert_eq!(icon_file(3, false, true), "tray-3@2x.png");
+        assert_eq!(icon_file(10, false, true), "tray-9plus@2x.png");
+        assert_eq!(icon_file(0, false, false), "tray.png");
+        assert_eq!(icon_file(9, false, false), "tray-9.png");
+        assert_eq!(icon_file(1000, false, false), "tray-9plus.png");
+        assert_eq!(overlay_file(0), None);
+        assert_eq!(overlay_file(7).as_deref(), Some("overlay-7.png"));
+        assert_eq!(overlay_file(99).as_deref(), Some("overlay-9plus.png"));
+    }
+
+    #[test]
+    fn the_page_lines_ids() {
+        assert_eq!(line_index("mb:0"), Some(0));
+        assert_eq!(line_index("mb:12"), Some(12));
+        assert_eq!(line_index("mb:x"), None);
+        assert_eq!(line_index(OPEN), None);
+        assert_eq!(line_index("settings"), None);
+    }
+
+    #[test]
+    fn mac_title_and_redraw_timing() {
+        assert_eq!(mac_title(""), "");
+        assert_eq!(mac_title("4 · Standup in 12 min"), " 4 · Standup in 12 min");
+        assert_eq!(redraw_in(10_000, 4_000), 6_250);
+        // already due: at once (a little after)
+        assert_eq!(redraw_in(1_000, 4_000), 250);
+        // far off: looked at again in six hours
+        assert_eq!(redraw_in(i64::MAX / 2, 0), 6 * 3_600_000);
+    }
+
+    fn view(lines: Vec<Line>) -> View {
+        View { title: String::new(), tooltip: String::new(), unread: 0, lines, refresh_at: None }
+    }
+
+    /// The page's lines with an action get ids by index into the actions, headings none; the app's own items close it.
+    #[test]
+    fn the_menu_has_the_pages_lines_then_the_apps_own() {
+        let item = |label: &str, action: Option<Action>| Line::Item { label: label.into(), action, bold: false };
+        let v = view(vec![
+            item("Mail", None),
+            item("Work: 4 unread", Some(Action::Inbox { account_id: "a1".into() })),
+            Line::Separator,
+            item("Standup in 12 min", Some(Action::Event { id: "e1".into() })),
+            item("Join Meeting", Some(Action::Join { id: "e1".into() })),
+        ]);
+        let (entries, actions) = menu_entries(&v, true);
+        let line = |id: Option<&str>, label: &str| Entry::Line { id: id.map(str::to_string), label: label.into() };
+        assert_eq!(
+            entries,
+            [
+                line(None, "Mail"),
+                line(Some("mb:0"), "Work: 4 unread"),
+                Entry::Separator,
+                line(Some("mb:1"), "Standup in 12 min"),
+                line(Some("mb:2"), "Join Meeting"),
+                Entry::Separator,
+                Entry::Open,
+                Entry::Separator,
+                Entry::Quit,
+            ]
+        );
+        assert_eq!(actions, [Action::Inbox { account_id: "a1".into() }, Action::Event { id: "e1".into() }, Action::Join { id: "e1".into() }]);
+        // each id leads back to its action
+        for (i, a) in actions.iter().enumerate() {
+            assert_eq!(actions.get(line_index(&format!("mb:{i}")).unwrap()), Some(a));
+        }
+        // before the page has said anything: only the app's own items
+        let (entries, actions) = menu_entries(&v, false);
+        assert_eq!(entries, [Entry::Open, Entry::Separator, Entry::Quit]);
+        assert!(actions.is_empty());
+    }
 }

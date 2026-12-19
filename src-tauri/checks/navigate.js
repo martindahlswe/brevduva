@@ -2,6 +2,7 @@
 // Settings), sent the way the shell sends it, and checked in the page. Tauri only (it emits the event as the Rust side
 // does); the page's side is the same under Electron. Needs a seeded data folder (BREVDUVA_BENCH_SEED in a bench build). From src-tauri/:
 //   BENCH_ONLY=tauri node checks/bench-heavy.mjs <dir> 1 navigate.js
+// or with the other in-app checks, on a folder it seeds itself (CI does): node src-tauri/checks/app-checks.mjs
 (async () => {
   if (window.__benchStarted) return;
   window.__benchStarted = true;
@@ -23,7 +24,8 @@
     await wait(() => document.querySelector(".list-scroll [role=option], .list-scroll .row, .msg-row"), "the mail list", 60_000).catch(() => {});
     await sleep(1000);
 
-    await send({ message: "50001" }); // a notification's message: the seeded newsletter
+    // a notification's message: the seeded newsletter, after the 50,000 messages (or as many as app-checks.mjs seeded)
+    await send({ message: window.__newsletterId ?? "50001" });
     await wait(() => text().includes("400 stories this week") && document.querySelector(".thread-card"), "the message");
     say("navigate: { message } opened the message in the reader");
 
