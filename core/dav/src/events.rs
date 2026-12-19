@@ -2249,7 +2249,11 @@ mod same_as_ical_js {
     #[test]
     #[ignore]
     fn cases() {
-        let Ok(path) = std::env::var("BREVDUVA_ICAL_CASES") else { return };
+        let Ok(path) = std::env::var("BREVDUVA_ICAL_CASES") else {
+            // straight to stderr: the test harness keeps back what eprintln! writes in a test that passes
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"skipped: BREVDUVA_ICAL_CASES not set\n");
+            return;
+        };
         let cases: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let (mut same, mut different) = (0, 0);
         for (i, c) in cases.iter().enumerate() {
@@ -2322,7 +2326,11 @@ mod writes_as_ical_js {
     #[test]
     #[ignore]
     fn cases() {
-        let Ok(path) = std::env::var("BREVDUVA_ICAL_WRITES") else { return };
+        let Ok(path) = std::env::var("BREVDUVA_ICAL_WRITES") else {
+            // straight to stderr: the test harness keeps back what eprintln! writes in a test that passes
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"skipped: BREVDUVA_ICAL_WRITES not set\n");
+            return;
+        };
         let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let (mut same, mut different) = (0, 0);
         for (i, c) in cases.iter().enumerate() {
