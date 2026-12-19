@@ -677,6 +677,21 @@ impl Core {
             .await
             .ok()
             .flatten();
+        // a folder the server listed in raw UTF-8 is kept with marks the announcement doesn't have
+        let fid = match fid {
+            Some(fid) => Some(fid),
+            None => {
+                let (id, p) = (account_id.to_string(), path.to_string());
+                self.read(move |c| {
+                    let mut st = c.prepare("select id, path from folders where account_id = ?1 and selectable")?;
+                    let rows = st.query_map([&id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows.into_iter().find(|(_, kept)| crate::mail::notify::is_announced(kept, &p)).map(|(fid, _)| fid))
+                })
+                .await
+                .ok()
+                .flatten()
+            }
+        };
         match fid {
             Some(fid) => {
                 self.trigger(account_id, fid, &format!("changed: {path}"), state);
