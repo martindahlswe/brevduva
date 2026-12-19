@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { closableTimer } from "./debounce.ts";
 import type { AccountSummary, Identity } from "@brevduva/shared";
 // the file itself, so the composer does not pull in the schema library with the rest of the package
 import { mentionsAttachment } from "@brevduva/shared/src/attachmentHint.ts";
@@ -16,7 +17,7 @@ import { ncField, ncOfAccount, useNc, type NcConn } from "./nc.ts";
 import { timeMenu, whenLabel } from "./schedule.tsx";
 import { NcFilePicker, PickTime } from "./modals.tsx";
 import { Menu } from "./ui.tsx";
-import { FOLLOW_UP_LABELS, followUpDue, type FollowUpChoice } from "./followUps.ts";
+import { FOLLOW_UP_LABELS, FOLLOW_UP_NOTES, followUpDue, type FollowUpChoice } from "./followUps.ts";
 import { getPref } from "./prefs.ts";
 import type { ComposeInit, SecurityChoice } from "./composeInit.ts";
 import { MESSAGE_PICTURES } from "./pictures.ts";
@@ -146,7 +147,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
   const draftUid = useRef<number | undefined>(init.draftUid);
   const draftAccount = useRef<string | undefined>(init.draftUid ? initial?.account.id : undefined);
   const dirty = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // the draft is saved 4 s after the last change; nothing is started once the composer has closed
+  const [timer] = useState(() => closableTimer(4000));
   const chain = useRef<Promise<void>>(Promise.resolve());
   const latest = useRef({ identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, plain, atts, sender, sec, readReceipt });
   latest.current = { identityId, to, cc, bcc, subject, text: body.current.text, html: body.current.html, plain, atts, sender, sec, readReceipt };
@@ -198,8 +200,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     });
     return chain.current;
   };
-  const touch = () => { dirty.current = true; edited.current = true; clearTimeout(timer.current); timer.current = setTimeout(saveDraft, 4000); };
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const touch = () => { dirty.current = true; edited.current = true; timer.run(saveDraft); };
+  useEffect(() => { timer.open(); return () => timer.close(); }, [timer]);
 
   // Address fields: a chip can be moved between them from its menu, or dragged (Cc and Bcc show up while a chip is dragged).
   const chipDragging = useChipDragging();
@@ -241,7 +243,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
 
   // "Save draft" in the footer: saves now and stays open; that version is the one kept if later changes are discarded
   const saveNow = async () => {
-    clearTimeout(timer.current);
+    timer.cancel();
     if (!hasContent()) { setStatus(t("Nothing to save yet")); return; }
     const l = latest.current;
     dirty.current = true; await saveDraft();
@@ -268,12 +270,12 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
         : { title: t("Delete this message?"), message: t("What you wrote is not kept."), confirmLabel: t("Delete"), danger: true }).finally(() => { asking.current = false; });
       if (!ok) return;
     }
-    clearTimeout(timer.current); dirty.current = false; atts.forEach((a) => a.abort?.()); await deleteServerDraft(); onClose();
+    timer.cancel(); dirty.current = false; atts.forEach((a) => a.abort?.()); await deleteServerDraft(); onClose();
   };
   // Esc, the X or a click outside: asks whether to keep the changes; untouched messages just close.
   const close = async () => {
     if (asking.current) return;
-    clearTimeout(timer.current);
+    timer.cancel();
     const abortUploads = () => latest.current.atts.forEach((a) => !a.id && a.abort?.());
     if (!edited.current) { abortUploads(); onClose(); return; }
     if (!kept.current && !hasContent()) { dirty.current = false; abortUploads(); await deleteServerDraft(); onClose(); return; }
@@ -283,7 +285,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       message: kept.current ? t("If you discard them, the draft stays as it was last saved.") : t("If you discard it, the message is deleted."),
       choices: [{ value: "save", label: t("Save draft") }, { value: "discard", label: kept.current ? t("Discard changes") : t("Discard") }],
     }).finally(() => { asking.current = false; });
-    if (!choice) { if (dirty.current) timer.current = setTimeout(saveDraft, 4000); return; }
+    if (!choice) { if (dirty.current) timer.run(saveDraft); return; }
     abortUploads();
     if (choice === "save") {
       await saveDraft();
@@ -419,7 +421,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
       const ok = await dialog.confirm({ title: t("Send without an attachment?"), message: t("You mention an attachment, but nothing is attached."), confirmLabel: t("Send anyway"), cancelLabel: t("Go back") });
       if (!ok) return;
     }
-    setBusy(true); setErr(""); clearTimeout(timer.current);
+    setBusy(true); setErr(""); timer.cancel();
     try {
       await chain.current; // let an in-flight draft save finish first so we know its UID
       const draft = draftAccount.current === sender!.account.id ? draftUid.current : undefined;
@@ -497,7 +499,7 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
     const r = document.querySelector(".compose-win")?.getBoundingClientRect();
     const win = openWindow({ w: Math.max(480, r?.width ?? 760), h: Math.max(360, r?.height ?? 640) });
     if (!win) { setErr(t("The browser did not open the window. Allow pop-ups for this site, or go on writing here.")); return; }
-    clearTimeout(timer.current); setErr("");
+    timer.cancel(); setErr("");
     if (hasContent()) {
       dirty.current = true; await saveDraft();
       if (dirty.current) { win.cancel(); return; } // not saved: the error is shown, and the message stays here
@@ -645,8 +647,8 @@ export function Compose({ accounts, init, undoSeconds, onSent, onClose, onChange
           {init.note && <div className="hint compose-note" role="status">{init.note}</div>}
           {followUp && (
             <div className="hint compose-note" role="status">
-              <Icon name="bell" size={13} /> {FOLLOW_UP_LABELS[followUp]
-                ? t("If nobody replies {when} after it is sent, the message comes back to your Inbox.", { when: t(FOLLOW_UP_LABELS[followUp]!).toLowerCase() })
+              <Icon name="bell" size={13} /> {FOLLOW_UP_NOTES[followUp]
+                ? t(FOLLOW_UP_NOTES[followUp]!)
                 : t("If nobody replies by {date}, the message comes back to your Inbox.", { date: whenLabel(new Date(followUp)) })}{" "}
               <button type="button" className="btn link" onClick={() => setFollowUp(null)}>{t("Don't remind me")}</button>
             </div>

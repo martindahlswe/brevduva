@@ -230,11 +230,11 @@ test("the desktop app's own words (menus, tray, notifications, dialogs) are all 
  * svServer.ts. Read from the Rust sources: each string literal that looks like a sentence, with any {name} in it filled in
  * with a few likely values (a host, a number, nothing, the server's name). Left out, on purpose: what is written for
  * others or for the code (mail sent to people, text posted to Nextcloud, crash reports, the model's prompts, SQL,
- * headers), the Windows time zone names, the bench's made-up mail, and the request checks' and parsers' own wording
+ * headers), the Windows time zone names, the bench's made-up mail, the tests' fake servers, and the request checks' and parsers' own wording
  * (kept as NCMail and the libraries it used write them, and never seen when the app sends what it should).
  */
 test("every message the core writes for people has a Swedish version", () => {
-  const SKIP_FILES = /(tzdb|seed|crash|prompts|encryption|cloud|live_shared|live_sync|followups|mime|der)\.rs$|core\/mail\/src\/compose\.rs$|core\/src\/calendar\.rs:1509/;
+  const SKIP_FILES = /(tzdb|seed|crash|prompts|encryption|cloud|live_shared|live_sync|followups|mime|der|fake_\w+|testkit|scripted)\.rs$|core\/mail\/src\/compose\.rs$|core\/src\/calendar\.rs:1509/;
   const SKIP_TEXT = /^(Invalid|Too (small|big|few)|Expected|Cannot read|Malformed|Misformed|Error during parsing|Could not extract|Empty parameter|Missing parameter|For (MONTHLY|WEEKLY)|Same occurrence|ASN\.1|Node\(|Updated invitation|On \{when\}|Varning|Mejlen|Texten|Qwen|The emails|The text of the emails|Warning: the sender|Network is unreachable|No route to host|Name or service|Temporary failure|The events come over)|^[A-Z][A-Za-z-]+: |^\(/;
   const fills = ["x.example", "12", "", "do this", "rename", "delete"];
   const servers = ["mail server", "outgoing mail server", "calendar"];

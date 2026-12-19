@@ -7,7 +7,7 @@ import { api } from "./api.ts";
 import { Icon } from "./icons.tsx";
 import { EmptyState, IconButton, useDialog, useToast } from "./ui.tsx";
 import { fmtShortDate, fmtTime } from "./format.ts";
-import { dueDay, dueLabel as dueLabelOf, priorityName, taskOrder } from "./extras.ts";
+import { clockOf, dueDay, dueFrom, dueLabel as dueLabelOf, priorityName, stepTo, taskWords, tasksShown } from "./extras.ts";
 import "./tasks.css";
 import { N_, fmtNumber, serverText, t, tn } from "./i18n.ts";
 import { TimePicker } from "./TimePicker.tsx";
@@ -24,7 +24,6 @@ export interface Task {
 }
 interface Answer { tasks: Task[]; errors: { listId: string; error: string; syncedAt: string | null }[]; pending: number; failed: string[] }
 
-const pad = (n: number) => String(n).padStart(2, "0");
 const dueLabel = (due: string) => dueLabelOf(due, new Date(), { date: fmtShortDate, time: fmtTime });
 
 const PRIORITIES: [number, string][] = [[0, N_("None")], [1, N_("High")], [5, N_("Medium")], [9, N_("Low")]];
@@ -71,12 +70,9 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
   const writable = shownLists.filter((l) => !l.readOnly);
   const target = list && !list.readOnly ? list : writable[0] ?? null;
   const pick = (id: string | null) => { setListId(id); if (id) localStorage.setItem("ncmail.tasks.list", id); else localStorage.removeItem("ncmail.tasks.list"); setOpenId(null); onCloseNav(); };
-  const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const words = taskWords(q);
   const all = useMemo(() => (answer?.tasks ?? []).filter((tk) => shownLists.some((l) => l.id === tk.listId)), [answer, shownLists]);
-  const rows = useMemo(() => all
-    .filter((tk) => !list || tk.listId === list.id)
-    .filter((tk) => !words.length || words.every((w) => `${tk.title} ${tk.note} ${tk.categories.join(" ")}`.toLowerCase().includes(w)))
-    .sort(taskOrder), [all, list, words.join(" ")]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rows = useMemo(() => tasksShown(all, list?.id ?? null, words), [all, list, words.join(" ")]); // eslint-disable-line react-hooks/exhaustive-deps
   const open = rows.filter((tk) => !tk.done), done = rows.filter((tk) => tk.done);
   const openTask = all.find((tk) => tk.id === openId) ?? null;
   const counts = (id: string | null) => all.filter((tk) => !tk.done && (!id || tk.listId === id)).length;
@@ -114,9 +110,8 @@ export function TasksApp({ tools, navOpen, onCloseNav, onManage, onOpenMessage }
   const [curId, setCurId] = useState<string | null>(null);
   const shownRows = showDone ? [...open, ...done] : open;
   const moveTo = (d: 1 | -1) => {
-    if (!shownRows.length) return;
-    const i = shownRows.findIndex((tk) => tk.id === (curId ?? openId));
-    const next = shownRows[i < 0 ? (d > 0 ? 0 : shownRows.length - 1) : Math.max(0, Math.min(shownRows.length - 1, i + d))]!;
+    const next = stepTo(shownRows, curId ?? openId, d);
+    if (!next) return;
     setCurId(next.id);
     document.querySelector<HTMLElement>(`.task-row[data-id="${CSS.escape(next.id)}"] .task-main`)?.focus();
   };
@@ -256,9 +251,9 @@ function TaskDetail({ task, list, onChange, onDelete, onClose, onOpenMessage }: 
   const [note, setNote] = useState(task.note);
   const timed = !!task.due && task.due.length > 10;
   const [dueDate, setDueDate] = useState(task.due ? dueDay(task.due) : "");
-  const [dueTime, setDueTime] = useState(timed ? fmtHm(new Date(task.due!)) : "");
+  const [dueTime, setDueTime] = useState(timed ? clockOf(new Date(task.due!)) : "");
   const ro = task.readOnly;
-  const saveDue = (d: string, tk: string) => onChange({ due: !d ? null : tk ? new Date(`${d}T${tk}`).toISOString() : d });
+  const saveDue = (d: string, tk: string) => onChange({ due: dueFrom(d, tk) });
   return (
     <aside className="task-detail" aria-label={t("Task details")}>
       <div className="row task-detail-head">
@@ -293,5 +288,3 @@ function TaskDetail({ task, list, onChange, onDelete, onClose, onOpenMessage }: 
     </aside>
   );
 }
-
-const fmtHm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;

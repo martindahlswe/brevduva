@@ -33,5 +33,10 @@ tokio = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 
+[features]
+# for other crates' tests: the scripted IMAP server and in-memory IMAP and SMTP servers on 127.0.0.1 (scripted.rs,
+# fake_imap.rs, fake_smtp.rs); never in the app (brevduva-core enables it from its [dev-dependencies] only)
+test-support = []
+
 [dev-dependencies]
 tokio = { workspace = true }

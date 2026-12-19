@@ -1,4 +1,5 @@
 import { usePendingChanges } from "./connection.ts";
+import { latestOnly } from "./debounce.ts";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccountSummary } from "@brevduva/shared";
 import { api, folderPath, liveEvents, refreshSoon, sortFolders, undoMove, type Folder } from "./api.ts";
@@ -169,14 +170,18 @@ function MailApp() {
 
   const wantFolder = useRef<string | null>(null); // a link asked for this folder: select it as soon as the folder list is there
   const [focus, setFocus] = useState<any>(null);
+  // after a switch of account, the folder list asked for the one before is let go: only the newest shows
+  const [foldersAsk] = useState(latestOnly);
   const loadFolders = useCallback(async () => {
+    const n = foldersAsk.start();
     if (!accountId) { setFolders([]); return; }
     const f = await cload<Folder[]>(`/accounts/${accountId}/folders`).catch(() => [] as Folder[]);
+    if (!foldersAsk.isLatest(n)) return;
     setFolders((prev) => (sameFolders(prev, f) ? prev : f));
     const want = wantFolder.current && f.some((x) => x.id === wantFolder.current) ? wantFolder.current : null;
     if (want) wantFolder.current = null;
     setFolderId((cur) => want ?? (acrossAccounts(cur) || (cur && f.some((x) => x.id === cur)) ? cur : f.find((x) => x.specialUse === "\\Inbox")?.id ?? f[0]?.id ?? null));
-  }, [accountId]);
+  }, [accountId, foldersAsk]);
   const firstRun = useRef(true);
   useEffect(() => {
     if (firstRun.current) firstRun.current = false; // keep the restored folder on the first run
