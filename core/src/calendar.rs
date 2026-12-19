@@ -18,7 +18,7 @@ use crate::compose::In;
 use crate::contacts::{Col, b64, dav_refused, inside, name_in, refuse, text, unb64};
 use crate::dav::client::{self, Creds, DavError};
 use crate::dav::events::{self, Budget, Busy, EventFields, Person};
-use crate::dav::ical::IcalError;
+use crate::dav::ical::{IcalError, Rules};
 use crate::store::rusqlite::{OptionalExtension, params};
 use crate::{Core, Error, Refusal, store};
 
@@ -606,7 +606,7 @@ impl Core {
         for cal in &cals {
             for (url, data) in self.cached_objects(&cal.id, from, to).await? {
                 // one object the engine can't read doesn't hide the rest
-                let Ok(found) = events::expand(&data, from, to, &mut budget) else { continue };
+                let Ok(found) = events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud)) else { continue };
                 for e in found {
                     let mut v = serde_json::to_value(&e).unwrap_or_default();
                     if let Value::Object(o) = &mut v {
@@ -1177,7 +1177,7 @@ impl Core {
         let mut budget = Budget::default();
         for cal in &cals {
             for (_, data) in self.cached_objects(&cal.id, from, to).await? {
-                let Ok(found) = events::expand(&data, from, to, &mut budget) else { continue };
+                let Ok(found) = events::expand_by(&data, from, to, &mut budget, Rules::for_calendar(cal.account.use_nextcloud)) else { continue };
                 for e in found {
                     if e.all_day || e.transparent || e.status == "CANCELLED" || (!uid.is_empty() && e.uid == uid) {
                         continue;
@@ -1794,6 +1794,59 @@ mod tests {
         }
         let due = core.alarms_between(at - 60_000, at + 60_000).await.unwrap();
         assert_eq!(due.len(), 9, "{:?}", due.iter().map(|d| &d.0.title).collect::<Vec<_>>());
+    }
+
+    /// An event with two RRULEs: a calendar on a Nextcloud connection shows and reminds of what Nextcloud's server
+    /// reads (the first rule only), any other calendar what the standard does (both rules).
+    #[tokio::test]
+    async fn a_nextcloud_calendar_reads_repeat_rules_as_its_server_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (cp, cn) = (store::new_id(), store::new_id());
+        let (p, n) = (cp.clone(), cn.clone());
+        core.read(move |db| {
+            db.execute_batch(
+                "insert into dav_accounts (id, name, base_url, use_nextcloud, created_at) values ('plain', 'DAV', 'http://127.0.0.1:9/dav/', 0, 0);
+                 insert into dav_accounts (id, name, base_url, use_nextcloud, created_at) values ('nc', 'Cloud', 'http://127.0.0.1:9/nc/', 1, 0);",
+            )?;
+            db.execute("insert into dav_collections (id, dav_account_id, kind, url, name) values (?1, 'plain', 'calendar', 'http://127.0.0.1:9/dav/cal/', 'Plain')", [&p])?;
+            db.execute("insert into dav_collections (id, dav_account_id, kind, url, name) values (?1, 'nc', 'calendar', 'http://127.0.0.1:9/nc/cal/', 'Cloud')", [&n])?;
+            // just copied: the view reads the copies
+            db.execute("update dav_collections set calendar_synced_at = 9999999999999", [])
+        })
+        .await
+        .unwrap();
+        // Monday 5 January 2026: weekly on Mondays, and daily twice; a reminder 15 minutes before
+        let two_rules = |uid: &str| {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Two rules\r\n\
+                 DTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\nRRULE:FREQ=DAILY;COUNT=2\r\n\
+                 BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:x\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        };
+        core.store_object(&cp, "http://127.0.0.1:9/dav/cal/p.ics", "e", &two_rules("p")).await.unwrap();
+        core.store_object(&cn, "http://127.0.0.1:9/nc/cal/n.ics", "e", &two_rules("n")).await.unwrap();
+
+        let v = core.calendar_events("2026-01-01T00:00:00Z", "2026-01-13T00:00:00Z", false).await.unwrap();
+        let starts = |cal: &str| -> Vec<String> {
+            let mut out: Vec<String> = v["events"].as_array().unwrap().iter().filter(|e| e["calendarId"] == cal).map(|e| e["start"].as_str().unwrap().to_string()).collect();
+            out.sort();
+            out
+        };
+        assert_eq!(starts(&cp), ["2026-01-05T09:00:00.000Z", "2026-01-06T09:00:00.000Z", "2026-01-12T09:00:00.000Z"]);
+        assert_eq!(starts(&cn), ["2026-01-05T09:00:00.000Z", "2026-01-12T09:00:00.000Z"]);
+
+        // Tuesday's occurrence comes only from the second rule: only the plain calendar reminds of it
+        let at = events::js_date_parse("2026-01-06T08:45:00Z").unwrap();
+        let due: Vec<String> = core.alarms_between(at - 60_000, at + 60_000).await.unwrap().into_iter().map(|d| d.1.0).collect();
+        assert_eq!(due, std::slice::from_ref(&cp));
+        // Monday's comes from the first rule: both remind of it
+        let at = events::js_date_parse("2026-01-12T08:45:00Z").unwrap();
+        let mut due: Vec<String> = core.alarms_between(at - 60_000, at + 60_000).await.unwrap().into_iter().map(|d| d.1.0).collect();
+        let mut both = vec![cp.clone(), cn.clone()];
+        due.sort();
+        both.sort();
+        assert_eq!(due, both);
     }
 
     /// Dragging an event: it says when you organize it; the people invited are told of the move only when you choose

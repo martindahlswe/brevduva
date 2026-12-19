@@ -1,5 +1,5 @@
 //! Nextcloud Talk conversations (a meeting's link, or a chat a mail was shared to) open in a desktop app when one is
-//! installed, as they did in the Electron app (its src/talk.ts):
+//! installed:
 //!  - Hubbub (github.com/tobberydberg/hubbub): its links are the Nextcloud link with "hubbub" in place of "https" and open
 //!    the conversation itself (hubbub://cloud.example.com/call/{token}, #message_{id} for a message);
 //!  - Nextcloud Talk (github.com/nextcloud/talk-desktop): it has no link or command line that opens a conversation (still

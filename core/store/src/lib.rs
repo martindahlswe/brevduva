@@ -37,8 +37,8 @@ pub struct Store {
     path: PathBuf,
 }
 
-/// Text in the order people expect (the order NCMail got from PostgreSQL's collation): accents and case come only
-/// after the letters, so "Åsa" sorts with "Asa", before "Doc". Use it as `collate text`.
+/// Text in the order people expect: accents and case come only after the letters, so "Åsa" sorts with "Asa", before
+/// "Doc". Use it as `collate text`.
 pub fn text_order(a: &str, b: &str) -> std::cmp::Ordering {
     base_fold(a).cmp(&base_fold(b)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())).then_with(|| b.cmp(a))
 }
@@ -82,6 +82,7 @@ impl Store {
     }
 
     /// The schema version (the number of migrations applied).
+    #[cfg(test)]
     pub fn schema_version(&self) -> Result<i64, StoreError> {
         Ok(self.with(|c| c.pragma_query_value(None, "user_version", |r| r.get(0)))?)
     }
@@ -145,7 +146,7 @@ fn private(data_dir: &Path, db: &Path) {
 #[cfg(not(unix))]
 fn private(_data_dir: &Path, _db: &Path) {}
 
-/// A new random id (a version 4 UUID, as PostgreSQL's `gen_random_uuid()`).
+/// A new random id (a version 4 UUID).
 pub fn new_id() -> String {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).expect("the system's random numbers");

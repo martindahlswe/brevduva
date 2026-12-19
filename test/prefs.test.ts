@@ -18,15 +18,15 @@ test("a setting not set yet has its default", () => {
   assert.equal(getPref("listLayout"), "comfortable");
   assert.equal(getPref("undoSend"), 10);
   assert.equal(getPref("threads"), true);
-  assert.equal(getPref("confirmDelete"), false);
+  assert.equal(getPref("readReceipt"), false);
   assert.equal(getPref("shortcuts"), "");
 });
 
 test("settings are read back as the type they have", () => {
   store.clear();
-  setPref("confirmDelete", true);
-  assert.equal(store.get("ncmail.pref.confirmDelete"), "1");
-  assert.equal(getPref("confirmDelete"), true);
+  setPref("readReceipt", true);
+  assert.equal(store.get("ncmail.pref.readReceipt"), "1");
+  assert.equal(getPref("readReceipt"), true);
   setPref("smartStarred", false);
   assert.equal(store.get("ncmail.pref.smartStarred"), "0");
   assert.equal(getPref("smartStarred"), false);

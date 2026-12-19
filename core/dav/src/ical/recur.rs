@@ -4,8 +4,8 @@
 // Derived from ical.js 2.2.1 (https://github.com/kewisch/ical.js), Portions Copyright (C) Philipp Kewisch and the
 // ical.js contributors. Changes for Brevduva: Copyright 2026 Martin Dahl. The rest of this crate is Apache-2.0.
 
-//! ical.js's Recur, RecurIterator and RecurExpansion, line by line (its oddities kept: they decide which occurrences a
-//! series has, and NCMail shows those).
+//! ical.js's Recur, RecurIterator and RecurExpansion, line by line. Where ical.js gives other occurrences than RFC 5545
+//! (and Nextcloud's own calendar), RFC 5545 is followed; the places say so.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1091,6 +1091,11 @@ impl RecurIterator {
         if count == 0 {
             let mut t1 = self.dtstart.clone();
             let y = self.last.year();
+            // a series from February 29th has no day in other years (RFC 5545 skips dates that don't exist; ical.js
+            // moved it to March 1st)
+            if t1.month() == 2 && t1.day() == 29 && !is_leap_year(y) {
+                return;
+            }
             t1.set_year(y);
             self.days.push(t1.day_of_year());
         } else if count == 1 && has(&parts, "BYMONTH") {
@@ -1291,6 +1296,24 @@ impl RecurIterator {
     }
 }
 
+/// Whose reading of a repeating event to follow where they differ.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rules {
+    /// RFC 5545: every RRULE counts. For calendars that don't come from a Nextcloud connection.
+    #[default]
+    Standard,
+    /// As Nextcloud's server (sabre/vobject) reads it, for calendars on a Nextcloud connection: as the standard, except
+    /// that only an event's first RRULE counts, so the dates shown are the ones the server's reminders and searches use.
+    NextcloudServer,
+}
+
+impl Rules {
+    /// The rules for a calendar: Nextcloud's server's when it is on a Nextcloud connection, the standard's otherwise.
+    pub fn for_calendar(on_nextcloud: bool) -> Rules {
+        if on_nextcloud { Rules::NextcloudServer } else { Rules::Standard }
+    }
+}
+
 /// The occurrences of a component: its RRULEs and RDATEs merged, EXDATEs left out (ical.js's RecurExpansion).
 pub struct RecurExpansion {
     last: Time,
@@ -1301,6 +1324,8 @@ pub struct RecurExpansion {
     ex_dates: Vec<Time>,
     ex_date_inc: usize,
     ex_date: Option<Time>,
+    /// The occurrence given last: the same moment from two rules (or a rule and an RDATE) is one occurrence.
+    given: Option<Time>,
     pub complete: bool,
 }
 
@@ -1325,6 +1350,10 @@ fn extract_dates(c: &Comp, name: &str, zones: &Zones) -> R<Vec<Time>> {
 
 impl RecurExpansion {
     pub fn new(c: &Comp, zones: &Zones, dtstart: &Time) -> R<RecurExpansion> {
+        RecurExpansion::with_rules(c, zones, dtstart, Rules::Standard)
+    }
+
+    pub fn with_rules(c: &Comp, zones: &Zones, dtstart: &Time, rules: Rules) -> R<RecurExpansion> {
         let mut x = RecurExpansion {
             last: dtstart.clone(),
             rule_iterators: Vec::new(),
@@ -1334,6 +1363,7 @@ impl RecurExpansion {
             ex_dates: Vec::new(),
             ex_date_inc: 0,
             ex_date: None,
+            given: None,
             complete: false,
         };
         if !c.has("rdate") && !c.has("rrule") && !c.has("recurrence-id") {
@@ -1343,6 +1373,12 @@ impl RecurExpansion {
         }
         if c.has("rdate") {
             x.rule_dates = extract_dates(c, "rdate", zones)?;
+            // DTSTART is always the first occurrence (RFC 5545 3.8.5.2); with a rule the rule gives it, without one it
+            // joins the RDATEs (ical.js left it out)
+            if !c.has("rrule") {
+                let i = binsearch_insert(&x.rule_dates, dtstart, |a, b| a.clone().compare(b));
+                x.rule_dates.insert(i, dtstart.clone());
+            }
             if let Some(first) = x.rule_dates.first()
                 && first.clone().compare(dtstart) < 0
             {
@@ -1353,7 +1389,9 @@ impl RecurExpansion {
             }
             x.rule_date = x.rule_dates.get(x.rule_date_inc).cloned();
         }
-        for p in c.all("rrule") {
+        // Nextcloud's server reads only the first RRULE (sabre/vobject's EventIterator)
+        let counted = if rules == Rules::NextcloudServer { 1 } else { usize::MAX };
+        for p in c.all("rrule").take(counted) {
             let rule = p.recur()?;
             let mut it = RecurIterator::new(Rc::new(rule), dtstart.clone())?;
             it.next()?;
@@ -1367,7 +1405,7 @@ impl RecurExpansion {
         Ok(x)
     }
 
-    /// The iterator whose next occurrence comes first (ical.js drops finished ones, with its off-by-one kept).
+    /// The iterator whose next occurrence comes first; finished ones are dropped.
     fn next_recurrence_iter(&mut self) -> Option<Rc<RefCell<RecurIterator>>> {
         let mut len = self.rule_iterators.len();
         if len == 0 {
@@ -1378,10 +1416,9 @@ impl RecurExpansion {
         while i < len {
             let it = self.rule_iterators[i].clone();
             if it.borrow().completed {
-                len -= 1;
-                i = i.saturating_sub(1);
+                // the finished one itself (ical.js removed the one before it, which was still going)
                 self.rule_iterators.remove(i);
-                i += 1;
+                len -= 1;
                 continue;
             }
             let t = it.borrow().last.clone();
@@ -1445,6 +1482,10 @@ impl RecurExpansion {
                     continue;
                 }
             }
+            if self.given.as_mut().is_some_and(|g| g.compare(&self.last) == 0) {
+                continue;
+            }
+            self.given = Some(self.last.clone());
             return Ok(Some(self.last.clone()));
         }
     }
@@ -1455,6 +1496,106 @@ mod tests {
     use super::*;
     use crate::ical::limits;
     use crate::limit_tests::quickly;
+
+    /// The first `n` occurrences of an event with these lines, as the calendar view's ids write them.
+    fn occurrences(lines: &str, n: usize) -> Vec<String> {
+        occurrences_by(Rules::Standard, lines, n)
+    }
+
+    /// The same, read by `rules`.
+    fn occurrences_by(rules: Rules, lines: &str, n: usize) -> Vec<String> {
+        let src = format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n");
+        let root = super::super::parse(&src).unwrap();
+        let z = Zones::of(&root);
+        let ev = &root.comps[0];
+        let start = ev.first("dtstart").unwrap().time(&z, &ev.name).unwrap();
+        let mut x = RecurExpansion::with_rules(ev, &z, &start, rules).unwrap();
+        (0..n).map_while(|_| x.next().unwrap()).map(|mut t| t.to_string()).collect()
+    }
+
+    #[test]
+    fn dtstart_is_an_occurrence_when_only_rdates_repeat_it() {
+        assert_eq!(occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\n", 10), ["2026-01-10T09:00:00Z", "2026-01-20T09:00:00Z"]);
+        // an RDATE on DTSTART is the same occurrence, and one before it still comes first
+        assert_eq!(
+            occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260105T090000Z,20260110T090000Z\r\n", 10),
+            ["2026-01-05T09:00:00Z", "2026-01-10T09:00:00Z"]
+        );
+        // EXDATE can still leave it out
+        assert_eq!(occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\nEXDATE:20260110T090000Z\r\n", 10), ["2026-01-20T09:00:00Z"]);
+    }
+
+    #[test]
+    fn dates_a_year_or_month_does_not_have_are_skipped() {
+        assert_eq!(
+            occurrences("DTSTART;VALUE=DATE:20240229\r\nRRULE:FREQ=YEARLY;COUNT=3\r\n", 10),
+            ["2024-02-29", "2028-02-29", "2032-02-29"]
+        );
+        assert_eq!(
+            occurrences("DTSTART;VALUE=DATE:20260131\r\nRRULE:FREQ=MONTHLY;COUNT=4\r\n", 10),
+            ["2026-01-31", "2026-03-31", "2026-05-31", "2026-07-31"]
+        );
+    }
+
+    #[test]
+    fn several_rules_go_on_when_one_ends_and_share_occurrences() {
+        // Monday 5 January 2026: weekly on Mondays, and daily twice
+        assert_eq!(
+            occurrences("DTSTART:20260105T090000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\nRRULE:FREQ=DAILY;COUNT=2\r\n", 5),
+            ["2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z", "2026-01-26T09:00:00Z"]
+        );
+        // the same order the other way round
+        assert_eq!(
+            occurrences("DTSTART:20260105T090000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n", 4),
+            ["2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"]
+        );
+    }
+
+    #[test]
+    fn on_a_nextcloud_connection_the_servers_reading_is_followed() {
+        let two_rules = "DTSTART:20260105T090000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\nRRULE:FREQ=DAILY;COUNT=2\r\n";
+        let other_way = "DTSTART:20260105T090000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n";
+        // (rules, event, what the standard gives, what Nextcloud's server gives)
+        let cases: [(&str, &str, &[&str], &[&str]); 5] = [
+            (
+                "two RRULEs: the server counts only the first",
+                two_rules,
+                &["2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"],
+                &["2026-01-05T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z", "2026-01-26T09:00:00Z"],
+            ),
+            (
+                "two RRULEs the other way round",
+                other_way,
+                &["2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"],
+                &["2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z"],
+            ),
+            (
+                "yearly from 29 February: leap years only, for both",
+                "DTSTART;VALUE=DATE:20240229\r\nRRULE:FREQ=YEARLY;COUNT=3\r\n",
+                &["2024-02-29", "2028-02-29", "2032-02-29"],
+                &["2024-02-29", "2028-02-29", "2032-02-29"],
+            ),
+            (
+                "RDATE alone: DTSTART is an occurrence, for both",
+                "DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\n",
+                &["2026-01-10T09:00:00Z", "2026-01-20T09:00:00Z"],
+                &["2026-01-10T09:00:00Z", "2026-01-20T09:00:00Z"],
+            ),
+            (
+                // the server reads only the RDATEs here and drops the rule; the user chose to show every occurrence
+                "a rule and an RDATE: every occurrence and the extra date, for both (unlike the server)",
+                "DTSTART:20260105T090000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3\r\nRDATE:20260107T090000Z\r\n",
+                &["2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"],
+                &["2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"],
+            ),
+        ];
+        for (what, lines, standard, server) in cases {
+            assert_eq!(occurrences_by(Rules::Standard, lines, 4), standard, "standard: {what}");
+            assert_eq!(occurrences_by(Rules::NextcloudServer, lines, 4), server, "Nextcloud: {what}");
+        }
+        assert_eq!(Rules::for_calendar(true), Rules::NextcloudServer);
+        assert_eq!(Rules::for_calendar(false), Rules::Standard);
+    }
 
     #[test]
     fn rule_values_out_of_range_are_refused() {

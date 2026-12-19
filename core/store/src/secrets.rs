@@ -1,6 +1,5 @@
 //! Stored secrets (mail passwords, app passwords, private keys), sealed with the data folder's key: AES-256-GCM, stored
-//! as "v1:" + base64(iv (12) | tag (16) | ciphertext), the form NCMail's service writes (its `crypto.ts`). The same form
-//! means a value moved over from PostgreSQL is stored as it is.
+//! as "v1:" + base64(iv (12) | tag (16) | ciphertext), the form NCMail's service writes (its `crypto.ts`).
 
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce, Tag};

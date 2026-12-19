@@ -143,6 +143,11 @@ const CASES: &[(&str, &str, &str, &[&str])] = &[
     ("every other week on Tuesday and Sunday, weeks starting on Monday", "19970805", "RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=MO", &["19970805", "19970810", "19970819", "19970824"]),
     ("the same with weeks starting on Sunday", "19970805", "RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=SU", &["19970805", "19970817", "19970819", "19970831"]),
     ("a day that doesn't exist (30 February) is left out", "20070115", "RRULE:FREQ=MONTHLY;BYMONTHDAY=15,30;COUNT=5", &["20070115", "20070130", "20070215", "20070315", "20070330"]),
+    // 29 February in a year without one is left out, not moved to 1 March (ical.js, which Nextcloud's web calendar
+    // uses, moves it)
+    ("yearly from 29 February", "20000229", "RRULE:FREQ=YEARLY;COUNT=3", &["20000229", "20040229", "20080229"]),
+    // RDATE without RRULE: the recurrence set includes DTSTART (RFC 5545 3.8.5.2; ical.js leaves it out)
+    ("RDATE alone", "19970902", "RDATE:19970904T090000Z,19970907T090000Z", &["19970902", "19970904", "19970907"]),
 ];
 
 #[test]
@@ -252,10 +257,6 @@ const ICAL_JS_DIFFERS: &[Differs] = &[
     ("every 20th Monday of the year", "19970519", "RRULE:FREQ=YEARLY;BYDAY=20MO", &["19970519", "19980518", "19990517"], &["19970519", "19970526", "19970602"]),
     // ical.js tests BYWEEKNO with indexOf() as a truth: every Monday but those of the week named first
     ("the Monday of week number 20", "19970512", "RRULE:FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO", &["19970512", "19980511", "19990517"], &["19970519", "19970526", "19970602"]),
-    // 29 February in a year without one: ical.js moves it to 1 March instead of leaving the year out
-    ("yearly from 29 February", "20000229", "RRULE:FREQ=YEARLY;COUNT=3", &["20000229", "20040229", "20080229"], &["20000229", "20010301", "20020301"]),
-    // RDATE without RRULE: the recurrence set includes DTSTART (RFC 5545 3.8.5.2), ical.js leaves it out
-    ("RDATE alone", "19970902", "RDATE:19970904T090000Z,19970907T090000Z", &["19970902", "19970904", "19970907"], &["19970904", "19970907"]),
 ];
 
 // The user chose on 2026-12-19: with a Nextcloud connected, the days Nextcloud's server (sabre/vobject) gives, not its
