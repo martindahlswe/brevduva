@@ -171,6 +171,12 @@ impl FakeImap {
         self.touch();
     }
 
+    /// Another client deleted a folder.
+    pub fn delete_folder(&self, path: &str) {
+        self.lock().folders.remove(path);
+        self.touch();
+    }
+
     /// The folder was rebuilt on the server: a new UIDVALIDITY, and its messages numbered from 1 again.
     pub fn renumber(&self, path: &str, uid_validity: u32) {
         {

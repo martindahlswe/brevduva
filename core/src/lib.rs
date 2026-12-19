@@ -254,6 +254,8 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> 
 #[cfg(test)]
 mod live_sync;
 #[cfg(test)]
+pub(crate) mod testkit;
+#[cfg(test)]
 mod live_shared;
 
 #[cfg(test)]

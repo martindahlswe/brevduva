@@ -1748,3 +1748,338 @@ mod tests {
         });
     }
 }
+
+/// Syncs against a mail server kept in memory (testkit.rs), changed "elsewhere" between syncs as another client or the
+/// server itself would.
+#[cfg(test)]
+mod scenarios {
+    use super::*;
+    use crate::testkit::{Kit, kit, kit_with, mail};
+
+    const ANN: &str = "Ann <ann@example.test>";
+
+    /// The server's capabilities in the three ways a folder's changes are learnt: QRESYNC (they come with opening it),
+    /// CONDSTORE (flags changed since a mod-sequence, deletions by count and UID list), and neither (every flag, every
+    /// time).
+    const WAYS: [&[&str]; 3] = [
+        crate::mail::fake_imap::CAPABILITIES,
+        &["UIDPLUS", "MOVE", "UNSELECT", "IDLE", "NAMESPACE", "SPECIAL-USE", "CONDSTORE"],
+        &["UIDPLUS", "MOVE", "UNSELECT", "IDLE", "NAMESPACE", "SPECIAL-USE"],
+    ];
+
+    async fn synced(k: &Kit) -> String {
+        k.core.sync_account("a").await.unwrap();
+        k.folder("INBOX").await.to_string()
+    }
+
+    /// The first sync lists the folders with their roles, and mirrors the Inbox: each message with its headers and
+    /// flags, a conversation, the sender among the people you write with, and the folder's counts and sync position.
+    #[tokio::test]
+    async fn the_first_sync_mirrors_the_folders_and_the_inbox() {
+        let k = kit().await;
+        k.imap.deliver("INBOX", &mail(ANN, "Lunch"), &["\\Seen"]);
+        k.imap.deliver("INBOX", &mail(ANN, "Report"), &["\\Flagged"]);
+        k.imap.deliver("INBOX", &mail("bo@example.test", "Hello"), &[]);
+        let mut events = k.core.events();
+        let inbox = synced(&k).await;
+        let folders = k.core.folders("a").await.unwrap();
+        let shown: Vec<(&str, Option<&str>)> = folders.iter().map(|f| (f.path.as_str(), f.special_use.as_deref())).collect();
+        assert_eq!(shown, [("INBOX", Some("\\Inbox")), ("Drafts", Some("\\Drafts")), ("Sent", Some("\\Sent")), ("Junk", Some("\\Junk")), ("Trash", Some("\\Trash"))]);
+        assert_eq!(
+            k.mirror("INBOX").await,
+            [(1, "Lunch".into(), vec!["\\Seen".into()]), (2, "Report".into(), vec!["\\Flagged".into()]), (3, "Hello".into(), vec![])]
+        );
+        let f = k.core.folder(&inbox).await.unwrap();
+        assert_eq!((f.total, f.unseen, f.sync_error, f.last_synced_at.is_some()), (3, 2, None, true));
+        let pos: (i64, i64, i64) = k.with(|c| c.query_row("select uidvalidity, uidnext, highestmodseq from folders where path = 'INBOX'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))).await;
+        assert_eq!(pos, (1, 4, 4));
+        assert_eq!(k.number("select count(*) from messages where thread_id is null").await, 0);
+        assert_eq!(k.number("select from_count from contacts where email = 'ann@example.test'").await, 2);
+        assert!(k.core.folder_is_fresh(&inbox, 60).await.unwrap());
+        let told = events.try_recv().unwrap();
+        assert!(matches!(told, Event::Sync { ref account_id, folder_id: Some(ref f) } if account_id == "a" && *f == inbox), "{told:?}");
+    }
+
+    /// Mail you sent counts the people it went to; the Sent folder's own mail is not anyone's "from".
+    #[tokio::test]
+    async fn sent_mail_counts_whom_you_write_to() {
+        let k = kit().await;
+        let raw = b"From: me@example.test\r\nTo: Cy <cy@example.test>\r\nCc: dy@example.test\r\nSubject: Plans\r\n\r\nx\r\n";
+        k.imap.deliver("Sent", raw, &["\\Seen"]);
+        synced(&k).await;
+        k.core.sync_folder(&k.folder("Sent").await.to_string()).await.unwrap();
+        let people: Vec<(String, String, i64, i64)> = k
+            .with(|c| c.prepare("select email, name, from_count, to_count from contacts order by email")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())
+            .await;
+        assert_eq!(people, [("cy@example.test".into(), "Cy".into(), 0, 1), ("dy@example.test".into(), String::new(), 0, 1)]);
+    }
+
+    /// New mail is fetched from where the last sync ended, newest first, without fetching what is mirrored again; a
+    /// sync with nothing new changes nothing and says so.
+    #[tokio::test]
+    async fn new_mail_is_fetched_from_where_the_last_sync_ended() {
+        let k = kit().await;
+        k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
+        let inbox = synced(&k).await;
+        k.imap.deliver("INBOX", &mail(ANN, "Two"), &[]);
+        k.imap.deliver("INBOX", &mail(ANN, "Three"), &[]);
+        k.imap.clear_commands();
+        let mut events = k.core.events();
+        k.core.sync_folder(&inbox).await.unwrap();
+        let asked = k.imap.commands();
+        assert!(asked.iter().any(|c| c == "UID SEARCH UID 2:*"), "{asked:?}");
+        let fetch = asked.iter().find(|c| c.starts_with("UID FETCH") && c.contains("BODYSTRUCTURE")).expect("fetched");
+        assert!(fetch.starts_with("UID FETCH 3,2 ") || fetch.starts_with("UID FETCH 2:3 "), "{fetch}");
+        assert_eq!(k.mirror("INBOX").await.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["One", "Two", "Three"]);
+        assert!(matches!(events.try_recv(), Ok(Event::Sync { .. })));
+        // nothing new: no fetch, no event
+        k.imap.clear_commands();
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert!(!k.imap.commands().iter().any(|c| c.starts_with("UID FETCH") || c.starts_with("UID SEARCH")), "{:?}", k.imap.commands());
+        assert!(events.try_recv().is_err());
+    }
+
+    /// Flags another client changed come into the mirror, whichever way the server can tell them.
+    #[tokio::test]
+    async fn flags_changed_elsewhere_come_in() {
+        for caps in WAYS {
+            let k = kit_with(caps).await;
+            k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
+            k.imap.deliver("INBOX", &mail(ANN, "Two"), &["\\Seen"]);
+            let inbox = synced(&k).await;
+            k.imap.set_flags("INBOX", 1, &["\\Seen", "\\Flagged"]);
+            k.imap.set_flags("INBOX", 2, &[]);
+            k.core.sync_folder(&inbox).await.unwrap();
+            let mirror = k.mirror("INBOX").await;
+            assert_eq!(mirror[0].2, ["\\Seen", "\\Flagged"], "{caps:?}");
+            assert!(mirror[1].2.is_empty(), "{caps:?}");
+            let f = k.core.folder(&inbox).await.unwrap();
+            assert_eq!(f.unseen, 1, "{caps:?}");
+            let flagged = k.number("select count(*) from messages where flagged").await;
+            assert_eq!(flagged, 1, "{caps:?}");
+        }
+    }
+
+    /// With CONDSTORE only what changed since the last sync is asked for; without it, every message's flags.
+    #[tokio::test]
+    async fn flags_are_asked_for_since_the_last_sync_where_the_server_can() {
+        let k = kit_with(WAYS[1]).await;
+        k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
+        let inbox = synced(&k).await;
+        k.imap.clear_commands();
+        // nothing changed: the mod-sequence says so, nothing is asked
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert!(!k.imap.commands().iter().any(|c| c.contains("FLAGS")), "{:?}", k.imap.commands());
+        k.imap.set_flags("INBOX", 1, &["\\Seen"]);
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert!(k.imap.commands().iter().any(|c| c.starts_with("UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE 2)")), "{:?}", k.imap.commands());
+        let k = kit_with(WAYS[2]).await;
+        k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
+        let inbox = synced(&k).await;
+        k.imap.clear_commands();
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert!(k.imap.commands().iter().any(|c| c == "UID FETCH 1:* (UID FLAGS)"), "{:?}", k.imap.commands());
+    }
+
+    /// Messages deleted elsewhere leave the mirror (VANISHED with QRESYNC, else a count that disagrees and a UID
+    /// list), and the counts follow.
+    #[tokio::test]
+    async fn messages_deleted_elsewhere_leave_the_mirror() {
+        for caps in WAYS {
+            let k = kit_with(caps).await;
+            for s in ["One", "Two", "Three"] {
+                k.imap.deliver("INBOX", &mail(ANN, s), &[]);
+            }
+            let inbox = synced(&k).await;
+            k.imap.expunge("INBOX", 2);
+            k.imap.expunge("INBOX", 3);
+            k.imap.deliver("INBOX", &mail(ANN, "Four"), &[]);
+            let mut events = k.core.events();
+            k.core.sync_folder(&inbox).await.unwrap();
+            assert_eq!(k.mirror("INBOX").await.iter().map(|m| m.0).collect::<Vec<_>>(), [1, 4], "{caps:?}");
+            let f = k.core.folder(&inbox).await.unwrap();
+            assert_eq!((f.total, f.unseen), (2, 2), "{caps:?}");
+            assert!(matches!(events.try_recv(), Ok(Event::Sync { .. })), "{caps:?}");
+            if caps.contains(&"QRESYNC") {
+                assert!(k.imap.commands().iter().any(|c| c.starts_with("SELECT INBOX (QRESYNC (1 ")), "{:?}", k.imap.commands());
+            }
+        }
+    }
+
+    /// A folder that has a new UIDVALIDITY on the server (rebuilt, restored) is mirrored afresh: its old UIDs mean
+    /// nothing now. A change queued under the old one is never sent: it is given up and reported.
+    #[tokio::test]
+    async fn a_new_uidvalidity_mirrors_the_folder_afresh() {
+        let k = kit().await;
+        k.imap.deliver("INBOX", &mail(ANN, "Old one"), &[]);
+        k.imap.deliver("INBOX", &mail(ANN, "Old two"), &[]);
+        let inbox = synced(&k).await;
+        let old_ids: Vec<i64> = k.with(|c| c.prepare("select id from messages order by uid")?.query_map([], |r| r.get(0))?.collect()).await;
+        // the first message is deleted on the server and the folder rebuilt: "Old two" is UID 1 now
+        k.imap.expunge("INBOX", 1);
+        k.imap.renumber("INBOX", 77);
+        let (first, fid) = (old_ids[0], inbox.parse::<i64>().unwrap());
+        k.with(move |c| {
+            c.execute(
+                "insert into pending_changes (account_id, message_id, folder_id, uid, action, add_flags, remove_flags, created_at, uidvalidity)
+                 values ('a', ?1, ?2, 1, 'flags', '[\"\\\\Flagged\"]', '[]', 0, 1)",
+                [first, fid],
+            )
+        })
+        .await;
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert_eq!(k.mirror("INBOX").await, [(1, "Old two".to_string(), vec![])]);
+        let uv = k.number("select uidvalidity from folders where path = 'INBOX'").await;
+        assert_eq!(uv, 77);
+        // the queued flag was for the old UID 1 ("Old one"): never set on what is UID 1 now
+        assert_eq!(k.imap.flags("INBOX", 1).unwrap(), Vec::<String>::new());
+        assert_eq!(k.number("select count(*) from pending_changes").await, 0);
+        assert_eq!(k.number("select count(*) from pending_failures").await, 1);
+        // the old rows went with the old numbering
+        let ids = serde_json::to_string(&old_ids).unwrap();
+        let left: i64 = k.with(move |c| c.query_row("select count(*) from messages where id in (select value from json_each(?1))", [ids], |r| r.get(0))).await;
+        assert_eq!(left, 0);
+    }
+
+    /// A connection lost in the middle of a sync leaves the mirror as it was, isn't shown as the folder's error (it is
+    /// tried again shortly), and the next sync brings everything. Lost again and again, it is shown.
+    #[tokio::test]
+    async fn a_connection_lost_mid_sync_is_tried_again() {
+        let k = kit().await;
+        k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
+        let inbox = synced(&k).await;
+        k.imap.deliver("INBOX", &mail(ANN, "Two"), &[]);
+        k.imap.hang_up_at("UID FETCH");
+        let e = k.core.sync_folder(&inbox).await.unwrap_err();
+        assert!(matches!(e, Error::Refused(Refusal::Lost, _)), "{e:?}");
+        let f = k.core.folder(&inbox).await.unwrap();
+        assert_eq!((f.sync_error, f.syncing, f.total), (None, true, 1));
+        assert_eq!(k.mirror("INBOX").await.len(), 1);
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert_eq!(k.mirror("INBOX").await.len(), 2);
+        // three in a row: the third is the folder's error
+        for _ in 0..3 {
+            k.imap.deliver("INBOX", &mail(ANN, "More"), &[]);
+            k.imap.hang_up_at("UID SEARCH");
+            assert!(k.core.sync_folder(&inbox).await.is_err());
+        }
+        assert!(k.core.folder(&inbox).await.unwrap().sync_error.is_some());
+        // a sync that works clears it
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert_eq!(k.core.folder(&inbox).await.unwrap().sync_error, None);
+    }
+
+    /// An account sync that loses its connection tries once more at once, on a new one.
+    #[tokio::test]
+    async fn an_account_sync_that_loses_its_connection_tries_again_at_once() {
+        let k = kit().await;
+        k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
+        k.imap.hang_up_at("LIST");
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.mirror("INBOX").await.len(), 1);
+        assert!(k.imap.connections() >= 2);
+    }
+
+    /// A folder the server won't open (deleted elsewhere) shows the server's refusal as its error.
+    #[tokio::test]
+    async fn a_folder_the_server_refuses_to_open_shows_why() {
+        let k = kit().await;
+        synced(&k).await;
+        let junk = k.folder("Junk").await.to_string();
+        k.imap.refuse_next("SELECT", "[NONEXISTENT] Mailbox doesn't exist: Junk");
+        assert!(k.core.sync_folder(&junk).await.is_err());
+        let error = k.core.folder(&junk).await.unwrap().sync_error.unwrap_or_default();
+        assert!(error.contains("doesn't exist"), "{error}");
+    }
+
+    /// A big folder's first sync takes only the recent months; the rest stays on the server, counted, until loaded,
+    /// some at a time or all.
+    #[tokio::test]
+    async fn the_first_sync_of_a_big_folder_takes_the_recent_months() {
+        let k = kit().await;
+        k.core.set_sync_window("a", Some(1)).await.unwrap();
+        let old = chrono::Utc::now() - chrono::Duration::days(400);
+        for n in 0..CAP_MIN_MESSAGES {
+            k.imap.deliver_dated("INBOX", &mail(ANN, &format!("Old {n}")), &["\\Seen"], old);
+        }
+        k.imap.deliver("INBOX", &mail(ANN, "New one"), &[]);
+        k.imap.deliver("INBOX", &mail(ANN, "New two"), &[]);
+        let inbox = synced(&k).await;
+        assert_eq!(k.mirror("INBOX").await.len(), 2);
+        let f = k.core.folder(&inbox).await.unwrap();
+        assert_eq!((f.total, f.older_on_server), (i64::from(CAP_MIN_MESSAGES) + 2, i64::from(CAP_MIN_MESSAGES)));
+        assert_eq!(k.core.sync_window("a").await.unwrap().older_on_server, i64::from(CAP_MIN_MESSAGES));
+        // a sync after that leaves the older mail where it is
+        k.core.sync_folder(&inbox).await.unwrap();
+        assert_eq!(k.mirror("INBOX").await.len(), 2);
+        assert_eq!(k.core.load_older(&inbox, Some(100)).await.unwrap(), 100);
+        let mirror = k.mirror("INBOX").await;
+        assert_eq!(mirror.len(), 102);
+        // the newest of the older mail came first
+        assert!(mirror.iter().any(|m| m.1 == format!("Old {}", CAP_MIN_MESSAGES - 1)) && !mirror.iter().any(|m| m.1 == "Old 0"));
+        assert_eq!(k.core.folder(&inbox).await.unwrap().older_on_server, i64::from(CAP_MIN_MESSAGES) - 100);
+        assert_eq!(k.core.load_older(&inbox, None).await.unwrap(), CAP_MIN_MESSAGES as usize - 100);
+        let f = k.core.folder(&inbox).await.unwrap();
+        assert_eq!((f.total, f.older_on_server), (i64::from(CAP_MIN_MESSAGES) + 2, 0));
+        assert_eq!(k.number("select count(*) from folders where window_start is not null").await, 0);
+        // nothing more to load
+        assert_eq!(k.core.load_older(&inbox, None).await.unwrap(), 0);
+    }
+
+    /// The sync window is checked, and kept per account.
+    #[tokio::test]
+    async fn the_sync_window_is_checked() {
+        let k = kit().await;
+        assert!(k.core.set_sync_window("a", Some(601)).await.is_err());
+        assert!(k.core.set_sync_window("a", Some(-1)).await.is_err());
+        k.core.set_sync_window("a", Some(0)).await.unwrap();
+        let w = k.core.sync_window("a").await.unwrap();
+        assert_eq!((w.months, w.default), (Some(0), DEFAULT_MONTHS));
+    }
+
+    /// A sync asked for while one of the same folder runs doesn't run alongside it: the running one goes once more
+    /// when it's done, so what changed meanwhile is seen.
+    #[tokio::test]
+    async fn a_sync_asked_for_during_another_runs_after_it() {
+        let k = kit().await;
+        let inbox = synced(&k).await;
+        k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
+        k.imap.clear_commands();
+        let (a, b) = tokio::join!(k.core.sync_folder(&inbox), k.core.sync_folder(&inbox));
+        a.unwrap();
+        b.unwrap();
+        let selects = k.imap.commands().iter().filter(|c| c.starts_with("SELECT INBOX")).count();
+        assert_eq!(selects, 2, "{:?}", k.imap.commands());
+        assert_eq!(k.mirror("INBOX").await.len(), 1);
+    }
+
+    /// When the server dropped change notices, every folder is brought up to date on one connection.
+    #[tokio::test]
+    async fn every_folder_is_synced_when_notices_were_dropped() {
+        let k = kit().await;
+        synced(&k).await;
+        k.imap.deliver("Trash", &mail(ANN, "Binned"), &[]);
+        k.imap.deliver("Junk", &mail("spam@example.test", "Win"), &[]);
+        let before = k.imap.connections();
+        k.core.sync_every_folder("a").await.unwrap();
+        assert_eq!(k.mirror("Trash").await.len(), 1);
+        assert_eq!(k.mirror("Junk").await.len(), 1);
+        assert!(k.imap.connections() - before <= 2, "{} connections", k.imap.connections() - before);
+    }
+
+    /// A folder deleted on the server leaves the folder list, and its mirror with it.
+    #[tokio::test]
+    async fn a_folder_deleted_elsewhere_leaves_the_list() {
+        let k = kit().await;
+        k.imap.add_folder("Projects", None, 9);
+        k.imap.deliver("Projects", &mail(ANN, "Plan"), &[]);
+        synced(&k).await;
+        let projects = k.folder("Projects").await;
+        k.core.sync_folder(&projects.to_string()).await.unwrap();
+        assert_eq!(k.mirror("Projects").await.len(), 1);
+        k.imap.delete_folder("Projects");
+        k.core.sync_account("a").await.unwrap();
+        assert!(k.core.folders("a").await.unwrap().iter().all(|f| f.path != "Projects"));
+        assert_eq!(k.number("select count(*) from messages where folder_id not in (select id from folders)").await, 0);
+    }
+}
