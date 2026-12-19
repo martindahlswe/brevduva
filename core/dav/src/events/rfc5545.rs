@@ -252,7 +252,7 @@ const ICAL_JS_DIFFERS: &[Differs] = &[
     // the 20th Monday of each year: ical.js takes every Monday from the start
     ("every 20th Monday of the year", "19970519", "RRULE:FREQ=YEARLY;BYDAY=20MO", &["19970519", "19980518", "19990517"], &["19970519", "19970526", "19970602"]),
     // ical.js tests BYWEEKNO with indexOf() as a truth: every Monday but those of the week named first
-    ("Monday of week number 20", "19970512", "RRULE:FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO", &["19970512", "19980511", "19990517"], &["19970519", "19970526", "19970602"]),
+    ("the Monday of week number 20", "19970512", "RRULE:FREQ=YEARLY;BYWEEKNO=20;BYDAY=MO", &["19970512", "19980511", "19990517"], &["19970519", "19970526", "19970602"]),
     // 29 February in a year without one: ical.js moves it to 1 March instead of leaving the year out
     ("yearly from 29 February", "20000229", "RRULE:FREQ=YEARLY;COUNT=3", &["20000229", "20040229", "20080229"], &["20000229", "20010301", "20020301"]),
     // RDATE without RRULE: the recurrence set includes DTSTART (RFC 5545 3.8.5.2), ical.js leaves it out
