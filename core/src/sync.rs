@@ -681,6 +681,16 @@ impl Core {
                         .collect()
                 };
                 for id in gone {
+                    // messages moved here while offline whose move hasn't reached the server: the server still has
+                    // them where they were, so they are mirrored there again instead of going with this folder (the
+                    // queued move is given up when the queue is sent: its folder is gone)
+                    tx.execute(
+                        "update or ignore messages set folder_id = p.folder_id, uid = p.uid from pending_changes p
+                         where p.message_id = messages.id and p.action = 'move' and p.dest_folder_id = ?1
+                           and messages.folder_id = ?1 and messages.uid < 0 and p.uid > 0
+                           and p.folder_id in (select id from folders where id <> ?1)",
+                        [id],
+                    )?;
                     changed |= tx.execute("delete from folders where id = ?1", [id])? > 0;
                 }
                 // someone else's folders that answer STATUS but may not open: try opening those never synced (once a

@@ -1405,6 +1405,25 @@ mod offline {
         assert_eq!(k.core.pending().await.unwrap()["failed"], json!([]));
     }
 
+    /// A move queued to a folder that was then deleted on the server is given up, and the message stays mirrored
+    /// where the server has it. (It used to go with the deleted folder's mirror, and as its UID was below where the
+    /// Inbox's sync goes on from, no sync brought it back.)
+    #[tokio::test]
+    async fn a_move_to_a_folder_deleted_elsewhere_is_given_up() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        bulk(&k, "move", "A", Some("Archive")).await;
+        k.imap.delete_folder("Archive");
+        k.imap_reachable(true).await;
+        for _ in 0..MAX_ATTEMPTS {
+            k.core.sync_account("a").await.unwrap();
+        }
+        assert_eq!(k.number("select count(*) from pending_changes").await, 0);
+        assert_eq!(k.imap.uids("INBOX"), [1, 2, 3, 4]);
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.mirror("INBOX").await.iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["A", "B", "C", "D"]);
+    }
+
     /// The queue's tick sends what waits once the server is back, and leaves an account just found down alone.
     #[tokio::test]
     async fn the_tick_sends_what_waits() {
