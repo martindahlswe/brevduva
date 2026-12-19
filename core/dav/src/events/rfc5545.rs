@@ -259,6 +259,7 @@ const ICAL_JS_DIFFERS: &[Differs] = &[
     ("RDATE alone", "19970902", "RDATE:19970904T090000Z,19970907T090000Z", &["19970902", "19970904", "19970907"], &["19970904", "19970907"]),
 ];
 
+// Kept on purpose: the user chose on 2026-12-19 to show the same days as Nextcloud's web calendar (ical.js) here.
 #[test]
 fn where_ical_js_differs_from_the_rfc_the_calendar_shows_what_nextcloud_shows() {
     for (what, start, lines, rfc, ical_js) in ICAL_JS_DIFFERS {
