@@ -146,10 +146,14 @@ pub fn read(file: &Path, names: &[&str], platform: Platform, profile: &Path, sys
 
 /// The data key the Electron app kept in `data`'s `secret-key.enc`, read on this system. (key, how it was read).
 pub fn read_data_key(data: &Path) -> Result<(String, String), String> {
-    // the installed app's names are "Brevduva", its development build's "Electron"
+    read(&data.join("secret-key.enc"), electron_names(data), Platform::here(), data, &system())
+}
+
+/// The names the Electron app may have had for `data`, likeliest first: the installed app's is "Brevduva", its
+/// development build's "Electron".
+fn electron_names(data: &Path) -> &'static [&'static str] {
     let dev = data.file_name().is_some_and(|n| n.to_string_lossy().ends_with("(development)"));
-    let names: &[&str] = if dev { &["Electron", "Brevduva"] } else { &["Brevduva", "Electron"] };
-    read(&data.join("secret-key.enc"), names, Platform::here(), data, &system())
+    if dev { &["Electron", "Brevduva"] } else { &["Brevduva", "Electron"] }
 }
 
 fn run(cmd: &str, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
@@ -179,6 +183,12 @@ pub fn keychain_password(name: &str, keychain: Option<&Path>) -> Option<String> 
     run("/usr/bin/security", &args, &[]).map(|o| o.trim().to_string())
 }
 
+/// kwallet-query found the entry (it says so in its output, with success, when it didn't).
+fn kwallet_found(out: &str) -> bool {
+    let lower = out.to_lowercase();
+    !out.is_empty() && !lower.contains("not found") && !lower.contains("failed")
+}
+
 /// What this system offers the reader.
 pub fn system() -> Sys {
     Sys {
@@ -197,8 +207,7 @@ pub fn system() -> Sys {
             for tool in ["kwallet-query", "kwallet-query6", "kwallet-query5"] {
                 let (entry, folder) = (format!("{name} Safe Storage"), format!("{name} Keys"));
                 if let Some(out) = run(tool, &["-r", &entry, "-f", &folder, "kdewallet"], &[]) {
-                    let lower = out.to_lowercase();
-                    if !out.is_empty() && !lower.contains("not found") && !lower.contains("failed") {
+                    if kwallet_found(&out) {
                         found.push((format!("KWallet (\"{name} Safe Storage\")"), out.trim_end_matches('\n').to_string()));
                         break;
                     }
@@ -292,6 +301,53 @@ mod tests {
         assert_eq!(read(&f, &["Brevduva"], Platform::Windows, d.path(), &sys).unwrap().0, KEY);
         let other = Sys { dpapi_unprotect: Box::new(|_| Ok(vec![1u8; 32])), ..none() };
         assert!(read(&f, &["Brevduva"], Platform::Windows, d.path(), &other).is_err());
+    }
+
+    /// A folder the Electron development build made is tried under its name first.
+    #[test]
+    fn the_development_builds_folder_tries_electron_first() {
+        assert_eq!(electron_names(Path::new("/x/Brevduva (development)")), ["Electron", "Brevduva"]);
+        assert_eq!(electron_names(Path::new("/x/Brevduva")), ["Brevduva", "Electron"]);
+        assert_eq!(electron_names(Path::new("/")), ["Brevduva", "Electron"]);
+    }
+
+    #[test]
+    fn what_kwallet_query_says_when_it_finds_nothing() {
+        assert!(kwallet_found("s3cret\n"));
+        assert!(!kwallet_found(""));
+        assert!(!kwallet_found("The folder Brevduva Keys was not found."));
+        assert!(!kwallet_found("Failed to read entry"));
+    }
+
+    /// A tool's output, only when it ran and succeeded (no keychain involved).
+    #[cfg(unix)]
+    #[test]
+    fn running_a_tool() {
+        assert_eq!(run("/bin/sh", &["-c", "printf \"$BD_X\""], &[("BD_X", "hi")]).as_deref(), Some("hi"));
+        assert_eq!(run("/bin/sh", &["-c", "echo out; exit 3"], &[]), None);
+        assert_eq!(run("/no/such/tool", &[], &[]), None);
+    }
+
+    /// Files that aren't what Electron writes are refused with why, on each system, before anything is asked of it.
+    #[test]
+    fn files_electron_did_not_write() {
+        let d = tempfile::tempdir().unwrap();
+        let missing = read(&d.path().join("secret-key.enc"), &["Brevduva"], Platform::Mac, d.path(), &none()).unwrap_err();
+        assert!(missing.starts_with("could not read"), "{missing}");
+        let f = d.path().join("odd.enc");
+        std::fs::write(&f, b"v99 something").unwrap();
+        for (platform, system) in [(Platform::Mac, "macOS"), (Platform::Windows, "Windows"), (Platform::Linux, "Linux")] {
+            let e = read(&f, &["Brevduva"], platform, d.path(), &none()).unwrap_err();
+            assert!(e.contains(&format!("not in the format Electron writes on {system}")), "{e}");
+        }
+        // Windows: no Local State, or a key in it that isn't DPAPI's
+        std::fs::write(&f, b"v10 something").unwrap();
+        assert!(read(&f, &["Brevduva"], Platform::Windows, d.path(), &none()).unwrap_err().contains("could not read"));
+        std::fs::write(d.path().join("Local State"), r#"{"os_crypt":{"encrypted_key":"bm90IGRwYXBp"}}"#).unwrap();
+        assert!(read(&f, &["Brevduva"], Platform::Windows, d.path(), &none()).unwrap_err().contains("is not one Electron wrote"));
+        // too short to hold a nonce and a tag
+        assert!(decrypt_gcm(b"v10short", &[0u8; 32]).is_err());
+        assert!(decrypt_gcm(&[0u8; 40], &[0u8; 5]).is_err());
     }
 
     /// macOS: the keychain lookup the app makes, on a throwaway item (made by `security` itself, so reading it back
