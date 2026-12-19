@@ -47,6 +47,9 @@ bash scripts/check-core.sh
 node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
 
+`pnpm test` also renders some of the UI's screens (`test/components/`: React Testing Library on happy-dom, with the
+server stood in for at `fetch`); `pnpm test:components` runs only those.
+
 When you change how the core answers the UI, also run the comparison with the answers NCMail's service gave the same
 requests (recorded in `adapters/http/conformance/recorded/`). It needs Docker for the test servers (`testing/`):
 
