@@ -23,6 +23,7 @@
     "build": "pnpm --filter @brevduva/ui build",
     "typecheck": "tsc -p . && pnpm --filter @brevduva/ui --filter @brevduva/shared typecheck",
     "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-include-all --test-coverage-include='ui/src/**/*.ts' --test-coverage-include='src/**' --test-coverage-exclude='test/**' test/*.test.ts",
     "test:up": "docker compose -f testing/docker-compose.yml up -d --wait",
     "test:down": "docker compose -f testing/docker-compose.yml down",
     "version:check": "node scripts/version.mjs --check"
