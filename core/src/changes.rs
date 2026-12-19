@@ -1182,3 +1182,266 @@ mod tests {
         assert_eq!(left, 0);
     }
 }
+
+/// Changes made while the mail server can't be reached, against a server kept in memory (testkit.rs): made here at
+/// once, queued, and made on the server before the next sync, so that sync doesn't put the old state back.
+#[cfg(test)]
+mod offline {
+    use super::*;
+    use crate::testkit::{Kit, kit, mail};
+
+    const ANN: &str = "Ann <ann@example.test>";
+
+    /// An account with an Archive and four messages in the Inbox (UIDs 1 to 4, subjects A to D), mirrored.
+    async fn four() -> Kit {
+        let k = kit().await;
+        k.imap.add_folder("Archive", Some("\\Archive"), 6);
+        for s in ["A", "B", "C", "D"] {
+            k.imap.deliver("INBOX", &mail(ANN, s), &[]);
+        }
+        k.core.sync_account("a").await.unwrap();
+        k
+    }
+
+    async fn id_of(k: &Kit, subject: &'static str) -> String {
+        k.with(move |c| c.query_row("select id from messages where subject = ?1", [subject], |r| r.get::<_, i64>(0))).await.to_string()
+    }
+
+    async fn bulk(k: &Kit, action: &str, subject: &'static str, target: Option<&str>) -> Bulk {
+        let id = id_of(k, subject).await;
+        let mut input = json!({ "action": action, "messageIds": [id] });
+        if let Some(t) = target {
+            input["targetFolderId"] = json!(k.folder(t).await.to_string());
+        }
+        k.core.bulk(input).await.unwrap()
+    }
+
+    fn queued(b: &Bulk) -> bool {
+        b.queued == Some(true)
+    }
+
+    /// Read, star, move and delete while the server can't be reached: each shows here at once and waits in the
+    /// queue; the next sync makes them on the server first, oldest first, and the mirror ends as the server is.
+    #[tokio::test]
+    async fn changes_made_offline_are_made_on_the_server_before_the_next_sync() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        assert!(queued(&bulk(&k, "read", "A", None).await));
+        assert!(queued(&bulk(&k, "star", "B", None).await));
+        assert!(queued(&bulk(&k, "move", "C", Some("Archive")).await));
+        assert!(queued(&bulk(&k, "delete", "D", None).await));
+        // here at once
+        let inbox = k.mirror("INBOX").await;
+        assert_eq!(inbox, [(1, "A".into(), vec!["\\Seen".into()]), (2, "B".into(), vec!["\\Flagged".into()])]);
+        let archive = k.mirror("Archive").await;
+        assert_eq!((archive.len(), archive[0].1.as_str(), archive[0].0 < 0), (1, "C", true));
+        assert_eq!(k.mirror("Trash").await.len(), 1);
+        assert_eq!(k.core.pending().await.unwrap()["mail"], 4);
+        assert_eq!(k.core.folder(&k.folder("INBOX").await.to_string()).await.unwrap().unseen, 1);
+        // nothing on the server yet
+        assert_eq!(k.imap.uids("INBOX"), [1, 2, 3, 4]);
+        // the server is back: the queue goes first, then the sync
+        let c_id = id_of(&k, "C").await;
+        k.imap_reachable(true).await;
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.imap.uids("INBOX"), [1, 2]);
+        assert_eq!(k.imap.flags("INBOX", 1).unwrap(), ["\\Seen"]);
+        assert_eq!(k.imap.flags("INBOX", 2).unwrap(), ["\\Flagged"]);
+        assert_eq!(k.imap.uids("Archive"), [1]);
+        assert_eq!(k.imap.uids("Trash"), [1]);
+        assert_eq!(k.core.pending().await.unwrap()["mail"], 0);
+        // the moved row stays the same message, now with the UID the server gave it there
+        assert_eq!(id_of(&k, "C").await, c_id);
+        assert_eq!(k.mirror("Archive").await, [(1, "C".into(), vec![])]);
+        assert_eq!(k.mirror("INBOX").await, [(1, "A".into(), vec!["\\Seen".into()]), (2, "B".into(), vec!["\\Flagged".into()])]);
+        // a sync of the Archive keeps that row, not a copy of it
+        k.core.sync_folder(&k.folder("Archive").await.to_string()).await.unwrap();
+        assert_eq!(k.mirror("Archive").await.len(), 1);
+    }
+
+    /// Once the server was found unreachable, changes for the next minute go to the queue at once, without waiting
+    /// on the server again.
+    #[tokio::test]
+    async fn a_server_found_down_is_not_waited_on_again() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        assert!(queued(&bulk(&k, "read", "A", None).await));
+        assert!(k.core.is_down("a"));
+        k.imap_reachable(true).await;
+        let before = k.imap.connections();
+        assert!(queued(&bulk(&k, "read", "B", None).await));
+        assert_eq!(k.imap.connections(), before);
+        // a replay that reaches the server says it's up again
+        k.core.replay_pending("a").await.unwrap();
+        assert!(!k.core.is_down("a"));
+        let b = bulk(&k, "star", "C", None).await;
+        assert_eq!(b.queued, None);
+        assert_eq!(k.imap.flags("INBOX", 3).unwrap(), ["\\Flagged"]);
+    }
+
+    /// Copying and snoozing need the server: refused while it can't be reached, nothing queued.
+    #[tokio::test]
+    async fn what_needs_the_server_is_refused_offline() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        let id = id_of(&k, "A").await;
+        let archive = k.folder("Archive").await.to_string();
+        let e = k.core.bulk(json!({ "action": "copy", "messageIds": [id], "targetFolderId": archive })).await.unwrap_err();
+        assert!(matches!(e, Error::Refused(Refusal::Offline, _)), "{e:?}");
+        assert_eq!(k.number("select count(*) from pending_changes").await, 0);
+    }
+
+    /// A flag change queued for a message another client deleted meanwhile is let go quietly (the server has nothing
+    /// to change), and the sync drops the message.
+    #[tokio::test]
+    async fn a_queued_change_to_a_message_deleted_elsewhere_is_let_go() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        bulk(&k, "read", "A", None).await;
+        k.imap.expunge("INBOX", 1);
+        k.imap_reachable(true).await;
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.number("select count(*) from pending_changes").await, 0);
+        assert_eq!(k.core.pending().await.unwrap()["failed"], json!([]));
+        assert!(k.mirror("INBOX").await.iter().all(|m| m.1 != "A"));
+    }
+
+    /// A flag queued here and another flag set elsewhere on the same message meanwhile: both stay, on the server and
+    /// in the mirror (the queue adds and removes flags, it doesn't overwrite them).
+    #[tokio::test]
+    async fn a_queued_flag_and_a_flag_set_elsewhere_both_stay() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        bulk(&k, "read", "A", None).await;
+        k.imap.set_flags("INBOX", 1, &["\\Flagged", "$label1"]);
+        k.imap_reachable(true).await;
+        k.core.sync_account("a").await.unwrap();
+        let mut on_server = k.imap.flags("INBOX", 1).unwrap();
+        on_server.sort();
+        assert_eq!(on_server, ["$label1", "\\Flagged", "\\Seen"]);
+        let mut mirrored = k.mirror("INBOX").await.remove(0).2;
+        mirrored.sort();
+        assert_eq!(mirrored, on_server);
+    }
+
+    /// A message read here offline and marked unread elsewhere: the queued change is made on the server after, so
+    /// it is read in the end (the last change here wins over one made elsewhere while offline).
+    #[tokio::test]
+    async fn a_queued_change_wins_over_the_opposite_one_made_elsewhere() {
+        let k = four().await;
+        k.imap.set_flags("INBOX", 2, &["\\Seen"]);
+        k.core.sync_account("a").await.unwrap();
+        k.imap_reachable(false).await;
+        bulk(&k, "unread", "B", None).await;
+        k.imap.set_flags("INBOX", 2, &["\\Seen", "\\Flagged"]);
+        k.imap_reachable(true).await;
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.imap.flags("INBOX", 2).unwrap(), ["\\Flagged"]);
+        assert_eq!(k.mirror("INBOX").await[1].2, ["\\Flagged"]);
+    }
+
+    /// Moved twice before the server is back: one move, from where the server has it to where it ended. Moved back
+    /// where it was: nothing to do.
+    #[tokio::test]
+    async fn a_message_moved_twice_offline_is_moved_once() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        bulk(&k, "move", "A", Some("Archive")).await;
+        bulk(&k, "move", "A", Some("Junk")).await;
+        bulk(&k, "move", "B", Some("Archive")).await;
+        bulk(&k, "move", "B", Some("INBOX")).await;
+        assert_eq!(k.number("select count(*) from pending_changes").await, 1);
+        assert_eq!(k.mirror("INBOX").await.iter().map(|m| (m.0, m.1.as_str())).collect::<Vec<_>>(), [(2, "B"), (3, "C"), (4, "D")]);
+        k.imap_reachable(true).await;
+        k.imap.clear_commands();
+        k.core.replay_pending("a").await.unwrap();
+        let moves: Vec<String> = k.imap.commands().into_iter().filter(|c| c.contains("MOVE")).collect();
+        assert_eq!(moves, ["UID MOVE 1 Junk"]);
+        assert!(k.imap.uids("Archive").is_empty());
+        assert_eq!(k.imap.uids("Junk"), [1]);
+    }
+
+    /// A message deleted offline from the Trash is deleted for good on the server; one moved offline and then
+    /// deleted for good is deleted where the server has it, never moved first.
+    #[tokio::test]
+    async fn deleting_for_good_offline() {
+        let k = four().await;
+        k.imap.deliver("Trash", &mail(ANN, "Old"), &[]);
+        k.core.sync_folder(&k.folder("Trash").await.to_string()).await.unwrap();
+        k.imap_reachable(false).await;
+        bulk(&k, "delete", "Old", None).await;
+        bulk(&k, "move", "A", Some("Trash")).await;
+        bulk(&k, "delete", "A", None).await;
+        assert!(k.mirror("Trash").await.is_empty());
+        k.imap_reachable(true).await;
+        k.imap.clear_commands();
+        k.core.replay_pending("a").await.unwrap();
+        assert!(k.imap.uids("Trash").is_empty());
+        assert_eq!(k.imap.uids("INBOX"), [2, 3, 4]);
+        assert!(!k.imap.commands().iter().any(|c| c.contains("MOVE")), "{:?}", k.imap.commands());
+    }
+
+    /// A move the server keeps refusing is tried a few times, then given up: reported once, and the message is shown
+    /// where the server still has it.
+    #[tokio::test]
+    async fn a_move_the_server_keeps_refusing_is_given_up_and_put_back() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        bulk(&k, "move", "A", Some("Archive")).await;
+        k.imap_reachable(true).await;
+        for n in 1..=MAX_ATTEMPTS {
+            k.imap.refuse_next("UID MOVE", "[OVERQUOTA] Archive is full");
+            k.core.replay_pending("a").await.unwrap();
+            let left = k.number("select count(*) from pending_changes").await;
+            assert_eq!(left, i64::from(n < MAX_ATTEMPTS), "try {n}");
+        }
+        assert_eq!(k.imap.uids("INBOX"), [1, 2, 3, 4]);
+        assert_eq!(k.mirror("INBOX").await[0], (1, "A".into(), vec![]));
+        assert!(k.mirror("Archive").await.is_empty());
+        let p = k.core.pending().await.unwrap();
+        assert_eq!(p["failed"].as_array().unwrap().len(), 1);
+        assert!(p["failed"][0]["error"].as_str().unwrap().contains("full"), "{p}");
+        // reported once
+        assert_eq!(k.core.pending().await.unwrap()["failed"], json!([]));
+    }
+
+    /// The queue's tick sends what waits once the server is back, and leaves an account just found down alone.
+    #[tokio::test]
+    async fn the_tick_sends_what_waits() {
+        let k = four().await;
+        k.imap_reachable(false).await;
+        bulk(&k, "star", "A", None).await;
+        k.imap_reachable(true).await;
+        // just failed: left alone for a moment
+        k.core.replay_tick().await;
+        assert_eq!(k.number("select count(*) from pending_changes").await, 1);
+        k.core.mark_up("a");
+        k.core.replay_tick().await;
+        assert_eq!(k.number("select count(*) from pending_changes").await, 0);
+        assert_eq!(k.imap.flags("INBOX", 1).unwrap(), ["\\Flagged"]);
+    }
+
+    /// Undo of a move made offline (the Screener's): while the move still waits, it is dropped from the queue and
+    /// the message is back where it was, never moved on the server; once the server made it, it is moved back there.
+    #[tokio::test]
+    async fn undoing_a_move_made_offline() {
+        let k = four().await;
+        let (inbox, archive) = (k.folder("INBOX").await, k.folder("Archive").await);
+        let (a, b): (i64, i64) = (id_of(&k, "A").await.parse().unwrap(), id_of(&k, "B").await.parse().unwrap());
+        k.core.queue_move("a", vec![Target { id: a, uid: 1, folder_id: inbox }], archive).await.unwrap();
+        let token = k.core.remember_queued_undo("a", vec![(a, inbox)], archive).unwrap();
+        assert_eq!(k.core.undo(&token).await.unwrap(), json!({ "restored": 1 }));
+        assert_eq!(k.number("select count(*) from pending_changes").await, 0);
+        assert_eq!(k.mirror("INBOX").await[0], (1, "A".into(), vec![]));
+        // made on the server before the Undo: moved back online
+        k.core.queue_move("a", vec![Target { id: b, uid: 2, folder_id: inbox }], archive).await.unwrap();
+        let token = k.core.remember_queued_undo("a", vec![(b, inbox)], archive).unwrap();
+        k.core.replay_pending("a").await.unwrap();
+        assert_eq!(k.imap.uids("Archive"), [1]);
+        assert_eq!(k.core.undo(&token).await.unwrap(), json!({ "restored": 1 }));
+        assert!(k.imap.uids("Archive").is_empty());
+        // back in the Inbox under a new UID
+        assert_eq!(k.imap.uids("INBOX"), [1, 3, 4, 5]);
+        assert!(k.core.remember_queued_undo("a", vec![], archive).is_none());
+    }
+}
