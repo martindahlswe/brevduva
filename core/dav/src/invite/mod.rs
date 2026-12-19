@@ -65,7 +65,11 @@ mod tests {
     fn same_as_ncmail() {
         use base64::Engine;
         use serde_json::{Value, json};
-        let Ok(path) = std::env::var("BREVDUVA_INVITE_CASES") else { return };
+        let Ok(path) = std::env::var("BREVDUVA_INVITE_CASES") else {
+            // straight to stderr: the test harness keeps back what eprintln! writes in a test that passes
+            let _ = std::io::Write::write_all(&mut std::io::stderr(), b"skipped: BREVDUVA_INVITE_CASES not set\n");
+            return;
+        };
         let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let now = all["now"].as_i64().unwrap();
         let stamp = js_iso_stamp(now).unwrap();
