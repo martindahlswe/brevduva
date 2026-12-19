@@ -61,5 +61,23 @@ export function dueLabel(due: string, now: Date, fmt: { date: (d: Date) => strin
   return { text: late && dd !== today ? t("Overdue · {when}", { when }) : when, late };
 }
 
+/** The search box's words, in lower case: a task is shown when its title, notes or categories have every one. */
+export const taskWords = (q: string) => q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+/** The tasks a list shows (`listId` null: every list's), those the search finds, in order (taskOrder). */
+export const tasksShown = <T extends TaskLike & { listId: string; note: string; categories: string[] }>(all: T[], listId: string | null, words: string[]) => all
+  .filter((tk) => !listId || tk.listId === listId)
+  .filter((tk) => !words.length || words.every((w) => `${tk.title} ${tk.note} ${tk.categories.join(" ")}`.toLowerCase().includes(w)))
+  .sort(taskOrder);
+/** j / k: the next or previous of `rows` from the one with `id` (from none: the first or the last), kept inside the list. */
+export function stepTo<T extends { id: string }>(rows: T[], id: string | null, d: 1 | -1): T | null {
+  if (!rows.length) return null;
+  const i = rows.findIndex((tk) => tk.id === id);
+  return rows[i < 0 ? (d > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, i + d))]!;
+}
+/** "09:30": a moment's time here, as the time field takes it. */
+export const clockOf = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+/** A due date from the detail's fields: none, a day ("2027-01-02"), or a day and time here as a moment. */
+export const dueFrom = (day: string, time: string) => (!day ? null : time ? new Date(`${day}T${time}`).toISOString() : day);
+
 /** iCalendar's 1 (highest) to 9 (lowest) as the app names them. */
 export const priorityName = (p: number) => (p === 0 ? "" : p <= 4 ? t("High") : p === 5 ? t("Medium") : t("Low"));
