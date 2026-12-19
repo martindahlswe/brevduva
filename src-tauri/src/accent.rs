@@ -1,5 +1,5 @@
 //! The system's accent colour, for the page's macOS, GNOME and KDE themes (--system-accent): in the window's native
-//! info when it's made, and sent again as `brevduva:accent` when it changes, as src/main.ts and src/linuxlook.ts do.
+//! info when it's made, and sent again as `brevduva:accent` when it changes.
 //! macOS (NSColor), Windows (UISettings, the colour in Settings > Personalisation > Colours) and Linux (the XDG desktop
 //! portal's `org.freedesktop.appearance accent-color`, else GNOME's `accent-color` setting). Where none can be read,
 //! null: the page keeps its own accent.

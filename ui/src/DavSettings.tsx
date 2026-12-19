@@ -9,7 +9,7 @@ import { SubscriptionSettings } from "./Subscriptions.tsx";
 import { BookingPages } from "./ShareCalendar.tsx";
 import { Field, useRun } from "./settingsKit.tsx";
 import { otherServer } from "./davAddress.ts";
-import { N_, fmtNumber, serverText, t, tNode, tn } from "./i18n.ts";
+import { N_, serverText, t, tNode, tn } from "./i18n.ts";
 
 /**
  * Settings > Calendars and contacts: the CalDAV and CardDAV servers whose calendars show in the calendar and whose contacts are

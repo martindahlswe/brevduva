@@ -10,8 +10,6 @@ export interface NcConn { id: string; label: string; baseUrl: string; host: stri
  */
 export interface NcState { available: boolean; connected: boolean; valid?: boolean | null; user: string; baseUrl: string; connections: NcConn[]; accounts: Record<string, string> }
 let state: NcState = { available: false, connected: false, valid: null, user: "", baseUrl: "", connections: [], accounts: {} };
-/** Connected, but Nextcloud stopped accepting the connection: it has to be made again. */
-export const needsRelink = (s: NcState) => s.available && (!s.connected || s.valid === false);
 let loaded = false;
 let inflight: Promise<NcState> | null = null;
 const listeners = new Set<(s: NcState) => void>();
@@ -25,12 +23,8 @@ export function refreshNc(): Promise<NcState> {
 }
 /** Takes a status the server answered with (after a change), without asking again. */
 export function setNc(s: NcState) { state = { ...s, connections: s.connections ?? [], accounts: s.accounts ?? {} }; loaded = true; listeners.forEach((l) => l(state)); }
-/** The main Nextcloud's address as last heard from the server ("" when there is none, or not known yet). */
-export const ncBaseUrl = () => state.baseUrl;
 /** Every connected Nextcloud's address (Talk links on any of them are the user's own). */
 export const ncBaseUrls = (s: NcState = state): string[] => s.connections.length ? s.connections.map((c) => c.baseUrl) : s.baseUrl ? [s.baseUrl] : [];
-/** What we know, asking the server only the first time. */
-export const loadNc = () => (loaded ? Promise.resolve(state) : refreshNc());
 /** The user's Nextcloud connections (for Contacts and Files features). */
 export function useNc(): NcState {
   const [s, setS] = useState(state);

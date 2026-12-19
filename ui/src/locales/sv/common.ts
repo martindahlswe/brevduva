@@ -47,7 +47,6 @@ const sv: Catalogue = {
   "Back": "Tillbaka",
   "Open": "Öppna",
   "Change": "Ändra",
-  "Show": "Visa",
   "Hide": "Dölj",
   "Today": "Idag",
   "Yesterday": "Igår",
