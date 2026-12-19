@@ -209,12 +209,27 @@ fn missed_body(missed: &[Value]) -> String {
 }
 
 fn show_reminder(r: Value, prefix: &str) {
-    let id = format!("r-{}-{}", *LAUNCH, NEXT.fetch_add(1, Ordering::SeqCst));
+    let n = NEXT.fetch_add(1, Ordering::SeqCst);
+    let id = format!("r-{}-{n}", *LAUNCH);
     let title = format!("{prefix}{}", r["title"].as_str().unwrap_or(tr("Event")));
     let body = crate::lang::reminder_line(r["body"].as_str().unwrap_or(""));
     let join = r["joinable"].as_bool().unwrap_or(false);
-    REMINDERS.lock().unwrap().get_or_insert_with(HashMap::new).insert(id.clone(), r);
+    {
+        let mut reminders = REMINDERS.lock().unwrap();
+        let reminders = reminders.get_or_insert_with(HashMap::new);
+        reminders.insert(id.clone(), r);
+        keep_recent(reminders, n);
+    }
     show_note(&Note { id: &id, title: &title, subtitle: "", body: &body, kind: Kind::Reminder { join }, quiet: false });
+}
+
+/// Reminders whose buttons still act: the last ones shown. An older one's click opens the calendar, as after a restart;
+/// without a limit the list would grow by every reminder for as long as the app runs.
+const REMINDERS_KEPT: u64 = 100;
+
+/// Forgets the reminders shown before the last REMINDERS_KEPT (`newest`: the number of the one just shown).
+fn keep_recent(reminders: &mut HashMap<String, Value>, newest: u64) {
+    reminders.retain(|id, _| id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n + REMINDERS_KEPT > newest));
 }
 
 /// A click on a notification: its message opens (a summary just brings the window up), or its event.
@@ -967,6 +982,19 @@ mod tests {
     fn parts(link: &str) -> (String, Option<String>) {
         let u = tauri::Url::parse(link).unwrap();
         (u.path().to_string(), u.query().map(str::to_string))
+    }
+
+    /// Only the last reminders are remembered for their buttons, however many are shown.
+    #[test]
+    fn reminders_shown_long_ago_are_forgotten() {
+        let mut reminders = HashMap::new();
+        for n in 1..=250u64 {
+            reminders.insert(format!("r-1700000000000-{n}"), json!({ "n": n }));
+            keep_recent(&mut reminders, n);
+        }
+        assert_eq!(reminders.len(), REMINDERS_KEPT as usize);
+        assert!(reminders.contains_key("r-1700000000000-250") && reminders.contains_key("r-1700000000000-151"));
+        assert!(!reminders.contains_key("r-1700000000000-150"));
     }
 
     #[test]

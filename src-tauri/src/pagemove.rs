@@ -48,7 +48,8 @@ pub async fn read_old(app: &AppHandle) -> Option<Vec<(String, String)>> {
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
         Ok(l) => l,
         Err(e) => {
-            log(&format!("could not read what the page remembered (port {port}: {e}); trying again next start"));
+            log(&format!("could not read what the page remembered (port {port}: {e})"));
+            failed(app);
             return None;
         }
     };
@@ -69,10 +70,32 @@ pub async fn read_old(app: &AppHandle) -> Option<Vec<(String, String)>> {
             Some(entries)
         }
         _ => {
-            log("the page didn't say what it remembered in time; trying again next start");
+            log("the page didn't say what it remembered in time");
+            failed(app);
             None
         }
     }
+}
+
+/// Starts that try to read the old entries before giving up: each failed try costs a start up to 10 seconds.
+const TRIES: u64 = 3;
+
+/// A try failed: tried again next start, or no more (config.json "pageMemoryTries" counts them).
+fn failed(app: &AppHandle) {
+    let (tries, give_up) = after_failure(read_config(app)["pageMemoryTries"].as_u64());
+    if give_up {
+        log(&format!("gave up moving what the page remembered after {tries} tries"));
+        write_config(app, "pageMemory", json!("moved"));
+    } else {
+        log("trying again next start");
+        write_config(app, "pageMemoryTries", json!(tries));
+    }
+}
+
+/// The tries so far, with this failed one, and whether that is enough.
+fn after_failure(before: Option<u64>) -> (u64, bool) {
+    let tries = before.unwrap_or(0) + 1;
+    (tries, tries >= TRIES)
 }
 
 /// What this start does about the page's old entries (config.json).
@@ -186,5 +209,14 @@ mod tests {
         assert!(page.contains(r#"[["theme","dark"],["note","<\/script><script>alert(1)<\/script>"]]"#), "{page}");
         assert_eq!(page.matches("</script>").count(), 1);
         assert!(page.contains("location.replace(\"/\")"));
+    }
+
+    /// A move that never works stops being tried after a few starts, rather than slowing every start.
+    #[test]
+    fn gives_up_after_a_few_tries() {
+        assert_eq!(super::after_failure(None), (1, false));
+        assert_eq!(super::after_failure(Some(1)), (2, false));
+        assert_eq!(super::after_failure(Some(2)), (3, true));
+        assert_eq!(super::after_failure(Some(7)), (8, true));
     }
 }
