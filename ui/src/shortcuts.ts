@@ -1,6 +1,6 @@
 /**
  * Every command the keyboard, the command palette (⌘K) and the shortcut list (?) know, with its default shortcut: one list,
- * so the three cannot drift apart. Pure (no React, no page), so it is tested on its own (test/shortcuts.test.ts); what the
+ * so the three cannot drift apart. Pure (no React, no page), so it is tested on its own (ui/test/shortcuts.test.ts); what the
  * commands do lives with the views that can do them (commands.ts, MailView, App).
  *
  * A shortcut is written as its keys, a sequence separated by spaces ("g i": g, then i). One key is its modifiers and the key

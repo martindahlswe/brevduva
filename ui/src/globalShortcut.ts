@@ -3,7 +3,7 @@
  * in core/src/settings.rs): modifiers in the order Ctrl, Alt, Shift, Super (⌘ on a Mac, the Windows key on Windows),
  * then the key by its place on the keyboard (KeyboardEvent.code: "KeyN", "Digit1", "F5"), joined by "+". Unlike the
  * app's own shortcuts (shortcuts.ts), Ctrl and ⌘ are told apart, and the key is the physical one, since ⌥ on a Mac
- * changes the character typed (⌥N types "˜"). Pure, tested in test/globalShortcut.test.ts.
+ * changes the character typed (⌥N types "˜"). Pure, tested in ui/test/globalShortcut.test.ts.
  */
 
 export const QUICK_DEFAULT = "Ctrl+Alt+KeyN";

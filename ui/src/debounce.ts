@@ -1,6 +1,6 @@
 /**
  * Debounces by key: a new call for one key replaces that key's waiting one only, so changes to two things made close
- * together (two calendars' colours) are both kept. Pure, tested in test/debounce.test.ts.
+ * together (two calendars' colours) are both kept. Pure, tested in ui/test/debounce.test.ts.
  */
 export function keyedDebounce(wait: number) {
   const pending = new Map<string, ReturnType<typeof setTimeout>>();

@@ -1,4 +1,4 @@
-<p align="center"><img src="build/icon.png" width="112" height="112" alt=""></p>
+<p align="center"><img src="assets/icon.png" width="112" height="112" alt=""></p>
 
 <h1 align="center">Brevduva</h1>
 
