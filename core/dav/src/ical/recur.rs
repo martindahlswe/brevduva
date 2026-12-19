@@ -1556,7 +1556,7 @@ mod tests {
         let two_rules = "DTSTART:20260105T090000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\nRRULE:FREQ=DAILY;COUNT=2\r\n";
         let other_way = "DTSTART:20260105T090000Z\r\nRRULE:FREQ=DAILY;COUNT=2\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\n";
         // (rules, event, what the standard gives, what Nextcloud's server gives)
-        let cases: [(&str, &str, &[&str], &[&str]); 4] = [
+        let cases: [(&str, &str, &[&str], &[&str]); 5] = [
             (
                 "two RRULEs: the server counts only the first",
                 two_rules,
@@ -1580,6 +1580,13 @@ mod tests {
                 "DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\n",
                 &["2026-01-10T09:00:00Z", "2026-01-20T09:00:00Z"],
                 &["2026-01-10T09:00:00Z", "2026-01-20T09:00:00Z"],
+            ),
+            (
+                // the server reads only the RDATEs here and drops the rule; the user chose to show every occurrence
+                "a rule and an RDATE: every occurrence and the extra date, for both (unlike the server)",
+                "DTSTART:20260105T090000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3\r\nRDATE:20260107T090000Z\r\n",
+                &["2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"],
+                &["2026-01-05T09:00:00Z", "2026-01-07T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z"],
             ),
         ];
         for (what, lines, standard, server) in cases {
