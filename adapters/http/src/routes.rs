@@ -20,19 +20,29 @@ use crate::{App, error};
 
 type Shared = State<Arc<App>>;
 
-/// A JSON body; one that doesn't fit is a 400 "Invalid input", as zod's refusal in NCMail.
+/// A JSON body; one that doesn't fit is a 400 "Invalid input", as zod's refusal in NCMail. A body has to say it is JSON
+/// (415 otherwise): a page elsewhere can send text/plain or a form to the app without asking first, but not JSON.
 pub(crate) struct Body<T>(T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
     type Rejection = Response;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Response> {
+        let json = says_json(req.headers().get(axum::http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()));
         let bytes = Bytes::from_request(req, state).await.map_err(IntoResponse::into_response)?;
+        if !bytes.is_empty() && !json {
+            return Err(error(StatusCode::UNSUPPORTED_MEDIA_TYPE, "The request's body must be JSON", None));
+        }
         let bytes = if bytes.is_empty() { Bytes::from_static(b"{}") } else { bytes };
         serde_json::from_slice(&bytes)
             .map(Body)
             .map_err(|e| fail(Error::Invalid(vec![Issue { path: Vec::new(), message: e.to_string() }])))
     }
+}
+
+/// Whether a Content-Type is application/json (a charset or other parameter may follow).
+fn says_json(content_type: Option<&str>) -> bool {
+    content_type.and_then(|t| t.split(';').next()).is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
 }
 
 /// The core's refusal as NCMail answers it.
