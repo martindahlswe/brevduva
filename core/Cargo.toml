@@ -49,4 +49,3 @@ bench = []
 tempfile = { workspace = true }
 # the test mail servers (brevduva_mail::fake_imap, fake_smtp, scripted), for the tests only
 brevduva-mail = { workspace = true, features = ["test-support"] }
-serde_json = { workspace = true }

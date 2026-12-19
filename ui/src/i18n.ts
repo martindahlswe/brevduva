@@ -25,7 +25,6 @@ import { serverSv } from "./locales/svServer.ts";
  * window's root do, and so do the memoised ones). A `useMemo` that builds texts lists the language among its inputs.
  */
 export type Lang = "en" | "sv";
-export type LangPref = "auto" | Lang;
 export type Plural = { one: string; other: string };
 export type Entry = string | Plural;
 export type Catalogue = Record<string, Entry>;

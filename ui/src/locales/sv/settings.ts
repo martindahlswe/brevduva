@@ -514,7 +514,6 @@ const sv: Catalogue = {
   "Attach a file from Nextcloud, or save an attachment to it.": "Bifoga en fil från Nextcloud, eller spara en bilaga där.",
   "Your Nextcloud calendars next to your mail and for invitations, and your contacts as recipient suggestions (and “Add to contacts”).": "Dina kalendrar i Nextcloud bredvid din e-post och för inbjudningar, och dina kontakter som förslag på mottagare (och ”Lägg till i kontakter”).",
   "Choose calendars and address books": "Välj kalendrar och adressböcker",
-  "Join meeting links in mail and invitations.": "Möteslänkar i e-post och inbjudningar.",
   "Found {name} at {url}. Now connect to it below.": "Hittade {name} på {url}. Anslut till den nedan.",
   "Remove your Nextcloud?": "Ta bort din Nextcloud?",
   "Mail disconnects from it: attaching from Files, saving to Files and contact suggestions stop until you connect again.": "Appen kopplar från den: att bifoga från Filer, spara till Filer och kontaktförslag slutar fungera tills du ansluter igen.",

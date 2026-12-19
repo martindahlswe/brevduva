@@ -12,7 +12,6 @@ const sv: Catalogue = {
   "Duplicates": "Dubbletter",
   "Teams": "Team",
   "New contact": "Ny kontakt",
-  "New contact (c)": "Ny kontakt (c)",
   "New group": "Ny grupp",
   "New group…": "Ny grupp…",
   "Import .vcf…": "Importera .vcf…",
@@ -155,8 +154,6 @@ const sv: Catalogue = {
   "Delete…": "Radera…",
   // ---- a contact
   "Back to the list": "Tillbaka till listan",
-  "Write to them (Enter)": "Skriv till personen (Enter)",
-  "Edit (e)": "Redigera (e)",
   "Download this contact as a .vcf file": "Ladda ned kontakten som en .vcf-fil",
   "Home": "Hem",
   "Work": "Arbete",
@@ -279,7 +276,6 @@ const sv: Catalogue = {
   "Task details": "Uppgiftsdetaljer",
   "All tasks": "Alla uppgifter",
   "New task": "Ny uppgift",
-  "New task (c)": "Ny uppgift (c)",
   "Connect a task list first": "Anslut en uppgiftslista först",
   "Connect a task list": "Anslut en uppgiftslista",
   "Your Nextcloud's task lists (Tasks), or any CalDAV server's, to see and change here. Connect the server under Calendars and contacts; if it is connected already, look again for its task lists.":

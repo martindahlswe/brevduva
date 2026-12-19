@@ -1,5 +1,5 @@
 //! The menu bar icon (a Mac) or the tray icon (Windows, Linux), and the dock badge: unread mail and the next meeting.
-//! menubar.rs says what they show; this draws it, as refreshTray() and refresh() in src/main.ts do:
+//! menubar.rs says what they show; this draws it:
 //!  - the page sends what it knows (each Inbox's unread count, the meetings until the end of tomorrow) with
 //!    window.brevduvaDesktop.setMenuBar;
 //!  - the service's own unread count comes from /api/desktop/unread, read every minute and whenever the service's event
@@ -130,7 +130,7 @@ pub fn picked(app: &AppHandle, id: &str) -> bool {
     true
 }
 
-/// The pictures Electron uses (build/tray), built into the binary so a bundled app doesn't need the repository.
+/// The pictures in build/tray, built into the binary so a bundled app doesn't need the repository.
 macro_rules! pictures {
     ($($name:literal),* $(,)?) => {
         fn picture(name: &str) -> Option<Image<'static>> {
@@ -348,7 +348,7 @@ pub fn start(app: &AppHandle, service: Service) {
                 poke.notified().await;
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 read_unread(&app).await;
-                // and the notifications for new mail, as refresh() in src/main.ts does with the count
+                // and the notifications for new mail, with the count
                 let service = tray(&app).service.lock().unwrap().clone();
                 if let Some(service) = service {
                     crate::notify::check(&app, &service).await;

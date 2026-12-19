@@ -36,7 +36,6 @@ export const COLS: Record<ColId, ColDef> = {
   date: { label: N_("Date"), width: 110, min: 72, sort: "date" },
   size: { label: N_("Size"), width: 64, min: 48, sort: "size" },
 };
-export const COL_IDS = Object.keys(COLS) as ColId[];
 /** The widest a column can be dragged. */
 export const MAX_WIDTH = 600;
 /** How far one arrow key press moves a handle. */

@@ -1,7 +1,7 @@
 // THIRD-PARTY-NOTICES.txt: the third-party code in one package of the app and every license text it asks to be
 // passed on with it (from the license audit of 2026-12-13). Read from what is already on this computer, so nothing is installed:
 // the Rust crates from `cargo metadata` and their folders in Cargo's registry, the UI's JavaScript packages from
-// node_modules, and the hand-kept texts in scripts/notices/ for the C code and the assets.
+// node_modules, and the C code and the assets listed by hand below.
 //   node scripts/notices.mjs --out <file> [--target <rust triple>]
 //       --target        the system the package is for (default: this one); each system's build has its own crates
 //   node scripts/notices.mjs --check [--target <triple>]
@@ -12,7 +12,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const texts = join(root, "scripts", "notices");
 const arg = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
 const check = process.argv.includes("--check");
 const out = arg("--out");
