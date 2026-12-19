@@ -8,6 +8,9 @@ All notable changes to Brevduva are documented here. The format follows
 
 ### Fixed
 
+- **A message moved while offline is no longer lost when its folder is deleted elsewhere.** If you moved mail into a
+  folder while the server couldn't be reached, and that folder was deleted (for example in webmail) before Brevduva
+  reconnected, the message disappeared from Brevduva although the server still had it. It now stays where it was.
 - **Odd characters in a link or a download's name no longer crash Brevduva.** A brevduva: link or a file name with a
   percent sign followed by a non-English letter made the app quit, and some sequences were read wrongly.
 
