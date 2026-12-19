@@ -650,10 +650,7 @@ impl Core {
                 }
                 let (f, ws) = (*fid, *window_start);
                 let have: HashSet<u32> = self
-                    .read(move |c| {
-                        let mut q = c.prepare("select uid from messages where folder_id = ?1 and date < ?2")?;
-                        q.query_map(params![f, ws], |r| r.get::<_, u32>(0))?.collect()
-                    })
+                    .read(move |c| crate::sync::mirrored_uids(c, f, ws))
                     .await?;
                 let mut fresh: Vec<u32> = hits.into_iter().filter(|u| !have.contains(u)).collect();
                 fresh.sort_unstable_by(|a, b| b.cmp(a));
