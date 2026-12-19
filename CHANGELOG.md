@@ -6,6 +6,12 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Damaged certificates and key files no longer crash Brevduva.** A signed message carrying a certificate with an
+  empty extension, or an imported key file with an unusual letter in its header, made the app quit; an RSA key with an
+  empty number showed a nonsense size when imported. Such input is now refused or described plainly.
+
 ## [1.6.0] - 2026-12-19
 
 ### Added
