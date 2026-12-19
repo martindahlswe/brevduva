@@ -548,20 +548,21 @@ fn open_link(app: &AppHandle, link: &str) -> bool {
     true
 }
 
-/// %XX → the byte, for ids in brevduva: links.
+/// %XX → the byte, for ids in brevduva: links, file names and mailto: addresses; anything else stays as it is.
 fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
+    let bytes = s.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                out.push(v);
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
                 i += 3;
                 continue;
             }
         }
-        out.push(b[i]);
+        out.push(bytes[i]);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -681,25 +682,8 @@ fn default_said(ok: bool, title: &'static str, how: &'static str) {
 
 /// mailto:a@example.com,b@example.com?subject=…&body=… → a new message, as openMailto in src/main.ts (same limits).
 fn mailto(url: &Url) -> Value {
-    fn decode(s: &str) -> String {
-        // percent-decoding of the address part (the query is decoded by query_pairs)
-        let bytes = s.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            let hex = |b: u8| (b as char).to_digit(16);
-            if bytes[i] == b'%' && i + 2 < bytes.len() {
-                if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
-                    out.push((hi * 16 + lo) as u8);
-                    i += 3;
-                    continue;
-                }
-            }
-            out.push(bytes[i]);
-            i += 1;
-        }
-        String::from_utf8_lossy(&out).into_owned()
-    }
+    // percent-decoding of the address part (the query is decoded by query_pairs)
+    let decode = percent_decode;
     let cut = |s: String, max: usize| s.chars().take(max).collect::<String>();
     let mut to = vec![decode(url.path())];
     let (mut subject, mut body) = (String::new(), String::new());
@@ -715,20 +699,47 @@ fn mailto(url: &Url) -> Value {
     json!({ "compose": cut(to, 2000), "subject": cut(subject, 998), "body": cut(body, 100_000) })
 }
 
+/// Where a link the window was about to follow goes.
+#[derive(Debug, PartialEq)]
+enum Going {
+    /// A download on the app's scheme, which WebKit wouldn't make: the shell saves it (service.rs).
+    Save,
+    /// The app's own pages (and the webview's own: tauri:, about:, data:) stay in the window.
+    Stay,
+    /// Web links open in the browser.
+    Browser,
+    /// Mail links start a new message.
+    Compose,
+    /// Anything else goes nowhere.
+    Nowhere,
+}
+
+/// Where `url` goes: `own` is whether it's on the app's own page's origin, `scheme` whether the service answers on the
+/// app's scheme (it saves downloads itself).
+fn where_link_goes(url: &Url, own: bool, scheme: bool) -> Going {
+    if scheme && own && service::is_download(url) {
+        Going::Save
+    } else if own || matches!(url.scheme(), "tauri" | "about" | "data") || url.host_str() == Some("tauri.localhost") {
+        Going::Stay
+    } else if matches!(url.scheme(), "http" | "https") {
+        Going::Browser
+    } else if url.scheme() == "mailto" {
+        Going::Compose
+    } else {
+        Going::Nowhere
+    }
+}
+
 /// The app's own pages stay in the window; web and mail links go to the system.
 fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
-    // a download on the app's scheme, which WebKit wouldn't make: the shell saves it (service.rs)
-    if service::adapter(app).is_some() && is_own(app, url) && service::is_download(url) {
-        service::download(app, url.clone());
-        return false;
-    }
-    if is_own(app, url) || matches!(url.scheme(), "tauri" | "about" | "data") || url.host_str() == Some("tauri.localhost") {
-        return true;
-    }
-    if matches!(url.scheme(), "http" | "https") {
-        let _ = open::that_detached(url.as_str());
-    } else if url.scheme() == "mailto" {
-        navigate(app, mailto(url));
+    match where_link_goes(url, is_own(app, url), service::adapter(app).is_some()) {
+        Going::Save => service::download(app, url.clone()),
+        Going::Stay => return true,
+        Going::Browser => {
+            let _ = open::that_detached(url.as_str());
+        }
+        Going::Compose => navigate(app, mailto(url)),
+        Going::Nowhere => {}
     }
     false
 }
@@ -736,7 +747,17 @@ fn allow_navigation(app: &AppHandle, url: &Url) -> bool {
 /// The app's own page, as the main window or a window opened from it (a message being written in a window of its own).
 fn is_own(app: &AppHandle, url: &Url) -> bool {
     let own = app.state::<Shared>().origin.lock().unwrap().clone();
-    own.as_deref().is_some_and(|o| url.as_str() == o || url.as_str().starts_with(&format!("{o}/")))
+    on_origin(own.as_deref(), url)
+}
+
+/// `url` is the origin `own` itself or a page under it (not just an address that starts the same).
+fn on_origin(own: Option<&str>, url: &Url) -> bool {
+    own.is_some_and(|o| url.as_str() == o || url.as_str().starts_with(&format!("{o}/")))
+}
+
+/// Only the app's own downloads (and the page's blob: and data: ones) are saved.
+fn may_download(own: bool, url: &Url) -> bool {
+    own || matches!(url.scheme(), "blob" | "data")
 }
 
 /// A window for one of the app's own pages (the composer, Settings), asked for by the page's `window.open` (bridge.js
@@ -915,7 +936,7 @@ fn on_download(app: &AppHandle, webview: &tauri::Webview, event: tauri::webview:
     use tauri::webview::DownloadEvent;
     match event {
         DownloadEvent::Requested { url, destination } => {
-            if !(is_own(app, &url) || matches!(url.scheme(), "blob" | "data")) {
+            if !may_download(is_own(app, &url), &url) {
                 eprintln!("[spike] refused a download from {url}");
                 return false;
             }
@@ -1036,6 +1057,7 @@ fn page_memory(app: &AppHandle) -> String {
 
 // ---- where the window was: config.json "bounds", the same as src/main.ts ({ x, y, width, height, maximized }, in points) ----
 
+#[derive(Debug, PartialEq)]
 struct Bounds {
     position: Option<(f64, f64)>,
     width: f64,
@@ -1045,15 +1067,29 @@ struct Bounds {
 
 /// The window's last place and size. The place only if it's still on a screen (a screen may have been unplugged).
 fn saved_bounds(app: &AppHandle) -> Bounds {
-    let b = &read_config(app)["bounds"];
+    let screens: Vec<Rect> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let s = m.scale_factor();
+            (m.position().x as f64 / s, m.position().y as f64 / s, m.size().width as f64 / s, m.size().height as f64 / s)
+        })
+        .collect();
+    bounds_from(&read_config(app)["bounds"], &screens)
+}
+
+/// A place and size in points: (x, y, width, height).
+type Rect = (f64, f64, f64, f64);
+
+/// config.json's "bounds" → where the window opens, on these screens: a size too small (or none) is the default, and the
+/// place counts only while a good part of the title bar would be on one of them.
+fn bounds_from(b: &Value, screens: &[Rect]) -> Bounds {
     let num = |k: &str| b[k].as_f64();
     let width = num("width").filter(|w| *w >= 720.0).unwrap_or(1280.0);
     let height = num("height").filter(|h| *h >= 480.0).unwrap_or(820.0);
     let on_screen = |x: f64, y: f64| {
-        app.available_monitors().unwrap_or_default().iter().any(|m| {
-            let s = m.scale_factor();
-            let (mx, my) = (m.position().x as f64 / s, m.position().y as f64 / s);
-            let (mw, mh) = (m.size().width as f64 / s, m.size().height as f64 / s);
+        screens.iter().any(|&(mx, my, mw, mh)| {
             // at least a good part of the title bar is on this screen
             x + width > mx + 40.0 && x < mx + mw - 40.0 && y >= my - 10.0 && y < my + mh - 40.0
         })
@@ -1075,20 +1111,27 @@ fn note_bounds(window: &tauri::Window) {
     let shared = app.state::<Shared>();
     let mut noted = shared.bounds.lock().unwrap();
     let maximized = window.is_maximized().unwrap_or(false);
-    let mut b = noted.clone().unwrap_or_else(|| read_config(app)["bounds"].clone());
-    if !b.is_object() {
-        b = json!({});
-    }
-    if !maximized {
-        let s = window.scale_factor().unwrap_or(1.0);
-        if let (Ok(p), Ok(z)) = (window.outer_position(), window.outer_size()) {
+    let before = noted.clone().unwrap_or_else(|| read_config(app)["bounds"].clone());
+    let s = window.scale_factor().unwrap_or(1.0);
+    let now = match (window.outer_position(), window.outer_size()) {
+        (Ok(p), Ok(z)) if !maximized => {
             let p = p.to_logical::<f64>(s);
             let z = z.to_logical::<f64>(s);
-            b = json!({ "x": p.x.round(), "y": p.y.round(), "width": z.width.round(), "height": z.height.round() });
+            Some((p.x, p.y, z.width, z.height))
         }
+        _ => None,
+    };
+    *noted = Some(bounds_to_note(before, maximized, now));
+}
+
+/// What to note: the window's place and size now (`now`, unless maximized), or the size noted `before` it was maximized.
+fn bounds_to_note(before: Value, maximized: bool, now: Option<Rect>) -> Value {
+    let mut b = if before.is_object() { before } else { json!({}) };
+    if let (false, Some((x, y, width, height))) = (maximized, now) {
+        b = json!({ "x": x.round(), "y": y.round(), "width": width.round(), "height": height.round() });
     }
     b["maximized"] = json!(maximized);
-    *noted = Some(b);
+    b
 }
 
 /// Writes the noted place to config.json (when the window closes and when the app quits).
@@ -1167,6 +1210,56 @@ fn let_page_open_windows(window: &tauri::WebviewWindow) {
     });
 }
 
+/// WebView2's names for the browser's own right-click items (Windows): these go, anything else (spelling, editing, Copy
+/// Link) stays.
+const BROWSER_ITEMS: &[&str] = &[
+    "back", "forward", "reload", "saveAs", "print", "createQrCode", "inspectElement", "share", "webCapture",
+    "openLinkInNewWindow", "saveLinkAs", "saveImageAs", "copyImageLocation", "copyLinkToHighlight", "other", "magnify",
+];
+
+/// A right-click item of WebView2's that is the browser's, not the page's (Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_browser_item(name: &str) -> bool {
+    BROWSER_ITEMS.contains(&name)
+}
+
+/// The separators that go from a right-click menu once the browser's items are gone: none first, last or twice in a row.
+/// `separators` says, item by item, whether it is one; the answer is the indices to remove, in order.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn separators_to_drop(separators: &[bool]) -> Vec<usize> {
+    let mut drop = Vec::new();
+    let (mut last_sep, mut last_kept) = (true, None);
+    for (i, &sep) in separators.iter().enumerate() {
+        if sep && last_sep {
+            drop.push(i);
+        } else {
+            last_sep = sep;
+            last_kept = Some(i);
+        }
+    }
+    if let Some(i) = last_kept.filter(|&i| separators[i]) {
+        drop.push(i);
+        drop.sort_unstable();
+    }
+    drop
+}
+
+/// The languages to check spelling in (Linux), from the system's language names: "sv_SE.UTF-8" → "sv_SE", without the C
+/// locale; English when the system names none.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn spelling_languages(names: &[String]) -> Vec<String> {
+    let mut langs: Vec<String> = names
+        .iter()
+        .map(|l| l.split(['.', '@']).next().unwrap_or_default().to_string())
+        .filter(|l| l.len() >= 2 && l != "C" && l != "POSIX")
+        .collect();
+    langs.dedup();
+    if langs.is_empty() {
+        langs.push("en_US".into());
+    }
+    langs
+}
+
 /// The right-click menu as Electron's was (src/main.ts): spelling suggestions, Copy Link, and Cut, Copy, Paste and Select
 /// All, without the browser's own items (Back, Reload, Save Page, Inspect and so on). macOS keeps WebKit's own menu,
 /// which has nothing of a browser's. On Linux it also turns on spelling as you type, which WebKitGTK leaves off, in the
@@ -1177,17 +1270,9 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
         use webkit2gtk::{ContextMenuAction as A, ContextMenuExt, ContextMenuItemExt, WebContextExt, WebViewExt};
         if let Some(context) = pw.inner().context() {
             if !context.is_spell_checking_enabled() {
-                // "sv_SE.UTF-8" → "sv_SE"; English when the system names none
-                let langs: Vec<String> = webkit2gtk::glib::language_names()
-                    .iter()
-                    .map(|l| l.split(['.', '@']).next().unwrap_or_default().to_string())
-                    .filter(|l| l.len() >= 2 && l != "C" && l != "POSIX")
-                    .collect();
-                let mut langs: Vec<&str> = langs.iter().map(String::as_str).collect();
-                langs.dedup();
-                if langs.is_empty() {
-                    langs.push("en_US");
-                }
+                let names: Vec<String> = webkit2gtk::glib::language_names().iter().map(|l| l.to_string()).collect();
+                let langs = spelling_languages(&names);
+                let langs: Vec<&str> = langs.iter().map(String::as_str).collect();
                 context.set_spell_checking_languages(&langs);
                 context.set_spell_checking_enabled(true);
             }
@@ -1209,16 +1294,10 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
                 }
             }
             // no separator first, last or twice
-            let mut last_sep = true;
-            for item in menu.items() {
-                if item.is_separator() && last_sep {
-                    menu.remove(&item);
-                } else {
-                    last_sep = item.is_separator();
-                }
-            }
-            if let Some(item) = menu.items().last().filter(|i| i.is_separator()) {
-                menu.remove(item);
+            let items = menu.items();
+            let separators: Vec<bool> = items.iter().map(|i| i.is_separator()).collect();
+            for i in separators_to_drop(&separators) {
+                menu.remove(&items[i]);
             }
             if cfg!(feature = "bench") {
                 let kept: Vec<String> = menu.items().iter().map(|i| format!("{:?}", i.stock_action())).collect();
@@ -1233,11 +1312,6 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
         use windows::core::{Interface, PWSTR};
         let Ok(core) = pw.controller().CoreWebView2() else { return };
         let Ok(core) = core.cast::<ICoreWebView2_11>() else { return };
-        // WebView2's names for the browser's items; anything else (spelling, editing, Copy Link) stays
-        const DROP: &[&str] = &[
-            "back", "forward", "reload", "saveAs", "print", "createQrCode", "inspectElement", "share", "webCapture",
-            "openLinkInNewWindow", "saveLinkAs", "saveImageAs", "copyImageLocation", "copyLinkToHighlight", "other", "magnify",
-        ];
         let handler = ContextMenuRequestedEventHandler::create(Box::new(|_, args| {
             let Some(args) = args else { return Ok(()) };
             let items = args.MenuItems()?;
@@ -1258,24 +1332,14 @@ fn trim_context_menu(window: &tauri::WebviewWindow) {
                 items.GetValueAtIndex(i)?.Name(&mut name)?;
                 let n = name.to_string().unwrap_or_default();
                 windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
-                if DROP.contains(&n.as_str()) {
+                if is_browser_item(&n) {
                     items.RemoveValueAtIndex(i)?;
                 }
             }
-            // no separator first, last or twice
-            let (mut i, mut last_sep) = (0, true);
-            while i < count()? {
-                let sep = is_separator(i)?;
-                if sep && last_sep {
-                    items.RemoveValueAtIndex(i)?;
-                } else {
-                    last_sep = sep;
-                    i += 1;
-                }
-            }
-            let n = count()?;
-            if n > 0 && is_separator(n - 1)? {
-                items.RemoveValueAtIndex(n - 1)?;
+            // no separator first, last or twice (removed from the end, so the indices before stay right)
+            let separators = (0..count()?).map(&is_separator).collect::<windows::core::Result<Vec<bool>>>()?;
+            for i in separators_to_drop(&separators).into_iter().rev() {
+                items.RemoveValueAtIndex(i as u32)?;
             }
             if count()? == 0 {
                 args.SetHandled(true)?;
@@ -1457,7 +1521,12 @@ static VIEW: AtomicU8 = AtomicU8::new(0);
 
 /// File → New as the view is: New Message, New Event, New Contact, New Task.
 fn new_label() -> &'static str {
-    match VIEW.load(Ordering::Relaxed) {
+    new_label_for(VIEW.load(Ordering::Relaxed))
+}
+
+/// File → New for view `n` (as VIEW counts them).
+fn new_label_for(n: u8) -> &'static str {
+    match n {
         1 => "New Event",
         2 => "New Contact",
         3 => "New Task",
@@ -1465,15 +1534,20 @@ fn new_label() -> &'static str {
     }
 }
 
-/// The page shows another view (ui/src/App.tsx): File → New says what ⌘N / Ctrl+N makes there.
-#[tauri::command]
-fn set_view(app: AppHandle, view: String) {
-    let n = match view.as_str() {
+/// The page's name for a view → its number in VIEW (anything else is Mail).
+fn view_number(view: &str) -> u8 {
+    match view {
         "calendar" => 1,
         "contacts" => 2,
         "tasks" => 3,
         _ => 0,
-    };
+    }
+}
+
+/// The page shows another view (ui/src/App.tsx): File → New says what ⌘N / Ctrl+N makes there.
+#[tauri::command]
+fn set_view(app: AppHandle, view: String) {
+    let n = view_number(&view);
     if VIEW.swap(n, Ordering::Relaxed) == n {
         return;
     }
@@ -1486,47 +1560,83 @@ fn set_view(app: AppHandle, view: String) {
     });
 }
 
+/// What a menu item asks for (the app's menus and the tray's own items; the tray's lines are tray::picked's).
+#[derive(Debug, PartialEq)]
+enum MenuAct {
+    Show,
+    Quit,
+    ToggleTray,
+    Update,
+    /// Something for the page to open (navigate).
+    Page(Value),
+    MakeDefault,
+    OpenLogs,
+    ShowData,
+    GitHub,
+    Reload,
+    DevTools,
+    Nothing,
+}
+
+/// A menu item's id → what it asks for.
+fn menu_act(id: &str) -> MenuAct {
+    match id {
+        tray::OPEN => MenuAct::Show,
+        tray::QUIT => MenuAct::Quit,
+        tray::TOGGLE => MenuAct::ToggleTray,
+        updater::ACTION | updater::AUTO => MenuAct::Update,
+        "settings" => MenuAct::Page(json!({ "settings": true })),
+        // a new one of what the window shows (the page knows which: New Message, New Event…)
+        NEW_ITEM => MenuAct::Page(json!({ "new": true })),
+        "shortcuts" => MenuAct::Page(json!({ "help": true })),
+        "view-mail" => MenuAct::Page(json!({ "view": "mail" })),
+        "view-calendar" => MenuAct::Page(json!({ "view": "calendar" })),
+        "view-contacts" => MenuAct::Page(json!({ "view": "contacts" })),
+        "view-tasks" => MenuAct::Page(json!({ "view": "tasks" })),
+        "make-default" => MenuAct::MakeDefault,
+        "open-logs" => MenuAct::OpenLogs,
+        "show-data" => MenuAct::ShowData,
+        "github" => MenuAct::GitHub,
+        "reload" => MenuAct::Reload,
+        "devtools" => MenuAct::DevTools,
+        _ => MenuAct::Nothing,
+    }
+}
+
 fn on_menu(app: &AppHandle, id: &str) {
     if tray::picked(app, id) {
         return;
     }
-    match id {
-        tray::OPEN => show(app),
-        tray::QUIT => app.exit(0),
-        tray::TOGGLE => tray::toggle(app),
-        updater::ACTION | updater::AUTO => updater::menu(app, id),
-        "settings" => navigate(app, json!({ "settings": true })),
-        // a new one of what the window shows (the page knows which: New Message, New Event…)
-        NEW_ITEM => navigate(app, json!({ "new": true })),
-        "shortcuts" => navigate(app, json!({ "help": true })),
-        "view-mail" => navigate(app, json!({ "view": "mail" })),
-        "view-calendar" => navigate(app, json!({ "view": "calendar" })),
-        "view-contacts" => navigate(app, json!({ "view": "contacts" })),
-        "view-tasks" => navigate(app, json!({ "view": "tasks" })),
-        "make-default" => make_default(app),
-        "open-logs" => {
+    match menu_act(id) {
+        MenuAct::Show => show(app),
+        MenuAct::Quit => app.exit(0),
+        MenuAct::ToggleTray => tray::toggle(app),
+        MenuAct::Update => updater::menu(app, id),
+        MenuAct::Page(open) => navigate(app, open),
+        MenuAct::MakeDefault => make_default(app),
+        MenuAct::OpenLogs => {
             let logs = data_dir(app).join("logs");
             let _ = std::fs::create_dir_all(&logs);
             let _ = open::that_detached(logs);
         }
-        "show-data" => {
+        MenuAct::ShowData => {
             let _ = open::that_detached(data_dir(app));
         }
-        "github" => {
+        MenuAct::GitHub => {
             let _ = open::that_detached("https://github.com/martindahlswe/brevduva");
         }
-        "reload" => {
+        MenuAct::Reload => {
             if let Some(w) = app.get_webview_window(MAIN) {
                 app.state::<Shared>().nav.lock().unwrap().ready = false;
                 let _ = w.eval("location.reload()");
             }
         }
-        "devtools" => {
+        MenuAct::DevTools => {
             if let Some(w) = app.get_webview_window(MAIN) {
                 if w.is_devtools_open() { w.close_devtools() } else { w.open_devtools() }
             }
         }
-        _ => {}
+        MenuAct::Nothing => {}
     }
 }
 
@@ -1696,12 +1806,170 @@ mod tests {
         assert_eq!(super::percent_decode("%zz"), "%zz");
     }
 
+    /// A % before a character of more than one byte stays as it is (it cut that character in two, and the app panicked).
+    #[test]
+    fn percent_decoding_keeps_a_percent_before_other_letters() {
+        assert_eq!(super::percent_decode("%aé.pdf"), "%aé.pdf");
+        assert_eq!(super::percent_decode("50%é"), "50%é");
+        assert_eq!(super::percent_decode("r%C3%A9sum%C3%A9"), "résumé");
+        // only hex digits: "+1" is a number to from_str_radix, not an escape
+        assert_eq!(super::percent_decode("%+1"), "%+1");
+        assert_eq!(super::percent_decode("%-1x"), "%-1x");
+    }
+
     #[test]
     fn plain_paths() {
         use std::path::PathBuf;
         assert_eq!(super::plain_path(PathBuf::from(r"\\?\C:\Users\a\AppData\Local\Brevduva")), PathBuf::from(r"C:\Users\a\AppData\Local\Brevduva"));
         assert_eq!(super::plain_path(PathBuf::from(r"\\?\UNC\server\share")), PathBuf::from(r"\\?\UNC\server\share"));
         assert_eq!(super::plain_path(PathBuf::from("/usr/lib/Brevduva")), PathBuf::from("/usr/lib/Brevduva"));
+    }
+
+    /// The right-click menu never starts or ends with a separator, nor shows two in a row, whatever the browser's items
+    /// left behind (Linux and Windows).
+    #[test]
+    fn right_click_menus_lose_stray_separators() {
+        use super::separators_to_drop as drop;
+        let (s, i) = (true, false);
+        assert_eq!(drop(&[]), Vec::<usize>::new());
+        assert_eq!(drop(&[i, s, i]), Vec::<usize>::new());
+        assert_eq!(drop(&[s, i, s, s, i, s]), [0, 3, 5]);
+        assert_eq!(drop(&[s, s, i, i, s, s, s]), [0, 1, 4, 5, 6]);
+        // the last one kept is the trailing separator, before ones already dropped: still in order
+        assert_eq!(drop(&[i, s, s]), [1, 2]);
+        assert_eq!(drop(&[s, s]), [0, 1]);
+        assert_eq!(drop(&[s]), [0]);
+    }
+
+    /// Windows: the browser's items go (by WebView2's names), the page's editing and spelling items stay.
+    #[test]
+    fn only_the_browsers_own_right_click_items_go() {
+        for name in ["back", "reload", "saveAs", "print", "inspectElement", "openLinkInNewWindow", "other"] {
+            assert!(super::is_browser_item(name), "{name}");
+        }
+        for name in ["cut", "copy", "paste", "selectAll", "copyLinkLocation", "spellCheck", "Back", ""] {
+            assert!(!super::is_browser_item(name), "{name}");
+        }
+    }
+
+    /// Linux spells in the system's languages, named as Enchant wants them.
+    #[test]
+    fn spelling_languages_from_the_systems_names() {
+        let names = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::spelling_languages(&names(&["sv_SE.UTF-8", "sv_SE", "sv", "C"])), ["sv_SE", "sv"]);
+        assert_eq!(super::spelling_languages(&names(&["de_DE@euro", "en_GB.UTF-8"])), ["de_DE", "en_GB"]);
+        assert_eq!(super::spelling_languages(&names(&["C", "POSIX"])), ["en_US"]);
+        assert_eq!(super::spelling_languages(&[]), ["en_US"]);
+    }
+
+    /// Every item of the app's menus and the tray's own reaches what it says.
+    #[test]
+    fn menu_items_do_what_they_say() {
+        use super::{menu_act, MenuAct};
+        use serde_json::json;
+        assert_eq!(menu_act(super::tray::OPEN), MenuAct::Show);
+        assert_eq!(menu_act(super::tray::QUIT), MenuAct::Quit);
+        assert_eq!(menu_act(super::tray::TOGGLE), MenuAct::ToggleTray);
+        assert_eq!(menu_act(super::updater::ACTION), MenuAct::Update);
+        assert_eq!(menu_act(super::updater::AUTO), MenuAct::Update);
+        assert_eq!(menu_act("settings"), MenuAct::Page(json!({ "settings": true })));
+        assert_eq!(menu_act(super::NEW_ITEM), MenuAct::Page(json!({ "new": true })));
+        assert_eq!(menu_act("shortcuts"), MenuAct::Page(json!({ "help": true })));
+        for view in ["mail", "calendar", "contacts", "tasks"] {
+            assert_eq!(menu_act(&format!("view-{view}")), MenuAct::Page(json!({ "view": view })));
+        }
+        assert_eq!(menu_act("make-default"), MenuAct::MakeDefault);
+        assert_eq!(menu_act("open-logs"), MenuAct::OpenLogs);
+        assert_eq!(menu_act("show-data"), MenuAct::ShowData);
+        assert_eq!(menu_act("github"), MenuAct::GitHub);
+        assert_eq!(menu_act("reload"), MenuAct::Reload);
+        assert_eq!(menu_act("devtools"), MenuAct::DevTools);
+        // the tray's lines are picked before this; anything unknown does nothing
+        assert_eq!(menu_act("mb:0"), MenuAct::Nothing);
+        assert_eq!(menu_act(""), MenuAct::Nothing);
+    }
+
+    /// File → New follows the view the page shows (⌘N makes one of those).
+    #[test]
+    fn file_new_follows_the_view() {
+        let label = |v: &str| super::new_label_for(super::view_number(v));
+        assert_eq!(label("mail"), "New Message");
+        assert_eq!(label("calendar"), "New Event");
+        assert_eq!(label("contacts"), "New Contact");
+        assert_eq!(label("tasks"), "New Task");
+        assert_eq!(label("something new"), "New Message");
+    }
+
+    /// mailto: links become a new message as openMailto in src/main.ts: every address, the first subject and body.
+    #[test]
+    fn mailto_links_become_a_new_message() {
+        use serde_json::json;
+        let m = |s: &str| super::mailto(&tauri::Url::parse(s).unwrap());
+        assert_eq!(m("mailto:a@example.com"), json!({ "compose": "a@example.com", "subject": "", "body": "" }));
+        assert_eq!(
+            m("mailto:a@example.com,%20b@example.com?to=c@example.com&Subject=Hi%20there&subject=no&BODY=Line%0Atwo"),
+            json!({ "compose": "a@example.com, b@example.com, c@example.com", "subject": "Hi there", "body": "Line\ntwo" })
+        );
+        assert_eq!(m("mailto:?to=x@example.com&cc=y@example.com"), json!({ "compose": "x@example.com", "subject": "", "body": "" }));
+        assert_eq!(m("mailto:j%C3%B6rg@example.com")["compose"], "jörg@example.com");
+        // the same limits as Electron's
+        let long = format!("mailto:a@example.com?subject={}", "x".repeat(2000));
+        assert_eq!(m(&long)["subject"].as_str().unwrap().len(), 998);
+    }
+
+    /// The window keeps the app's own pages, and sends web and mail links to the system.
+    #[test]
+    fn where_links_go() {
+        use super::{where_link_goes as goes, Going};
+        let u = |s: &str| tauri::Url::parse(s).unwrap();
+        let own = "brevduva://localhost";
+        let is_own = |s: &str| super::on_origin(Some(own), &u(s));
+        assert!(is_own("brevduva://localhost/") && is_own("brevduva://localhost/api/x"));
+        assert!(!is_own("brevduva://localhost.evil/") && !super::on_origin(None, &u("brevduva://localhost/")));
+        assert_eq!(goes(&u("brevduva://localhost/api/messages/1/raw"), true, true), Going::Save);
+        assert_eq!(goes(&u("brevduva://localhost/api/messages/1/raw?inline=1"), true, true), Going::Stay);
+        assert_eq!(goes(&u("brevduva://localhost/api/messages/1/raw"), true, false), Going::Stay);
+        assert_eq!(goes(&u("brevduva://localhost/inbox"), true, true), Going::Stay);
+        assert_eq!(goes(&u("about:blank"), false, true), Going::Stay);
+        assert_eq!(goes(&u("http://tauri.localhost/x"), false, true), Going::Stay);
+        assert_eq!(goes(&u("https://example.com/"), false, true), Going::Browser);
+        assert_eq!(goes(&u("mailto:a@example.com"), false, true), Going::Compose);
+        assert_eq!(goes(&u("file:///etc/passwd"), false, true), Going::Nowhere);
+        assert!(super::may_download(true, &u("brevduva://localhost/api/x")));
+        assert!(super::may_download(false, &u("blob:brevduva://localhost/1234")));
+        assert!(!super::may_download(false, &u("https://example.com/file.exe")));
+    }
+
+    /// The window opens where it was, as big as it was, unless that's off every screen now or was too small.
+    #[test]
+    fn the_window_opens_where_it_was() {
+        use super::{bounds_from, Bounds};
+        use serde_json::json;
+        let screen = [(0.0, 0.0, 1440.0, 900.0)];
+        let b = bounds_from(&json!({ "x": 100, "y": 50, "width": 1000, "height": 700, "maximized": true }), &screen);
+        assert_eq!(b, Bounds { position: Some((100.0, 50.0)), width: 1000.0, height: 700.0, maximized: true });
+        // the screen it was on has gone
+        assert_eq!(bounds_from(&json!({ "x": 2000, "y": 50 }), &screen).position, None);
+        assert_eq!(bounds_from(&json!({ "x": 2000, "y": 50 }), &[screen[0], (1440.0, 0.0, 1920.0, 1080.0)]).position, Some((2000.0, 50.0)));
+        // the title bar above the screen
+        assert_eq!(bounds_from(&json!({ "x": 100, "y": -20 }), &screen).position, None);
+        // too small, or nothing saved: the default size, no place
+        assert_eq!(bounds_from(&json!({ "width": 300, "height": 200 }), &screen), Bounds { position: None, width: 1280.0, height: 820.0, maximized: false });
+        assert_eq!(bounds_from(&serde_json::Value::Null, &[]), Bounds { position: None, width: 1280.0, height: 820.0, maximized: false });
+    }
+
+    /// A maximized window keeps the size it had before; otherwise its place and size now are noted.
+    #[test]
+    fn a_maximized_window_keeps_its_size_before() {
+        use super::bounds_to_note as note;
+        use serde_json::json;
+        let before = json!({ "x": 10.0, "y": 20.0, "width": 900.0, "height": 600.0, "maximized": false });
+        assert_eq!(
+            note(before.clone(), false, Some((1.4, 2.6, 1000.2, 700.0))),
+            json!({ "x": 1.0, "y": 3.0, "width": 1000.0, "height": 700.0, "maximized": false })
+        );
+        assert_eq!(note(before, true, Some((0.0, 0.0, 1440.0, 900.0))), json!({ "x": 10.0, "y": 20.0, "width": 900.0, "height": 600.0, "maximized": true }));
+        assert_eq!(note(json!("junk"), true, None), json!({ "maximized": true }));
     }
 
     #[test]

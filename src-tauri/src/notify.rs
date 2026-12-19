@@ -91,45 +91,86 @@ static LAUNCH: LazyLock<i64> = LazyLock::new(|| chrono::Utc::now().timestamp_mil
 pub async fn check(app: &AppHandle, service: &crate::tray::Service) {
     let got = service.json(true, "/api/desktop/notifications").await;
     let Some(n) = got else { return };
+    let news = news(&n);
+    if news.announced > 0 || !news.done.is_empty() {
+        eprintln!("[spike] new mail: {} to announce, {} read since", news.announced, news.done.len());
+    }
+    withdraw(&news.done);
+    for m in &news.shown {
+        show_note(&Note { id: &m.id, title: &m.title, subtitle: &m.subtitle, body: &m.body, kind: m.kind, quiet: m.quiet });
+    }
+    if let Some((body, quiet)) = &news.more {
+        let id = format!("more-{}", chrono::Utc::now().timestamp_millis());
+        show_note(&Note { id: &id, title: tr("New mail"), subtitle: "", body, kind: Kind::Plain, quiet: *quiet });
+    }
+    let _ = app;
+}
+
+/// At most this many new messages get a notification each; the rest are summed up in one.
+const AT_MOST: usize = 5;
+
+/// A notification to show, its text worked out.
+#[derive(Debug, PartialEq)]
+struct Shown {
+    id: String,
+    title: String,
+    subtitle: String,
+    body: String,
+    kind: Kind,
+    quiet: bool,
+}
+
+/// What the service's answer asks for: the new messages' notifications, the summary of the rest (its text, and whether
+/// they are all in quiet hours), and the messages read since, whose notifications go.
+#[derive(Debug, PartialEq)]
+struct News {
+    announced: usize,
+    shown: Vec<Shown>,
+    more: Option<(String, bool)>,
+    done: Vec<String>,
+}
+
+/// /api/desktop/notifications' answer → what to show and withdraw.
+fn news(n: &Value) -> News {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
     let fresh: Vec<&Value> = n["new"].as_array().map(|a| a.iter().filter(|m| m["id"].is_string()).collect()).unwrap_or_default();
     let done: Vec<String> = n["done"].as_array().map(|a| a.iter().map(text).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
-    if !fresh.is_empty() || !done.is_empty() {
-        eprintln!("[spike] new mail: {} to announce, {} read since", fresh.len(), done.len());
+    let shown = fresh
+        .iter()
+        .take(AT_MOST)
+        .map(|m| {
+            let (from, subject) = (text(&m["from"]), text(&m["subject"]));
+            Shown {
+                id: text(&m["id"]),
+                title: if from.is_empty() { tr("New mail").to_string() } else { from },
+                subtitle: mail_subtitle(&text(&m["account"]), &text(&m["folder"])),
+                body: if subject.is_empty() { tr("(no subject)").to_string() } else { subject },
+                kind: Kind::Mail { archive: m["canArchive"].as_bool().unwrap_or(false) },
+                quiet: m["quiet"].as_bool().unwrap_or(false),
+            }
+        })
+        .collect();
+    let more = (fresh.len() > AT_MOST).then(|| {
+        let body = trf("{0} more new messages", &[&(fresh.len() - AT_MOST).to_string()]);
+        (body, fresh[AT_MOST..].iter().all(|m| m["quiet"].as_bool().unwrap_or(false)))
+    });
+    News { announced: fresh.len(), shown, more, done }
+}
+
+/// The account, and the folder when it isn't the Inbox (a shared folder switched on).
+fn mail_subtitle(account: &str, folder: &str) -> String {
+    match (account, folder) {
+        (a, "") => a.to_string(),
+        ("", f) => f.to_string(),
+        (a, f) => format!("{a} \u{2013} {f}"),
     }
-    withdraw(&done);
-    for m in fresh.iter().take(5) {
-        let (id, from, subject) = (text(&m["id"]), text(&m["from"]), text(&m["subject"]));
-        // the account, and the folder when it isn't the Inbox (a shared folder switched on)
-        let subtitle = match (text(&m["account"]), text(&m["folder"])) {
-            (a, f) if f.is_empty() => a,
-            (a, f) if a.is_empty() => f,
-            (a, f) => format!("{a} \u{2013} {f}"),
-        };
-        show_note(&Note {
-            id: &id,
-            title: if from.is_empty() { tr("New mail") } else { &from },
-            subtitle: &subtitle,
-            body: if subject.is_empty() { tr("(no subject)") } else { &subject },
-            kind: Kind::Mail { archive: m["canArchive"].as_bool().unwrap_or(false) },
-            quiet: m["quiet"].as_bool().unwrap_or(false),
-        });
-    }
-    if fresh.len() > 5 {
-        let id = format!("more-{}", chrono::Utc::now().timestamp_millis());
-        let body = trf("{0} more new messages", &[&(fresh.len() - 5).to_string()]);
-        let quiet = fresh[5..].iter().all(|m| m["quiet"].as_bool().unwrap_or(false));
-        show_note(&Note { id: &id, title: tr("New mail"), subtitle: "", body: &body, kind: Kind::Plain, quiet });
-    }
-    let _ = app;
 }
 
 /// Event reminders: asks the service at the turn of each minute (a little after, so an alarm at 12:50:00 is due).
 pub async fn remind(app: AppHandle) {
     loop {
         let now = chrono::Utc::now().timestamp_millis();
-        let wait = 60_000 - now.rem_euclid(60_000) + 300;
-        tokio::time::sleep(Duration::from_millis(wait as u64)).await;
+        tokio::time::sleep(Duration::from_millis(next_minute_in(now))).await;
         let Some(service) = crate::tray::service(&app) else { continue };
         let Some(r) = service.json(true, "/api/desktop/reminders").await else { continue };
         let due = r["due"].as_array().cloned().unwrap_or_default();
@@ -143,13 +184,27 @@ pub async fn remind(app: AppHandle) {
         match missed.len() {
             0 => {}
             1 => show_reminder(missed[0].clone(), tr("Missed: ")),
-            n => {
-                let titles: Vec<&str> = missed.iter().filter_map(|m| m["title"].as_str()).take(2).collect();
-                let body = if n > 2 { trf("{0} and {1} more", &[&titles.join(", "), &(n - 2).to_string()]) } else { trf("{0} and {1}", &[titles.first().copied().unwrap_or(""), titles.get(1).copied().unwrap_or("")]) };
+            _ => {
+                let body = missed_body(&missed);
                 let id = format!("missed-{}", chrono::Utc::now().timestamp_millis());
                 show(&id, tr("Missed reminders"), "", &body);
             }
         }
+    }
+}
+
+/// How long until a little after the turn of the next minute (ms), from `now` (ms since the epoch).
+fn next_minute_in(now: i64) -> u64 {
+    (60_000 - now.rem_euclid(60_000) + 300) as u64
+}
+
+/// The one notice for several missed reminders: the first two titles, and how many more.
+fn missed_body(missed: &[Value]) -> String {
+    let titles: Vec<&str> = missed.iter().filter_map(|m| m["title"].as_str()).take(2).collect();
+    if missed.len() > 2 {
+        trf("{0} and {1} more", &[&titles.join(", "), &(missed.len() - 2).to_string()])
+    } else {
+        trf("{0} and {1}", &[titles.first().copied().unwrap_or(""), titles.get(1).copied().unwrap_or("")])
     }
 }
 
@@ -176,60 +231,91 @@ pub(crate) fn acted(app: &AppHandle, id: &str, action: &str) {
         crate::updater::clicked(app);
         return;
     }
-    if id.starts_with("missed-") {
-        crate::navigate(app, json!({ "view": "calendar" }));
-        return;
-    }
-    if id.starts_with("r-") {
-        let r = REMINDERS.lock().unwrap().get_or_insert_with(HashMap::new).get(id).cloned();
-        let Some(r) = r else {
-            // from before a restart: the calendar, at least
-            crate::navigate(app, json!({ "view": "calendar" }));
-            return;
-        };
-        let start = chrono::DateTime::from_timestamp_millis(r["start"].as_i64().unwrap_or(0)).map(|d| d.to_rfc3339()).unwrap_or_default();
-        match action {
-            "snooze" => {
+    match target(id) {
+        Target::Missed => crate::navigate(app, json!({ "view": "calendar" })),
+        Target::Reminder => reminder_acted(app, id, action),
+        Target::Unsent => {
+            // a reply that could not be sent: the composer, with what was typed
+            let unsent = UNSENT.lock().unwrap().get_or_insert_with(HashMap::new).remove(id);
+            match unsent {
+                Some((message, text)) => crate::navigate(app, json!({ "reply": message, "text": text })),
+                None => crate::show(app),
+            }
+        }
+        Target::Summary => crate::show(app),
+        Target::Message => match action {
+            "archive" | "read" => {
                 withdraw(&[id.to_string()]);
-                let app = app.clone();
+                let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
                 tauri::async_runtime::spawn(async move {
-                    let body = json!({ "reminder": r, "minutes": 5 });
-                    if send(&app, "/api/desktop/reminders/snooze", body).await.is_none() {
-                        eprintln!("[spike] could not snooze the reminder");
+                    if send(&app, "/api/desktop/notifications/act", json!({ "id": id, "action": action })).await.is_none() {
+                        eprintln!("[spike] notification {action} of {id} failed");
                     }
                 });
             }
-            "join" => crate::navigate(app, json!({ "event": r["eventId"], "start": start, "join": true })),
-            _ => crate::navigate(app, json!({ "event": r["eventId"], "start": start })),
-        }
-        return;
+            "reply" => crate::navigate(app, json!({ "reply": id })),
+            _ => crate::navigate(app, json!({ "message": id })),
+        },
     }
-    if id.starts_with("unsent-") {
-        // a reply that could not be sent: the composer, with what was typed
-        let unsent = UNSENT.lock().unwrap().get_or_insert_with(HashMap::new).remove(id);
-        match unsent {
-            Some((message, text)) => crate::navigate(app, json!({ "reply": message, "text": text })),
-            None => crate::show(app),
-        }
-        return;
+}
+
+/// What a notification is about, by its id.
+#[derive(Debug, PartialEq)]
+enum Target {
+    /// Several reminders missed while the computer slept ("missed-…"): the calendar.
+    Missed,
+    /// An event's reminder ("r-<launch>-<n>").
+    Reminder,
+    /// A reply typed into a notification that could not be sent ("unsent-…").
+    Unsent,
+    /// More new mail than was shown ("more-…"), or no id: just the window.
+    Summary,
+    /// A new message: its id.
+    Message,
+}
+
+fn target(id: &str) -> Target {
+    if id.starts_with("missed-") {
+        Target::Missed
+    } else if id.starts_with("r-") {
+        Target::Reminder
+    } else if id.starts_with("unsent-") {
+        Target::Unsent
+    } else if id.starts_with("more-") || id.is_empty() {
+        Target::Summary
+    } else {
+        Target::Message
     }
-    if id.starts_with("more-") || id.is_empty() {
-        crate::show(app);
+}
+
+/// A click ("") or a button of a reminder.
+fn reminder_acted(app: &AppHandle, id: &str, action: &str) {
+    let r = REMINDERS.lock().unwrap().get_or_insert_with(HashMap::new).get(id).cloned();
+    let Some(r) = r else {
+        // from before a restart: the calendar, at least
+        crate::navigate(app, json!({ "view": "calendar" }));
         return;
-    }
+    };
     match action {
-        "archive" | "read" => {
+        "snooze" => {
             withdraw(&[id.to_string()]);
-            let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
+            let app = app.clone();
             tauri::async_runtime::spawn(async move {
-                if send(&app, "/api/desktop/notifications/act", json!({ "id": id, "action": action })).await.is_none() {
-                    eprintln!("[spike] notification {action} of {id} failed");
+                let body = json!({ "reminder": r, "minutes": 5 });
+                if send(&app, "/api/desktop/reminders/snooze", body).await.is_none() {
+                    eprintln!("[spike] could not snooze the reminder");
                 }
             });
         }
-        "reply" => crate::navigate(app, json!({ "reply": id })),
-        _ => crate::navigate(app, json!({ "message": id })),
+        "join" => crate::navigate(app, reminder_event(&r, true)),
+        _ => crate::navigate(app, reminder_event(&r, false)),
     }
+}
+
+/// What the page opens for a reminder: its event (that occurrence), and with `join` its online meeting.
+fn reminder_event(r: &Value, join: bool) -> Value {
+    let start = chrono::DateTime::from_timestamp_millis(r["start"].as_i64().unwrap_or(0)).map(|d| d.to_rfc3339()).unwrap_or_default();
+    if join { json!({ "event": r["eventId"], "start": start, "join": true }) } else { json!({ "event": r["eventId"], "start": start }) }
 }
 
 /// The data folder, for the key that proves a notification's links are the app's own (set at start).
@@ -245,35 +331,41 @@ pub fn keep_links_in(data: &std::path::Path) {
 /// This install's key for notification links: kept in the data folder, so a toast still in the notification centre
 /// after a restart keeps working. Without the folder, one for this run.
 pub(crate) fn link_key() -> &'static [u8; 32] {
-    LINK_KEY.get_or_init(|| {
-        let file = LINK_FOLDER.get().map(|d| d.join(LINK_KEY_FILE));
-        let read = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| {
-            let t = t.trim();
-            let b: Option<Vec<u8>> = (t.len() == 64).then(|| (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()).flatten();
-            b.and_then(|b| <[u8; 32]>::try_from(b).ok())
-        });
-        if let Some(k) = read {
-            return k;
+    LINK_KEY.get_or_init(|| kept_key(LINK_FOLDER.get().map(|d| d.join(LINK_KEY_FILE))))
+}
+
+/// A key written as 64 hex digits (around it, white space).
+fn parse_key(text: &str) -> Option<[u8; 32]> {
+    let t = text.trim();
+    // hex digits only: from_str_radix takes a sign too, and slicing elsewhere could cut a character in two
+    let hex = t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit());
+    let b: Option<Vec<u8>> = hex.then(|| (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()).flatten();
+    b.and_then(|b| <[u8; 32]>::try_from(b).ok())
+}
+
+/// The key kept in `file`, or a new one, written there (when there is a file to write).
+fn kept_key(file: Option<std::path::PathBuf>) -> [u8; 32] {
+    if let Some(k) = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse_key(&t)) {
+        return k;
+    }
+    let mut k = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut k);
+    if let Some(f) = file {
+        let _ = std::fs::remove_file(&f);
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
         }
-        let mut k = [0u8; 32];
-        rand::RngCore::fill_bytes(&mut rand::rng(), &mut k);
-        if let Some(f) = file {
-            let _ = std::fs::remove_file(&f);
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
-            use std::io::Write;
-            let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
-            if let Err(e) = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| o.open(&f)).and_then(|mut w| w.write_all(hex.as_bytes())) {
-                eprintln!("[spike] could not keep the notification link key: {e}");
-            }
+        use std::io::Write;
+        let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
+        if let Err(e) = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| o.open(&f)).and_then(|mut w| w.write_all(hex.as_bytes())) {
+            eprintln!("[spike] could not keep the notification link key: {e}");
         }
-        k
-    })
+    }
+    k
 }
 
 /// The proof in a background button's link that the app made it: HMAC-SHA256 of "<action>/<id>" with the install's
@@ -389,6 +481,70 @@ fn linux_body(body: &str, subtitle: &str) -> String {
     if subtitle.is_empty() { text(body) } else { format!("{}\n{}", text(body), text(subtitle)) }
 }
 
+/// macOS: the category of a kind of notification (its buttons), or None for none.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn category(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Plain => None,
+        Kind::Mail { archive: true } => Some("mail"),
+        Kind::Mail { archive: false } => Some("mail-no-archive"),
+        Kind::Reminder { join: true } => Some("reminder-join"),
+        Kind::Reminder { join: false } => Some("reminder"),
+    }
+}
+
+/// Windows: text in a toast's XML.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
+}
+
+/// Windows: the toast's tag (at most 64 characters): the message's id, or a hash of a longer one.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast_tag(id: &str) -> String {
+    if id.len() <= 64 {
+        return id.to_string();
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// Windows: the text field's id in a toast.
+const TOAST_FIELD: &str = "reply";
+
+/// Windows: the toast for a notification, its links made with `key` (see `asked`).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn toast_xml(n: &Note, key: &[u8; 32]) -> String {
+    let (id, title, subtitle, body) = (n.id, n.title, n.subtitle, n.body);
+    // a click: the message, the event; a summary just brings the window up
+    let click = if id.starts_with("more-") || id.starts_with("missed-") { "brevduva:show".to_string() } else { link(key, "message", id) };
+    let account = if subtitle.is_empty() { String::new() } else { format!(r#"<text placement="attribution">{}</text>"#, xml(subtitle)) };
+    // new mail: a text field to reply in, with Send (handled by the run that shows it), above the buttons
+    let field = if matches!(n.kind, Kind::Mail { .. }) {
+        format!(
+            r#"<input id="{TOAST_FIELD}" type="text" placeHolderContent="{}"/><action content="{}" hint-inputId="{TOAST_FIELD}" activationType="foreground" arguments="{}"/>"#,
+            xml(tr("Reply")),
+            xml(tr("Send")),
+            xml(&link(key, "send", id))
+        )
+    } else {
+        String::new()
+    };
+    let actions: String = buttons(n.kind)
+        .into_iter()
+        .map(|(action, label)| format!(r#"<action content="{}" activationType="protocol" arguments="{}"/>"#, xml(label), xml(&link(key, action, id))))
+        .collect();
+    let actions = if actions.is_empty() && field.is_empty() { String::new() } else { format!("<actions>{field}{actions}</actions>") };
+    // quiet hours: no sound, and (SuppressPopup) no banner
+    let audio = if n.quiet { r#"<audio silent="true"/>"# } else { "" };
+    format!(
+        r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual>{actions}{audio}</toast>"#,
+        xml(&click), xml(title), xml(body)
+    )
+}
+
 /// The language changed (lang.rs): the buttons the system keeps (macOS registers them once) take the new words.
 pub fn relabel() {
     #[cfg(target_os = "macos")]
@@ -411,18 +567,7 @@ mod mac {
     };
     use tauri::AppHandle;
 
-    use super::{buttons, tr, Kind, Note};
-
-    /// The category of a kind of notification (its buttons), or None for none.
-    fn category(kind: Kind) -> Option<&'static str> {
-        match kind {
-            Kind::Plain => None,
-            Kind::Mail { archive: true } => Some("mail"),
-            Kind::Mail { archive: false } => Some("mail-no-archive"),
-            Kind::Reminder { join: true } => Some("reminder-join"),
-            Kind::Reminder { join: false } => Some("reminder"),
-        }
-    }
+    use super::{buttons, category, tr, Kind, Note};
 
     /// The categories, each with its buttons: Join brings the app forward, the others work in the background. Reply takes
     /// the answer in the notification (a text field with Send).
@@ -723,7 +868,7 @@ mod win {
         UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager},
     };
 
-    use super::{buttons, tr, Kind, Note};
+    use super::{toast_tag as tag, Kind, Note, TOAST_FIELD as FIELD};
 
     static APP: OnceLock<AppHandle> = OnceLock::new();
     /// What was shown, for checks.
@@ -734,8 +879,6 @@ mod win {
     static HELD: Mutex<VecDeque<(String, ToastNotification)>> = Mutex::new(VecDeque::new());
     /// At most this many held: beyond, the oldest is let go.
     const KEEP: usize = 50;
-    /// The text field's id in a toast.
-    const FIELD: &str = "reply";
     const GROUP: &str = "mail";
     /// PowerShell's, for a build run from the repository, which has no app ID registered
     const POWERSHELL: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
@@ -748,55 +891,11 @@ mod win {
         if crate::bundled(app).is_some() { app.config().identifier.clone() } else { POWERSHELL.to_string() }
     }
 
-    fn xml(s: &str) -> String {
-        s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
-    }
-
-    /// The toast's tag (at most 64 characters): the message's id, or a hash of a longer one.
-    fn tag(id: &str) -> String {
-        if id.len() <= 64 {
-            return id.to_string();
-        }
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        id.hash(&mut h);
-        format!("{:016x}", h.finish())
-    }
-
-    /// A brevduva: link with the id in it, and the proof for a background button (see `super::asked`).
-    fn link(what: &str, id: &str) -> String {
-        super::link(super::link_key(), what, id)
-    }
-
     pub fn show_note(n: &Note) {
         let Some(app) = APP.get() else { return };
-        let (id, title, subtitle, body) = (n.id, n.title, n.subtitle, n.body);
-        // a click: the message, the event; a summary just brings the window up
-        let click = if id.starts_with("more-") || id.starts_with("missed-") { "brevduva:show".to_string() } else { link("message", id) };
-        let account = if subtitle.is_empty() { String::new() } else { format!(r#"<text placement="attribution">{}</text>"#, xml(subtitle)) };
-        // new mail: a text field to reply in, with Send (handled by this run, below), above the buttons
+        let id = n.id;
         let mail = matches!(n.kind, Kind::Mail { .. });
-        let field = if mail {
-            format!(
-                r#"<input id="{FIELD}" type="text" placeHolderContent="{}"/><action content="{}" hint-inputId="{FIELD}" activationType="foreground" arguments="{}"/>"#,
-                xml(tr("Reply")),
-                xml(tr("Send")),
-                xml(&link("send", id))
-            )
-        } else {
-            String::new()
-        };
-        let actions: String = buttons(n.kind)
-            .into_iter()
-            .map(|(action, label)| format!(r#"<action content="{}" activationType="protocol" arguments="{}"/>"#, xml(label), xml(&link(action, id))))
-            .collect();
-        let actions = if actions.is_empty() && field.is_empty() { String::new() } else { format!("<actions>{field}{actions}</actions>") };
-        // quiet hours: no sound, and (SuppressPopup) no banner
-        let audio = if n.quiet { r#"<audio silent="true"/>"# } else { "" };
-        let toast = format!(
-            r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual>{actions}{audio}</toast>"#,
-            xml(&click), xml(title), xml(body)
-        );
+        let toast = super::toast_xml(n, super::link_key());
         let shown = (|| -> windows::core::Result<()> {
             let doc = XmlDocument::new()?;
             doc.LoadXml(&HSTRING::from(toast))?;
@@ -904,6 +1003,167 @@ mod tests {
         // as Python's hmac.new(bytes([3] * 32), b"read/42", "sha256").hexdigest()[:32]
         assert_eq!(proof(&[3u8; 32], "read", "42"), "085503a651d1b5c71baba444df2dc9ce");
         assert_ne!(proof(&[3u8; 32], "read", "42"), proof(&[3u8; 32], "read", "43"));
+    }
+
+    /// New mail: one notification each for the first five, their text filled in where the service left it out, and one
+    /// summing up the rest (quiet only when all of them are); what was read since is withdrawn.
+    #[test]
+    fn new_mail_is_announced_five_at_a_time() {
+        let mail = |i: usize, quiet: bool| json!({ "id": format!("m{i}"), "from": format!("Sender {i}"), "subject": format!("Subject {i}"), "account": "Work", "quiet": quiet });
+        let mut fresh: Vec<Value> = (0..7).map(|i| mail(i, i >= 5)).collect();
+        fresh[0] = json!({ "id": "m0", "from": "", "subject": "", "account": "Work", "folder": "Shared", "canArchive": true });
+        fresh.push(json!({ "from": "no id: left out" }));
+        let n = news(&json!({ "new": fresh, "done": ["m9", "", 3] }));
+        assert_eq!(n.announced, 7);
+        assert_eq!(n.done, ["m9"]);
+        assert_eq!(n.shown.len(), 5);
+        assert_eq!(
+            n.shown[0],
+            Shown { id: "m0".into(), title: "New mail".into(), subtitle: "Work \u{2013} Shared".into(), body: "(no subject)".into(), kind: Kind::Mail { archive: true }, quiet: false }
+        );
+        assert_eq!((n.shown[4].title.as_str(), n.shown[4].body.as_str(), n.shown[4].kind), ("Sender 4", "Subject 4", Kind::Mail { archive: false }));
+        assert_eq!(n.more, Some(("2 more new messages".into(), true)));
+        // one of the rest outside quiet hours: the summary makes itself heard
+        let mut loud: Vec<Value> = (0..7).map(|i| mail(i, true)).collect();
+        loud[6] = mail(6, false);
+        assert_eq!(news(&json!({ "new": loud })).more, Some(("2 more new messages".into(), false)));
+        // nothing new, or an answer of another shape
+        assert_eq!(news(&json!({})), News { announced: 0, shown: vec![], more: None, done: vec![] });
+        assert_eq!(news(&json!({ "new": (0..5).map(|i| mail(i, false)).collect::<Vec<_>>() })).more, None);
+    }
+
+    #[test]
+    fn the_subtitle_names_the_account_and_a_folder_that_isnt_the_inbox() {
+        assert_eq!(mail_subtitle("Work", ""), "Work");
+        assert_eq!(mail_subtitle("", "Shared"), "Shared");
+        assert_eq!(mail_subtitle("Work", "Shared"), "Work \u{2013} Shared");
+        assert_eq!(mail_subtitle("", ""), "");
+    }
+
+    /// Reminders missed while asleep come as one notice: two titles, and how many more.
+    #[test]
+    fn missed_reminders_are_summed_up() {
+        let titles = |n: usize| (0..n).map(|i| json!({ "title": format!("Event {i}") })).collect::<Vec<_>>();
+        assert_eq!(missed_body(&titles(2)), "Event 0 and Event 1");
+        assert_eq!(missed_body(&titles(5)), "Event 0, Event 1 and 3 more");
+        assert_eq!(missed_body(&[json!({}), json!({ "title": "Only" })]), "Only and ");
+    }
+
+    /// The reminders are asked for a little after the turn of each minute, so an alarm at the minute is due.
+    #[test]
+    fn reminders_are_asked_for_after_the_minute_turns() {
+        assert_eq!(next_minute_in(0), 60_300);
+        assert_eq!(next_minute_in(59_999), 301);
+        assert_eq!(next_minute_in(1_700_000_010_000), 30_300);
+    }
+
+    /// A click or a button finds what the notification was about by its id.
+    #[test]
+    fn a_notifications_id_says_what_it_is_about() {
+        assert_eq!(target("missed-1700000000000"), Target::Missed);
+        assert_eq!(target("r-1700000000000-3"), Target::Reminder);
+        assert_eq!(target("unsent-1700000000000-1"), Target::Unsent);
+        assert_eq!(target("more-1700000000000"), Target::Summary);
+        assert_eq!(target(""), Target::Summary);
+        assert_eq!(target("12345"), Target::Message);
+        assert_eq!(target("acc:INBOX:42"), Target::Message);
+    }
+
+    /// A reminder opens its occurrence of the event, and Join its meeting too.
+    #[test]
+    fn a_reminder_opens_its_event() {
+        let r = json!({ "eventId": "ev1", "start": 1_700_000_000_000i64 });
+        assert_eq!(reminder_event(&r, false), json!({ "event": "ev1", "start": "2023-11-14T22:13:20+00:00" }));
+        assert_eq!(reminder_event(&r, true), json!({ "event": "ev1", "start": "2023-11-14T22:13:20+00:00", "join": true }));
+    }
+
+    /// The link key is read back from the data folder, so a toast from before a restart keeps working; a file that
+    /// doesn't hold one is replaced.
+    #[test]
+    fn the_link_key_is_kept_in_the_data_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sub").join(LINK_KEY_FILE);
+        let first = kept_key(Some(file.clone()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap().len(), 64);
+        assert_eq!(kept_key(Some(file.clone())), first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::write(&file, "not a key").unwrap();
+        let second = kept_key(Some(file.clone()));
+        assert_ne!(second, first);
+        assert_eq!(parse_key(&std::fs::read_to_string(&file).unwrap()), Some(second));
+        // no folder: one for this run
+        assert_ne!(kept_key(None), kept_key(None));
+    }
+
+    #[test]
+    fn link_keys_are_64_hex_digits() {
+        let hex = "00".repeat(31) + "ff";
+        let mut want = [0u8; 32];
+        want[31] = 255;
+        assert_eq!(parse_key(&format!(" {hex}\n")), Some(want));
+        assert_eq!(parse_key(&hex[2..]), None);
+        assert_eq!(parse_key(&"zz".repeat(32)), None);
+        // 64 bytes that aren't 64 characters (it cut a character in two, and the app panicked)
+        assert_eq!(parse_key(&"é".repeat(32)), None);
+        assert_eq!(parse_key(&format!("a{}", "é".repeat(31) + "b")), None);
+        // a sign isn't a hex digit
+        assert_eq!(parse_key(&"+1".repeat(32)), None);
+    }
+
+    /// macOS registers one category per set of buttons.
+    #[test]
+    fn each_set_of_buttons_has_its_category() {
+        assert_eq!(category(Kind::Plain), None);
+        assert_eq!(category(Kind::Mail { archive: true }), Some("mail"));
+        assert_eq!(category(Kind::Mail { archive: false }), Some("mail-no-archive"));
+        assert_eq!(category(Kind::Reminder { join: true }), Some("reminder-join"));
+        assert_eq!(category(Kind::Reminder { join: false }), Some("reminder"));
+        assert_eq!(buttons(Kind::Mail { archive: false }).iter().map(|b| b.0).collect::<Vec<_>>(), ["reply", "read"]);
+        assert_eq!(buttons(Kind::Reminder { join: true }).iter().map(|b| b.0).collect::<Vec<_>>(), ["join", "snooze"]);
+        assert!(buttons(Kind::Plain).is_empty());
+    }
+
+    /// Windows: a new message's toast has the reply field and its buttons, each a brevduva: link (the background ones with
+    /// their proof); its text can't break out of the XML.
+    #[test]
+    fn a_toast_for_new_mail() {
+        let key = [3u8; 32];
+        let note = Note { id: "a&b", title: "Ann <ann@example.org>", subtitle: "Work", body: "\"Hi\" & 'bye'", kind: Kind::Mail { archive: true }, quiet: false };
+        let t = toast_xml(&note, &key);
+        assert!(t.starts_with(r#"<toast activationType="protocol" launch="brevduva:message/a%26b">"#), "{t}");
+        assert!(t.contains("<text>Ann &lt;ann@example.org&gt;</text><text>&quot;Hi&quot; &amp; &apos;bye&apos;</text>"), "{t}");
+        assert!(t.contains(r#"<text placement="attribution">Work</text>"#), "{t}");
+        assert!(t.contains(r#"<input id="reply" type="text""#) && t.contains(r#"arguments="brevduva:send/a%26b""#), "{t}");
+        assert!(t.contains(&format!(r#"arguments="{}""#, xml(&link(&key, "archive", "a&b")))), "{t}");
+        assert!(t.contains("?k="), "{t}");
+        assert!(!t.contains("<audio"), "{t}");
+    }
+
+    /// Windows: a summary opens only the window; quiet hours make no sound; no buttons, no actions.
+    #[test]
+    fn a_toast_for_a_summary_in_quiet_hours() {
+        let note = Note { id: "more-1", title: "New mail", subtitle: "", body: "3 more new messages", kind: Kind::Plain, quiet: true };
+        let t = toast_xml(&note, &[0u8; 32]);
+        assert!(t.contains(r#"launch="brevduva:show""#), "{t}");
+        assert!(!t.contains("<actions>") && !t.contains("attribution"), "{t}");
+        assert!(t.ends_with(r#"<audio silent="true"/></toast>"#), "{t}");
+        let reminder = Note { id: "r-1-1", title: "Standup", subtitle: "", body: "in 5 min", kind: Kind::Reminder { join: false }, quiet: false };
+        let t = toast_xml(&reminder, &[0u8; 32]);
+        assert!(t.contains("<actions><action") && t.contains("brevduva:snooze/r-1-1?k=") && !t.contains("<input"), "{t}");
+    }
+
+    /// Windows: a toast's tag is at most 64 characters.
+    #[test]
+    fn toast_tags_fit() {
+        assert_eq!(toast_tag("short"), "short");
+        let long = "x".repeat(65);
+        assert_eq!(toast_tag(&long).len(), 16);
+        assert_eq!(toast_tag(&long), toast_tag(&long));
+        assert_ne!(toast_tag(&long), toast_tag(&"y".repeat(65)));
     }
 
     #[test]

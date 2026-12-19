@@ -17,6 +17,8 @@ All notable changes to Brevduva are documented here. The format follows
   clocks skip in spring (02:30 on the night summer time starts) moves forward to 03:30 instead of an hour early.
   Calendars on a Nextcloud connection follow Nextcloud's server instead, so they show the same dates its reminders
   use: the same as above, except that only an event's first repeat rule counts.
+- **Odd characters in a link or a download's name no longer crash Brevduva.** A brevduva: link or a file name with a
+  percent sign followed by a non-English letter made the app quit, and some sequences were read wrongly.
 
 ## [1.6.0] - 2026-12-19
 
