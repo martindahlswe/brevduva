@@ -723,6 +723,21 @@ fn matches(f: &Folder, i: usize, uid_star: u32, keys: &[Tok]) -> bool {
                 let (name, value) = (keys[k - 2].text(), keys[k - 1].text().to_ascii_lowercase());
                 header_value(&m.raw, &name).is_some_and(|v| v.to_ascii_lowercase().contains(&value))
             }
+            "FROM" | "TO" | "CC" | "BCC" | "SUBJECT" => {
+                k += 1;
+                let want = keys[k - 1].text().to_lowercase();
+                header_value(&m.raw, &key).is_some_and(|v| v.to_lowercase().contains(&want))
+            }
+            "TEXT" | "BODY" => {
+                k += 1;
+                let want = keys[k - 1].text().to_lowercase();
+                let (_, body) = split_message(&m.raw);
+                String::from_utf8_lossy(if key == "TEXT" { &m.raw } else { body }).to_lowercase().contains(&want)
+            }
+            "KEYWORD" | "UNKEYWORD" => {
+                k += 1;
+                has(&keys[k - 1].text()) == (key == "KEYWORD")
+            }
             "SINCE" => {
                 k += 1;
                 day(keys.get(k - 1)).is_some_and(|d| m.internal_date.date_naive() >= d)

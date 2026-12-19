@@ -948,3 +948,149 @@ mod tests {
         assert_eq!(c.before, chrono::NaiveDate::from_ymd_opt(2026, 3, 1));
     }
 }
+
+/// Searching older mail the first sync left on the server, against a server kept in memory (testkit.rs).
+#[cfg(test)]
+mod older {
+    use super::*;
+    use crate::testkit::{Kit, kit, mail};
+
+    /// More than the first sync of a folder takes whole (sync.rs).
+    const BIG: usize = 501;
+
+    /// An Inbox too big to be taken whole, with a one-month window: its old mail (a year ago) is left on the server:
+    /// `BIG` notes from Ann, and three about the budget from Carol (one saying "pineapple" in its text). Two recent
+    /// messages are mirrored.
+    async fn big_inbox() -> Kit {
+        let k = kit().await;
+        k.core.set_sync_window("a", Some(1)).await.unwrap();
+        let old = chrono::Utc::now() - chrono::Duration::days(365);
+        for n in 0..BIG {
+            k.imap.deliver_dated("INBOX", &mail("ann@example.test", &format!("Note {n}")), &["\\Seen"], old);
+        }
+        for (n, text) in ["figures", "pineapple", "more figures"].iter().enumerate() {
+            let raw = format!("From: Carol <carol@example.test>\r\nTo: me@example.test\r\nSubject: Budget {n}\r\nDate: Mon, 1 Jan 2001 10:00:00 +0000\r\n\r\nThe {text}.\r\n");
+            k.imap.deliver_dated("INBOX", raw.as_bytes(), &[], old);
+        }
+        k.imap.deliver("INBOX", &mail("ann@example.test", "Recent one"), &[]);
+        k.imap.deliver("INBOX", &mail("bo@example.test", "Recent budget"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        assert_eq!(k.mirror("INBOX").await.len(), 2);
+        k
+    }
+
+    fn query(q: &str) -> SearchQuery {
+        SearchQuery { q: Some(q.into()), ..Default::default() }
+    }
+
+    async fn found(k: &Kit, q: SearchQuery) -> Box<SearchResult> {
+        match k.core.search("a", q, None).await.unwrap() {
+            SearchAnswer::Full(r) => r,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    fn subjects(r: &SearchResult) -> Vec<String> {
+        let mut s: Vec<String> = r.items.iter().map(|h| h.subject.clone()).collect();
+        s.sort();
+        s
+    }
+
+    /// Waits for the older-mail pull to say it's done.
+    async fn pulled(events: &mut tokio::sync::broadcast::Receiver<Event>) {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("the pull ends").unwrap() {
+                Event::Search { .. } => return,
+                _ => continue,
+            }
+        }
+    }
+
+    /// A search answers from the mirror at once, while the older mail on the server that matches is brought in;
+    /// asked again, those messages are among the results, and the folder has fewer left on the server.
+    #[tokio::test]
+    async fn a_search_brings_in_older_mail_that_matches() {
+        let k = big_inbox().await;
+        let inbox = k.folder("INBOX").await.to_string();
+        let mut events = k.core.events();
+        let first = found(&k, query("from:carol")).await;
+        assert!(first.items.is_empty());
+        pulled(&mut events).await;
+        let again = found(&k, query("from:carol")).await;
+        assert_eq!(subjects(&again), ["Budget 0", "Budget 1", "Budget 2"]);
+        assert!(!again.pulling && again.notes.is_empty(), "{:?}", again.notes);
+        assert_eq!(k.core.folder(&inbox).await.unwrap().older_on_server, BIG as i64);
+        // plain words match subjects and senders, the mirror's and the server's
+        let mut events = k.core.events();
+        found(&k, query("budget")).await;
+        pulled(&mut events).await;
+        assert_eq!(subjects(&*found(&k, query("budget")).await), ["Budget 0", "Budget 1", "Budget 2", "Recent budget"]);
+    }
+
+    /// Only so many older messages come in for one search; the rest are said to be there.
+    #[tokio::test]
+    async fn a_search_that_matches_much_older_mail_brings_some_and_says_so() {
+        let k = big_inbox().await;
+        let mut events = k.core.events();
+        found(&k, query("from:ann")).await;
+        pulled(&mut events).await;
+        let r = found(&k, query("from:ann")).await;
+        // the recent one, and the newest older ones up to the limit
+        assert_eq!(r.total, 1 + PULL_PER_FOLDER as i64);
+        assert!(r.notes.iter().any(|n| n.starts_with("Older mail matches too.")), "{:?}", r.notes);
+    }
+
+    /// A search of the messages' text (text=1) asks the server, after the older mail that matches came in.
+    #[tokio::test]
+    async fn a_text_search_asks_the_server() {
+        let k = big_inbox().await;
+        let r = found(&k, SearchQuery { text: Some("1".into()), ..query("pineapple") }).await;
+        assert_eq!(subjects(&r), ["Budget 1"]);
+        assert!(k.imap.commands().iter().any(|c| c.starts_with("UID SEARCH CHARSET UTF-8 TEXT pineapple")), "{:?}", k.imap.commands());
+    }
+
+    /// The server refusing the search leaves the results to the mirror, and says so.
+    #[tokio::test]
+    async fn a_server_that_refuses_the_search_leaves_the_mirrors_results() {
+        let k = big_inbox().await;
+        k.imap.refuse_next("UID SEARCH", "[SERVERBUG] search failed");
+        let mut events = k.core.events();
+        found(&k, query("from:carol")).await;
+        pulled(&mut events).await;
+        let r = found(&k, query("from:carol")).await;
+        assert!(r.items.is_empty());
+        assert!(r.notes.iter().any(|n| n.starts_with("Could not search older mail on the server")), "{:?}", r.notes);
+    }
+
+    /// With nothing left on the server, or nothing to search by, the server isn't asked.
+    #[tokio::test]
+    async fn a_mailbox_taken_whole_is_searched_here_only() {
+        let k = kit().await;
+        k.imap.deliver("INBOX", &mail("carol@example.test", "Budget"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        let before = k.imap.connections();
+        let mut events = k.core.events();
+        let r = found(&k, query("from:carol")).await;
+        assert_eq!(subjects(&r), ["Budget"]);
+        pulled(&mut events).await;
+        assert_eq!(k.imap.connections(), before);
+        assert!(matches!(k.core.search("a", query("  "), None).await.unwrap(), SearchAnswer::Empty { .. }));
+    }
+
+    /// A newer search replaces one still waiting for its pull: the old pull is let go, not kept as done.
+    #[tokio::test]
+    async fn a_search_the_page_stopped_waiting_for_is_let_go() {
+        let k = big_inbox().await;
+        let mut abandon = Abandon::new(&k.core);
+        found_with(&k, query("from:carol"), &mut abandon).await;
+        assert!(!abandon.finished);
+        drop(abandon);
+        let mut events = k.core.events();
+        found(&k, query("budget")).await;
+        pulled(&mut events).await;
+    }
+
+    async fn found_with(k: &Kit, q: SearchQuery, a: &mut Abandon) {
+        let _ = k.core.search("a", q, Some(a)).await.unwrap();
+    }
+}
