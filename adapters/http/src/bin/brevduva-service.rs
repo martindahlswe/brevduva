@@ -1,7 +1,8 @@
-//! The Rust service on its own, for checks and for running NCMail's API tests against it while phase 2 goes on (the
-//! app will run it in-process instead). Its settings come from the environment:
+//! The routes as a service of their own on loopback, behind the app's token. The app never runs this (it serves the
+//! same router in-process); the end-to-end checks in `conformance/compare.mjs` do, against the test stack. Its
+//! settings come from the environment:
 //!   BREVDUVA_DATA   the data folder (created if missing)
-//!   BREVDUVA_KEY    the folder's key, 32 bytes as base64 (as NCMail's SECRET_KEY)
+//!   BREVDUVA_KEY    the folder's key, 32 bytes as base64 (what the app keeps in the keychain)
 //!   BREVDUVA_TOKEN  the app's token (at least 32 characters); without it, no request needs one
 //!   BREVDUVA_PORT   the port on 127.0.0.1 (0 picks a free one)
 //!   BREVDUVA_NO_BACKGROUND=1  no IDLE connections or background syncs
