@@ -523,3 +523,358 @@ pub(crate) fn tnef_to_ics_at(buf: &[u8], mail: &MailPeople, now: i64) -> Result<
 fn js_number(n: f64) -> String {
     if n.fract() == 0.0 && n.abs() < 1e21 { format!("{}", n as i64) } else { format!("{n}") }
 }
+
+/// TNEF streams written here, byte by byte as [MS-OXTNEF] lays them out, so each test shows what a winmail.dat holds:
+/// a meeting request as Outlook sends it, and broken ones that must give an error (or nothing), never a panic.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::invite::ics::parse_ics;
+
+    /// 10 December 2026, 12:00 UTC: the DTSTAMP.
+    const NOW: i64 = 1_796_904_000_000;
+    const PT_LONG: u16 = 0x0003;
+    const PT_BOOLEAN: u16 = 0x000b;
+    const PT_STRING8: u16 = 0x001e;
+    const PT_UNICODE: u16 = 0x001f;
+    const PT_SYSTIME: u16 = 0x0040;
+    const PT_BINARY: u16 = 0x0102;
+
+    fn guid_bytes(g: &str) -> Vec<u8> {
+        let h: String = g.chars().filter(|c| *c != '-').collect();
+        let b: Vec<u8> = (0..16).map(|i| u8::from_str_radix(&h[i * 2..i * 2 + 2], 16).unwrap()).collect();
+        // the first three fields are little-endian
+        [&[b[3], b[2], b[1], b[0], b[5], b[4], b[7], b[6]][..], &b[8..]].concat()
+    }
+
+    fn ms_to_filetime(ms: i64) -> u64 {
+        ((ms as i128 + FILETIME_EPOCH_MS) * 10_000) as u64
+    }
+
+    fn minutes(ms: i64) -> u32 {
+        ((ms - MINUTES_EPOCH) / 60_000) as u32
+    }
+
+    /// One MAPI property: its tag (and for a named one its property set and id), then its value.
+    #[derive(Clone)]
+    enum V {
+        Long(i32),
+        Bool(bool),
+        Str8(&'static str),
+        Unicode(String),
+        Time(i64),
+        Binary(Vec<u8>),
+    }
+
+    #[derive(Default, Clone)]
+    struct Props(Vec<(Option<&'static str>, u16, V)>);
+
+    impl Props {
+        fn tag(mut self, id: u16, v: V) -> Props {
+            self.0.push((None, id, v));
+            self
+        }
+        fn named(mut self, set: &'static str, id: u16, v: V) -> Props {
+            self.0.push((Some(set), id, v));
+            self
+        }
+        fn bytes(&self) -> Vec<u8> {
+            let mut b = (self.0.len() as u32).to_le_bytes().to_vec();
+            for (set, id, v) in &self.0 {
+                let ty = match v {
+                    V::Long(_) => PT_LONG,
+                    V::Bool(_) => PT_BOOLEAN,
+                    V::Str8(_) => PT_STRING8,
+                    V::Unicode(_) => PT_UNICODE,
+                    V::Time(_) => PT_SYSTIME,
+                    V::Binary(_) => PT_BINARY,
+                };
+                b.extend(ty.to_le_bytes());
+                match set {
+                    // a named property: any id from 0x8000 on, then its set and its number in the set
+                    Some(g) => {
+                        b.extend(0x8000u16.to_le_bytes());
+                        b.extend(guid_bytes(g));
+                        b.extend(0u32.to_le_bytes());
+                        b.extend((*id as u32).to_le_bytes());
+                    }
+                    None => b.extend(id.to_le_bytes()),
+                }
+                let var = |b: &mut Vec<u8>, d: &[u8]| {
+                    b.extend(1u32.to_le_bytes());
+                    b.extend((d.len() as u32).to_le_bytes());
+                    b.extend(d);
+                    b.resize(b.len().div_ceil(4) * 4, 0);
+                };
+                match v {
+                    V::Long(n) => b.extend(n.to_le_bytes()),
+                    V::Bool(x) => b.extend((*x as u32).to_le_bytes()),
+                    V::Str8(s) => var(&mut b, format!("{s}\0").as_bytes()),
+                    V::Unicode(s) => var(&mut b, &format!("{s}\0").encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()),
+                    V::Time(ms) => b.extend(ms_to_filetime(*ms).to_le_bytes()),
+                    V::Binary(d) => var(&mut b, d),
+                }
+            }
+            b
+        }
+    }
+
+    /// A TNEF stream: the signature, a key, then attributes (level, id, length, data, checksum).
+    fn stream(attrs: &[(u8, u32, Vec<u8>)]) -> Vec<u8> {
+        let mut b = SIGNATURE.to_le_bytes().to_vec();
+        b.extend(0x1234u16.to_le_bytes());
+        for (level, id, data) in attrs {
+            b.push(*level);
+            b.extend(id.to_le_bytes());
+            b.extend((data.len() as u32).to_le_bytes());
+            b.extend(data);
+            b.extend((data.iter().map(|x| *x as u32).sum::<u32>() as u16).to_le_bytes());
+        }
+        b
+    }
+
+    fn recipients(rows: &[Props]) -> Vec<u8> {
+        let mut b = (rows.len() as u32).to_le_bytes().to_vec();
+        for r in rows {
+            b.extend(r.bytes());
+        }
+        b
+    }
+
+    fn person(name: &str, email: &str, kind: i32) -> Props {
+        Props::default().tag(0x3001, V::Unicode(name.into())).tag(0x39fe, V::Unicode(email.into())).tag(0x0c15, V::Long(kind))
+    }
+
+    /// A global object id as Outlook writes it for a meeting that came from iCalendar: its UID after "vCal-Uid".
+    fn vcal_goid(uid: &str) -> Vec<u8> {
+        let mut g = vec![0x04, 0x00, 0x00, 0x00, 0x82, 0x00, 0xe0, 0x00, 0x74, 0xc5, 0xb7, 0x10, 0x1a, 0x82, 0xe0, 0x08];
+        g.extend([0u8; 4]); // the instance date
+        g.extend([0u8; 16]); // creation time, reserved
+        let data = [&b"vCal-Uid\x01\x00\x00\x00"[..], uid.as_bytes(), b"\0"].concat();
+        g.extend((data.len() as u32).to_le_bytes());
+        g.extend(data);
+        g
+    }
+
+    /// [MS-OXOCAL] RecurrencePattern: weekly (every `period` weeks) on the days in `mask`, ending after `count`, with
+    /// these occurrences deleted (local midnights in minutes).
+    fn weekly_pattern(period: u32, mask: u32, count: u32, deleted: &[u32], start: u32) -> Vec<u8> {
+        let mut b = Vec::new();
+        for v in [0x3004u16, 0x3004, 0x200b, 0x0001, 0] {
+            b.extend(v.to_le_bytes());
+        }
+        for v in [0u32, period, 0, mask, 0x2022, count, 1, deleted.len() as u32] {
+            b.extend(v.to_le_bytes());
+        }
+        for d in deleted {
+            b.extend(d.to_le_bytes());
+        }
+        for v in [0u32, start, 0x5ae980df] {
+            b.extend(v.to_le_bytes());
+        }
+        b
+    }
+
+    fn ms(s: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp_millis()
+    }
+
+    /// A weekly meeting request as Outlook sends it in "rich text": class, times, subject, place, text, organizer,
+    /// two people (one optional), a sequence, and a repeat pattern with one occurrence deleted.
+    fn meeting_request() -> Vec<u8> {
+        let (start, monday) = (ms("2026-12-14T09:00:00Z"), ms("2026-12-14T00:00:00Z"));
+        let props = Props::default()
+            .tag(0x001a, V::Str8("IPM.Schedule.Meeting.Request"))
+            .tag(0x0037, V::Unicode("Weekly sync; planning".into()))
+            .tag(0x1000, V::Unicode("Agenda:\r\n1. Status\r\n".into()))
+            .tag(0x0042, V::Unicode("Ann Berg".into()))
+            .tag(0x0064, V::Str8("SMTP"))
+            .tag(0x0065, V::Str8("ann@example.test"))
+            .named(PSETID_APPOINTMENT, 0x820d, V::Time(start))
+            .named(PSETID_APPOINTMENT, 0x820e, V::Time(start + 3_600_000))
+            .named(PSETID_APPOINTMENT, 0x8208, V::Unicode("Room 4, floor 2".into()))
+            .named(PSETID_APPOINTMENT, 0x8201, V::Long(2))
+            .named(PSETID_APPOINTMENT, 0x8215, V::Bool(false))
+            .named(PSETID_APPOINTMENT, 0x8223, V::Bool(true))
+            .named(PSETID_APPOINTMENT, 0x8216, V::Binary(weekly_pattern(1, 0b0000_1010, 6, &[minutes(monday + 2 * DAY_MS)], minutes(monday))))
+            .named(PSETID_MEETING, 0x0003, V::Binary(vcal_goid("meeting-42@example.test")));
+        let people = recipients(&[person("Ann Berg", "ann@example.test", 1), person("Bo Ek", "bo@example.test", 1), person("Cy, intern", "cy@example.test", 2)]);
+        stream(&[(1, ATT_SUBJECT, b"Weekly sync\0".to_vec()), (1, ATT_MAPI_PROPS, props.bytes()), (1, ATT_RECIP_TABLE, people), (2, 0x0006800f, vec![1, 2, 3])])
+    }
+
+    #[test]
+    fn a_meeting_request_in_winmail_dat_becomes_an_icalendar_request() {
+        let out = tnef_to_ics_at(&meeting_request(), &MailPeople::default(), NOW).unwrap();
+        assert_eq!(
+            out.split("\r\n").collect::<Vec<_>>(),
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "PRODID:-//Brevduva//TNEF//EN",
+                "METHOD:REQUEST",
+                "BEGIN:VEVENT",
+                "UID:meeting-42@example.test",
+                "SEQUENCE:2",
+                "DTSTAMP:20261210T120000Z",
+                "DTSTART:20261214T090000Z",
+                "DTEND:20261214T100000Z",
+                "RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6",
+                "EXDATE:20261216T090000Z",
+                "SUMMARY:Weekly sync\\; planning",
+                "LOCATION:Room 4\\, floor 2",
+                "DESCRIPTION:Agenda:\\n1. Status",
+                "ORGANIZER;CN=Ann Berg:mailto:ann@example.test",
+                "ATTENDEE;CN=Bo Ek;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bo@example.test",
+                "ATTENDEE;CN=\"Cy, intern\";ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:cy@example.test",
+                "END:VEVENT",
+                "END:VCALENDAR",
+                "",
+            ]
+        );
+        let p = parse_ics(&out);
+        assert_eq!((p.method.as_str(), p.events[0].uid.as_str(), p.events[0].attendees.len()), ("REQUEST", "meeting-42@example.test", 2));
+        let t = read_tnef(&meeting_request()).unwrap().unwrap();
+        assert_eq!((t.subject.as_str(), t.recipients.len()), ("Weekly sync", 3));
+    }
+
+    /// An all-day meeting cancelled, with the class only in the attribute and nobody named in the stream: the people
+    /// come from the mail, and the days from the nearest UTC midnights (the organizer is an hour east of UTC).
+    #[test]
+    fn a_cancelled_all_day_meeting_takes_its_people_from_the_mail() {
+        let goid: Vec<u8> = (0u8..24).collect();
+        let props = Props::default()
+            .named(PSETID_APPOINTMENT, 0x820d, V::Time(ms("2026-12-23T23:00:00Z")))
+            .named(PSETID_APPOINTMENT, 0x820e, V::Time(ms("2026-12-24T23:00:00Z")))
+            .named(PSETID_APPOINTMENT, 0x8215, V::Bool(true))
+            .named(PSETID_MEETING, 0x0023, V::Binary(goid));
+        let buf = stream(&[(1, ATT_MESSAGE_CLASS, b"IPM.Schedule.Meeting.Canceled\0".to_vec()), (1, ATT_SUBJECT, b"Julbord\0".to_vec()), (1, ATT_MAPI_PROPS, props.bytes())]);
+        let a = |e: &str, n: &str| Addr { email: e.into(), name: n.into() };
+        let mail = MailPeople { from: Some(a("dana@example.test", "Dana Lind")), to: vec![a("me@example.test", ""), a("dana@example.test", "Dana Lind")], cc: vec![a("eva@example.test", "Eva")] };
+        let out = tnef_to_ics_at(&buf, &mail, NOW).unwrap();
+        let l: Vec<&str> = out.split("\r\n").collect();
+        assert_eq!(l[3], "METHOD:CANCEL");
+        // the instance date (bytes 16 to 19) is zeroed for the whole series
+        assert_eq!(l[5], "UID:000102030405060708090A0B0C0D0E0F0000000014151617");
+        for want in [
+            "SEQUENCE:0",
+            "DTSTART;VALUE=DATE:20261224",
+            "DTEND;VALUE=DATE:20261225",
+            "SUMMARY:Julbord",
+            "ORGANIZER;CN=Dana Lind:mailto:dana@example.test",
+            "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@example.test",
+            "ATTENDEE;CN=Eva;ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:eva@example.test",
+            "STATUS:CANCELLED",
+        ] {
+            assert!(l.contains(&want), "{want} in\n{out}");
+        }
+        assert!(!out.contains("ATTENDEE;CN=Dana"), "the organizer is not among the people invited");
+    }
+
+    /// A winmail.dat without a meeting (an ordinary rich-text mail), or without the meeting's times or id, or not TNEF
+    /// at all: no invitation, and no error.
+    #[test]
+    fn a_stream_without_a_meeting_gives_nothing() {
+        let note = stream(&[(1, ATT_MESSAGE_CLASS, b"IPM.Note\0".to_vec()), (1, ATT_BODY, b"Hello\0".to_vec())]);
+        assert_eq!(tnef_to_ics_at(&note, &MailPeople::default(), NOW), Ok(String::new()));
+        let t = read_tnef(&note).unwrap().unwrap();
+        assert_eq!((t.message_class.as_str(), t.body.as_str()), ("IPM.Note", "Hello"));
+        let no_times = Props::default().tag(0x001a, V::Str8("IPM.Microsoft Schedule.MtgReq")).named(PSETID_MEETING, 0x0003, V::Binary(vec![1; 20]));
+        assert_eq!(tnef_to_ics_at(&stream(&[(1, ATT_MAPI_PROPS, no_times.bytes())]), &MailPeople::default(), NOW), Ok(String::new()));
+        for not_tnef in [&b""[..], b"\x78\x9f\x3e", b"PK\x03\x04 a zip file", b"\x00\x00\x00\x00\x00\x00\x00\x00"] {
+            assert_eq!(tnef_to_ics_at(not_tnef, &MailPeople::default(), NOW), Ok(String::new()));
+        }
+    }
+
+    /// Cut off anywhere, a stream gives an error or (cut between attributes) what it holds so far; never a panic.
+    #[test]
+    fn a_truncated_winmail_dat_is_an_error_not_a_panic() {
+        let full = meeting_request();
+        let mut errors = 0;
+        for n in 0..full.len() {
+            if tnef_to_ics_at(&full[..n], &MailPeople::default(), NOW).is_err() {
+                errors += 1;
+            }
+        }
+        assert!(errors > full.len() / 2, "{errors} of {}", full.len());
+        // cut inside the properties: the length says more than is there
+        assert_eq!(tnef_to_ics_at(&full[..60], &MailPeople::default(), NOW), Err("truncated TNEF"));
+    }
+
+    /// Bytes changed at random (the same each run) and lengths and counts made huge: an error or a result, never a
+    /// panic, and soon.
+    #[test]
+    fn a_garbled_winmail_dat_is_an_error_not_a_panic() {
+        let full = meeting_request();
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        for _ in 0..2000 {
+            let mut b = full.clone();
+            for _ in 0..1 + next() % 8 {
+                let i = 6 + next() as usize % (b.len() - 6);
+                b[i] = next() as u8;
+            }
+            let _ = tnef_to_ics_at(&b, &MailPeople::default(), NOW);
+        }
+        // a property count of four billion, a length past the end, a property type no one knows
+        let huge_count = stream(&[(1, ATT_MAPI_PROPS, u32::MAX.to_le_bytes().to_vec())]);
+        assert_eq!(tnef_to_ics_at(&huge_count, &MailPeople::default(), NOW), Err("truncated TNEF"));
+        let mut past_end = stream(&[(1, ATT_SUBJECT, b"x\0".to_vec())]);
+        past_end[11..15].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(tnef_to_ics_at(&past_end, &MailPeople::default(), NOW).is_err());
+        let unknown = [&1u32.to_le_bytes()[..], &0x0abcu16.to_le_bytes(), &0x0001u16.to_le_bytes(), &[0; 8]].concat();
+        assert_eq!(tnef_to_ics_at(&stream(&[(1, ATT_MAPI_PROPS, unknown)]), &MailPeople::default(), NOW), Err("unknown TNEF property type"));
+        let rows = stream(&[(1, ATT_RECIP_TABLE, [&2u32.to_le_bytes()[..], &Props::default().bytes()].concat())]);
+        assert_eq!(tnef_to_ics_at(&rows, &MailPeople::default(), NOW), Err("truncated TNEF"));
+    }
+
+    /// The other repeat patterns Outlook writes ([MS-OXOCAL] 2.2.1.44.1), and patterns cut short.
+    #[test]
+    fn repeat_patterns() {
+        let start = ms("2026-12-14T09:00:00Z");
+        let midnight = minutes(ms("2026-12-14T00:00:00Z"));
+        let pattern = |freq: u16, ty: u16, period: u32, specific: &[u32], end_type: u32, count: u32, end: u32| {
+            let mut b = Vec::new();
+            for v in [0x3004u16, 0x3004, freq, ty, 0] {
+                b.extend(v.to_le_bytes());
+            }
+            for v in [0u32, period, 0].iter().chain(specific).chain(&[end_type, count, 1, 0, 0, midnight, end]) {
+                b.extend(v.to_le_bytes());
+            }
+            b
+        };
+        let never = (0x2023, 0, 0x5ae980df);
+        let rule = |freq, ty, period, specific: &[u32], (e, c, d): (u32, u32, u32)| recurrence(&pattern(freq, ty, period, specific, e, c, d), start, false).map(|r| r.0);
+        assert_eq!(rule(0x200a, 0, 2 * 1440, &[], never).as_deref(), Some("FREQ=DAILY;INTERVAL=2"));
+        assert_eq!(rule(0x200a, 1, 0, &[0], never).as_deref(), Some("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"), "every weekday");
+        assert_eq!(rule(0x200b, 1, 2, &[0b0100_0001], never).as_deref(), Some("FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,SA"));
+        assert_eq!(rule(0x200c, 2, 1, &[14], never).as_deref(), Some("FREQ=MONTHLY;BYMONTHDAY=14"));
+        assert_eq!(rule(0x200c, 2, 3, &[31], never).as_deref(), Some("FREQ=MONTHLY;INTERVAL=3;BYMONTHDAY=-1"));
+        assert_eq!(rule(0x200c, 3, 1, &[0b0010_0000, 5], never).as_deref(), Some("FREQ=MONTHLY;BYDAY=-1FR"), "the last Friday");
+        assert_eq!(rule(0x200d, 3, 12, &[0b0000_0010, 2], never).as_deref(), Some("FREQ=YEARLY;BYMONTH=12;BYDAY=2MO"));
+        assert_eq!(rule(0x200d, 2, 24, &[14], never).as_deref(), Some("FREQ=YEARLY;INTERVAL=2;BYMONTHDAY=14"));
+        // ending on a date: the end of that day, in UTC
+        let until = (0x2021, 0, minutes(ms("2027-01-31T00:00:00Z")));
+        assert_eq!(rule(0x200a, 0, 1440, &[], until).as_deref(), Some("FREQ=DAILY;UNTIL=20270131T235959Z"));
+        assert_eq!(recurrence(&pattern(0x200a, 0, 1440, &[], until.0, until.1, until.2), start, true).map(|r| r.0).as_deref(), Some("FREQ=DAILY;UNTIL=20270131"));
+        // a kind of pattern not read, and patterns cut short
+        assert_eq!(rule(0x2000, 0, 1, &[], never), None);
+        let full = pattern(0x200b, 1, 1, &[2], 0x2022, 3, 0);
+        for n in 0..full.len() {
+            assert_eq!(recurrence(&full[..n], start, false), None, "cut at {n}");
+        }
+        assert!(recurrence(&full, start, false).is_some());
+    }
+
+    /// The identifiers Exchange gives meetings, as their UID.
+    #[test]
+    fn uids_from_global_object_ids() {
+        assert_eq!(uid_from_goid(&vcal_goid("abc@example.test")), "abc@example.test");
+        assert_eq!(uid_from_goid(&[0xab, 0x01]), "AB01");
+        assert_eq!(guid_string(&guid_bytes(PSETID_MEETING)), PSETID_MEETING);
+    }
+}
