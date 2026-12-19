@@ -43,8 +43,8 @@ logic from `ui/src/` that doesn't need a browser (calendar drag, shortcuts, fuzz
 
 ## Conformance
 
-`compare.mjs` holds the Rust routes to the answers the earlier Node service gave the same requests, recorded in
-`adapters/http/conformance/recorded/`. Run it when you change how the core answers the UI:
+`compare.mjs` holds the routes to Brevduva's own reference answers, recorded in `adapters/http/conformance/recorded/`.
+Run it when you change how the core answers the UI:
 
 ```bash
 pnpm test:up
@@ -52,7 +52,7 @@ cargo build -p brevduva-http
 node adapters/http/conformance/compare.mjs
 ```
 
-[adapters/http/conformance/README.md](../adapters/http/conformance/README.md) explains what is recorded and why.
+[adapters/http/conformance/README.md](../adapters/http/conformance/README.md) explains what is recorded, why, and how to update the answers.
 
 ## Window checks
 

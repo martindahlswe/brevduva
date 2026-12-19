@@ -1,7 +1,7 @@
 // Step 10 fixtures for compare.mjs: throwaway PGP keys (openpgp.js) and S/MIME certificates (node-forge), and signed or
-// encrypted messages built with NCMail's secure/ code (copied into judge/). Made once (--record) and kept in
-// recorded/test-only-keys-and-mail.json, so every run gives the services the same keys and mail as the run that recorded NCMail's answers;
-// the certificates are valid for a hundred years. Test keys only: nothing in them belongs to anyone.
+// encrypted messages built with the judge's code (judge/). Made once and kept in recorded/test-only-keys-and-mail.json,
+// so every run gives the service the same keys and mail as the reference answers were recorded with; the certificates
+// are valid for a hundred years. Test keys only: nothing in them belongs to anyone.
 import { createRequire } from "node:module";
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -20,7 +20,7 @@ const stored = (pem, privPem) => ({ ...parseSmime([{ name: "x", data: Buffer.fro
 
 /** The fixtures: made fresh with `make`, else those kept in recorded/test-only-keys-and-mail.json. */
 export async function secureFixtures({ make = false } = {}) {
-  if (!make && !existsSync(FILE)) throw new Error(`${FILE} is missing: make it with --record`);
+  if (!make && !existsSync(FILE)) throw new Error(`${FILE} is missing: restore it from git (new keys would no longer match the reference answers)`);
   const kept = make ? await made() : JSON.parse(readFileSync(FILE, "utf8"));
   if (make) writeFileSync(FILE, `${JSON.stringify(kept, null, 1)}\n`);
   return { messages: kept.messages.map((m) => Buffer.from(m, "base64")), vars: kept.vars, judge: await judgeWith(kept.parties) };
@@ -148,7 +148,7 @@ async function made() {
   return { messages: messages.map((m) => m.toString("base64")), vars, parties };
 }
 
-/** The judge of what a service sent: read with NCMail's code (judge/) and every party's keys. */
+/** The judge of what the service sent: read with judge/ and every party's keys. */
 async function judgeWith(parties) {
   const pgpKey = async (armored, pw) => ({ ...(await parsePgp(Buffer.from(armored), pw)).keys[0], id: "x" });
   const pgpParties = {};
