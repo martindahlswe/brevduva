@@ -341,6 +341,61 @@ pub fn vtimezone(tzid: &str, year: i64) -> Option<Comp> {
     Some(out)
 }
 
+/// A year by which every zone has settled on the rules it keeps: the database lists no change of rules after it.
+const SETTLED: i16 = 2040;
+
+/// A VTIMEZONE for reading times in `tzid` from `year` on, when an object names the zone without describing it: like
+/// [`vtimezone`], but when the zone's rules change after `year` (the US moved its dates in 2007), each change is
+/// written out until the rules in force today take over, so a series from 2005 is read with the right offsets in 2026.
+pub fn history(tzid: &str, year: i64) -> Option<Comp> {
+    let tz = zone(tzid)?;
+    let y = year.clamp(1971, 9000) as i16;
+    if y >= SETTLED || is_utc(tzid) {
+        return vtimezone(tzid, year);
+    }
+    // the rules in force from SETTLED on, and the first year from which every year follows them
+    let last = changes(&tz, SETTLED, SETTLED + 6);
+    let rules = if last.len() == 12 { rule_for(&last, 0).zip(rule_for(&last, 1)) } else { None };
+    let follows = |from: i16| {
+        let list = changes(&tz, from, from + 1);
+        match rules {
+            Some((a, b)) => {
+                list.len() == 2
+                    && list.iter().zip([(a, &last[0]), (b, &last[1])]).all(|(c, (r, l))| r.matches(c) && c.before == l.before && c.after == l.after)
+            }
+            None => last.is_empty() && list.is_empty(),
+        }
+    };
+    if last.len() != 12 && !last.is_empty() {
+        return vtimezone(tzid, year);
+    }
+    let mut start = SETTLED;
+    while start > y && follows(start - 1) {
+        start -= 1;
+    }
+    if start == y {
+        return vtimezone(tzid, year);
+    }
+    let list = changes(&tz, y - 1, start);
+    let mut out = Comp::new("vtimezone");
+    out.props.push(Prop::new("tzid", super::escape(tzid)));
+    let first = list.first().map_or_else(|| tz.to_offset(year_start(y).unwrap_or_default()), |c| c.before);
+    out.comps.push(part(false, first, first, "", local(1970, 1, 1, 0, 0, 0)));
+    for c in &list {
+        let t = c.before.to_datetime(c.at);
+        out.comps.push(part(c.after.seconds() > c.before.seconds(), c.before, c.after, &c.name, local(t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second())));
+    }
+    // then today's rules, from the year they took over
+    if let Some((a, b)) = rules {
+        for (r, c) in [(a, &last[0]), (b, &last[1])] {
+            let mut p = part(c.after.seconds() > c.before.seconds(), c.before, c.after, &c.name, local(start, r.month, nth_day(start, r.month, r.nth, r.weekday), r.hour, r.minute, r.second));
+            p.props.push(Prop::new("rrule", format!("FREQ=YEARLY;BYMONTH={};BYDAY={}{}", r.month, r.nth, DAYS[r.weekday as usize])));
+            out.comps.push(p);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,5 +453,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A zone named from 2005 on, read in later years: each year with the rules then in force (the US moved its dates
+    /// in 2007, and a zone left DST behind in between).
+    #[test]
+    fn rules_that_changed_after_the_events_year() {
+        let at = |tzid: &str, from: i64, y: i64, m: i64, d: i64| {
+            let c = history(tzid, from).unwrap();
+            let text = format!("BEGIN:VCALENDAR\r\n{}\r\nEND:VCALENDAR", c.to_ics());
+            let tz = Rc::new(Tz::new(tzid, parse(&text).unwrap().comps[0].clone()));
+            Time::new(y, m, d, 12, 0, 0, false, Zone::Tz(tz)).utc_offset()
+        };
+        // 2008-03-12: daylight time under the 2007 rules (second Sunday of March), standard time before them
+        assert_eq!(at("America/New_York", 2005, 2008, 3, 12), -14400);
+        assert_eq!(at("America/New_York", 2005, 2006, 3, 15), -18000);
+        assert_eq!(at("America/New_York", 2005, 2005, 4, 15), -14400);
+        assert_eq!(at("America/New_York", 2005, 2026, 11, 3), -18000);
+        assert_eq!(at("America/New_York", 2005, 2026, 10, 30), -14400);
+        // a zone in the database whose DST ended (Turkey, 2016), and one whose rules have held since 1996
+        for (tzid, from) in [("Europe/Istanbul", 2010), ("America/Sao_Paulo", 2015), ("Europe/Stockholm", 2005), ("America/New_York", 2026)] {
+            let Some(tz) = zone(tzid) else { continue };
+            for y in [from, from + 3, from + 10, 2030] {
+                for (m, d) in [(1, 15), (3, 20), (4, 15), (7, 15), (10, 30), (11, 3)] {
+                    let want = Date::new(y as i16, m, d).unwrap().at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap().offset().seconds() as i64;
+                    assert_eq!(at(tzid, from, y, m as i64, d as i64), want, "{tzid} from {from}: {y}-{m}-{d}");
+                }
+            }
+        }
+        // the zone of a year whose rules are today's is written as it always was
+        assert_eq!(history("Europe/Stockholm", 2026).unwrap().to_ics(), vtimezone("Europe/Stockholm", 2026).unwrap().to_ics());
     }
 }
