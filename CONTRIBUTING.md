@@ -47,8 +47,9 @@ bash scripts/check-core.sh
 node src-tauri/stage.mjs --bundle   # when packaging changed
 ```
 
-When you change how the core answers the UI, also run the comparison with the answers NCMail's service gave the same
-requests (recorded in `adapters/http/conformance/recorded/`). It needs Docker for the test servers (`testing/`):
+When you change how the core answers the UI, also run the end-to-end checks of the routes against Brevduva's reference
+answers (`adapters/http/conformance/`, see its README for updating them). It needs Docker for the test servers
+(`testing/`):
 
 ```bash
 pnpm test:up

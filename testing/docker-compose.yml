@@ -1,6 +1,6 @@
+# Based on NCMail's testing/ (Apache-2.0).
 # Throwaway mail, calendar and contacts servers for the checks (adapters/http/conformance/compare.mjs and the Rust tests
 # that need a mail server). Everything lives in memory (tmpfs) on ports of its own, so it never touches real servers.
-# Taken from NCMail's testing/ (Apache-2.0), without its PostgreSQL.
 #   pnpm test:up     start      pnpm test:down   stop
 name: brevduva-test
 services:
