@@ -872,11 +872,12 @@ fn section(name: &str, raw: &[u8]) -> (String, Vec<u8>) {
         header.to_vec()
     } else if upper.starts_with("RFC822.TEXT") {
         body.to_vec()
-    } else if inner.is_empty() || inner == "1" && !upper.starts_with("BODY[1.") {
-        if inner == "1" { body.to_vec() } else { raw.to_vec() }
+    } else if inner.is_empty() {
+        raw.to_vec()
     } else if inner == "HEADER" {
         header.to_vec()
-    } else if inner == "TEXT" {
+    } else if inner == "TEXT" || inner == "1" {
+        // a message of one part: its part 1 is its text
         body.to_vec()
     } else if let Some(fields) = inner.strip_prefix("HEADER.FIELDS.NOT ").or_else(|| inner.strip_prefix("HEADER.FIELDS ")) {
         let names: Vec<String> = fields.trim_matches(['(', ')']).split_whitespace().map(|s| s.trim_matches('"').to_string()).collect();
