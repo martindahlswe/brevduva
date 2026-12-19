@@ -332,7 +332,11 @@ impl Session {
         if !self.has("COMPRESS=DEFLATE") || self.stream.compressed() {
             return Ok(());
         }
-        if self.run_status(CommandBody::Compress { algorithm: CompressionAlgorithm::Deflate }).await?.is_ok() {
+        // what comes right after the OK is compressed already: kept back from the client, for the inflater
+        self.stream.line_by_line(true);
+        let answer = self.run_status(CommandBody::Compress { algorithm: CompressionAlgorithm::Deflate }).await;
+        self.stream.line_by_line(false);
+        if answer?.is_ok() {
             self.stream.deflate();
         }
         Ok(())
@@ -717,6 +721,12 @@ pub struct Coded {
     pub error: ImapError,
 }
 
+impl From<ImapError> for Coded {
+    fn from(error: ImapError) -> Self {
+        Coded { code: String::new(), text: String::new(), error }
+    }
+}
+
 /// What ended an IDLE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IdleEnd {
@@ -774,6 +784,16 @@ impl Session {
                     None | Some(Event::DataReceived { .. }) => { end = IdleEnd::Changed; break; }
                     Some(Event::StatusReceived { status: Status::Bye(b) }) => {
                         return Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner()))));
+                    }
+                    // the server ended IDLE itself (its tagged answer came): no DONE, nothing more to wait for. What it
+                    // saw isn't known, so it is looked at as a change
+                    Some(Event::IdleRejected { handle: h, status }) if h == handle => {
+                        return match status {
+                            Status::Tagged(t) if t.body.kind == StatusKind::Ok => Ok(IdleEnd::Changed),
+                            Status::Tagged(t) => Err(refused(&t.body, "wait for new mail")),
+                            Status::Untagged(b) => Err(refused(&b, "wait for new mail")),
+                            Status::Bye(b) => Err(ImapError::Lost(format!("The {WHAT} closed the connection: {}", clean(b.text.inner())))),
+                        };
                     }
                     Some(_) => {}
                 },
@@ -1278,6 +1298,68 @@ mod tests {
         )
         .await;
         assert!(Session::open(&server(port)).await.is_ok());
+    }
+
+    /// The server's OK to COMPRESS and its first compressed bytes in one read: those bytes are inflated with the rest,
+    /// not read as text.
+    #[tokio::test]
+    async fn compressed_bytes_in_the_same_read_as_the_ok_are_kept() {
+        use flate2::{Compress, Compression, FlushCompress};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut io = BufReader::new(tcp);
+            io.get_mut().write_all(b"* OK [CAPABILITY IMAP4rev1] ready\r\n").await.unwrap();
+            let mut line = String::new();
+            io.read_line(&mut line).await.unwrap();
+            let tag = line.split(' ').next().unwrap().to_string();
+            io.get_mut().write_all(format!("{tag} OK [CAPABILITY IMAP4rev1 COMPRESS=DEFLATE] in\r\n").as_bytes()).await.unwrap();
+            line.clear();
+            io.read_line(&mut line).await.unwrap();
+            assert!(line.contains("COMPRESS DEFLATE"), "{line}");
+            let tag = line.split(' ').next().unwrap().to_string();
+            let mut first = Vec::with_capacity(256);
+            Compress::new(Compression::default(), false).compress_vec(b"* OK [ALERT] Maintenance tonight\r\n", &mut first, FlushCompress::Sync).unwrap();
+            let mut answer = format!("{tag} OK compressing\r\n").into_bytes();
+            answer.extend(first);
+            io.get_mut().write_all(&answer).await.unwrap();
+            // from here on both ways compressed (new blocks after the flushed ones)
+            let mut z = BufReader::new(crate::wire::Deflate::new(io.into_inner(), &[]));
+            line.clear();
+            z.read_line(&mut line).await.unwrap();
+            let tag = line.split(' ').next().unwrap().to_string();
+            z.get_mut().write_all(format!("{tag} OK done\r\n").as_bytes()).await.unwrap();
+            z.get_mut().flush().await.unwrap();
+        });
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        assert!(s.compressed());
+        tokio::time::timeout(std::time::Duration::from_secs(5), s.run(CommandBody::Noop)).await.expect("not stalled").unwrap();
+        assert_eq!(s.take_alerts(), vec!["Maintenance tonight".to_string()]);
+    }
+
+    /// A server that ends IDLE itself (its tagged OK, as on its own timeout) ends the wait at once: no DONE is sent
+    /// and the session goes on.
+    #[tokio::test]
+    async fn an_idle_the_server_ends_is_noticed() {
+        use crate::scripted::scripted;
+        let port = scripted(vec![
+            ("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"]),
+            ("IDLE", vec!["+ idling", "{tag} OK Idle timed out"]),
+            ("NOOP", vec!["{tag} OK done"]),
+        ])
+        .await;
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        let stop = tokio::sync::Notify::new();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(5), s.idle(std::time::Duration::from_secs(60), &stop)).await;
+        assert_eq!(end.expect("not left waiting").unwrap(), IdleEnd::Changed);
+        assert!(s.run(CommandBody::Noop).await.is_ok());
+        // refused after the go-ahead: an error, not a wait
+        let port = scripted(vec![("LOGIN", vec!["{tag} OK [CAPABILITY IMAP4rev1 IDLE] in"]), ("IDLE", vec!["+ idling", "{tag} NO no more"])]).await;
+        let mut s = Session::open(&crate::scripted::server(port)).await.unwrap();
+        let end = tokio::time::timeout(std::time::Duration::from_secs(5), s.idle(std::time::Duration::from_secs(60), &stop)).await;
+        assert!(matches!(end.expect("not left waiting"), Err(ImapError::Refused(_))));
     }
 
     /// An answer the parser can't read is passed over and the command goes on; a final answer it can't read still

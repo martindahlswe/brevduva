@@ -1,5 +1,5 @@
 //! Step 2's routes: accounts, identities, preferences, the server lookup and the Nextcloud address. Each one is a thin
-//! wrapper: read the request, call the core, answer as NCMail's service does.
+//! wrapper: read the request, call the core, answer in the JSON the page reads.
 
 use std::sync::Arc;
 
@@ -20,8 +20,8 @@ use crate::{App, error};
 
 type Shared = State<Arc<App>>;
 
-/// A JSON body; one that doesn't fit is a 400 "Invalid input", as zod's refusal in NCMail. A body has to say it is JSON
-/// (415 otherwise): a page elsewhere can send text/plain or a form to the app without asking first, but not JSON.
+/// A JSON body; one that doesn't fit is a 400 "Invalid input". A body has to say it is JSON (415 otherwise): a page
+/// elsewhere can send text/plain or a form to the app without asking first, but not JSON.
 pub(crate) struct Body<T>(T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
@@ -45,7 +45,7 @@ fn says_json(content_type: Option<&str>) -> bool {
     content_type.and_then(|t| t.split(';').next()).is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
 }
 
-/// The core's refusal as NCMail answers it.
+/// The core's refusal as the page reads it.
 fn fail(e: Error) -> Response {
     match e {
         Error::Invalid(issues) => {
@@ -405,7 +405,7 @@ pub(crate) struct SourceQuery {
 }
 
 /// A Content-Disposition for a name someone else chose: an ASCII fallback that can't break the header, and the exact
-/// name as RFC 5987 filename* (NCMail's contentDisposition).
+/// name as RFC 5987 filename*.
 fn content_disposition(kind: &str, filename: &str) -> String {
     let name: String = filename.replace(['\r', '\n'], " ");
     let name = name.trim();

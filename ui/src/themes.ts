@@ -1,5 +1,4 @@
 import { getPref, onPrefChange, type ThemeId } from "./prefs.ts";
-import { setNextcloudThemeOn } from "./theme.ts";
 import { desktop } from "./embed.ts";
 import { N_ } from "./i18n.ts";
 // the themes' CSS, one file each (themes/): the colour themes, what they share, then the desktop looks
@@ -10,9 +9,9 @@ import "./themes/kde.css";
 import "./themes/gnome.css";
 
 /**
- * The colour themes offered under Settings > Appearance and keyboard (their CSS is in themes/). "Automatic" is how
- * Mail always looked: Nextcloud's theme inside Nextcloud, otherwise the system's light or dark mode. The choice is kept in
- * this browser (like the list density) so it applies before the first paint.
+ * The colour themes offered under Settings > Appearance and keyboard (their CSS is in themes/). "Automatic" is the
+ * built-in look: a blue accent, light or dark as the system is set. The choice is kept in this browser (like the list
+ * density) so it applies before the first paint.
  */
 /**
  * `dark`: always dark. `followsSystem`: light or dark as the system is set (Automatic and the desktop looks), so a preview
@@ -70,7 +69,6 @@ export function installTheme() {
     current = id;
     const root = document.documentElement;
     if (id === "auto") delete root.dataset.ncmailTheme; else root.dataset.ncmailTheme = id;
-    setNextcloudThemeOn(id === "auto");
     // the desktop app: the native window goes with the theme of its system (macOS: inset title bar and translucent
     // sidebar; GNOME: the header as the title bar). KDE windows keep their title bar, which KWin draws.
     const platform = desktop?.native?.platform;

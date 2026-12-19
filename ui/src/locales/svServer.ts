@@ -105,6 +105,7 @@ export const EXACT: Record<string, string> = {
   "That folder belongs to another account.": "Den mappen tillhör ett annat konto.",
   "That folder does not exist.": "Den mappen finns inte.",
   "That folder name is not allowed.": "Det mappnamnet är inte tillåtet.",
+  "Brevduva has a message here without a valid number on the mail server, so nothing was done with it. Sync the folder and try again.": "Brevduva har ett meddelande här utan giltigt nummer på e-postservern, så inget gjordes med det. Synkronisera mappen och försök igen.",
   "That name is reserved for the Inbox.": "Det namnet är reserverat för Inkorgen.",
   "That name is too long.": "Det namnet är för långt.",
   "Choose another name.": "Välj ett annat namn.",
@@ -487,6 +488,8 @@ export const PATTERNS: [RegExp, string][] = [
   // ---- a folder renumbered on the server (core/mail mailbox.rs check_uids)
   [/^The folder "(.+)" was renumbered on the mail server \(its UIDVALIDITY changed\), so the messages Brevduva knows there may now be others\. Nothing was changed\. The folder is being brought up to date; try again in a moment\.$/,
     'Mappen "$1" har numrerats om på e-postservern (dess UIDVALIDITY ändrades), så meddelandena Brevduva känner till där kan nu vara andra. Inget ändrades. Mappen uppdateras; försök igen om en stund.'],
+  // ---- a folder name or message number that can't be sent (core/mail mailbox.rs)
+  [/^The folder name "(.*)" can't be sent to the mail server\. Nothing was changed\.$/, 'Mappnamnet "$1" kan inte skickas till e-postservern. Inget ändrades.'],
   // ---- keys (core/src/keys.rs import)
   [/^Your copy of the key for (.+) is now marked as revoked and will not be used\.$/, "Din kopia av nyckeln för $1 är nu markerad som återkallad och används inte."],
   ...perServer("The {S} address \"(.+)\" could not be found\\.", "Adressen till {s} \"$1\" kunde inte hittas."),
