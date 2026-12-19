@@ -27,8 +27,10 @@ pub mod parts;
 pub mod sanitize;
 pub mod signature;
 pub mod smtp;
-#[cfg(test)]
-mod scripted;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake_imap;
+#[cfg(any(test, feature = "test-support"))]
+pub mod scripted;
 mod special_use;
 mod special_use_names;
 mod tls;
