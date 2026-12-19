@@ -1,6 +1,6 @@
 //! What the page remembered under Electron: its localStorage (theme, layout, last folder, reader settings), which Chromium
 //! keeps in the profile in the data folder (`Local Storage/leveldb`). A new webview starts with none of it, so the
-//! entries are read once here and handed to the page on its first load (docs/rust-tauri-plan.md, "Moving people over
+//! entries are read once here and handed to the page on its first load (docs/history/rust-tauri-plan.md, "Moving people over
 //! from Electron", item 4). The page's own copy wins where it already has a key.
 //!
 //! Chromium's layout: one LevelDB database for every origin. An entry's key is `_` + origin + `\0` + the page's key, and

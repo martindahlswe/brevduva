@@ -34,7 +34,7 @@ function dtf(opts: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
 }
 
 // ---- the same words in every engine. Chromium (Electron) and WebKit (the Tauri app on a Mac) bring their own date data,
-// and three shapes come out differently in English; these give Chromium's in both (docs/webview-spike.md, finding 16). ----
+// and three shapes come out differently in English; these give Chromium's in both (docs/history/webview-spike.md, finding 16). ----
 
 /** A date with a time: "Dec 9, 2026, 2:05 PM", where WebKit says "Dec 9, 2026 at 2:05 PM". */
 const joinComma = (f: Intl.DateTimeFormat, d: Date) =>

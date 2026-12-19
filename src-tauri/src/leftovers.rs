@@ -1,5 +1,5 @@
 //! Electron's leftovers in the data folder: Chromium's profile (caches, cookies, `Local Storage` and so on), which the
-//! Tauri app has no use for once it has taken over (docs/rust-tauri-plan.md, "Moving people over from Electron", item
+//! Tauri app has no use for once it has taken over (docs/history/rust-tauri-plan.md, "Moving people over from Electron", item
 //! 5). They go after the second start whose mail service came up: by then the page has taken over what it remembered
 //! under Electron (pagestore.rs) on a start before.
 //!

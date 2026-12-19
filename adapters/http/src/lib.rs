@@ -1,5 +1,5 @@
 //! The core behind the routes NCMail's service has (`/api/...`): the same paths, JSON and event stream, so the page
-//! doesn't change while the service underneath does (phase 2, docs/rust-tauri-plan.md). On loopback, for one person:
+//! doesn't change while the service underneath does (phase 2, docs/history/rust-tauri-plan.md). On loopback, for one person:
 //! every request has to carry the app's token.
 //!
 //! So far: the health check, who is asking (`/api/auth/me`) and the live updates (`/api/events`) (step 1); accounts,
