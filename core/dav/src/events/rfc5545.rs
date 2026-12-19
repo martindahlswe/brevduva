@@ -243,8 +243,8 @@ fn all_day_series_leave_out_dates() {
 }
 
 /// Where ical.js 2.2.1 (which Nextcloud's web calendar uses, and this code follows step by step) gives other dates than
-/// RFC 5545 lists, and this code still does as ical.js: (what, DTSTART, lines, the dates the RFC gives, the dates
-/// ical.js and this code give). A case brought in line with the RFC moves to `CASES`.
+/// RFC 5545 lists: (what, DTSTART, lines, the dates the RFC gives, the dates ical.js and this code give). These are the
+/// days to show with a Nextcloud connected; without one, the RFC's.
 type Differs = (&'static str, &'static str, &'static str, &'static [&'static str], &'static [&'static str]);
 
 const ICAL_JS_DIFFERS: &[Differs] = &[
@@ -258,8 +258,8 @@ const ICAL_JS_DIFFERS: &[Differs] = &[
     ("RDATE alone", "19970902", "RDATE:19970904T090000Z,19970907T090000Z", &["19970902", "19970904", "19970907"], &["19970904", "19970907"]),
 ];
 
-// The user chose on 2026-12-19 to follow RFC 5545 and Nextcloud's server (sabre/vobject) rather than its web calendar
-// (ical.js): what is left here still does as ical.js does, until it is brought in line.
+// The user chose on 2026-12-19: with a Nextcloud connected, the same days as Nextcloud's web calendar (ical.js), not its
+// server (sabre/vobject); without one, RFC 5545.
 #[test]
 fn where_ical_js_differs_from_the_rfc_the_calendar_shows_what_nextcloud_shows() {
     for (what, start, lines, rfc, ical_js) in ICAL_JS_DIFFERS {
