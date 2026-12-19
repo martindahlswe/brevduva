@@ -164,8 +164,8 @@ jobs:
         shell: bash
         run: bash src-tauri/checks/bundle-contents.sh
       # the ci profile: release optimisation without LTO, whose link step made this step 10 to 18 minutes long
-      - name: The shell's tests, and the core's (phase 2)
-        run: cargo test --profile ci -p brevduva -p brevduva-store -p brevduva-core -p brevduva-http -p brevduva-mail -p brevduva-nextcloud
+      - name: The tests of every crate in the workspace
+        run: cargo test --profile ci --workspace
       - name: The core has no HTTP, Tauri or UI dependencies
         if: runner.os == 'Linux'
         run: bash scripts/check-core.sh
