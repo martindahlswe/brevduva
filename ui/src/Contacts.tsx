@@ -1,4 +1,5 @@
 import { Resizer } from "./Resizer.tsx";
+import { latestOnly } from "./debounce.ts";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useHints } from "./commands.ts";
 import { isMac, withHint } from "./shortcuts.ts";
@@ -146,12 +147,15 @@ export function ContactsApp({ navOpen, onCloseNav, onManage, onCompose, tools }:
     return () => window.removeEventListener("focus", again);
   }, [loadCards]);
 
+  // the answer for a contact opened before the last one is let go: only the newest shows
+  const [cardAsk] = useState(latestOnly);
   const openCard = useCallback(async (id: string | null) => {
+    const n = cardAsk.start();
     setSelectedId(id);
     if (!id) { setCard(null); return; }
-    try { const c = await api<Card>(`/addressbook/card?id=${encodeURIComponent(id)}`); setCard((cur) => (id === c.id ? c : cur)); }
-    catch (e: any) { setCard(null); toast({ kind: "error", message: e.message }); }
-  }, [toast]);
+    try { const c = await api<Card>(`/addressbook/card?id=${encodeURIComponent(id)}`); if (cardAsk.isLatest(n)) setCard(c); }
+    catch (e: any) { if (cardAsk.isLatest(n)) { setCard(null); toast({ kind: "error", message: e.message }); } }
+  }, [toast, cardAsk]);
 
   // each address book's groups: the names in its cards' CATEGORIES (and new ones with no one in them yet), and Apple's group cards
   const groupsByBook = useMemo(() => {
