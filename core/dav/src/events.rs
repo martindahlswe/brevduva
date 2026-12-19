@@ -2638,3 +2638,7 @@ mod limit_tests {
         assert!(objs[0].1.contains("TZID:B") && !objs[0].1.contains("TZID:A\r\n"));
     }
 }
+
+/// The repeat rule examples of RFC 5545 (section 3.8.5.3), with the dates the RFC lists.
+#[cfg(test)]
+mod rfc5545;
