@@ -744,7 +744,7 @@ impl Core {
             None => {
                 // neither said nor found: Drafts is brought in and it's looked for there, so the next save can replace it
                 let _ = self.sync_folder(&fid.to_string()).await;
-                self.read(move |c| c.query_row("select uid from messages where folder_id = ?1 and message_id = ?2 order by uid desc limit 1", params![fid, message_id], |r| r.get(0)).optional())
+                self.read(move |c| c.query_row("select uid from messages where folder_id = ?1 and message_id = ?2 and uid > 0 order by uid desc limit 1", params![fid, message_id], |r| r.get(0)).optional())
                     .await?
             }
         };
