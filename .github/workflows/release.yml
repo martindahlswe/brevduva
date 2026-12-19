@@ -2,10 +2,10 @@ name: Release
 
 # Push a tag like v0.6.3 on a commit on main (see CONTRIBUTING.md); a tag on any other commit stops the run. This
 # creates a DRAFT GitHub release with the packages for macOS, Linux and Windows attached; a maintainer publishes it.
-# From 0.12 the packages are the Tauri app's (docs/releasing-tauri.md): each system's under the names Electron
+# From 0.12 the packages are the Tauri app's (docs/releasing.md): each system's under the names Electron
 # Brevduva 0.11's updater looks for, signed for Tauri's updater with the release key (the TAURI_SIGNING_PRIVATE_KEY and
 # TAURI_SIGNING_PRIVATE_KEY_PASSWORD secrets; its public half is src-tauri/updater.pub), and latest.json for it.
-# The jobs that sign wait in the "release" environment for the maintainer's approval (docs/releasing-tauri.md).
+# The jobs that sign wait in the "release" environment for the maintainer's approval (docs/releasing.md).
 
 on:
   push:
@@ -53,7 +53,7 @@ jobs:
             echo "Brevduva ${v}: see the [changelog](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/CHANGELOG.md)."
             echo
             echo "Download the package for your system below."
-            # the Tauri build isn't signed with a Developer ID yet (docs/rust-tauri-plan.md)
+            # the Tauri build isn't signed with a Developer ID yet (docs/history/rust-tauri-plan.md)
             echo
             echo "The macOS app is not notarized yet: open it with right-click > Open the first time."
           } > notes.md
@@ -91,7 +91,7 @@ jobs:
           # whether it is set, not the key itself
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
-          test "$HAS_SIGNING_KEY" = true || { echo "::error::no TAURI_SIGNING_PRIVATE_KEY secret (docs/releasing-tauri.md)"; exit 1; }
+          test "$HAS_SIGNING_KEY" = true || { echo "::error::no TAURI_SIGNING_PRIVATE_KEY secret (docs/releasing.md)"; exit 1; }
           test -s src-tauri/updater.pub || { echo "::error::no src-tauri/updater.pub"; exit 1; }
       - name: Linux packages Tauri builds with
         if: runner.os == 'Linux'
@@ -172,7 +172,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v="${GITHUB_REF_NAME#v}"
-          # docs/releasing-tauri.md lists them: 11
+          # docs/releasing.md lists them: 11
           expected=(
             "Brevduva-${v}-arm64-mac.zip" "Brevduva-${v}-arm64-mac.dmg"
             "Brevduva-${v}-arm64-mac.app.tar.gz" "Brevduva-${v}-arm64-mac.app.tar.gz.sig"

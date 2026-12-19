@@ -1,4 +1,4 @@
-# Brevduva's Rust workspace (docs/rust-tauri-plan.md, "Repository layout"). The core/ crates know nothing about HTTP,
+# Brevduva's Rust workspace (docs/architecture.md). The core/ crates know nothing about HTTP,
 # Tauri or the UI (scripts/check-core.sh); only adapters/ and src-tauri/ do.
 [workspace]
 resolver = "3"
@@ -37,7 +37,7 @@ brevduva-core = { path = "core" }
 brevduva-http = { path = "adapters/http" }
 brevduva-tauri-adapter = { path = "adapters/tauri" }
 
-# phase 2 (docs/rust-tauri-plan.md): SQLite compiled in (bundled), so every system runs the same SQLite
+# phase 2 (docs/history/rust-tauri-plan.md): SQLite compiled in (bundled), so every system runs the same SQLite
 rusqlite = { version = "0.37", features = ["bundled", "collation", "functions"] }
 # folding accents for the "text" collation (already in the build through url)
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }

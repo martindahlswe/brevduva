@@ -1,4 +1,4 @@
-// Where a dropped file's time goes (docs/webview-spike.md, finding 14): making the files, a drop event carrying them
+// Where a dropped file's time goes (docs/history/webview-spike.md, finding 14): making the files, a drop event carrying them
 // with no handler, and the upload itself (XMLHttpRequest with FormData, as uploadFile() in the page does), one 2 MB file
 // and three at once. Run in both shells: node checks/bench-heavy.mjs <dir> 1 upload-probe.js
 (async () => {
