@@ -46,6 +46,9 @@ pub fn sharing_modes(children: &[String]) -> (bool, bool) {
 /// The sharees in a PROPFIND answer's `invite` property (its `user` elements), and the publish-url.
 pub fn sharing_of(body: &str, base: &str) -> Sharing {
     let mut out = Sharing::default();
+    // a published calendar's invite also lists its owner (Nextcloud keeps the public link as a share of the owner's):
+    // not someone it's shared with
+    let owner = owner_of(base);
     let Ok(doc) = roxmltree::Document::parse_with_options(body, roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() }) else { return out };
     let named = |n: &roxmltree::Node, name: &str| n.is_element() && n.tag_name().name() == name;
     let text = |n: roxmltree::Node| n.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect::<String>().trim().to_string();
@@ -67,7 +70,7 @@ pub fn sharing_of(body: &str, base: &str) -> Sharing {
                 "invite" => {
                     for u in p.children().filter(|n| named(n, "user")) {
                         let href = u.children().find(|n| named(n, "href")).map(text).unwrap_or_default();
-                        if !href.starts_with("principal:") {
+                        if !href.starts_with("principal:") || owner.as_deref() == Some(href.as_str()) {
                             continue;
                         }
                         let name = u.children().find(|n| named(n, "common-name")).map(text).filter(|s| !s.is_empty()).unwrap_or_else(|| short_name(&href));
@@ -80,6 +83,15 @@ pub fn sharing_of(body: &str, base: &str) -> Sharing {
         }
     }
     out
+}
+
+/// The owner of the calendar at `url` (…/calendars/{user}/{calendar}/) as an invite names them:
+/// "principal:principals/users/{user}".
+fn owner_of(url: &str) -> Option<String> {
+    let path = url::Url::parse(url).ok()?.path().to_string();
+    let (_, rest) = path.rsplit_once("/calendars/")?;
+    let user = rest.split('/').next().filter(|u| !u.is_empty())?;
+    Some(format!("principal:principals/users/{}", crate::client::decode_component(user)))
 }
 
 /// "principal:principals/users/bob" -> "bob".
@@ -202,6 +214,7 @@ mod tests {
    <oc:invite>
     <oc:user><d:href>principal:principals/users/bob</d:href><oc:common-name>Bob Berg</oc:common-name><oc:invite-accepted/><oc:access><oc:read-write/></oc:access></oc:user>
     <oc:user><d:href>principal:principals/groups/staff</d:href><oc:invite-accepted/><oc:access><oc:read/></oc:access></oc:user>
+    <oc:user><d:href>principal:principals/users/me</d:href><oc:common-name>Me Myself</oc:common-name><oc:invite-accepted/><oc:access><oc:read-write/></oc:access></oc:user>
    </oc:invite>
    <cs:publish-url><d:href>https://cloud.example.com/remote.php/dav/public-calendars/AbCdEf</d:href></cs:publish-url>
    <cs:allowed-sharing-modes><cs:can-be-shared/><cs:can-be-published/></cs:allowed-sharing-modes>
@@ -221,6 +234,11 @@ mod tests {
                 Sharee { href: "principal:principals/groups/staff".into(), name: "staff".into(), write: false },
             ]
         );
+        // the owner, listed by Nextcloud once the calendar is published, is not among the people it's shared with;
+        // the same user on another calendar's list is
+        let theirs = sharing_of(ANSWER, "https://cloud.example.com/remote.php/dav/calendars/bob/home/");
+        assert!(theirs.sharees.iter().any(|s| s.href == "principal:principals/users/me"));
+        assert_eq!(owner_of("https://c.example/remote.php/dav/calendars/anna%40example.com/work/").as_deref(), Some("principal:principals/users/anna@example.com"));
         // a server without sharing: nothing offered
         let none = sharing_of(r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/c/</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"#, "https://x.example/c/");
         assert_eq!(none, Sharing::default());
