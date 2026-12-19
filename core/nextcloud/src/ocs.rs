@@ -77,6 +77,14 @@ pub fn first<'a>(vs: &[&'a Value]) -> &'a Value {
     vs.iter().find(|v| !v.is_null()).copied().unwrap_or(&Value::Null)
 }
 
+/// The web link of a Talk conversation. With /index.php in it, as Talk makes its own links: a Nextcloud without pretty
+/// addresses (no rewrite rules, common on shared hosting) has no page at /call/{token}, and every Nextcloud has this one.
+pub fn talk_link(base: &str, token: &str) -> String {
+    let base = base.trim_end_matches('/');
+    let base = base.strip_suffix("/index.php").unwrap_or(base);
+    format!("{base}/index.php/call/{}", enc(token))
+}
+
 /// A Talk conversation as the meeting panel shows it (NCMail's `meetingOf`).
 pub fn meeting_of(l: &Link, r: &Value) -> Value {
     let token = js_string(&r["token"]);
@@ -84,7 +92,7 @@ pub fn meeting_of(l: &Link, r: &Value) -> Value {
     json!({
         "token": token,
         "name": js_string(first(&[&r["displayName"], &r["name"], &r["token"]])),
-        "url": format!("{}/call/{}", l.base, js_string(&r["token"])),
+        "url": talk_link(&l.base, &token),
         "public": r["type"] == json!(3),
         "hasPassword": truthy(&r["hasPassword"]),
         "lobby": r["lobbyState"] == json!(1),
@@ -154,6 +162,15 @@ pub async fn put_card(l: &Link, book: &str, uid: &str, vcf: &str) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn talk_links_go_through_index_php() {
+        assert_eq!(talk_link("https://cloud.example.org", "abcd1234"), "https://cloud.example.org/index.php/call/abcd1234");
+        assert_eq!(talk_link("https://example.org/nc/", "abcd1234"), "https://example.org/nc/index.php/call/abcd1234");
+        assert_eq!(talk_link("https://example.org/nc/index.php", "abcd1234"), "https://example.org/nc/index.php/call/abcd1234");
+        let l = Link { base: "https://cloud.example.org".into(), username: "u".into(), password: "p".into() };
+        assert_eq!(meeting_of(&l, &json!({ "token": "abcd1234" }))["url"], "https://cloud.example.org/index.php/call/abcd1234");
+    }
 
     #[test]
     fn a_card_stays_in_its_book() {

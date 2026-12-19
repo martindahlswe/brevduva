@@ -25388,7 +25388,7 @@
      "name": "Planering",
      "public": true,
      "token": "meet0001",
-     "url": "http://(nextcloud)/call/meet0001"
+     "url": "http://(nextcloud)/index.php/call/meet0001"
     },
     "status": 200
    },
@@ -25403,7 +25403,7 @@
      "name": "Intern",
      "public": false,
      "token": "meet0002",
-     "url": "http://(nextcloud)/call/meet0002"
+     "url": "http://(nextcloud)/index.php/call/meet0002"
     },
     "status": 200
    },
@@ -25422,7 +25422,7 @@
      "name": "Planering",
      "public": true,
      "token": "meet0001",
-     "url": "http://(nextcloud)/call/meet0001"
+     "url": "http://(nextcloud)/index.php/call/meet0001"
     },
     "status": 200
    },
@@ -25472,7 +25472,7 @@
      "name": "Planering",
      "public": false,
      "token": "meet0001",
-     "url": "http://(nextcloud)/call/meet0001"
+     "url": "http://(nextcloud)/index.php/call/meet0001"
     },
     "status": 200
    },
@@ -25501,7 +25501,7 @@
      "name": "Planering",
      "public": true,
      "token": "meet0001",
-     "url": "http://(nextcloud)/call/meet0001"
+     "url": "http://(nextcloud)/index.php/call/meet0001"
     },
     "status": 200
    },
@@ -25639,7 +25639,7 @@
     "body": {
      "conversation": "Allmänt",
      "ok": true,
-     "url": "http://(nextcloud)/call/gen12345#message_59"
+     "url": "http://(nextcloud)/index.php/call/gen12345#message_59"
     },
     "status": 200
    },
@@ -25661,7 +25661,7 @@
     "body": {
      "conversation": "Teamet",
      "ok": true,
-     "url": "http://(nextcloud)/call/team5678#message_60"
+     "url": "http://(nextcloud)/index.php/call/team5678#message_60"
     },
     "status": 200
    },

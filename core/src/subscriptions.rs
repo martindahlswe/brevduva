@@ -106,7 +106,7 @@ async fn fetch(url: &str) -> Result<String, Error> {
         }
         buf.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok(brevduva_dav::client::text_of(&buf))
 }
 
 /// A feed's events as calendar objects: (address, ETag, iCalendar).
