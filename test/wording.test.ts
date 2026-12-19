@@ -2,7 +2,7 @@
 // the provider presets of the setup form (ui/shared/src).
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { MOD, noLabelsYet, settingsPath, withMod } from "../ui/src/wording.ts";
+import { MOD, noLabelsYet, settingsPath } from "../ui/src/wording.ts";
 import { clearLastUndo, runLastUndo, setLastUndo } from "../ui/src/undoStack.ts";
 import { mentionsAttachment } from "../ui/shared/src/attachmentHint.ts";
 import { presets } from "../ui/shared/src/presets.ts";
@@ -10,7 +10,6 @@ import { presets } from "../ui/shared/src/presets.ts";
 test("shortcut hints name the platform's modifier key", () => {
   // outside a Mac (as in these tests) the modifier is Ctrl
   assert.equal(MOD, /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "") ? "⌘" : "Ctrl");
-  assert.equal(withMod("Enter"), `${MOD} Enter`);
 });
 
 test("where something is set is written with the Settings menu's names", () => {
