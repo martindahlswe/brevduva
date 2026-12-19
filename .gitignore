@@ -1,9 +1,32 @@
+# dependencies
 node_modules/
-# build output
-dist/
-stage/
-resources/
-release/
-.DS_Store
-# the Cargo workspace's build output
+
+# build output (src-tauri/.gitignore has the shell's own)
 target/
+/ui/dist/
+/resources/
+/release/
+# left by 0.11 and 0.12 builds: nothing writes these any more, and they can be deleted
+/dist/
+/stage/
+/src-tauri/legacy/
+
+# test and coverage output
+coverage/
+*.profraw
+*.log
+
+# secrets and local settings, which must never be committed (the release key lives outside the repository)
+.env
+.env.*
+*.key
+
+# editors and systems
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Claude Code's worktrees
+/.claude/worktrees/
