@@ -17,9 +17,9 @@ import { FloatWindow, inFloat } from "./FloatWindow.tsx";
 import { useIntegrations } from "./integrations.ts";
 import { CopyPassword, MeetingCard, MeetingOptions, MeetingOptionsLoading, newPassword, notesOnly, passwordIn, placeOnly, talkToken, useAskAboutConversation, useCopy, useMeetingInfo, withMeeting, type MeetingInfo, type MeetingOpts } from "./TalkMeeting.tsx";
 import "./calendar.css";
-import { REMINDERS } from "./CalendarSettings.tsx";
+import { HOUR, REMINDERS, type CalEvent, addDays, atWall, endOf, fmtSince, hm, isZone, layoutDay, myZone, parseDay, rangeOf, reminderText, repeatText, sameDay, sod, sow, startOf, titleOf, wallIn, whenText, ymd, zoneList, type View } from "./calendarDates.ts";
 import { refreshSubscription, renameSubscription, subscribe, unsubscribe, unsubscribeQuestion } from "./Subscriptions.tsx";
-import { fmtDayRange, fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange, fmtWeekday, fmtWith } from "./format.ts";
+import { fmtDayShort, fmtHour, fmtLongDay, fmtMonth, fmtTime, fmtTimeRange, fmtWeekday, fmtWith } from "./format.ts";
 import { FreeBusy } from "./FreeBusy.tsx";
 import { RepeatDialog } from "./CalendarRepeat.tsx";
 import { defaultForm, describeRule, parseRule, simpleOf, toRule, type RepeatForm } from "./repeat.ts";
@@ -37,105 +37,14 @@ import { TimePicker } from "./TimePicker.tsx";
 
 /** `nextcloudId`: the connection a calendar on a connected Nextcloud is reached through, else null. */
 export interface CalInfo { id: string; name: string; color: string; enabled: boolean; readOnly: boolean; account: string; nextcloudId?: string | null; subscription?: boolean; canShare?: boolean; canPublish?: boolean }
-export interface CalEvent {
-  id: string; calendarId: string; color: string; readOnly: boolean; uid: string; recurrenceId: string;
-  title: string; start: string; end: string; allDay: boolean; location: string; description: string; status: string;
-  recurring: boolean; repeat: string; organizer: string; attendees: { email: string; name: string; status: string }[];
-  /** the zone its times are written in: an IANA name, "UTC", or "" (all-day, or no zone) */
-  timeZone: string;
-  /** its reminder, in minutes before the start (negative: after); null without one */
-  reminder: number | null;
-  /** your answer when you are invited (not the organizer); null otherwise */
-  myStatus: string | null;
-  /** the series' repeat rule (RRULE) as written; "" without one */
-  rrule?: string;
-  /** you organize it (one of your addresses is its organizer) */
-  isOrganizer?: boolean;
-}
-type View = "day" | "week" | "month" | "year" | "agenda";
+export type { CalEvent };
 /** A calendar whose server could not be reached: it is shown from its copy, made at syncedAt. */
 interface CalError { calendarId: string; error: string; syncedAt: string | null }
 type Repeat = "none" | "daily" | "weekly" | "monthly" | "yearly";
 /** Which occurrences of a series a change or delete is for. */
 type Scope = "occurrence" | "following" | "series";
 
-// ---- dates (local time; all-day events are plain dates) ----
-const sod = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
-const sow = (d: Date) => addDays(sod(d), -((d.getDay() + 6) % 7)); // weeks start on Monday
-const pad = (n: number) => String(n).padStart(2, "0");
-const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const parseDay = (s: string) => { const [y, m, d] = s.slice(0, 10).split("-").map(Number); return new Date(y!, m! - 1, d!); };
-const startOf = (e: CalEvent) => (e.allDay ? parseDay(e.start) : new Date(e.start));
-const endOf = (e: CalEvent) => (e.allDay ? parseDay(e.end) : new Date(e.end));
-// ---- time zones (new events are written in yours; an event keeps its own) ----
-const myZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
-const zoneList = (): string[] => { try { return (Intl as unknown as { supportedValuesOf(k: string): string[] }).supportedValuesOf("timeZone"); } catch { return []; } };
-const isZone = (tz: string) => { try { new Intl.DateTimeFormat("en", { timeZone: tz }); return true; } catch { return false; } };
-/** The date (YYYY-MM-DD) and time (HH:MM) a moment shows on a clock in a time zone. */
-function wallIn(d: Date, tz: string): { date: string; time: string } {
-  if (tz === myZone() || !isZone(tz)) return { date: ymd(d), time: hm(d) };
-  const p: Record<string, string> = {};
-  for (const x of new Intl.DateTimeFormat("en-US", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(d)) p[x.type] = x.value;
-  return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
-}
-/** The moment a date and time on a clock in a time zone stand for. */
-function atWall(date: string, time: string, tz: string): Date {
-  if (tz === myZone() || !isZone(tz)) return new Date(`${date}T${time}`);
-  const [y, mo, d] = date.split("-").map(Number), [h, mi] = time.split(":").map(Number);
-  const want = Date.UTC(y!, mo! - 1, d!, h!, mi!);
-  let at = want;
-  for (let i = 0; i < 3; i++) { // the zone's offset at that moment, found by looking (twice is enough but at a change)
-    const w = wallIn(new Date(at), tz), [wy, wmo, wd] = w.date.split("-").map(Number), [wh, wmi] = w.time.split(":").map(Number);
-    const diff = want - Date.UTC(wy!, wmo! - 1, wd!, wh!, wmi!);
-    if (!diff) break;
-    at += diff;
-  }
-  return new Date(at);
-}
-/** "15 minutes before" and the like. */
-function reminderText(m: number): string {
-  const known = REMINDERS.find((r) => r.value === m);
-  if (known) return t(known.label);
-  const a = Math.abs(m);
-  if (m < 0) return a % 1440 === 0 ? tn("{count} day after the start", "{count} days after the start", a / 1440) : a % 60 === 0 ? tn("{count} hour after the start", "{count} hours after the start", a / 60) : tn("{count} minute after the start", "{count} minutes after the start", a);
-  return a % 1440 === 0 ? tn("{count} day before", "{count} days before", a / 1440) : a % 60 === 0 ? tn("{count} hour before", "{count} hours before", a / 60) : tn("{count} minute before", "{count} minutes before", a);
-}
-const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-
-function rangeOf(view: View, anchor: Date): [Date, Date] {
-  if (view === "day") return [sod(anchor), addDays(anchor, 1)];
-  if (view === "week") return [sow(anchor), addDays(sow(anchor), 7)];
-  if (view === "month") { const first = sow(new Date(anchor.getFullYear(), anchor.getMonth(), 1)); return [first, addDays(first, 42)]; }
-  if (view === "year") return [new Date(anchor.getFullYear(), 0, 1), new Date(anchor.getFullYear() + 1, 0, 1)];
-  return [sod(anchor), addDays(anchor, 30)];
-}
-function titleOf(view: View, anchor: Date): string {
-  if (view === "day") return fmtLongDay(anchor);
-  if (view === "month") return fmtMonth(anchor);
-  if (view === "year") return String(anchor.getFullYear());
-  const [a, b] = rangeOf(view, anchor), last = addDays(b, -1);
-  return fmtDayRange(a, last);
-}
-function whenText(e: CalEvent): string {
-  const s = startOf(e), en = endOf(e);
-  if (e.allDay) {
-    const last = addDays(en, -1);
-    return sameDay(s, last) ? t("{day} · all day", { day: fmtLongDay(s) }) : `${fmtLongDay(s)} – ${fmtLongDay(last)}`;
-  }
-  return sameDay(s, en) ? `${fmtLongDay(s)}, ${fmtTimeRange(s, en)}` : `${fmtLongDay(s)} ${fmtTime(s)} – ${fmtLongDay(en)} ${fmtTime(en)}`;
-}
-/** When a copy was made, as people say it: "10:42", "yesterday 18:05", "3 Dec 09:12". */
-function fmtSince(iso: string): string {
-  const d = new Date(iso), now = new Date();
-  if (sameDay(d, now)) return fmtTime(d);
-  if (sameDay(d, addDays(now, -1))) return t("yesterday {time}", { time: fmtTime(d) });
-  return `${fmtShortDate(d)} ${fmtTime(d)}`;
-}
-const REPEAT_TEXT: Record<string, string> = { daily: N_("Every day"), weekly: N_("Every week"), monthly: N_("Every month"), yearly: N_("Every year"), custom: N_("Repeats") };
-/** How an event repeats, in words: "Every week", "Every 2 weeks on Monday and Wednesday", "Custom repeat". */
-const repeatText = (e: CalEvent) => (e.repeat === "custom" ? describeRule(e.rrule ?? "", startOf(e)) : t(REPEAT_TEXT[e.repeat] ?? "Repeats"));
+// dates, time zones, the views' ranges and an event's time and repeat in words: calendarDates.ts
 const STATUS_TEXT: Record<string, string> = { ACCEPTED: N_("Going"), DECLINED: N_("Not going"), TENTATIVE: N_("Maybe"), "NEEDS-ACTION": N_("No answer"), DELEGATED: N_("Delegated") };
 
 const VIEW_NAMES: Record<View, string> = { day: N_("Day"), week: N_("Week"), month: N_("Month"), year: N_("Year"), agenda: N_("Agenda") };
@@ -676,32 +585,7 @@ function useEventDrag(onDrop: (e: CalEvent, to: { start: string; end: string }) 
   return { view: state && { e: state.e, kind: state.kind, to: state.to, times: r ? r.shown : null }, start };
 }
 
-// ---- day and week: hours down, days across ----
-const HOUR = 48;
-interface Seg { e: CalEvent; top: number; height: number; col: number; cols: number }
-function layoutDay(day: Date, events: CalEvent[]): Seg[] {
-  const d0 = sod(day).getTime(), d1 = addDays(day, 1).getTime();
-  const items = events.filter((e) => {
-    if (e.allDay) return false;
-    const s = startOf(e).getTime(), en = endOf(e).getTime();
-    return (s < d1 && en > d0) || (s === en && s >= d0 && s < d1); // overlaps the day, or starts in it with no length
-  }).map((e) => ({ e, s: Math.max(startOf(e).getTime(), d0), en: Math.min(endOf(e).getTime(), d1) }))
-    .sort((a, b) => a.s - b.s || b.en - a.en);
-  const out: Seg[] = [];
-  let cluster: (Seg & { en: number })[] = [], clusterEnd = -Infinity, ends: number[] = [];
-  const close = () => { const n = ends.length; for (const c of cluster) c.cols = n; cluster = []; ends = []; };
-  for (const x of items) {
-    if (x.s >= clusterEnd) { close(); clusterEnd = -Infinity; }
-    const minEnd = Math.max(x.en, x.s + 20 * 60_000); // very short events still get room for a line of text
-    let col = ends.findIndex((t) => t <= x.s);
-    if (col < 0) { col = ends.length; ends.push(minEnd); } else ends[col] = minEnd;
-    const seg = { e: x.e, top: ((x.s - d0) / 3_600_000) * HOUR, height: Math.max(((x.en - x.s) / 3_600_000) * HOUR, 20), col, cols: 1, en: minEnd };
-    cluster.push(seg); out.push(seg);
-    clusterEnd = Math.max(clusterEnd, minEnd);
-  }
-  close();
-  return out;
-}
+// ---- day and week: hours down, days across (HOUR and layoutDay: calendarDates.ts) ----
 /** You answered maybe: a dashed outline, and "Maybe" with the time. */
 const isMaybe = (e: CalEvent) => e.myStatus === "TENTATIVE";
 /** Events with an online meeting: what the camera on them says, and the place to show (without the meeting). */

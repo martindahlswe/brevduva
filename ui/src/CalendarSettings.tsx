@@ -3,14 +3,8 @@ import type { AccountSummary } from "@brevduva/shared";
 import { api } from "./api.ts";
 import { useDialog } from "./ui.tsx";
 import { Field, SaveBar, useRun, useUnsaved } from "./settingsKit.tsx";
-import { N_, t, tNode } from "./i18n.ts";
-
-/** The reminders the event editor offers (minutes before the start; null: none). Labels are shown with t(). */
-export const REMINDERS: { value: number | null; label: string }[] = [
-  { value: null, label: N_("None") }, { value: 0, label: N_("At the start") }, { value: 5, label: N_("5 minutes before") }, { value: 10, label: N_("10 minutes before") },
-  { value: 15, label: N_("15 minutes before") }, { value: 30, label: N_("30 minutes before") }, { value: 60, label: N_("1 hour before") }, { value: 120, label: N_("2 hours before") },
-  { value: 1440, label: N_("1 day before") }, { value: 2880, label: N_("2 days before") },
-];
+import { t, tNode } from "./i18n.ts";
+import { REMINDERS } from "./calendarDates.ts";
 
 /** Settings > Calendars and contacts > Reminders: the reminder new events start with (saved as it is chosen). */
 export function ReminderSettings() {
