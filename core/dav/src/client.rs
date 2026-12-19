@@ -309,7 +309,46 @@ async fn read_body(mut r: reqwest::Response, max: usize, host: &str) -> Result<S
             Err(e) => return Err(fail(502, format!("Could not read the server's answer ({}).", reason(&e)))),
         }
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+    Ok(text_of(&buf))
+}
+
+/// An answer's bytes as text. A calendar or card line folded in the middle of a letter (some servers count 75 bytes
+/// without minding UTF-8) has the fold taken out first, which unfolding would have done anyway: decoded first, the two
+/// halves of the letter would each become a U+FFFD.
+pub fn text_of(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => String::from_utf8_lossy(&join_split_letters(bytes)).into_owned(),
+    }
+}
+
+/// The bytes with every fold (CRLF or LF, then a space or tab; in XML the CR may be written "&#13;" or "&#xD;") that
+/// splits a UTF-8 letter taken out. Other folds are left for the line reader.
+fn join_split_letters(b: &[u8]) -> Vec<u8> {
+    const FOLDS: [&[u8]; 10] = [b"\r\n ", b"\r\n\t", b"\n ", b"\n\t", b"&#13;\n ", b"&#13;\n\t", b"&#xD;\n ", b"&#xD;\n\t", b"&#xd;\n ", b"&#xd;\n\t"];
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        // inside a letter: the bytes written since its first byte are fewer than that byte says it has
+        let open = {
+            let tail = &out[out.len().saturating_sub(3)..];
+            tail.iter().rposition(|&x| x >= 0xC0).is_some_and(|p| {
+                let lead = tail[p];
+                let len = if lead >= 0xF0 { 4 } else if lead >= 0xE0 { 3 } else { 2 };
+                tail.len() - p < len && tail[p + 1..].iter().all(|&x| (0x80..0xC0).contains(&x))
+            })
+        };
+        if open
+            && let Some(f) = FOLDS.iter().find(|f| b[i..].starts_with(f))
+            && b.get(i + f.len()).is_some_and(|&x| (0x80..0xC0).contains(&x))
+        {
+            i += f.len();
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
 }
 
 fn reason(e: &reqwest::Error) -> String {
@@ -888,6 +927,21 @@ pub async fn addressbook_multiget(c: &Creds, book: &str, urls: &[String]) -> Res
 
 #[cfg(test)]
 mod tests {
+    /// A line folded inside "å" (C3 A5) reads as "å", in a calendar as sent and inside a multistatus answer.
+    #[test]
+    fn a_fold_inside_a_letter_is_joined_before_decoding() {
+        let split = b"SUMMARY:\xc3\xa5\xc3\r\n \xa5\xc3\xa5\r\nLOCATION:\xc3\n\t\xa5\r\n";
+        let text = super::text_of(split);
+        assert_eq!(text, "SUMMARY:\u{e5}\u{e5}\u{e5}\r\nLOCATION:\u{e5}\r\n");
+        let root = crate::ical::parse(&format!("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n{text}END:VEVENT\r\nEND:VCALENDAR\r\n")).unwrap();
+        assert_eq!(root.comps[0].text("summary"), "\u{e5}\u{e5}\u{e5}");
+        // the CR written as an XML character reference, a 4-byte letter split after its first byte
+        assert_eq!(super::text_of(b"<c:calendar-data>X:\xf0\x9f&#13;\n \x98\x80 a&#13;\n b</c:calendar-data>"), "<c:calendar-data>X:\u{1f600} a&#13;\n b</c:calendar-data>");
+        // other folds, and bytes that are not UTF-8 at all, are left as they were
+        assert_eq!(super::text_of(b"A:b\r\n c"), "A:b\r\n c");
+        assert_eq!(super::text_of(b"A:\xe5\r\n x"), "A:\u{fffd}\r\n x");
+    }
+
     #[test]
     fn a_collection_state_is_its_sync_token_else_its_ctag() {
         let both = r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:cs="http://calendarserver.org/ns/"><d:response><d:href>/cal/</d:href><d:propstat><d:prop><d:sync-token>http://x/sync/7</d:sync-token><cs:getctag>"abc"</cs:getctag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#;
