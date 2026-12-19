@@ -66,6 +66,7 @@ impl Store {
             Ok(ctx.get::<Option<String>>(0)?.map(|s| s.to_lowercase()))
         })?;
         migrations::run(&mut conn)?;
+        clear_leftovers(&conn)?;
         Ok(Store { conn: Arc::new(Mutex::new(conn)), path })
     }
 
@@ -110,6 +111,20 @@ impl Store {
 /// SQLite gives its -wal and -shm files the same mode; the folders and files of an older install are tightened here
 /// on each open. Best effort: a folder whose file system has no such modes (a network share) still opens, and SQLite
 /// reports anything worse. Elsewhere the system's own per-user folders do this.
+/// Empties two tables nothing reads any more (a later release drops them): the one Nextcloud connection from before
+/// 1.5.0, which migration 32 copied into `nextcloud_links` and left behind with its sealed app password, and the
+/// invitations' places from the PostgreSQL data move. A table that isn't there (a database made by a later version
+/// that dropped it) is skipped.
+fn clear_leftovers(conn: &rusqlite::Connection) -> Result<(), StoreError> {
+    for table in ["nextcloud_link", "moved_imports"] {
+        let there: bool = conn.query_row("select exists (select 1 from sqlite_master where type = 'table' and name = ?1)", [table], |r| r.get(0))?;
+        if there {
+            conn.execute(&format!("delete from {table}"), [])?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn private(data_dir: &Path, db: &Path) {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -241,6 +256,50 @@ mod tests {
         assert_eq!(store.setting("nextcloud_url").unwrap().as_deref(), Some("https://cloud.example.com"));
         store.set_setting("nextcloud_url", None).unwrap();
         assert_eq!(store.setting("nextcloud_url").unwrap(), None);
+    }
+
+    #[test]
+    fn the_old_nextcloud_password_and_moved_imports_are_cleared_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        store
+            .with(|c| {
+                c.execute_batch(
+                    "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc, smtp_host, smtp_port,
+                       smtp_security, smtp_username, smtp_password_enc, created_at) values ('a', 'A', 'a@x.test', 'h', 1, 'none', 'u', 'p', 'h', 1, 'none', 'u', 'p', 1);
+                     insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://cloud.example.com', 'me', 'sealed');
+                     insert into nextcloud_links (id, base_url, username, password_enc) values ('n1', 'https://cloud.example.com', 'me', 'sealed');
+                     insert into moved_imports (account_id, uid, folder_path, uidvalidity, msg_uid, header) values ('a', 'e1', 'INBOX', 7, 40, '<one@x>');",
+                )
+            })
+            .unwrap();
+        store.set_setting("nextcloud_url", Some("https://cloud.example.com")).unwrap();
+        drop(store);
+        let count = |s: &Store, table: &str| -> i64 { s.with(|c| c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))).unwrap() };
+        // opening twice is fine: the second finds them empty already
+        for _ in 0..2 {
+            let store = Store::open(dir.path()).unwrap();
+            // the tables stay (a later release drops them), empty
+            assert_eq!(count(&store, "nextcloud_link"), 0);
+            assert_eq!(count(&store, "moved_imports"), 0);
+            let kept: (String, String, String, String) = store
+                .with(|c| c.query_row("select id, base_url, username, password_enc from nextcloud_links", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))
+                .unwrap();
+            assert_eq!(kept, ("n1".into(), "https://cloud.example.com".into(), "me".into(), "sealed".into()));
+            assert_eq!(count(&store, "accounts"), 1);
+            assert_eq!(store.setting("nextcloud_url").unwrap().as_deref(), Some("https://cloud.example.com"));
+            assert_eq!(store.schema_version().unwrap(), migrations::latest());
+        }
+    }
+
+    #[test]
+    fn a_missing_old_table_does_not_stop_the_open() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(Store::open(dir.path()).unwrap());
+        let c = rusqlite::Connection::open(dir.path().join(FILE)).unwrap();
+        c.execute_batch("drop table nextcloud_link; drop table moved_imports;").unwrap();
+        drop(c);
+        drop(Store::open(dir.path()).unwrap());
     }
 
     #[test]
