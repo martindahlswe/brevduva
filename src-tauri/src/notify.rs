@@ -337,7 +337,9 @@ pub(crate) fn link_key() -> &'static [u8; 32] {
 /// A key written as 64 hex digits (around it, white space).
 fn parse_key(text: &str) -> Option<[u8; 32]> {
     let t = text.trim();
-    let b: Option<Vec<u8>> = (t.len() == 64).then(|| (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()).flatten();
+    // hex digits only: from_str_radix takes a sign too, and slicing elsewhere could cut a character in two
+    let hex = t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit());
+    let b: Option<Vec<u8>> = hex.then(|| (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()).flatten();
     b.and_then(|b| <[u8; 32]>::try_from(b).ok())
 }
 
@@ -1105,6 +1107,11 @@ mod tests {
         assert_eq!(parse_key(&format!(" {hex}\n")), Some(want));
         assert_eq!(parse_key(&hex[2..]), None);
         assert_eq!(parse_key(&"zz".repeat(32)), None);
+        // 64 bytes that aren't 64 characters (it cut a character in two, and the app panicked)
+        assert_eq!(parse_key(&"é".repeat(32)), None);
+        assert_eq!(parse_key(&format!("a{}", "é".repeat(31) + "b")), None);
+        // a sign isn't a hex digit
+        assert_eq!(parse_key(&"+1".repeat(32)), None);
     }
 
     /// macOS registers one category per set of buttons.
