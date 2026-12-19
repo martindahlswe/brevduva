@@ -6,6 +6,12 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The old NCMail environment variables are no longer read: NCMAIL_AUTHSERV_ID (use BREVDUVA_AUTHSERV_ID instead),
+  NCMAIL_TRUSTED_CERTS and NCMAIL_TRUSTED_CERTS_SOURCE (the app itself tells Brevduva where the computer's
+  certificates are).
+
 ### Fixed
 
 - **A message moved while offline is no longer lost when its folder is deleted elsewhere.** If you moved mail into a
