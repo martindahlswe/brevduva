@@ -1,0 +1,13 @@
+# Keeps the GitHub Actions the workflows use up to date (they're pinned by commit, with the version in a comment):
+# one grouped pull request a month. Cargo and npm updates are left to the maintainer for now, so CI isn't flooded.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "CI"
