@@ -114,7 +114,8 @@ impl PublicKey {
     pub fn describe(&self) -> String {
         match self {
             PublicKey::Rsa { n, .. } => {
-                let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
+                // saturating: an empty modulus (a broken key) is 0 bits, not 0 - 8
+                let bits = (n.len() * 8).saturating_sub(n.first().map_or(8, |b| b.leading_zeros() as usize));
                 format!("{} {bits}", self.kind())
             }
             PublicKey::Ec { curve, .. } => {
@@ -464,7 +465,9 @@ impl Cert {
             for ext in e.child(0)?.children()? {
                 let c = ext.children()?;
                 let critical = c.len() == 3 && c[1].body.first().is_some_and(|b| *b != 0);
-                extensions.push(Extension { oid: c[0].oid()?, critical, value: c.last().map(|v| v.body.to_vec()).unwrap_or_default() });
+                // an empty SEQUENCE has no OID: an error, not a panic (certificates come inside any signed mail)
+                let oid = c.first().ok_or(der::DerError("empty extension"))?.oid()?;
+                extensions.push(Extension { oid, critical, value: c.last().map(|v| v.body.to_vec()).unwrap_or_default() });
             }
         }
         let sig_alg = parts[1];
@@ -751,4 +754,267 @@ pub fn to_pem(label: &str, der: &[u8]) -> String {
     let s = base64::engine::general_purpose::STANDARD.encode(der);
     let lines: Vec<&str> = s.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
     format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cert(pem: &str) -> Cert {
+        Cert::from_pem(pem).unwrap()
+    }
+
+    fn erin() -> Cert {
+        cert(include_str!("../testdata/import-erin.pem"))
+    }
+
+    fn ca() -> Cert {
+        cert(include_str!("../testdata/import-ca.pem"))
+    }
+
+    fn ms(y: i32, m: u32, d: u32) -> i64 {
+        chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp_millis()
+    }
+
+    /// The certificates the tests take apart, as DER: RSA and EC, people and CAs, with and without extensions.
+    fn samples() -> Vec<Vec<u8>> {
+        let mut all: Vec<Vec<u8>> = [
+            include_str!("../testdata/import-erin.pem"),
+            include_str!("../testdata/import-ca.pem"),
+            include_str!("../testdata/import-erin-future.pem"),
+            include_str!("../testdata/ec-prime256v1.pem"),
+            include_str!("../testdata/smime-dave.pem"),
+        ]
+        .iter()
+        .map(|p| cert(p).raw)
+        .collect();
+        // the chain holds name constraints, a critical extension nobody knows and EKUs
+        all.extend(cert_pems(include_str!("../testdata/smime-chain.pem")).into_iter().map(|c| c.raw));
+        all
+    }
+
+    /// Everything a parsed certificate is asked for when it is imported, shown or checked.
+    fn use_all_of(c: &Cert, other: &Cert) {
+        let _ = (c.subject.text(), c.issuer.text(), c.emails(), c.eku(), c.is_ca(), c.serial_hex(), c.fingerprint(), c.pem());
+        let _ = (c.name_constraints(), c.alt_name_forms(), c.unknown_critical(), c.issued_by(other), other.issued_by(c));
+        let _ = (c.key.describe(), c.key.kind(), c.key.rsa(), time_text(c.not_before), time_text(c.not_after));
+        let _ = (0..10).map(|n| c.key_usage_bit(n)).collect::<Vec<_>>();
+        let _ = pss_params(&c.sig_params);
+    }
+
+    /// A certificate whose validity ended in 2021 reads, with its dates as written (UTCTime).
+    #[test]
+    fn expired_certificate_keeps_its_dates() {
+        let c = cert(include_str!("../testdata/import-erin-expired.pem"));
+        assert_eq!(c.not_before, ms(2020, 1, 1));
+        assert_eq!(c.not_after, ms(2021, 1, 1));
+        assert_eq!(time_text(c.not_after), "Jan  1 00:00:00 2021 GMT");
+    }
+
+    /// Dates from 2050 on are written as GeneralizedTime: a certificate valid only from 2125 reads as such.
+    #[test]
+    fn not_yet_valid_certificate_keeps_its_dates() {
+        let c = cert(include_str!("../testdata/import-erin-future.pem"));
+        assert_eq!(c.not_before, ms(2125, 1, 1));
+        assert_eq!(c.not_after, ms(2126, 1, 1));
+        assert!(c.not_before > chrono::Utc::now().timestamp_millis());
+    }
+
+    /// Two-digit years: 50 to 99 are the 1900s, 00 to 49 the 2000s (RFC 5280 §4.1.2.5.1); nonsense is an error.
+    #[test]
+    fn times_are_read_as_rfc_5280_says() {
+        let utc = |s: &str| time_of(der::parse(&der::element(UNIVERSAL, false, der::UTC_TIME, s.as_bytes())).unwrap());
+        let general = |s: &str| time_of(der::parse(&der::element(UNIVERSAL, false, der::GENERALIZED_TIME, s.as_bytes())).unwrap());
+        assert_eq!(utc("500101000000Z"), Ok(ms(1950, 1, 1)));
+        assert_eq!(utc("491231000000Z"), Ok(ms(2049, 12, 31)));
+        assert_eq!(general("20500101000000Z"), Ok(ms(2050, 1, 1)));
+        assert_eq!(utc("261219123456Z"), Ok(ms(2026, 12, 19) + ((12 * 60 + 34) * 60 + 56) * 1000));
+        assert!(utc("261319000000Z").is_err(), "month 13");
+        assert!(utc("260230000000Z").is_err(), "30 February");
+        assert!(utc("261219250000Z").is_err(), "hour 25");
+        assert!(utc("2").is_err());
+        assert!(general("202").is_err());
+        assert!(utc("").is_err());
+    }
+
+    /// Key usage: Erin's ordinary certificate signs and encrypts, the signing-only one doesn't encrypt, and one
+    /// without the extension says nothing (None), which callers take as no restriction.
+    #[test]
+    fn key_usage_is_read_or_missing() {
+        let e = erin();
+        assert_eq!((e.key_usage_bit(0), e.key_usage_bit(2), e.key_usage_bit(5)), (Some(true), Some(true), Some(false)));
+        let s = cert(include_str!("../testdata/import-erin-sign-only.pem"));
+        assert_eq!((s.key_usage_bit(0), s.key_usage_bit(2)), (Some(true), Some(false)));
+        let none = cert(include_str!("../testdata/import-erin-no-key-usage.pem"));
+        assert_eq!(none.key_usage(), None);
+        assert_eq!(none.key_usage_bit(0), None);
+        assert_eq!(none.eku(), None);
+        // the CA signs certificates (bit 5) and CRLs (bit 6), and nothing else
+        let c = ca();
+        assert_eq!((c.key_usage_bit(0), c.key_usage_bit(5), c.key_usage_bit(6)), (Some(false), Some(true), Some(true)));
+        // a key usage of nine bits: decipherOnly lives in the second byte
+        let mut nine = e.clone();
+        nine.extensions.retain(|x| x.oid != "2.5.29.15");
+        nine.extensions.push(Extension { oid: "2.5.29.15".into(), critical: true, value: vec![3, 3, 7, 0x80, 0x80] });
+        assert_eq!((nine.key_usage_bit(0), nine.key_usage_bit(8), nine.key_usage_bit(1)), (Some(true), Some(true), Some(false)));
+    }
+
+    #[test]
+    fn extended_key_usage_is_read() {
+        assert_eq!(erin().eku(), Some(vec![EMAIL_PROTECTION.to_string()]));
+        assert_eq!(cert(include_str!("../testdata/import-erin-web-only.pem")).eku(), Some(vec!["1.3.6.1.5.5.7.3.1".to_string()]));
+    }
+
+    /// The addresses come from the subject's emailAddress and the alternative name, each once, in lower case; a
+    /// certificate for a web server has none.
+    #[test]
+    fn email_addresses_are_found() {
+        assert_eq!(erin().emails(), vec!["erin@example.test".to_string()]);
+        let web = cert(include_str!("../testdata/import-erin-no-email.pem"));
+        assert!(web.emails().is_empty());
+        assert_eq!(web.alt_name_forms(), vec![2]);
+        assert_eq!(erin().alt_name_forms(), vec![1]);
+    }
+
+    /// Erin's certificate was issued and signed by the CA, and not the other way round; a key that isn't the CA's
+    /// didn't sign it.
+    #[test]
+    fn issuer_and_signature_are_checked() {
+        let (e, c) = (erin(), ca());
+        assert!(e.issued_by(&c));
+        assert!(e.signed_by(&c.key));
+        assert!(c.signed_by(&c.key), "the CA is self-signed");
+        assert!(!c.issued_by(&e));
+        assert!(!e.signed_by(&e.key));
+        let ec = cert(include_str!("../testdata/ec-prime256v1.pem"));
+        assert!(!e.signed_by(&ec.key), "an EC key for an RSA signature");
+        // a signature changed in one bit no longer checks
+        let mut bad = e.clone();
+        bad.signature[10] ^= 1;
+        assert!(!bad.signed_by(&c.key));
+        // a signature algorithm this program doesn't know never checks
+        let mut odd = e.clone();
+        odd.sig_alg = "1.2.3.4".into();
+        assert!(!odd.signed_by(&c.key));
+    }
+
+    #[test]
+    fn keys_are_described() {
+        assert_eq!(erin().key.describe(), "rsa 2048");
+        assert_eq!(cert(include_str!("../testdata/ec-prime256v1.pem")).key.describe(), "ec prime256v1");
+        assert_eq!(PublicKey::Other("1.3.101.113".into()).describe(), "ed448");
+        assert_eq!(PublicKey::Ec { curve: "1.3.132.0.10".into(), point: vec![] }.describe(), "ec secp256k1");
+    }
+
+    /// A certificate with an extension that is an empty SEQUENCE (no OID in it) made `Cert::from_der` index past the
+    /// end and panic. Certificates come inside any signed mail, so a stranger could send one; it is an error now.
+    #[test]
+    fn certificate_with_an_empty_extension_is_an_error() {
+        let c = erin();
+        let tbs = der::parse(&c.tbs).unwrap();
+        let empty_ext = der::explicit(3, &der::seq(&[der::seq(&[])]));
+        let fields: Vec<Vec<u8>> = tbs.children().unwrap().iter().map(|f| if f.is_context(3) { empty_ext.clone() } else { f.raw.to_vec() }).collect();
+        let top = der::parse(&c.raw).unwrap().children().unwrap();
+        let broken = der::seq(&[der::seq(&fields), top[1].raw.to_vec(), top[2].raw.to_vec()]);
+        assert!(Cert::from_der(&broken).is_err());
+        // the same certificate with its extensions as they were still reads
+        let fields: Vec<Vec<u8>> = tbs.children().unwrap().iter().map(|f| f.raw.to_vec()).collect();
+        assert!(Cert::from_der(&der::seq(&[der::seq(&fields), top[1].raw.to_vec(), top[2].raw.to_vec()])).is_ok());
+    }
+
+    /// An RSA key whose modulus is an empty INTEGER made `describe` take 8 from 0: a panic in a debug build, and a
+    /// nonsense bit count ("rsa 18446744073709551608") in a release one. It is 0 bits now.
+    #[test]
+    fn rsa_key_with_an_empty_modulus_is_described() {
+        let rsa_key = der::seq(&[der::element(UNIVERSAL, false, der::INTEGER, &[]), der::small_int(65537)]);
+        let bits = der::element(UNIVERSAL, false, der::BIT_STRING, &[&[0u8][..], &rsa_key].concat());
+        let spki = der::seq(&[der::algorithm("1.2.840.113549.1.1.1", None), bits]);
+        let k = PublicKey::from_spki(der::parse(&spki).unwrap()).unwrap();
+        assert_eq!(k.describe(), "rsa 0");
+    }
+
+    /// Serial numbers print as Node does: upper-case hex, an even number of digits, no leading zero bytes.
+    #[test]
+    fn serial_numbers_print_as_node_does() {
+        let mut c = erin();
+        for (serial, text) in [(vec![0x00, 0xab], "AB"), (vec![0x01, 0x02], "0102"), (vec![0x00], "0"), (vec![0x0f], "0F"), (vec![], "0")] {
+            c.serial = serial;
+            assert_eq!(c.serial_hex(), text);
+        }
+    }
+
+    /// RSASSA-PSS parameters default to SHA-1 and 20 bytes of salt; given ones are read.
+    #[test]
+    fn pss_parameters_are_read() {
+        assert_eq!(pss_params(&[]), Some((Hash::Sha1, 20)));
+        assert_eq!(pss_params(&der::null()), Some((Hash::Sha1, 20)));
+        let p = der::seq(&[der::explicit(0, &der::algorithm("2.16.840.1.101.3.4.2.1", None)), der::explicit(2, &der::small_int(32))]);
+        assert_eq!(pss_params(&p), Some((Hash::Sha256, 32)));
+        let unknown_hash = der::seq(&[der::explicit(0, &der::algorithm("1.2.3.4", None))]);
+        assert_eq!(pss_params(&unknown_hash), None);
+        assert_eq!(pss_params(&[0x30]), None);
+    }
+
+    /// PEM blocks: labels must be upper-case words, headers are left out of the body, and text around them is passed
+    /// over.
+    #[test]
+    fn pem_blocks_are_found() {
+        let erin_pem = include_str!("../testdata/import-erin.pem");
+        let text = format!("Erin's certificate\n{erin_pem}\n-----BEGIN lower-----\nAAAA\n-----END lower-----\n{erin_pem}");
+        let blocks = pem_blocks(&text);
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks.iter().all(|b| b.0 == "CERTIFICATE" && b.1 == erin().raw));
+        let key = include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem");
+        let b = &pem_blocks(key)[0];
+        assert_eq!(b.0, "RSA PRIVATE KEY");
+        assert!(b.2.contains("DEK-Info:"));
+        // the body is the key's encrypted bytes, without the header lines
+        assert_eq!(b.1.len() % 16, 0);
+        assert!(pem_blocks("-----BEGIN CERTIFICATE-----\nAAAA\n").is_empty(), "no end line");
+        assert!(cert_pems("no PEM here").is_empty());
+        assert!(Cert::from_pem(key).is_err());
+    }
+
+    /// Every truncation of real certificates, and a one-bit change in every byte of them, gives a certificate or an
+    /// error, and what comes out can be used: nothing panics. (A certificate arrives inside any signed mail, so this
+    /// is input from strangers.)
+    #[test]
+    fn damaged_certificates_never_panic() {
+        let other = erin();
+        for good in samples() {
+            let c = Cert::from_der(&good).unwrap();
+            use_all_of(&c, &other);
+            for n in 0..good.len() {
+                assert!(Cert::from_der(&good[..n]).is_err());
+            }
+            // one bit per byte, moving along (bit 0 in byte 0, bit 1 in byte 1, …), keeps this to a few seconds
+            let mut data = good.clone();
+            for i in 0..data.len() {
+                data[i] ^= 1 << (i % 8);
+                if let Ok(c) = Cert::from_der(&data) {
+                    use_all_of(&c, &other);
+                }
+                data[i] ^= 1 << (i % 8);
+            }
+        }
+    }
+
+    /// Damaged PEM text (cut short anywhere, a character changed, a letter outside ASCII put in) never panics.
+    #[test]
+    fn damaged_pem_text_never_panics() {
+        let text = format!("{}{}", include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem"), include_str!("../testdata/import-erin.pem"));
+        let text = &text[..text.len().min(2400)];
+        for n in 0..text.len() {
+            let _ = cert_pems(&text[..n]);
+        }
+        let mut chars: Vec<char> = text.chars().collect();
+        for i in 0..chars.len() {
+            let was = chars[i];
+            for c in ['é', '-', '\n', ':', ' '] {
+                chars[i] = c;
+                let _ = cert_pems(&chars.iter().collect::<String>());
+            }
+            chars[i] = was;
+        }
+    }
 }

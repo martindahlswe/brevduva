@@ -21,6 +21,9 @@ All notable changes to Brevduva are documented here. The format follows
   reconnected, the message disappeared from Brevduva although the server still had it. It now stays where it was.
 - **Odd characters in a link or a download's name no longer crash Brevduva.** A brevduva: link or a file name with a
   percent sign followed by a non-English letter made the app quit, and some sequences were read wrongly.
+- **Damaged certificates and key files no longer crash Brevduva.** A signed message carrying a certificate with an
+  empty extension, or an imported key file with an unusual letter in its header, made the app quit; an RSA key with an
+  empty number showed a nonsense size when imported. Such input is now refused or described plainly.
 
 ### Security
 

@@ -311,7 +311,9 @@ pub fn key_from_pem(block: &str, label: &str, body: &[u8], password: Option<&str
     if block.contains("Proc-Type: 4,ENCRYPTED") {
         let info = block.lines().find_map(|l| l.strip_prefix("DEK-Info:")).ok_or(KeyError::Unreadable)?;
         let (alg, iv_hex) = info.trim().split_once(',').ok_or(KeyError::Unreadable)?;
-        let iv: Vec<u8> = (0..iv_hex.len() / 2).filter_map(|i| u8::from_str_radix(&iv_hex[2 * i..2 * i + 2], 16).ok()).collect();
+        // by bytes, not by slicing the text: a letter outside ASCII would put a slice boundary inside it (a panic)
+        let iv: Vec<u8> =
+            iv_hex.as_bytes().chunks_exact(2).filter_map(|p| std::str::from_utf8(p).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
         let (cipher, len) = match alg {
             "AES-128-CBC" => ("aes128", 16),
             "AES-192-CBC" => ("aes192", 24),
@@ -461,4 +463,320 @@ pub fn read_pkcs12(data: &[u8], password: &str) -> Result<(Vec<PrivateKey>, Vec<
         }
     }
     Ok((keys, certs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x509::pem_blocks;
+
+    /// The password of every protected `import-*` file (see testdata/make-import-fixtures.sh).
+    const PW: &str = "import-test-password";
+
+    /// Erin's certificate: every key file in the import set holds the key that goes with it.
+    fn erin() -> Cert {
+        Cert::from_pem(include_str!("../testdata/import-erin.pem")).unwrap()
+    }
+
+    /// The first private key block of a PEM file, read with `password`.
+    fn read_pem(text: &str, password: Option<&str>) -> Result<PrivateKey, KeyError> {
+        let (label, body, block) = pem_blocks(text).into_iter().find(|b| b.0.contains("PRIVATE KEY")).expect("a key block");
+        key_from_pem(&block, &label, &body, password)
+    }
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    // ---------------------------------------------------------------- PKCS#12 key derivation
+
+    /// The PKCS#12 key derivation (RFC 7292 appendix B) against the published vectors that OpenSSL and Bouncy Castle
+    /// test with: one iteration and a thousand, for a key (id 1) and an IV (id 2).
+    #[test]
+    fn pkcs12_kdf_matches_the_published_vectors() {
+        let smeg = bmp_password("smeg");
+        let salt = hex("0A58CF64530D823F");
+        assert_eq!(pkcs12_kdf::<Sha1>(64, &smeg, &salt, 1, 1, 24), hex("8AAAE6297B6CB04642AB5B077851284EB7128F1A2A7FBCA3"));
+        assert_eq!(pkcs12_kdf::<Sha1>(64, &smeg, &salt, 2, 1, 8), hex("79993DFE048D3B76"));
+        let queeg = bmp_password("queeg");
+        let salt = hex("1682C0FC5B3F7EC5");
+        assert_eq!(pkcs12_kdf::<Sha1>(64, &queeg, &salt, 1, 1000, 24), hex("483DD6E919D7DE2E8E648BA8F862F3FBFBDC2BCB2C02957F"));
+        assert_eq!(pkcs12_kdf::<Sha1>(64, &queeg, &salt, 2, 1000, 8), hex("9D461D1B00355C50"));
+    }
+
+    /// The password goes in as big-endian UTF-16 with a closing zero, so letters outside Latin-1 count too.
+    #[test]
+    fn pkcs12_password_is_utf16_with_a_closing_zero() {
+        assert_eq!(bmp_password(""), vec![0, 0]);
+        assert_eq!(bmp_password("aé€"), vec![0, 0x61, 0, 0xe9, 0x20, 0xac, 0, 0]);
+    }
+
+    /// Asking for more bytes than one digest gives runs the derivation's second round, and an empty salt and password
+    /// (allowed by the RFC) still give a key of the length asked for.
+    #[test]
+    fn pkcs12_kdf_gives_any_length() {
+        let long = pkcs12_kdf::<Sha1>(64, &bmp_password("pw"), b"salt", 1, 3, 100);
+        assert_eq!(long.len(), 100);
+        assert_eq!(&long[..20], &pkcs12_kdf::<Sha1>(64, &bmp_password("pw"), b"salt", 1, 3, 20)[..]);
+        assert_eq!(pkcs12_kdf::<Sha256>(64, &[], &[], 3, 1, 32).len(), 32);
+        assert_eq!(pkcs12_kdf::<Sha512>(128, &bmp_password("pw"), b"salt", 3, 2, 64).len(), 64);
+    }
+
+    // ---------------------------------------------------------------- PKCS#12 archives
+
+    /// What a modern OpenSSL writes by default: PBES2 with AES-256 for the key and the certificates, an HMAC-SHA256
+    /// MAC. The key, Erin's certificate and the CA all come out.
+    #[test]
+    fn pkcs12_with_aes256_and_its_chain_reads() {
+        let (keys, certs) = read_pkcs12(include_bytes!("../testdata/import-aes256-chain.p12"), PW).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(certs.len(), 2);
+        assert!(keys[0].public.same_as(&erin().key));
+        assert!(certs.iter().any(|c| c.raw == erin().raw));
+        assert!(certs.iter().any(|c| c.is_ca() && crate::x509::cn(&c.subject.text()) == "Brevduva Import Test CA"));
+        // the key read back is a working RSA key
+        assert!(keys[0].rsa().is_some());
+        assert!(keys[0].pem().starts_with("-----BEGIN PRIVATE KEY-----\n"));
+    }
+
+    #[test]
+    fn pkcs12_with_aes256_and_no_chain_reads() {
+        let (keys, certs) = read_pkcs12(include_bytes!("../testdata/import-aes256.p12"), PW).unwrap();
+        assert_eq!((keys.len(), certs.len()), (1, 1));
+        assert_eq!(certs[0].raw, erin().raw);
+    }
+
+    /// The legacy kind older systems and `openssl pkcs12 -legacy` write: 3DES and a SHA-1 MAC.
+    #[test]
+    fn pkcs12_with_3des_reads() {
+        let (keys, certs) = read_pkcs12(include_bytes!("../testdata/import-3des-chain.p12"), PW).unwrap();
+        assert_eq!((keys.len(), certs.len()), (1, 2));
+        assert!(keys[0].public.same_as(&erin().key));
+    }
+
+    /// 40-bit RC2 around the certificates (Windows XP, old Firefox), with the key under 3DES or under RC2 as well.
+    #[test]
+    fn pkcs12_with_40_bit_rc2_reads() {
+        for p12 in [&include_bytes!("../testdata/import-rc2-40.p12")[..], include_bytes!("../testdata/import-rc2-40-key.p12")] {
+            let (keys, certs) = read_pkcs12(p12, PW).unwrap();
+            assert_eq!((keys.len(), certs.len()), (1, 1));
+            assert!(keys[0].public.same_as(&certs[0].key));
+        }
+    }
+
+    /// An archive without a MAC (its certificates then sit unencrypted) is read without a password check.
+    #[test]
+    fn pkcs12_without_a_mac_reads() {
+        let (keys, certs) = read_pkcs12(include_bytes!("../testdata/import-aes256-nomac.p12"), PW).unwrap();
+        assert_eq!((keys.len(), certs.len()), (1, 2));
+        // with no MAC to catch it, the wrong password shows when the key bag won't open
+        assert!(matches!(read_pkcs12(include_bytes!("../testdata/import-aes256-nomac.p12"), "wrong"), Err(P12Error::Password)));
+    }
+
+    /// The wrong password, or none, is reported as a password problem for every kind, never as an unreadable file.
+    #[test]
+    fn pkcs12_with_the_wrong_password_says_so() {
+        let all: [&[u8]; 5] = [
+            include_bytes!("../testdata/import-aes256-chain.p12"),
+            include_bytes!("../testdata/import-aes256.p12"),
+            include_bytes!("../testdata/import-3des-chain.p12"),
+            include_bytes!("../testdata/import-rc2-40.p12"),
+            include_bytes!("../testdata/import-rc2-40-key.p12"),
+        ];
+        for p12 in all {
+            assert!(matches!(read_pkcs12(p12, "not-the-password"), Err(P12Error::Password)));
+            assert!(matches!(read_pkcs12(p12, ""), Err(P12Error::Password)));
+        }
+    }
+
+    /// A changed byte inside the protected content breaks the MAC (a password error, as forge says it), and a
+    /// file cut short or that isn't PKCS#12 at all is unreadable.
+    #[test]
+    fn damaged_pkcs12_is_refused() {
+        let good = include_bytes!("../testdata/import-aes256-chain.p12");
+        let mut changed = good.to_vec();
+        let mid = changed.len() / 2;
+        changed[mid] ^= 0x01;
+        assert!(matches!(read_pkcs12(&changed, PW), Err(P12Error::Password)));
+        assert!(matches!(read_pkcs12(&good[..good.len() - 10], PW), Err(P12Error::Unreadable)));
+        assert!(matches!(read_pkcs12(b"", PW), Err(P12Error::Unreadable)));
+        assert!(matches!(read_pkcs12(include_str!("../testdata/import-erin.pem").as_bytes(), PW), Err(P12Error::Unreadable)));
+        // a DER certificate is a SEQUENCE too, but not a PFX
+        assert!(matches!(read_pkcs12(&erin().raw, PW), Err(P12Error::Unreadable)));
+    }
+
+    /// A MAC asking for more iterations than allowed is refused before any work is done.
+    #[test]
+    fn pkcs12_mac_with_too_many_iterations_is_refused() {
+        let good = include_bytes!("../testdata/import-aes256.p12");
+        let pfx = der::parse(good).unwrap();
+        let f = pfx.children().unwrap();
+        let mac = f[2].children().unwrap();
+        for iter in [MAX_KDF_ITERATIONS + 1, u64::from(u32::MAX) + 1] {
+            let costly_mac = der::seq(&[mac[0].raw.to_vec(), mac[1].raw.to_vec(), der::small_int(iter)]);
+            let p12 = der::seq(&[f[0].raw.to_vec(), f[1].raw.to_vec(), costly_mac]);
+            assert!(matches!(read_pkcs12(&p12, PW), Err(P12Error::TooCostly)), "{iter}");
+        }
+        // and none at all counts as a broken MAC
+        let zero_mac = der::seq(&[mac[0].raw.to_vec(), mac[1].raw.to_vec(), der::small_int(0)]);
+        let p12 = der::seq(&[f[0].raw.to_vec(), f[1].raw.to_vec(), zero_mac]);
+        assert!(matches!(read_pkcs12(&p12, PW), Err(P12Error::Password)));
+    }
+
+    /// Every truncation of real archives, and a one-bit change in every byte of them, gives a result or an error,
+    /// never a panic. These two use one iteration, so the loop stays quick; the bit changed moves along with the
+    /// byte (bit 0 in byte 0, bit 1 in byte 1, …) so lengths, tags and contents all get hit within a few seconds.
+    #[test]
+    fn damaged_pkcs12_never_panics() {
+        for p12 in [&include_bytes!("../testdata/import-aes256-nomac.p12")[..], include_bytes!("../testdata/import-rc2-40-iter1.p12")] {
+            assert!(read_pkcs12(p12, PW).is_ok());
+            for n in 0..p12.len() {
+                let _ = read_pkcs12(&p12[..n], PW);
+            }
+            let mut data = p12.to_vec();
+            for i in 0..data.len() {
+                data[i] ^= 1 << (i % 8);
+                let _ = read_pkcs12(&data, PW);
+                data[i] ^= 1 << (i % 8);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- PEM private keys
+
+    #[test]
+    fn plain_pkcs8_keys_read() {
+        let rsa = read_pem(include_str!("../testdata/import-key-rsa-pkcs8.pem"), None).unwrap();
+        assert!(rsa.public.same_as(&erin().key));
+        assert!(rsa.rsa().is_some());
+        let ec = read_pem(include_str!("../testdata/import-key-ec-pkcs8.pem"), None).unwrap();
+        assert!(matches!(&ec.public, PublicKey::Ec { curve, .. } if curve == P256));
+        assert!(ec.rsa().is_none());
+        // a password given for a key that has none is not needed, and does no harm
+        assert!(read_pem(include_str!("../testdata/import-key-rsa-pkcs8.pem"), Some("anything")).is_ok());
+    }
+
+    /// Encrypted PKCS#8 with PBES2 (AES-256 and PBKDF2-SHA256, 3DES and PBKDF2-SHA1) and with PKCS#12's own 3DES
+    /// scheme: open with the password, ask for one without, and say a wrong one is wrong.
+    #[test]
+    fn encrypted_pkcs8_keys_need_the_right_password() {
+        for pem in [
+            include_str!("../testdata/import-key-rsa-pkcs8-aes256.pem"),
+            include_str!("../testdata/import-key-rsa-pkcs8-des3.pem"),
+            include_str!("../testdata/import-key-rsa-pkcs8-pkcs12-3des.pem"),
+        ] {
+            let k = read_pem(pem, Some(PW)).unwrap();
+            assert!(k.public.same_as(&erin().key));
+            assert_eq!(read_pem(pem, None).unwrap_err(), KeyError::NeedsPassword);
+            assert_eq!(read_pem(pem, Some("wrong")).unwrap_err(), KeyError::WrongPassword);
+        }
+        let ec = read_pem(include_str!("../testdata/import-key-ec-pkcs8-aes256.pem"), Some(PW)).unwrap();
+        let plain = read_pem(include_str!("../testdata/import-key-ec-pkcs8.pem"), None).unwrap();
+        assert_eq!(ec.public, plain.public);
+    }
+
+    /// A key protected with two million PBKDF2 iterations is refused as too costly, before a password is asked for
+    /// and whatever password is given: an attacker could otherwise make the app spin.
+    #[test]
+    fn encrypted_pkcs8_with_too_many_iterations_is_refused() {
+        let pem = include_str!("../testdata/import-key-rsa-pkcs8-costly.pem");
+        assert_eq!(read_pem(pem, None).unwrap_err(), KeyError::TooCostly);
+        assert_eq!(read_pem(pem, Some(PW)).unwrap_err(), KeyError::TooCostly);
+    }
+
+    /// PKCS#1 and SEC1 keys, plain and with OpenSSL's old "Proc-Type: 4,ENCRYPTED" headers.
+    #[test]
+    fn traditional_openssl_keys_read() {
+        let rsa = read_pem(include_str!("../testdata/import-key-rsa-pkcs1.pem"), None).unwrap();
+        assert!(rsa.public.same_as(&erin().key));
+        for pem in [include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem"), include_str!("../testdata/import-key-rsa-pkcs1-des3.pem")] {
+            assert!(pem.contains("Proc-Type: 4,ENCRYPTED"));
+            assert_eq!(read_pem(pem, Some(PW)).unwrap().pkcs8, rsa.pkcs8);
+            assert_eq!(read_pem(pem, None).unwrap_err(), KeyError::NeedsPassword);
+            assert_eq!(read_pem(pem, Some("wrong")).unwrap_err(), KeyError::WrongPassword);
+        }
+        let ec = read_pem(include_str!("../testdata/import-key-ec-sec1.pem"), None).unwrap();
+        let ec_pkcs8 = read_pem(include_str!("../testdata/import-key-ec-pkcs8.pem"), None).unwrap();
+        assert_eq!(ec.public, ec_pkcs8.public);
+        let ec_enc = read_pem(include_str!("../testdata/import-key-ec-sec1-aes128.pem"), Some(PW)).unwrap();
+        assert_eq!(ec_enc.public, ec.public);
+        assert_eq!(read_pem(include_str!("../testdata/import-key-ec-sec1-aes128.pem"), Some("wrong")).unwrap_err(), KeyError::WrongPassword);
+    }
+
+    /// Old-style encryption with a cipher this program doesn't know, or with the DEK-Info line missing, is unreadable.
+    #[test]
+    fn traditional_keys_with_an_unknown_cipher_are_unreadable() {
+        let pem = include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem");
+        let camellia = pem.replace("AES-256-CBC", "CAMELLIA-256-CBC");
+        assert_eq!(read_pem(&camellia, Some(PW)).unwrap_err(), KeyError::Unreadable);
+        let no_info: String = pem.lines().filter(|l| !l.starts_with("DEK-Info")).map(|l| format!("{l}\n")).collect();
+        assert_eq!(read_pem(&no_info, Some(PW)).unwrap_err(), KeyError::Unreadable);
+        let no_comma = pem.replacen("AES-256-CBC,", "AES-256-CBC;", 1);
+        assert_eq!(read_pem(&no_comma, Some(PW)).unwrap_err(), KeyError::Unreadable);
+    }
+
+    /// A DEK-Info line whose IV has a letter outside ASCII in it (a Latin-1 byte in an imported file becomes one)
+    /// made the hex reading slice through the middle of that letter and panic. It is a wrong key now, like any IV
+    /// that doesn't decrypt.
+    #[test]
+    fn traditional_key_with_a_non_ascii_iv_is_refused() {
+        let pem = include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem");
+        let (_, iv) = pem.lines().find_map(|l| l.strip_prefix("DEK-Info: ")).unwrap().split_once(',').unwrap();
+        for odd in [format!("0\u{e9}{}", &iv[3..]), format!("\u{e9}{}", &iv[2..]), format!("{}\u{20ac}", &iv[..iv.len() - 3])] {
+            let damaged = pem.replace(iv, &odd);
+            assert!(read_pem(&damaged, Some(PW)).is_err());
+            assert_eq!(read_pem(&damaged, None).unwrap_err(), KeyError::NeedsPassword);
+        }
+    }
+
+    /// Something that isn't a key, under a key label, is unreadable rather than a password problem.
+    #[test]
+    fn garbage_under_a_key_label_is_unreadable() {
+        let body = b"not a key";
+        assert_eq!(key_from_pem("", "PRIVATE KEY", body, None).unwrap_err(), KeyError::Unreadable);
+        assert_eq!(key_from_pem("", "RSA PRIVATE KEY", body, None).unwrap_err(), KeyError::Unreadable);
+        assert_eq!(key_from_pem("", "EC PRIVATE KEY", body, None).unwrap_err(), KeyError::Unreadable);
+        assert_eq!(key_from_pem("", "ENCRYPTED PRIVATE KEY", body, Some(PW)).unwrap_err(), KeyError::Unreadable);
+        // a certificate's DER under a key label
+        assert_eq!(key_from_pem("", "PRIVATE KEY", &erin().raw, None).unwrap_err(), KeyError::Unreadable);
+    }
+
+    /// PBES2 with a key derivation other than PBKDF2, or a cipher or PRF this program doesn't know, is unreadable;
+    /// so is an encryption scheme it doesn't know at all.
+    #[test]
+    fn unknown_password_schemes_are_unreadable() {
+        let params = |kdf: &str, prf: &str, cipher: &str| {
+            der::seq(&[
+                der::oid("1.2.840.113549.1.5.13"),
+                der::seq(&[
+                    der::seq(&[der::oid(kdf), der::seq(&[der::octet_string(b"saltsalt"), der::small_int(1), der::algorithm(prf, None)])]),
+                    der::seq(&[der::oid(cipher), der::octet_string(&[0; 16])]),
+                ]),
+            ])
+        };
+        let run = |alg: &[u8]| pbe_decrypt(der::parse(alg).unwrap(), PW, &[0; 16]);
+        // the known ones get as far as decrypting (and these zero bytes don't decrypt)
+        assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.42")), Ok(None));
+        assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.840.113549.2.11", "2.16.840.1.101.3.4.1.2")), Ok(None));
+        // scrypt instead of PBKDF2
+        assert_eq!(run(&params("1.3.6.1.4.1.11591.4.11", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.42")), Err(KeyError::Unreadable));
+        // an unknown PRF
+        assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.3.4", "2.16.840.1.101.3.4.1.42")), Err(KeyError::Unreadable));
+        // an unknown cipher (AES-256-GCM)
+        assert_eq!(run(&params("1.2.840.113549.1.5.12", "1.2.840.113549.2.9", "2.16.840.1.101.3.4.1.46")), Err(KeyError::Unreadable));
+        // PKCS#5 v1.5 MD5 with DES, long retired
+        let old = der::seq(&[der::oid("1.2.840.113549.1.5.3"), der::seq(&[der::octet_string(b"saltsalt"), der::small_int(1)])]);
+        assert_eq!(run(&old), Err(KeyError::Unreadable));
+    }
+
+    /// The iteration count: missing means one, above the cap or longer than four bytes is too costly.
+    #[test]
+    fn iteration_counts_are_capped() {
+        let read = |enc: &[u8]| iterations(Some(der::parse(enc).unwrap()));
+        assert_eq!(iterations(None), Ok(1));
+        assert_eq!(read(&der::small_int(2048)), Ok(2048));
+        assert_eq!(read(&der::small_int(MAX_KDF_ITERATIONS)), Ok(MAX_KDF_ITERATIONS));
+        assert_eq!(read(&der::small_int(MAX_KDF_ITERATIONS + 1)), Err(KeyError::TooCostly));
+        assert_eq!(read(&der::uint(&[1, 0, 0, 0, 0])), Err(KeyError::TooCostly));
+    }
 }

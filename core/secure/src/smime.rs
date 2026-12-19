@@ -1112,4 +1112,259 @@ mod tests {
         let mixed = der::seq(&[der::oid(ENVELOPED_DATA), der::explicit(0, &ed2)]);
         assert_eq!(open(&mixed), entity);
     }
+
+    // ---------------------------------------------------------------- importing (testdata/import-*, see its README)
+
+    /// The password of every protected `import-*` file.
+    const PW: &str = "import-test-password";
+    const SEALED: &[u8] = b"Content-Type: text/plain\r\n\r\nSealed for Erin.\r\n";
+
+    fn import(files: &[(&str, &[u8])], password: Option<&str>) -> ParseResult {
+        let files: Vec<SmimeFile<'_>> = files.iter().map(|(name, data)| SmimeFile { name, data }).collect();
+        parse_smime(&files, password)
+    }
+
+    /// Erin's certificate and key, as kept after importing them.
+    fn erin() -> StoredKey {
+        let r = import(
+            &[("erin.pem", include_bytes!("../testdata/import-erin.pem")), ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs8.pem"))],
+            None,
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        r.keys[0].stored("erin")
+    }
+
+    /// Someone else with an RSA key: messages for Erin are not for them.
+    fn someone_else() -> StoredKey {
+        let r = parse_smime(&[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }], None);
+        r.keys[0].stored("other")
+    }
+
+    fn opened(r: Result<Decrypted, String>) -> Vec<u8> {
+        match r {
+            Ok(Decrypted::Data(d)) => d,
+            Ok(Decrypted::NoKey) => panic!("no key"),
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// A PKCS#12 archive with its chain imports as one key with its private part and the CA along, once the password
+    /// is given; without it or with a wrong one, the person is asked for it.
+    #[test]
+    fn pkcs12_import_asks_for_its_password() {
+        let p12: &[u8] = include_bytes!("../testdata/import-aes256-chain.p12");
+        let none = import(&[("erin.p12", p12)], None);
+        assert!(none.needs_password && none.keys.is_empty());
+        assert_eq!(none.errors, vec!["erin.p12 is protected by a password".to_string()]);
+        let wrong = import(&[("erin.p12", p12)], Some("wrong"));
+        assert!(wrong.needs_password && wrong.keys.is_empty());
+        assert_eq!(wrong.errors, vec!["The password for erin.p12 is not correct".to_string()]);
+        let r = import(&[("erin.p12", p12)], Some(PW));
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(!r.needs_password);
+        assert_eq!(r.keys.len(), 1, "the CA only serves as the chain");
+        let k = &r.keys[0];
+        assert!(k.has_private && k.can_sign && k.can_encrypt);
+        assert_eq!(k.emails, vec!["erin@example.test".to_string()]);
+        assert_eq!(k.name, "Erin Example");
+        assert_eq!(x509::cert_pems(&k.public_data).len(), 2, "Erin's certificate, then the CA");
+        assert_eq!(k.info["issuer"], "Brevduva Import Test CA");
+        assert_eq!(k.info["algorithm"], "rsa 2048");
+        // the legacy kinds import the same key
+        for legacy in [&include_bytes!("../testdata/import-3des-chain.p12")[..], include_bytes!("../testdata/import-rc2-40.p12")] {
+            let l = import(&[("old.p12", legacy)], Some(PW));
+            assert_eq!(l.keys.len(), 1, "{:?}", l.errors);
+            assert_eq!(l.keys[0].fingerprint, k.fingerprint);
+        }
+    }
+
+    /// A damaged or unknown binary file says so, without asking for a password.
+    #[test]
+    fn unreadable_binary_file_says_so() {
+        let mut p12 = include_bytes!("../testdata/import-aes256.p12").to_vec();
+        p12.truncate(p12.len() / 2);
+        let r = import(&[("half.p12", &p12)], Some(PW));
+        assert!(!r.needs_password && r.keys.is_empty());
+        assert_eq!(r.errors, vec!["half.p12: not a recognised certificate, key or PKCS#12 file".to_string()]);
+    }
+
+    /// A certificate with its key in a separate, password-protected PEM file: asked for, then read.
+    #[test]
+    fn separate_encrypted_key_file_asks_for_its_password() {
+        let files: [(&str, &[u8]); 2] =
+            [("erin.pem", include_bytes!("../testdata/import-erin.pem")), ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs8-aes256.pem"))];
+        let none = import(&files, None);
+        assert!(none.needs_password);
+        assert!(none.errors.contains(&"erin.key is protected by a password".to_string()), "{:?}", none.errors);
+        assert!(!none.keys.iter().any(|k| k.has_private));
+        let r = import(&files, Some(PW));
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert!(r.keys[0].has_private);
+        let costly = import(&[("erin.pem", files[0].1), ("costly.key", include_bytes!("../testdata/import-key-rsa-pkcs8-costly.pem"))], Some(PW));
+        assert!(costly.errors.iter().any(|e| e.contains("unusually high iteration count")), "{:?}", costly.errors);
+        assert!(!costly.needs_password);
+    }
+
+    /// A key alone, or with a certificate it doesn't belong to, is pointed out.
+    #[test]
+    fn key_without_its_certificate_is_pointed_out() {
+        let alone = import(&[("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs1.pem"))], None);
+        assert!(alone.keys.is_empty());
+        assert!(alone.errors[0].contains("needs its certificate too"), "{:?}", alone.errors);
+        let mismatched =
+            import(&[("ec.pem", include_bytes!("../testdata/ec-prime256v1.pem")), ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs1.pem"))], None);
+        assert!(mismatched.errors.iter().any(|e| e.contains("without a matching certificate")), "{:?}", mismatched.errors);
+    }
+
+    /// Key usage decides what a certificate is offered for: signing only, or (with no key usage at all) anything.
+    #[test]
+    fn key_usage_decides_sign_and_encrypt() {
+        let sign_only = import(&[("s.pem", include_bytes!("../testdata/import-erin-sign-only.pem"))], None);
+        assert!(sign_only.errors.is_empty(), "{:?}", sign_only.errors);
+        assert!(sign_only.keys[0].can_sign && !sign_only.keys[0].can_encrypt);
+        let any = import(&[("n.pem", include_bytes!("../testdata/import-erin-no-key-usage.pem"))], None);
+        assert!(any.errors.is_empty(), "{:?}", any.errors);
+        assert!(any.keys[0].can_sign && any.keys[0].can_encrypt);
+    }
+
+    /// A certificate for a web server (extended key usage serverAuth), or one with no address, is refused for mail.
+    #[test]
+    fn certificates_not_for_mail_are_refused() {
+        let web = import(&[("w.pem", include_bytes!("../testdata/import-erin-web-only.pem"))], None);
+        assert!(web.keys.is_empty());
+        assert_eq!(web.errors, vec!["The certificate for erin@example.test is not meant for email (it is for something else, such as a web server).".to_string()]);
+        let none = import(&[("n.pem", include_bytes!("../testdata/import-erin-no-email.pem"))], None);
+        assert!(none.keys.is_empty());
+        assert!(none.errors[0].contains("\"www.example.test\" contains no email address"), "{:?}", none.errors);
+    }
+
+    /// A certificate that has expired, or isn't valid yet, still imports (its dates are shown), but a signature made
+    /// with it is reported as made with a certificate that isn't valid now, never as Valid.
+    #[test]
+    fn signatures_from_certificates_not_valid_now_say_so() {
+        let now = now_ms();
+        for (pem, expired) in [(&include_bytes!("../testdata/import-erin-expired.pem")[..], true), (include_bytes!("../testdata/import-erin-future.pem"), false)] {
+            let r = import(&[("e.pem", pem)], None);
+            assert!(r.errors.is_empty(), "{:?}", r.errors);
+            let k = r.keys[0].stored("erin");
+            assert_eq!(expired, k.not_after.unwrap() < now);
+            assert_eq!(!expired, k.not_before.unwrap() > now);
+            let entity = b"Content-Type: text/plain\r\n\r\nhello\r\n";
+            let sig = smime_sign(entity, &k).unwrap();
+            let v = read_signed(&sig).unwrap().verify(Some(entity), std::slice::from_ref(&k), "erin@example.test");
+            assert_eq!(v.status, SignatureStatus::Expired, "{}", v.message);
+            assert!(v.message.contains("not valid now"), "{}", v.message);
+            assert!(v.signer.is_some(), "who signed is still shown");
+        }
+    }
+
+    // ---------------------------------------------------------------- decrypting what OpenSSL wrote
+
+    /// AuthEnvelopedData with AES-GCM (RFC 5083 and 5084), as OpenSSL 3 and newer clients send, opens for Erin.
+    #[test]
+    fn auth_enveloped_aes_gcm_opens() {
+        let me = erin();
+        assert_eq!(opened(smime_decrypt(include_bytes!("../testdata/import-erin-aes256gcm.cms"), std::slice::from_ref(&me))), SEALED);
+        assert_eq!(opened(smime_decrypt(include_bytes!("../testdata/import-erin-aes128gcm.cms"), std::slice::from_ref(&me))), SEALED);
+    }
+
+    /// EnvelopedData from OpenSSL (AES-128-CBC, not the AES-256 this program writes) opens too.
+    #[test]
+    fn enveloped_aes_cbc_from_openssl_opens() {
+        assert_eq!(opened(smime_decrypt(include_bytes!("../testdata/import-erin-aes128cbc.cms"), &[erin()])), SEALED);
+    }
+
+    /// A message for someone else is not for you: no key, not an error. Your keys without their private part, or
+    /// none at all, are the same.
+    #[test]
+    fn message_for_someone_else_has_no_key() {
+        let others = [someone_else()];
+        let mut public_only = erin();
+        public_only.has_private = false;
+        for cms in [
+            &include_bytes!("../testdata/import-erin-aes256gcm.cms")[..],
+            include_bytes!("../testdata/import-erin-aes128cbc.cms"),
+        ] {
+            assert!(matches!(smime_decrypt(cms, &others), Ok(Decrypted::NoKey)));
+            assert!(matches!(smime_decrypt(cms, &[]), Ok(Decrypted::NoKey)));
+            assert!(matches!(smime_decrypt(cms, std::slice::from_ref(&public_only)), Ok(Decrypted::NoKey)));
+        }
+    }
+
+    /// A recipient with Erin's issuer but another serial number is someone else: the message has no key for her.
+    /// Leading zero bytes in a serial number don't make it another one.
+    #[test]
+    fn recipient_with_another_serial_is_someone_else() {
+        let good = include_bytes!("../testdata/import-erin-aes128cbc.cms");
+        // EnvelopedData { version, recipientInfos { KeyTransRecipientInfo { version, { issuer, serial }, alg, key } }, … }
+        let with_serial = |serial: Vec<u8>| {
+            let top = der::parse(good).unwrap();
+            let f = top.child(1).and_then(|c| c.child(0)).and_then(|x| x.children()).unwrap();
+            let ri = f[1].child(0).unwrap().children().unwrap();
+            let ias = ri[1].children().unwrap();
+            let ias = der::seq(&[ias[0].raw.to_vec(), der::element(UNIVERSAL, false, der::INTEGER, &serial)]);
+            let ri = der::seq(&[ri[0].raw.to_vec(), ias, ri[2].raw.to_vec(), ri[3].raw.to_vec()]);
+            let ed = der::seq(&[f[0].raw.to_vec(), der::set(&[ri]), f[2].raw.to_vec()]);
+            der::seq(&[der::oid(ENVELOPED_DATA), der::explicit(0, &ed)])
+        };
+        let me = [erin()];
+        let serial = first_cert(&me[0].public_data).unwrap().serial;
+        assert_eq!(opened(smime_decrypt(&with_serial(serial.clone()), &me)), SEALED, "rebuilt as it was");
+        let padded = [&[0u8, 0][..], &serial].concat();
+        assert_eq!(opened(smime_decrypt(&with_serial(padded), &me)), SEALED, "leading zeros");
+        let mut other = serial.clone();
+        *other.last_mut().unwrap() ^= 1;
+        assert!(matches!(smime_decrypt(&with_serial(other), &me), Ok(Decrypted::NoKey)));
+    }
+
+    /// A changed tag or ciphertext fails with the one message every failure gives (no hint of which part was wrong).
+    #[test]
+    fn tampered_auth_enveloped_fails_the_same_way() {
+        let me = [erin()];
+        let good = include_bytes!("../testdata/import-erin-aes256gcm.cms");
+        let n = good.len();
+        assert_eq!(&good[n - 18..n - 16], &[0x04, 0x10], "the 16-byte tag ends the message");
+        for at in [n - 1, n - 16, n - 19] {
+            let mut bad = good.to_vec();
+            bad[at] ^= 0x01;
+            assert_eq!(smime_decrypt(&bad, &me).err().as_deref(), Some(COULD_NOT), "byte {at}");
+        }
+        // and without its tag, the data is incomplete
+        let top = der::parse(good).unwrap();
+        let fields = top.child(1).and_then(|c| c.child(0)).and_then(|x| x.children()).unwrap();
+        let no_mac: Vec<Vec<u8>> = fields.iter().filter(|f| !f.is(UNIVERSAL, der::OCTET_STRING)).map(|f| f.raw.to_vec()).collect();
+        let cut = der::seq(&[der::oid(AUTH_ENVELOPED_DATA), der::explicit(0, &der::seq(&no_mac))]);
+        assert_eq!(smime_decrypt(&cut, &me).err().as_deref(), Some("the encrypted data is incomplete"));
+    }
+
+    /// AES-GCM only opens with a key of 16, 24 or 32 bytes and a tag of 12 to 16; anything else is None, not a panic.
+    #[test]
+    fn gcm_refuses_odd_sizes() {
+        let mut buf = [0u8; 4];
+        assert_eq!(gcm_open(&[0; 20], &[0; 12], &[], &mut buf, &[0; 16]), None);
+        assert_eq!(gcm_open(&[0; 16], &[0; 12], &[], &mut buf, &[0; 11]), None);
+        assert_eq!(gcm_open(&[0; 32], &[0; 12], &[], &mut buf, &[0; 12]), None, "a wrong tag");
+    }
+
+    /// Damaged encrypted and signed messages (cut short anywhere, a bit changed in every byte) give a result or an
+    /// error, never a panic. With no keys, decrypting reads the whole structure up to the recipient match.
+    #[test]
+    fn damaged_cms_never_panics() {
+        let signed = sign_cms(b"hello", &erin(), true).unwrap();
+        let samples: [&[u8]; 3] =
+            [include_bytes!("../testdata/import-erin-aes256gcm.cms"), include_bytes!("../testdata/import-erin-aes128cbc.cms"), &signed];
+        for good in samples {
+            for n in 0..good.len() {
+                let _ = smime_decrypt(&good[..n], &[]);
+                let _ = read_signed(&good[..n]);
+            }
+            let mut data = good.to_vec();
+            for i in 0..data.len() {
+                data[i] ^= 1 << (i % 8);
+                let _ = smime_decrypt(&data, &[]);
+                let _ = read_signed(&data);
+                data[i] ^= 1 << (i % 8);
+            }
+        }
+    }
 }
