@@ -311,7 +311,9 @@ pub fn key_from_pem(block: &str, label: &str, body: &[u8], password: Option<&str
     if block.contains("Proc-Type: 4,ENCRYPTED") {
         let info = block.lines().find_map(|l| l.strip_prefix("DEK-Info:")).ok_or(KeyError::Unreadable)?;
         let (alg, iv_hex) = info.trim().split_once(',').ok_or(KeyError::Unreadable)?;
-        let iv: Vec<u8> = (0..iv_hex.len() / 2).filter_map(|i| u8::from_str_radix(&iv_hex[2 * i..2 * i + 2], 16).ok()).collect();
+        // by bytes, not by slicing the text: a letter outside ASCII would put a slice boundary inside it (a panic)
+        let iv: Vec<u8> =
+            iv_hex.as_bytes().chunks_exact(2).filter_map(|p| std::str::from_utf8(p).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
         let (cipher, len) = match alg {
             "AES-128-CBC" => ("aes128", 16),
             "AES-192-CBC" => ("aes192", 24),
@@ -711,6 +713,20 @@ mod tests {
         assert_eq!(read_pem(&no_info, Some(PW)).unwrap_err(), KeyError::Unreadable);
         let no_comma = pem.replacen("AES-256-CBC,", "AES-256-CBC;", 1);
         assert_eq!(read_pem(&no_comma, Some(PW)).unwrap_err(), KeyError::Unreadable);
+    }
+
+    /// A DEK-Info line whose IV has a letter outside ASCII in it (a Latin-1 byte in an imported file becomes one)
+    /// made the hex reading slice through the middle of that letter and panic. It is a wrong key now, like any IV
+    /// that doesn't decrypt.
+    #[test]
+    fn traditional_key_with_a_non_ascii_iv_is_refused() {
+        let pem = include_str!("../testdata/import-key-rsa-pkcs1-aes256.pem");
+        let (_, iv) = pem.lines().find_map(|l| l.strip_prefix("DEK-Info: ")).unwrap().split_once(',').unwrap();
+        for odd in [format!("0\u{e9}{}", &iv[3..]), format!("\u{e9}{}", &iv[2..]), format!("{}\u{20ac}", &iv[..iv.len() - 3])] {
+            let damaged = pem.replace(iv, &odd);
+            assert!(read_pem(&damaged, Some(PW)).is_err());
+            assert_eq!(read_pem(&damaged, None).unwrap_err(), KeyError::NeedsPassword);
+        }
     }
 
     /// Something that isn't a key, under a key label, is unreadable rather than a password problem.
