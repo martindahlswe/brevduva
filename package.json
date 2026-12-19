@@ -22,7 +22,8 @@
   "scripts": {
     "build": "pnpm --filter @brevduva/ui build",
     "typecheck": "tsc -p . && pnpm --filter @brevduva/ui --filter @brevduva/shared typecheck",
-    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test": "node --experimental-strip-types --test test/*.test.ts && pnpm test:components",
+    "test:components": "node --experimental-strip-types --import ./test/components/setup.mjs --test test/components/*.test.tsx",
     "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage --test-coverage-include-all --test-coverage-include='ui/src/**/*.ts' --test-coverage-include='src-tauri/notice/**' --test-coverage-exclude='test/**' test/*.test.ts",
     "test:up": "docker compose -f testing/docker-compose.yml up -d --wait",
     "test:down": "docker compose -f testing/docker-compose.yml down",
@@ -30,12 +31,19 @@
   },
   "devDependencies": {
     "@brevduva/ui": "workspace:*",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^22.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "esbuild": "^0.28.2",
+    "happy-dom": "^21.0.4",
     "imapflow": "^2.12.1",
     "node-forge": "^1.4.4",
     "openpgp": "^6.3.3",
     "playwright-core": "1.65.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.7.0"
   }
 }
