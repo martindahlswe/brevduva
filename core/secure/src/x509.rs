@@ -464,7 +464,9 @@ impl Cert {
             for ext in e.child(0)?.children()? {
                 let c = ext.children()?;
                 let critical = c.len() == 3 && c[1].body.first().is_some_and(|b| *b != 0);
-                extensions.push(Extension { oid: c[0].oid()?, critical, value: c.last().map(|v| v.body.to_vec()).unwrap_or_default() });
+                // an empty SEQUENCE has no OID: an error, not a panic (certificates come inside any signed mail)
+                let oid = c.first().ok_or(der::DerError("empty extension"))?.oid()?;
+                extensions.push(Extension { oid, critical, value: c.last().map(|v| v.body.to_vec()).unwrap_or_default() });
             }
         }
         let sig_alg = parts[1];
@@ -751,4 +753,29 @@ pub fn to_pem(label: &str, der: &[u8]) -> String {
     let s = base64::engine::general_purpose::STANDARD.encode(der);
     let lines: Vec<&str> = s.as_bytes().chunks(64).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
     format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn erin() -> Cert {
+        Cert::from_pem(include_str!("../testdata/import-erin.pem")).unwrap()
+    }
+
+    /// A certificate with an extension that is an empty SEQUENCE (no OID in it) made `Cert::from_der` index past the
+    /// end and panic. Certificates come inside any signed mail, so a stranger could send one; it is an error now.
+    #[test]
+    fn certificate_with_an_empty_extension_is_an_error() {
+        let c = erin();
+        let tbs = der::parse(&c.tbs).unwrap();
+        let empty_ext = der::explicit(3, &der::seq(&[der::seq(&[])]));
+        let fields: Vec<Vec<u8>> = tbs.children().unwrap().iter().map(|f| if f.is_context(3) { empty_ext.clone() } else { f.raw.to_vec() }).collect();
+        let top = der::parse(&c.raw).unwrap().children().unwrap();
+        let broken = der::seq(&[der::seq(&fields), top[1].raw.to_vec(), top[2].raw.to_vec()]);
+        assert!(Cert::from_der(&broken).is_err());
+        // the same certificate with its extensions as they were still reads
+        let fields: Vec<Vec<u8>> = tbs.children().unwrap().iter().map(|f| f.raw.to_vec()).collect();
+        assert!(Cert::from_der(&der::seq(&[der::seq(&fields), top[1].raw.to_vec(), top[2].raw.to_vec()])).is_ok());
+    }
 }
