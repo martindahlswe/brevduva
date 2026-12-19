@@ -1116,12 +1116,7 @@ impl Core {
                         }
                         return Err(refused(e));
                     }
-                    let have: HashSet<u32> = self
-                        .write(move |c| {
-                            let mut q = c.prepare("select uid from messages where folder_id = ?1")?;
-                            q.query_map([fid], |r| r.get::<_, u32>(0))?.collect()
-                        })
-                        .await?;
+                    let have: HashSet<u32> = self.write(move |c| mirrored_uids(c, fid, i64::MAX)).await?;
                     let day = chrono::DateTime::from_timestamp_millis(start).map_or_else(|| chrono::Utc::now().date_naive(), |d| d.date_naive());
                     let mut below: Vec<u32> = s
                         .uid_search(crate::mail::imap::before(day))
@@ -1416,6 +1411,13 @@ pub(crate) fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, 
         crate::note!("the mail server closed the connection twice when asked about a shared folder; not asking again for a week");
     }
     Ok(drops.is_some_and(|d| d >= 2))
+}
+
+/// The UIDs a folder's mirror has for messages dated before `before`. A message moved while the server couldn't be
+/// reached has a placeholder (negative) UID until the server has moved it: it names nothing there, so it's left out.
+pub(crate) fn mirrored_uids(c: &rusqlite::Connection, fid: i64, before: i64) -> rusqlite::Result<HashSet<u32>> {
+    let mut q = c.prepare("select uid from messages where folder_id = ?1 and uid > 0 and date < ?2")?;
+    q.query_map(params![fid, before], |r| r.get::<_, u32>(0))?.collect()
 }
 
 /// Orders paths as JavaScript's `localeCompare` roughly does: case-insensitively first, then lower case first.
@@ -1746,5 +1748,27 @@ mod tests {
             // an unknown folder is no one's
             assert!(!note_drop(c, "a", "Nope", t).unwrap());
         });
+    }
+
+    /// A message moved while the server couldn't be reached has a placeholder (negative) UID: loading older mail and
+    /// searching on the server leave it out instead of failing on it.
+    #[tokio::test]
+    async fn placeholder_uids_are_not_mirrored_uids() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let uids = core
+            .read(|c| {
+                c.execute_batch(
+                    "insert into accounts (id, name, email, imap_host, imap_port, imap_security, imap_username, imap_password_enc,
+                       smtp_host, smtp_port, smtp_security, smtp_username, smtp_password_enc, created_at)
+                     values ('a', 'A', 'a@x', 'h', 993, 'tls', 'u', '', 'h', 465, 'tls', 'u', '', 0);
+                     insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
+                     insert into messages (id, folder_id, uid, date) values (10, 1, 5, 0), (11, 1, -11, 0), (12, 1, 7, 100);",
+                )?;
+                Ok((mirrored_uids(c, 1, i64::MAX)?, mirrored_uids(c, 1, 50)?))
+            })
+            .await
+            .unwrap();
+        assert_eq!(uids, (HashSet::from([5, 7]), HashSet::from([5])));
     }
 }
