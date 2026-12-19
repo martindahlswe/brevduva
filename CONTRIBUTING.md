@@ -10,15 +10,14 @@ calendars and contacts are handled by a Rust core on SQLite, which runs inside t
 
 | Folder | What it is |
 | --- | --- |
-| `ui/` | the React UI: mail, calendar, contacts, tasks, settings, themes. `ui/src/embed.ts` is its bridge to the shell |
+| `ui/` | the React UI: mail, calendar, contacts, tasks, settings, themes. `ui/src/embed.ts` is its bridge to the shell; its tests are in `ui/test/` (`pnpm test`) |
 | `src-tauri/` | the shell: windows, menus, tray, notifications, keychain, updater (`src/updater.rs`), packaging (`stage.mjs`), window checks (`checks/`) |
 | `core/` | `brevduva-core` and its crates: IMAP, SMTP, CalDAV, CardDAV, Sieve, OpenPGP, S/MIME, Nextcloud, the local model, the SQLite store. It knows nothing about HTTP, Tauri or the UI (`scripts/check-core.sh` checks this) |
 | `adapters/http/` | the routes and JSON the UI uses, on axum. Also run on its own as `brevduva-service` for tests |
 | `adapters/tauri/` | answers the page's requests in-process, over the app's own URI scheme: no port, no token |
-| `test/` | the Node tests (`pnpm test`) |
 | `testing/` | throwaway mail, calendar and contacts servers for the checks (`pnpm test:up`) |
-| `build/` | the app and tray icons the shell builds in |
-| `scripts/` | helpers, each described in its first lines: `version.mjs` (set and check the version), `notices.mjs` (third-party notices), `latest-json.mjs` (the updater's `latest.json`), `nix-source.mjs` (point Nix at a release), `check-core.sh`, `tray-icons.cjs` |
+| `assets/` | the app and tray icons the shell builds in (`scripts/tray-icons.cjs` makes the tray PNGs) |
+| `scripts/` | helpers, each described in its first lines (tests in `scripts/test/`): `version.mjs` (set and check the version), `notices.mjs` (third-party notices), `latest-json.mjs` (the updater's `latest.json`), `nix-source.mjs` (point Nix at a release), `check-core.sh`, `tray-icons.cjs` |
 | `docs/` | [the documentation](docs/README.md) |
 | `nix/`, `flake.nix` | the Nix package |
 

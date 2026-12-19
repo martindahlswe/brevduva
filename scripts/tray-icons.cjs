@@ -1,6 +1,9 @@
-// Makes the menu bar and tray icons in build/tray/ from build/trayTemplate.svg and build/icon.svg. They are PNGs because
-// Electron's tray takes no SVG. Run when either SVG changes, and commit the result:
+// Makes the menu bar and tray icons in assets/tray/ from assets/trayTemplate.svg and assets/icon.svg. They are PNGs because
+// Electron's tray took no SVG (the Tauri shell builds them in: src-tauri/src/tray.rs). Run when either SVG changes, and
+// commit the result:
 //   electron scripts/tray-icons.cjs
+// Electron is no longer one of the repository's dependencies: install it in a folder outside the repository and run
+// its binary on this file. (A generator that needs only Node would be better; until then, this one draws on a canvas.)
 // - trayTemplate.png, @2x: the Mac menu bar icon (a template image).
 // - tray.png, @2x: the Windows and Linux tray icon; tray-<n>.png, @2x: the same with a count (1 to 9, and 9+).
 // - overlay-<n>.png, @2x: the count alone, for the Windows taskbar button.
@@ -8,7 +11,7 @@ const { app, BrowserWindow } = require("electron");
 const { readFileSync, writeFileSync, mkdirSync } = require("node:fs");
 const { join } = require("node:path");
 
-const build = join(__dirname, "..", "build");
+const build = join(__dirname, "..", "assets");
 const out = join(build, "tray");
 const svg = (f) => `data:image/svg+xml;base64,${readFileSync(join(build, f)).toString("base64")}`;
 const counts = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "9+"];

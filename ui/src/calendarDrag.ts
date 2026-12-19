@@ -2,7 +2,7 @@
  * Moving an event by dragging it in the calendar: who may, and where it lands. In the day and week views an event moves to
  * the day and time under the pointer, on the grid's 15-minute steps; in the month view (and the all-day row) it moves by
  * whole days and keeps its time. It keeps its length, and its own time zone (the server writes the new moment in it). No
- * DOM here, so the tests run it as it is (test/calendarDrag.test.ts).
+ * DOM here, so the tests run it as it is (ui/test/calendarDrag.test.ts).
  */
 
 /** The grid's step, in minutes: where a dragged event's start lands. */

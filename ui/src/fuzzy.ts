@@ -1,7 +1,7 @@
 /**
  * The command palette's matching: the letters typed, in order, anywhere in a name ("arc" finds Archive, "mvt" Move to…).
  * Letters at the start of words and letters next to each other count more, gaps less; accents and case do not matter.
- * Several words must each match. Pure, so it is tested on its own (test/fuzzy.test.ts).
+ * Several words must each match. Pure, so it is tested on its own (ui/test/fuzzy.test.ts).
  */
 
 export interface FuzzyMatch { score: number; indices: number[] }

@@ -3,7 +3,7 @@
  * from the server once, and every answer is also remembered in a setting (`remembered`, kept in localStorage), for two things:
  * another window (Settings is a window of its own in the desktop app) sees the change at once through the storage event,
  * and a window that starts knows what the answer probably is before the server says.
- * Pure (no DOM), so it is tested on its own (test/splitInbox.test.ts).
+ * Pure (no DOM), so it is tested on its own (ui/test/splitInbox.test.ts).
  */
 export interface Remembered { get(): boolean; set(on: boolean): void }
 

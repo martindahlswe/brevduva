@@ -2,7 +2,7 @@
 /**
  * The message list's columns (the Table layout) and what the other layouts show on each row. Kept as JSON in two
  * prefs (prefs.ts: `listColumns`, `listShow`); anything stored that does not make sense falls back to the defaults.
- * No React here, so test/listColumns.test.ts can check it (so N_, which only marks a text for the catalogue check, is its own).
+ * No React here, so ui/test/listColumns.test.ts can check it (so N_, which only marks a text for the catalogue check, is its own).
  */
 const N_ = <T extends string>(text: T): T => text;
 

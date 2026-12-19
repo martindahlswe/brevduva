@@ -6,7 +6,7 @@
  * or the destination where a link goes would tell the sender the message was read, give away the reader's IP address,
  * use up one-time links (password resets, sign-ins), count as a click in Safe Links or Proofpoint (and can get the
  * reader reported or blocked), and can reach machines on the reader's own network. Everything is decoded offline from
- * the text of the link; a wrapper we cannot decode that way is named as such, never asked. test/linkCheck.test.ts
+ * the text of the link; a wrapper we cannot decode that way is named as such, never asked. ui/test/linkCheck.test.ts
  * fails if the check calls fetch or XMLHttpRequest.
  */
 
