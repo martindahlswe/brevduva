@@ -805,3 +805,126 @@ mod tests {
         assert!(core.busiest(&a).await.unwrap().is_empty());
     }
 }
+
+/// The live connections against a server kept in memory (testkit.rs): what IDLE hears, and the watchers' upkeep.
+#[cfg(test)]
+mod live {
+    use super::*;
+    use crate::testkit::{Kit, kit, kit_with, mail};
+
+    /// Waits (a little at a time, ten seconds at most) until `f` holds.
+    async fn until(what: &str, mut f: impl AsyncFnMut() -> bool) {
+        for _ in 0..1000 {
+            if f().await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("waited in vain for {what}");
+    }
+
+    /// A message mailed just now (so that it makes its folder busy).
+    fn recent(subject: &str) -> Vec<u8> {
+        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S +0000");
+        format!("From: ann@example.test\r\nTo: me@example.test\r\nSubject: {subject}\r\nDate: {date}\r\n\r\nx\r\n").into_bytes()
+    }
+
+    /// The account synced, and its watchers started as the app starts them (without the rest of the background).
+    async fn watched(k: &Kit) {
+        k.core.sync_account("a").await.unwrap();
+        k.core.background.store(true, Ordering::SeqCst);
+        k.core.reconcile_idle().await;
+    }
+
+    async fn idling(k: &Kit, n: usize) {
+        until("IDLE", async || k.imap.commands().iter().filter(|c| *c == "IDLE").count() >= n).await;
+    }
+
+    async fn mirrored(k: &Kit, path: &str, n: usize) {
+        until(&format!("{n} in {path}"), async || k.mirror(path).await.len() == n).await;
+    }
+
+    /// The Inbox's connection waits in IDLE; new mail the server announces there is synced at once.
+    #[tokio::test]
+    async fn new_mail_in_the_inbox_arrives_through_idle() {
+        let k = kit().await;
+        k.imap.deliver("INBOX", &mail("ann@example.test", "First"), &[]);
+        watched(&k).await;
+        idling(&k, 1).await;
+        assert!(k.core.is_idle_healthy("a"));
+        let s = k.core.idle_status();
+        assert_eq!((s.len(), s[0].state.as_str(), s[0].mode), (1, "idle", "idle"));
+        let mut events = k.core.events();
+        k.imap.deliver("INBOX", &mail("ann@example.test", "Second"), &[]);
+        mirrored(&k, "INBOX", 2).await;
+        let told = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap();
+        assert!(matches!(told, crate::Event::Sync { .. }), "{told:?}");
+        assert!(k.core.idle_status()[0].last_event.as_deref().is_some_and(|e| e.starts_with("changed")));
+        // the account goes: so does its connection
+        k.core.remove_account("a").await.unwrap();
+        k.core.reconcile_idle().await;
+        assert!(k.core.idle_status().is_empty());
+    }
+
+    /// The busiest other folder gets a connection of its own (where the server has no NOTIFY), and its new mail
+    /// arrives at once too; the account's setting can take it away.
+    #[tokio::test]
+    async fn a_busy_folder_gets_a_connection_of_its_own() {
+        let k = kit().await;
+        k.imap.add_folder("Lists", None, 8);
+        k.imap.deliver("Lists", &recent("Digest 1"), &[]);
+        k.core.sync_account("a").await.unwrap();
+        k.core.sync_folder(&k.folder("Lists").await.to_string()).await.unwrap();
+        watched(&k).await;
+        until("the Inbox idle", async || k.core.is_idle_healthy("a")).await;
+        k.core.reconcile_idle().await;
+        until("Lists watched", async || k.core.watching("a").await.unwrap().folders == ["Lists"]).await;
+        idling(&k, 2).await;
+        k.imap.deliver("Lists", &recent("Digest 2"), &[]);
+        mirrored(&k, "Lists", 2).await;
+        assert_eq!(k.core.idle_status()[0].watching, ["Lists"]);
+        let w = k.core.set_watching("a", 0).await.unwrap();
+        assert_eq!((w.extra, w.folders.len()), (0, 0));
+        assert!(k.core.busiest("a").await.unwrap().is_empty());
+    }
+
+    /// A server without IDLE: the connection says so and leaves new mail to the background cycle.
+    #[tokio::test]
+    async fn a_server_without_idle_is_polled() {
+        let k = kit_with(&["UIDPLUS", "MOVE", "UNSELECT", "NAMESPACE", "SPECIAL-USE"]).await;
+        watched(&k).await;
+        until("polling", async || k.core.idle_status().first().is_some_and(|s| s.mode == "poll")).await;
+        assert_eq!(k.core.idle_status()[0].state, "polling (server has no IDLE)");
+        assert!(!k.core.is_idle_healthy("a"));
+        assert!(!k.imap.commands().iter().any(|c| c == "IDLE"));
+    }
+
+    /// A connection the server drops shows as an error (the offline queue takes changes meanwhile), and comes back on
+    /// its own after a pause, catching up on what came while it was down.
+    #[tokio::test]
+    async fn a_dropped_connection_comes_back_and_catches_up() {
+        let k = kit().await;
+        watched(&k).await;
+        idling(&k, 1).await;
+        k.imap.hang_up_at("DONE");
+        k.imap.deliver("INBOX", &mail("ann@example.test", "While away"), &[]);
+        // the change ends the wait, DONE is cut off: the connection is down, and back after the first pause (2 s)
+        mirrored(&k, "INBOX", 1).await;
+        until("back in IDLE", async || k.core.is_idle_healthy("a") && k.imap.commands().iter().filter(|c| *c == "IDLE").count() >= 2).await;
+        k.imap.deliver("INBOX", &mail("ann@example.test", "After"), &[]);
+        mirrored(&k, "INBOX", 2).await;
+    }
+
+    /// Restarting an account's watchers (its server changed) ends the old connection and makes a new one.
+    #[tokio::test]
+    async fn restarting_the_watchers_connects_again() {
+        let k = kit().await;
+        watched(&k).await;
+        idling(&k, 1).await;
+        let before = k.imap.connections();
+        k.core.restart_idle("a").await;
+        idling(&k, 2).await;
+        assert!(k.imap.connections() > before);
+        assert_eq!(k.core.idle_status().len(), 1);
+    }
+}

@@ -16,6 +16,12 @@ export type FollowUpChoice = string;
 const DAYS: Record<string, number> = { "1d": 1, "3d": 3, "7d": 7 };
 /** Shown with t(). */
 export const FOLLOW_UP_LABELS: Record<string, string> = { "1d": N_("Tomorrow"), "3d": N_("In 3 days"), "7d": N_("Next week") };
+/** The composer's note for each choice, written out whole (a menu label put into a sentence reads wrong). Shown with t(). */
+export const FOLLOW_UP_NOTES: Record<string, string> = {
+  "1d": N_("If nobody replies within a day of sending, the message comes back to your Inbox."),
+  "3d": N_("If nobody replies within 3 days of sending, the message comes back to your Inbox."),
+  "7d": N_("If nobody replies within a week of sending, the message comes back to your Inbox."),
+};
 
 /** When a choice is due for a message that goes at `sendAt` (now when not given): days later at 08:00, or the set time. */
 export function followUpDue(choice: FollowUpChoice, sendAt = new Date()): Date {

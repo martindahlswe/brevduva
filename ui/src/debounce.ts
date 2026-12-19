@@ -13,3 +13,32 @@ export function keyedDebounce(wait: number) {
     cancel() { for (const t of pending.values()) clearTimeout(t); pending.clear(); },
   };
 }
+
+/**
+ * One call put off again on each change (the composer's draft save), that stays off once its view is closed: a change
+ * that arrives late, such as an upload finishing after the composer went away, starts nothing. `open()` when the view
+ * comes (again), `close()` when it goes. Pure, tested in test/debounce.test.ts.
+ */
+export function closableTimer(wait: number) {
+  let pending: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  return {
+    run(fn: () => void) {
+      clearTimeout(pending);
+      if (!closed) pending = setTimeout(fn, wait);
+    },
+    cancel() { clearTimeout(pending); },
+    open() { closed = false; },
+    close() { closed = true; clearTimeout(pending); },
+  };
+}
+
+/**
+ * For answers that can arrive out of order (a contact opened, then another before the first came): `start()` before
+ * each request, and `isLatest(n)` with its number when the answer comes; only the newest request's answer is shown.
+ * Pure, tested in test/debounce.test.ts.
+ */
+export function latestOnly() {
+  let n = 0;
+  return { start: () => ++n, isLatest: (k: number) => k === n };
+}

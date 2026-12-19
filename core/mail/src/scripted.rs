@@ -1,20 +1,21 @@
-//! For tests: a mail server that plays back recorded answers.
+//! For tests: a mail server that plays back recorded answers. Here and in other crates' tests (the `test-support`
+//! feature), never in the app.
 
 use crate::Server;
 
 /// A scripted server: answers each command with the recorded lines, `{tag}` standing for the command's tag. An
 /// expected line starting with "=" is a whole line sent without a tag (as after a "+" go-ahead).
-pub(crate) async fn scripted(script: Vec<(&'static str, Vec<&'static str>)>) -> u16 {
+pub async fn scripted(script: Vec<(&'static str, Vec<&'static str>)>) -> u16 {
     scripted_from("* OK [CAPABILITY IMAP4rev1] ready", script).await
 }
 
 /// [`scripted`], with this greeting. Ends the connection after the script, so a command it didn't expect fails.
-pub(crate) async fn scripted_from(greeting: &'static str, script: Vec<(&'static str, Vec<&'static str>)>) -> u16 {
+pub async fn scripted_from(greeting: &'static str, script: Vec<(&'static str, Vec<&'static str>)>) -> u16 {
     scripted_each(greeting, vec![script]).await
 }
 
 /// [`scripted_from`] for a client that connects more than once: each connection, in turn, plays its own script.
-pub(crate) async fn scripted_each(greeting: &'static str, scripts: Vec<Vec<(&'static str, Vec<&'static str>)>>) -> u16 {
+pub async fn scripted_each(greeting: &'static str, scripts: Vec<Vec<(&'static str, Vec<&'static str>)>>) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -51,6 +52,7 @@ async fn play(tcp: tokio::net::TcpStream, greeting: &'static str, script: Vec<(&
     }
 }
 
-pub(crate) fn server(port: u16) -> Server {
+/// The server to connect to a test server on `port` with: no encryption (127.0.0.1 may be given a password plainly).
+pub fn server(port: u16) -> Server {
     Server { host: "127.0.0.1".into(), port, security: crate::Security::None, username: "u".into(), password: "p".into() }
 }

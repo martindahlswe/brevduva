@@ -349,7 +349,8 @@ impl Core {
     // ---- changes made offline ----
 
     /// Queues a change to one calendar object on top of what's already queued for it: several edits are one, an edit
-    /// after creating it is still a creation, removing something created offline removes both.
+    /// after creating it is still a creation, removing something created offline removes both, and writing it again
+    /// after removing it replaces what the server has (the new data wins over the removal).
     async fn queue_dav(&self, cal_id: &str, url: &str, kind: &str, data: Option<&str>, base_etag: &str) -> Result<(), Error> {
         let sealed = data.map(|d| self.secrets.seal_for("davq", d.as_bytes(), url)).transpose()?;
         let (c, u, k, e, now) = (cal_id.to_string(), url.to_string(), kind.to_string(), base_etag.to_string(), store::now_ms());
@@ -359,7 +360,11 @@ impl Core {
                 .optional()?;
             match prior {
                 Some((id, pk)) if k == "delete" && pk == "create" => db.execute("delete from pending_dav_changes where id = ?1", [id])?,
-                Some((id, _)) if k != "delete" => db.execute("update pending_dav_changes set sealed = ?2 where id = ?1", params![id, sealed])?,
+                Some((id, pk)) if k != "delete" => {
+                    // the server still has the version the removal was made on: written over it, onto that version
+                    let kind = if pk == "delete" { "update" } else { pk.as_str() };
+                    db.execute("update pending_dav_changes set sealed = ?2, kind = ?3 where id = ?1", params![id, sealed, kind])?
+                }
                 Some((id, _)) => db.execute("update pending_dav_changes set kind = 'delete', sealed = null where id = ?1", [id])?,
                 None => db.execute(
                     "insert into pending_dav_changes (collection_id, url, kind, sealed, base_etag, created_at) values (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -427,6 +432,20 @@ impl Core {
         for (change, url, kind, sealed, base) in rows {
             let data = sealed.and_then(|s| self.secrets.open_for("davq", &s, &url).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
             let base_opt = Some(base.as_str()).filter(|b| !b.is_empty());
+            // its data can't be read (sealed with a key this device no longer has): never sent as an empty event
+            if kind != "delete" && data.is_none() {
+                let (ci, now) = (cal_id.to_string(), store::now_ms());
+                let _ = self
+                    .read(move |db| {
+                        let f = "A change made offline was not saved: its data could not be read on this device.";
+                        db.execute("insert into pending_dav_failures (collection_id, error, at) values (?1, ?2, ?3)", params![ci, f, now])?;
+                        // read again at the next sync
+                        db.execute("update dav_objects set etag = '' where collection_id = ?1 and url = ?2", params![ci, url])?;
+                        db.execute("delete from pending_dav_changes where id = ?1", [change])
+                    })
+                    .await;
+                continue;
+            }
             let sent = if kind == "delete" {
                 client::delete_object(c, &url, base_opt).await.map(|_| None)
             } else {
@@ -1917,5 +1936,66 @@ mod tests {
         assert!(core.set_calendar_color(&cal, json!({ "color": "red" })).await.is_err());
         assert_eq!((object_name("weekly-1"), object_name("odd/uid@x").len() > 10), ("weekly-1".to_string(), true));
         assert_eq!(file_name("Q1: plan / review", "x"), "Q1 plan review.ics");
+    }
+
+    async fn core_with_calendar() -> (tempfile::TempDir, Core, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), [7; 32]).await.unwrap();
+        let (acc, cal) = (store::new_id(), store::new_id());
+        let (a, c) = (acc.clone(), cal.clone());
+        core.read(move |db| {
+            db.execute("insert into dav_accounts (id, name, base_url, created_at) values (?1, 'Test', 'http://127.0.0.1:9/', 0)", [&a])?;
+            db.execute("insert into dav_collections (id, dav_account_id, kind, url, name) values (?1, ?2, 'calendar', 'http://127.0.0.1:9/cal/', 'Cal')", params![c, a])
+        })
+        .await
+        .unwrap();
+        (dir, core, cal)
+    }
+
+    /// Offline, an event removed and then written again at the same address is written (onto the version the server
+    /// has), not removed; one written and then removed stays removed.
+    #[tokio::test]
+    async fn writing_after_removing_offline_wins() {
+        let (_dir, core, cal) = core_with_calendar().await;
+        let url = "http://127.0.0.1:9/cal/a.ics";
+        let ev = |title: &str| events::new_object("a", &EventFields { title: Some(title.into()), start: Some("2026-05-04T09:00:00.000Z".into()), end: Some("2026-05-04T10:00:00.000Z".into()), ..Default::default() }).unwrap();
+        let queued = |core: Core, cal: String| async move {
+            core.read(move |db| db.query_row("select kind, base_etag, sealed from pending_dav_changes where collection_id = ?1", [cal], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<Vec<u8>>>(2)?))))
+                .await
+                .unwrap()
+        };
+        core.queue_dav(&cal, url, "delete", None, "e1").await.unwrap();
+        let again = ev("Again");
+        core.queue_dav(&cal, url, "create", Some(&again), "").await.unwrap();
+        let (kind, base, sealed) = queued(core.clone(), cal.clone()).await;
+        assert_eq!((kind.as_str(), base.as_str()), ("update", "e1"));
+        let data = core.secrets.open_for("davq", &sealed.unwrap(), url).unwrap();
+        assert_eq!(String::from_utf8(data).unwrap(), again);
+
+        let (_dir, core, cal) = core_with_calendar().await;
+        core.queue_dav(&cal, url, "update", Some(&ev("Changed")), "e1").await.unwrap();
+        core.queue_dav(&cal, url, "delete", None, "e1").await.unwrap();
+        let (kind, _, sealed) = queued(core.clone(), cal.clone()).await;
+        assert_eq!((kind.as_str(), sealed), ("delete", None));
+    }
+
+    /// A queued change whose data can't be read here is reported and dropped, never sent as an empty event (the server
+    /// isn't asked at all: this one can't be reached).
+    #[tokio::test]
+    async fn queued_data_that_cannot_be_read_is_not_sent() {
+        let (_dir, core, cal) = core_with_calendar().await;
+        let c = cal.clone();
+        core.read(move |db| {
+            db.execute("insert into pending_dav_changes (collection_id, url, kind, sealed, base_etag, created_at) values (?1, 'http://127.0.0.1:9/cal/a.ics', 'update', x'00', 'e1', 0)", [c])
+        })
+        .await
+        .unwrap();
+        let creds = Creds { username: "u".into(), password: "p".into() };
+        assert!(core.replay_dav(&cal, &creds).await.is_ok());
+        let (left, failed): (i64, i64) = core
+            .read(|db| db.query_row("select (select count(*) from pending_dav_changes), (select count(*) from pending_dav_failures)", [], |r| Ok((r.get(0)?, r.get(1)?))))
+            .await
+            .unwrap();
+        assert_eq!((left, failed), (0, 1));
     }
 }
