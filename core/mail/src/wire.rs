@@ -247,11 +247,15 @@ pub struct Wire {
     unflushed: bool,
     /// Where what the server sent is read into.
     chunk: Vec<u8>,
+    /// Read from the server, not given to the client yet: while [`Wire::line_by_line`] is on, only up to the end of
+    /// each line is given.
+    held: Vec<u8>,
+    line_by_line: bool,
 }
 
 impl Wire {
     pub fn new(conn: Conn) -> Wire {
-        Wire { conn: Some(conn), waiting: Vec::new(), unflushed: false, chunk: vec![0; CHUNK] }
+        Wire { conn: Some(conn), waiting: Vec::new(), unflushed: false, chunk: vec![0; CHUNK], held: Vec::new(), line_by_line: false }
     }
 
     fn conn(&mut self) -> &mut Conn {
@@ -266,13 +270,30 @@ impl Wire {
         }
     }
 
-    /// From now on both ways are compressed (after the server's OK to COMPRESS DEFLATE).
+    /// Gives the client what the server sends one line at a time, keeping the rest back: for COMPRESS, whose OK may
+    /// come in the same read as the first compressed bytes. Off again, what was kept back is given as it is.
+    pub fn line_by_line(&mut self, on: bool) {
+        self.line_by_line = on;
+    }
+
+    /// From now on both ways are compressed (after the server's OK to COMPRESS DEFLATE). What was read past the OK and
+    /// kept back is compressed already.
     pub fn deflate(&mut self) {
+        let already = std::mem::take(&mut self.held);
         if let Some(conn) = self.conn.take() {
             self.conn = Some(match conn {
                 Conn::Deflate(d) => Conn::Deflate(d),
-                other => Conn::Deflate(Box::new(Deflate::new(other, &[]))),
+                other => Conn::Deflate(Box::new(Deflate::new(other, &already))),
             });
+        }
+    }
+
+    /// What may go to the client from what was kept back: all of it, or one line (with its line end).
+    fn release(&mut self) -> Vec<u8> {
+        let end = if self.line_by_line { self.held.windows(2).position(|w| w == b"\r\n").map(|i| i + 2) } else { None };
+        match end {
+            Some(end) => self.held.drain(..end).collect(),
+            None => std::mem::take(&mut self.held),
         }
     }
 
@@ -297,6 +318,11 @@ impl Wire {
                 Err(Interrupt::Io(Io::Output(bytes))) => self.waiting.extend(bytes),
                 Err(Interrupt::Io(Io::NeedMoreInput)) => {}
             }
+            if !self.held.is_empty() {
+                let given = self.release();
+                state.enqueue_input(&given);
+                continue;
+            }
             let mut chunk = std::mem::take(&mut self.chunk);
             // gone when a wait for the server was dropped (a timeout) in the middle
             chunk.resize(CHUNK, 0);
@@ -304,7 +330,7 @@ impl Wire {
             self.chunk = chunk;
             let n = n?;
             if n > 0 {
-                state.enqueue_input(&self.chunk[..n]);
+                self.held.extend_from_slice(&self.chunk[..n]);
             }
         }
     }
