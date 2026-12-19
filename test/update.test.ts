@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkLatest, detectInstall, download, install, isNewer, macSwapScript, pickAsset, sha256Of, type Asset, type Release } from "../src/update.ts";
+import { checkLatest, detectInstall, download, install, isNewer, macSwapScript, pickAsset, sha256Of, type Asset, type Release } from "../src-tauri/notice/electron-update.ts";
 
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
 

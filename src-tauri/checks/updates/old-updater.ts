@@ -1,9 +1,9 @@
-// Electron Brevduva 0.11's own update code (src/update.ts, unchanged since 0.9.1), run on a copy of an install: it asks
+// Electron Brevduva 0.11's own update code (src-tauri/notice/electron-update.ts, unchanged since 0.9.1), run on a copy of an install: it asks
 // <api> (server.mjs) for the latest release, downloads this system's package, checks it and installs it once this quits,
 // as the Electron app does when it quits.
 //   node --experimental-strip-types old-updater.ts <install> http://127.0.0.1:<port> [--relaunch]
 // <install>: macOS the copy of Brevduva.app, Linux the AppImage file, Windows the installed Brevduva.exe.
-import { checkLatest, detectInstall, download, install } from "../../../src/update.ts";
+import { checkLatest, detectInstall, download, install } from "../../notice/electron-update.ts";
 const [, , target, api] = process.argv;
 const relaunch = process.argv.includes("--relaunch");
 const inst = detectInstall({

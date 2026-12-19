@@ -1,7 +1,9 @@
-// The update notice shown inside the window (drawn by src/noticeview.ts, from the preload script): which one to show for
+// Moved from src/notice.ts (Electron) in 1.6. The Tauri window uses only its Notice type (notice.ts, view.ts); the
+// rest is the Electron app's logic, which updater.rs follows, kept with its tests (test/notice.test.ts).
+// The update notice shown inside the window (drawn by view.ts, from the preload script): which one to show for
 // the updater's state, and the few lines of release notes shown after an update. Nothing here uses Electron, so it can be
 // tested on its own (test/notice.test.ts).
-import { REPO, isNewer, type Release } from "./update.ts";
+import { REPO, isNewer, type Release } from "./electron-update.ts";
 /** The updater's state (what the Electron app's updater reported). */
 export type UpdateState =
   | { kind: "idle" }

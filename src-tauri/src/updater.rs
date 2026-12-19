@@ -8,7 +8,7 @@
 //!
 //! A copy that can't replace itself (a Mac app run from the disk image or Downloads, a folder it can't write to) only
 //! says there is a new version and links to it. The user is told by the notice inside the window (notice.js, drawn by
-//! src/noticeview.ts as under Electron), a notification while the window isn't in front, and dialogs only when Check
+//! src-tauri/notice/view.ts as under Electron), a notification while the window isn't in front, and dialogs only when Check
 //! for Updates finds nothing or fails.
 //!
 //! Linux releases come as a .deb and an .rpm, each under its own key in latest.json (`linux-x86_64-deb`, `-rpm`; Nix
@@ -37,7 +37,7 @@ use tauri::{
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const REPO: &str = "martindahlswe/brevduva";
-/// `latest` skips drafts and pre-releases, as GitHub's API did for src/update.ts.
+/// `latest` skips drafts and pre-releases, as GitHub's API did for the Electron updater (src-tauri/notice/electron-update.ts).
 const ENDPOINT: &str = "https://github.com/martindahlswe/brevduva/releases/latest/download/latest.json";
 /// The release key's public half, given to the build (stage.mjs reads it from src-tauri/updater.pub). Without one this
 /// build updates nothing.
@@ -76,7 +76,7 @@ pub struct Updates {
     items: Mutex<Option<(MenuItem<tauri::Wry>, CheckMenuItem<tauri::Wry>)>>,
 }
 
-// ---- versions and release notes (src/update.ts, src/notice.ts, src/noticeview.ts) ----
+// ---- versions and release notes (src-tauri/notice/: electron-update.ts, state.ts, view.ts) ----
 
 /// "v1.2.3" → (1, 2, 3); None for anything else (pre-release versions are never offered).
 fn parse_version(v: &str) -> Option<(u64, u64, u64)> {
@@ -159,7 +159,7 @@ fn current_version<R: Runtime>(app: &AppHandle<R>) -> String {
 pub fn start(app: &AppHandle) {
     let current = current_version(app);
     let config = crate::read_config(app);
-    // remembered since 0.9.1; before that, a saved port means an earlier version ran (src/notice.ts previousVersion)
+    // remembered since 0.9.1; before that, a saved port means an earlier version ran (src-tauri/notice/state.ts previousVersion)
     let previous = config["lastVersion"].as_str().map(str::to_string).or_else(|| config["port"].is_u64().then(|| "0.0.0".into()));
     if let Some(previous) = previous.as_deref().filter(|p| is_newer(&current, p)) {
         let section = changelog_section(CHANGELOG, &current);
@@ -363,7 +363,7 @@ fn changes_page(version: &str) -> String {
     format!("https://github.com/{REPO}/blob/v{version}/CHANGELOG.md")
 }
 
-/// The notice to show now (src/notice.ts noticeFor); with `all`, also one that was put off.
+/// The notice to show now (src-tauri/notice/state.ts noticeFor); with `all`, also one that was put off.
 fn current_notice(app: &AppHandle, all: bool) -> Option<Value> {
     let updates = app.state::<Updates>();
     let mut notices = Vec::new();
