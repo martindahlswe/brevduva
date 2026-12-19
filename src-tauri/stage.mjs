@@ -21,6 +21,8 @@
 //       key in TAURI_SIGNING_PRIVATE_KEY or TAURI_SIGNING_PRIVATE_KEY_PATH (with TAURI_SIGNING_PRIVATE_KEY_PASSWORD).
 //   --target <rust triple>  build for that system (cross-building; default: this one, or CARGO_BUILD_TARGET): the
 //       notices list what that system's build carries, and Tauri builds into target/<triple>/release
+//   --profile <name>  build with that Cargo profile (default: BREVDUVA_PROFILE, else release) into target/<name>: CI
+//       bundles with the ci profile, so its tests reuse the build (checks/build-dir.mjs). --release takes release only
 //   For checking: --bench builds with the checks' hooks; --config <file> adds a Tauri config of its own (an update
 //   server on http://127.0.0.1 needs dangerousInsecureTransportProtocol); --prebuilt takes resources/web as it
 //   is (built elsewhere); --bundles deb (or rpm) builds only that one on Linux.
@@ -28,6 +30,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildDir, cargoProfile } from "./checks/build-dir.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -42,7 +45,10 @@ const crossTarget = arg("--target") ?? process.env.CARGO_BUILD_TARGET;
 const buildTarget = crossTarget ?? execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)[1];
 // Cargo's build folder: target/, or CARGO_TARGET_DIR
 const targetDir = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, "target");
-const releaseDir = join(targetDir, ...(crossTarget ? [crossTarget] : []), "release");
+// the profile's folder in it: release, or another profile's (a check's build; what ships is always release)
+const profile = cargoProfile(arg("--profile"));
+if (release && profile !== "release") throw new Error(`--release builds with the release profile, not ${profile}`);
+const releaseDir = buildDir({ root, profile, target: crossTarget });
 const tauriConf = JSON.parse(readFileSync(join(here, "tauri.conf.json"), "utf8"));
 // the updater's key, built into the binary (updater.rs PUBKEY): without one the app updates nothing
 const pubFile = join(here, "updater.pub");
@@ -91,7 +97,7 @@ if (process.argv.includes("--bundle") || release) {
   for (const b of [...bundles.split(","), "appimage", "appimage_deb"]) rmSync(join(releaseDir, "bundle", b === "app" ? "macos" : b), { recursive: true, force: true });
   for (const d of ["web", "service", "node", "backend", "postgres"]) rmSync(join(releaseDir, d), { recursive: true, force: true });
   const more = [...(arg("--config") ? ["--config", arg("--config")] : []), ...(process.argv.includes("--bench") ? ["--features", "bench"] : []),
-    ...(arg("--target") ? ["--target", arg("--target")] : [])];
+    ...(arg("--target") ? ["--target", arg("--target")] : []), ...(profile !== "release" ? ["--", "--profile", profile] : [])];
   tauri(["build", "--bundles", bundles, "--config", "tauri.bundle.conf.json", "--config", extra, ...more], { env });
   const bundleDir = join(releaseDir, "bundle");
   let built;

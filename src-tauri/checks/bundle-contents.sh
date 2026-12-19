@@ -1,11 +1,15 @@
 #!/bin/bash
-# CI: the packages node src-tauri/stage.mjs --bundle built (target/release/bundle) carry no PostgreSQL and no Node.
+# CI: the packages node src-tauri/stage.mjs --bundle built (target/release/bundle, or the folder of the profile
+# BREVDUVA_PROFILE names: target/ci/bundle in CI) carry no PostgreSQL and no Node.
 # From 1.3 the app needs neither: the core runs inside it on SQLite, and a 0.x data folder is moved by 1.2.x. Lists each
 # package's files (macOS: the .app; Linux: the .deb and, with rpm, the .rpm; Windows: the NSIS installer,
 # with 7-Zip) and fails on a PostgreSQL program or library, or a Node binary.
 #   bash src-tauri/checks/bundle-contents.sh [bundle folder]
 set -euo pipefail
-bundle=${1:-${CARGO_TARGET_DIR:-target}/release/bundle}
+# the profile's folder as Cargo names it (checks/build-dir.mjs): dev and test build into debug, bench into release
+profile=${BREVDUVA_PROFILE:-release}
+case "$profile" in dev|test) profile=debug ;; bench) profile=release ;; esac
+bundle=${1:-${CARGO_TARGET_DIR:-target}/$profile/bundle}
 # a path part that is PostgreSQL's (its folder, programs or client library) or Node's binary
 bad='(^|[/\\])(postgres(ql)?|pg_ctl|initdb|libpq[^/\\]*|node|node\.exe)([/\\]|$)'
 found=0 checked=0
