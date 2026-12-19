@@ -6,6 +6,11 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+### Removed
+
+- The option to follow your Nextcloud's theme, which never worked in Brevduva, is gone. The colour themes under
+  Settings › Appearance are unchanged.
+
 ## [1.6.0] - 2026-12-19
 
 ### Added
