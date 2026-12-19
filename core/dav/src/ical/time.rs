@@ -1032,9 +1032,12 @@ mod tests {
         let zones = super::super::Zones::of(&root);
         let ev = &root.comps[1];
         let start = ev.first("dtstart").unwrap().time(&zones, &ev.name).unwrap();
-        let mut x = super::super::RecurExpansion::new(ev, &zones, &start).unwrap();
-        let utc: Vec<String> = std::iter::from_fn(|| x.next().unwrap()).map(|t| t.convert_to_zone(&Zone::Utc).to_string()).collect();
-        assert_eq!(utc, ["2026-03-28T01:30:00Z", "2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"]);
+        // the same for calendars on a Nextcloud connection: its server moves such a time forward too
+        for rules in [super::super::Rules::Standard, super::super::Rules::NextcloudServer] {
+            let mut x = super::super::RecurExpansion::with_rules(ev, &zones, &start, rules).unwrap();
+            let utc: Vec<String> = std::iter::from_fn(|| x.next().unwrap()).map(|t| t.convert_to_zone(&Zone::Utc).to_string()).collect();
+            assert_eq!(utc, ["2026-03-28T01:30:00Z", "2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"], "{rules:?}");
+        }
     }
 
     #[test]

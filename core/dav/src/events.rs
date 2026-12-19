@@ -378,6 +378,11 @@ fn start_near(m: &Comp, start: &Time, end: &Time, from: i64) -> R<(Time, bool)> 
 
 /// The events of one calendar object that overlap [from, to) (ms), repeating ones expanded.
 pub fn expand(data: &str, from: i64, to: i64, budget: &mut Budget) -> R<Vec<Occurrence>> {
+    expand_by(data, from, to, budget, ical::Rules::Standard)
+}
+
+/// As [`expand`], reading repeat rules by `rules`: Nextcloud's server's for a calendar on a Nextcloud connection.
+pub fn expand_by(data: &str, from: i64, to: i64, budget: &mut Budget, rules: ical::Rules) -> R<Vec<Occurrence>> {
     let root = ical::parse(data)?;
     let z = Zones::of(&root);
     let all = vevents(&root);
@@ -428,7 +433,7 @@ pub fn expand(data: &str, from: i64, to: i64, budget: &mut Budget) -> R<Vec<Occu
                 }
             }
         }
-        let mut it = RecurExpansion::new(m, &z, &first)?;
+        let mut it = RecurExpansion::with_rules(m, &z, &first, rules)?;
         let mut n = 0;
         let mut next = it.next()?;
         while let Some(mut nx) = next {
