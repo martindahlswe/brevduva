@@ -190,4 +190,42 @@ mod tests {
             assert!(!ok(a), "{a}");
         }
     }
+
+    /// Every test user the Rust tests sign in as (uNN@example.test) is on the test stack's Dovecot, so a live test
+    /// cannot fail in CI only because its user is missing there.
+    #[test]
+    fn the_test_stack_has_every_test_user() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let users = std::fs::read_to_string(root.join("testing/users")).unwrap();
+        let known: Vec<&str> = users.lines().filter_map(|l| l.split(':').next()).collect();
+        let mut missing = Vec::new();
+        let mut dirs = vec![root.join("core"), root.join("adapters"), root.join("src-tauri/src")];
+        while let Some(dir) = dirs.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    if !path.ends_with("target") && !path.ends_with("node_modules") {
+                        dirs.push(path);
+                    }
+                    continue;
+                }
+                if path.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let b = text.as_bytes();
+                for (i, _) in text.match_indices("@example.test") {
+                    let digits = i >= 3 && b[i - 3] == b'u' && b[i - 2].is_ascii_digit() && b[i - 1].is_ascii_digit();
+                    let word_start = i < 4 || !b[i - 4].is_ascii_alphanumeric();
+                    if digits && word_start {
+                        let user = &text[i - 3..i + "@example.test".len()];
+                        if !known.contains(&user) {
+                            missing.push(format!("{user} in {}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "add these to testing/users: {missing:?}");
+    }
 }
