@@ -97,9 +97,11 @@ pub fn update(old: Option<&PeerState>, header: Option<&AutocryptHeader>, effecti
         return PeerChange::Nothing;
     }
     match (old, header) {
-        (_, Some(h)) if old.is_none_or(|o| effective > o.autocrypt_timestamp) => {
-            PeerChange::Key(PeerState { last_seen: effective, autocrypt_timestamp: effective, prefer_encrypt: h.prefer_encrypt })
-        }
+        (_, Some(h)) if old.is_none_or(|o| effective > o.autocrypt_timestamp) => PeerChange::Key(PeerState {
+            last_seen: effective,
+            autocrypt_timestamp: effective,
+            prefer_encrypt: h.prefer_encrypt,
+        }),
         (Some(o), None) if effective > o.last_seen => PeerChange::Seen(effective),
         _ => PeerChange::Nothing,
     }
@@ -127,7 +129,10 @@ mod tests {
         assert!(line.split("\r\n").all(|l| l.len() <= 78));
         let value = line.trim_start_matches("Autocrypt:").replace("\r\n", "");
         let h = parse(&value).unwrap();
-        assert_eq!(h, AutocryptHeader { addr: "alice@example.org".into(), prefer_encrypt: true, keydata: KEY.to_vec() });
+        assert_eq!(
+            h,
+            AutocryptHeader { addr: "alice@example.org".into(), prefer_encrypt: true, keydata: KEY.to_vec() }
+        );
         // a long key is folded
         let long = emit("a@b.se", false, &[7u8; 600]);
         assert!(long.lines().count() > 5);
@@ -170,7 +175,10 @@ mod tests {
         let seen = PeerState { last_seen: 200, ..first };
         // a newer header replaces the key (and prefer-encrypt)
         let nopref = AutocryptHeader { prefer_encrypt: false, ..h.clone() };
-        assert_eq!(update(Some(&seen), Some(&nopref), 300), PeerChange::Key(PeerState { last_seen: 300, autocrypt_timestamp: 300, prefer_encrypt: false }));
+        assert_eq!(
+            update(Some(&seen), Some(&nopref), 300),
+            PeerChange::Key(PeerState { last_seen: 300, autocrypt_timestamp: 300, prefer_encrypt: false })
+        );
         // a header older than the last message seen changes nothing either
         assert_eq!(update(Some(&seen), Some(&h), 150), PeerChange::Nothing);
         // stale: their mail kept coming without the key for more than 35 days

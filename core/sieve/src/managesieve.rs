@@ -25,7 +25,13 @@ const IDLE: Duration = Duration::from_secs(20);
 const CONNECT: Duration = Duration::from_secs(10);
 
 fn read_deadline() -> Duration {
-    Duration::from_millis(std::env::var("BREVDUVA_SIEVE_DEADLINE_MS").ok().and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(60_000))
+    Duration::from_millis(
+        std::env::var("BREVDUVA_SIEVE_DEADLINE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|v| *v > 0)
+            .unwrap_or(60_000),
+    )
 }
 
 /// Where and how to reach the Sieve service.
@@ -157,7 +163,10 @@ fn mechanism(sasl: Option<&[String]>) -> Result<Mechanism, SieveError> {
     } else {
         Err(SieveError {
             status: 400,
-            message: format!("The Sieve server only takes sign-ins this app doesn't offer ({}). Ask your mail provider about a password sign-in for filters.", list.join(", ")),
+            message: format!(
+                "The Sieve server only takes sign-ins this app doesn't offer ({}). Ask your mail provider about a password sign-in for filters.",
+                list.join(", ")
+            ),
         })
     }
 }
@@ -172,7 +181,9 @@ fn code_of(e: &std::io::Error) -> String {
         HostUnreachable => "EHOSTUNREACH".into(),
         NetworkUnreachable => "ENETUNREACH".into(),
         AddrNotAvailable => "EADDRNOTAVAIL".into(),
-        _ if e.to_string().contains("failed to lookup") || e.to_string().contains("nodename nor servname") => "ENOTFOUND".into(),
+        _ if e.to_string().contains("failed to lookup") || e.to_string().contains("nodename nor servname") => {
+            "ENOTFOUND".into()
+        }
         _ => e.to_string(),
     }
 }
@@ -193,14 +204,27 @@ impl ManageSieve {
     pub async fn open(c: &SieveConn) -> Result<ManageSieve, SieveError> {
         let tcp = match tokio::time::timeout(CONNECT, TcpStream::connect((c.host.as_str(), c.port))).await {
             Err(_) => return Err(err("Timed out connecting to the Sieve server")),
-            Ok(Err(e)) => return Err(err(format!("Could not reach the Sieve server on {}:{} ({})", c.host, c.port, code_of(&e)))),
+            Ok(Err(e)) => {
+                return Err(err(format!(
+                    "Could not reach the Sieve server on {}:{} ({})",
+                    c.host,
+                    c.port,
+                    code_of(&e)
+                )));
+            }
             Ok(Ok(t)) => t,
         };
         // without encryption the password only goes to this computer or the local network: the address connected to
-        let plain_ok = c.security != Security::None || tcp.peer_addr().is_ok_and(|a| brevduva_mail::password_may_go_plain(a.ip()));
+        let plain_ok =
+            c.security != Security::None || tcp.peer_addr().is_ok_and(|a| brevduva_mail::password_may_go_plain(a.ip()));
         let secure = |e: brevduva_mail::imap::ImapError| err(format!("Could not secure the connection ({e})"));
         let mut m = match c.security {
-            Security::Tls => ManageSieve { io: Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?)), buf: Vec::new(), closed: None, extensions: Vec::new() },
+            Security::Tls => ManageSieve {
+                io: Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?)),
+                buf: Vec::new(),
+                closed: None,
+                extensions: Vec::new(),
+            },
             _ => ManageSieve { io: Conn::Plain(tcp), buf: Vec::new(), closed: None, extensions: Vec::new() },
         };
         // the greeting, with the capabilities
@@ -210,7 +234,9 @@ impl ManageSieve {
         if c.security == Security::Starttls {
             m.cmd("STARTTLS", false).await?;
             // nothing may follow the OK before the handshake: the plain stream is taken back as it is
-            let Conn::Plain(tcp) = std::mem::replace(&mut m.io, Conn::Gone) else { return Err(err("Could not secure the connection")) };
+            let Conn::Plain(tcp) = std::mem::replace(&mut m.io, Conn::Gone) else {
+                return Err(err("Could not secure the connection"));
+            };
             m.io = Conn::Tls(Box::new(brevduva_mail::imap::upgrade(tcp, &c.host).await.map_err(secure)?));
             m.buf.clear();
             // the capabilities again, now over TLS: what was said before the encryption is forgotten (RFC 5804
@@ -220,17 +246,24 @@ impl ManageSieve {
             sasl = capability(&hello.lines, "SASL");
         }
         if !plain_ok {
-            return Err(SieveError { status: 400, message: brevduva_mail::plain_password_refused("filter (Sieve) server", &c.host) });
+            return Err(SieveError {
+                status: 400,
+                message: brevduva_mail::plain_password_refused("filter (Sieve) server", &c.host),
+            });
         }
         let ok = match mechanism(sasl.as_deref())? {
             Mechanism::Plain => {
-                let token = base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", c.username, c.password));
+                let token =
+                    base64::engine::general_purpose::STANDARD.encode(format!("\0{}\0{}", c.username, c.password));
                 m.cmd(&format!("AUTHENTICATE \"PLAIN\" \"{token}\""), true).await?.status == Status::Ok
             }
             Mechanism::Login => m.login(&c.username, &c.password).await?,
         };
         if !ok {
-            return Err(SieveError { status: 400, message: "The mail server did not accept the login for filters".into() });
+            return Err(SieveError {
+                status: 400,
+                message: "The mail server did not accept the login for filters".into(),
+            });
         }
         // what the server offers may depend on who signed in: asked again (RFC 5804 section 2.4)
         let caps = m.cmd("CAPABILITY", true).await?;
@@ -409,7 +442,9 @@ impl ManageSieve {
                     match tokio::time::timeout(left.min(IDLE), self.io.read(&mut chunk)).await {
                         Err(_) if left <= IDLE => return Err(err("The Sieve server took too long to answer")),
                         Err(_) => return Err(err("The Sieve server did not answer")),
-                        Ok(Ok(0)) => self.closed = Some(err("Lost the connection to the Sieve server (The connection closed)")),
+                        Ok(Ok(0)) => {
+                            self.closed = Some(err("Lost the connection to the Sieve server (The connection closed)"))
+                        }
                         Ok(Ok(n)) => {
                             if self.buf.len() + n > MAX_RESPONSE {
                                 self.closed = Some(err("The Sieve server sent more than a reply can hold"));
@@ -447,10 +482,13 @@ impl ManageSieve {
     /// The scripts, and which is active.
     pub async fn list(&mut self) -> Result<Vec<(String, bool)>, SieveError> {
         let r = self.cmd("LISTSCRIPTS", false).await?;
-        Ok(r.lines.into_iter().filter_map(|l| {
-            let name = l.first()?.clone();
-            Some((name, l.get(1).is_some_and(|a| a.eq_ignore_ascii_case("ACTIVE"))))
-        }).collect())
+        Ok(r.lines
+            .into_iter()
+            .filter_map(|l| {
+                let name = l.first()?.clone();
+                Some((name, l.get(1).is_some_and(|a| a.eq_ignore_ascii_case("ACTIVE"))))
+            })
+            .collect())
     }
 
     pub async fn get(&mut self, name: &str) -> Result<Option<String>, SieveError> {
@@ -534,13 +572,21 @@ mod tests {
     #[test]
     fn response_codes_and_sign_in_ways() {
         let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(code_and_text(&t(&["(WARNINGS)", "line 2: redirect may be ignored"])), ("WARNINGS".into(), "line 2: redirect may be ignored".into()));
-        assert_eq!(code_and_text(&t(&["(QUOTA/MAXSIZE)", "Script too big"])), ("QUOTA/MAXSIZE".into(), "Script too big".into()));
+        assert_eq!(
+            code_and_text(&t(&["(WARNINGS)", "line 2: redirect may be ignored"])),
+            ("WARNINGS".into(), "line 2: redirect may be ignored".into())
+        );
+        assert_eq!(
+            code_and_text(&t(&["(QUOTA/MAXSIZE)", "Script too big"])),
+            ("QUOTA/MAXSIZE".into(), "Script too big".into())
+        );
         // a code with an argument (the quoted string is its own token)
         assert_eq!(code_and_text(&t(&["(TAG", "x1", ")", "done"])), ("TAG".into(), "done".into()));
         assert_eq!(code_and_text(&t(&["Script is valid."])), (String::new(), "Script is valid.".into()));
         assert_eq!(code_and_text(&[]), (String::new(), String::new()));
-        let warn = |code: &str, text: &str| warnings(Response { status: Status::Ok, code: code.into(), text: text.into(), lines: Vec::new() });
+        let warn = |code: &str, text: &str| {
+            warnings(Response { status: Status::Ok, code: code.into(), text: text.into(), lines: Vec::new() })
+        };
         assert_eq!(warn("WARNINGS", "line 2: x").as_deref(), Some("line 2: x"));
         assert_eq!(warn("WARNINGS", "line 2: x\r\nline 3: y\r\n").as_deref(), Some("line 2: x line 3: y"));
         assert_eq!(warn("WARNINGS", "").as_deref(), Some("The server has warnings about the filters."));
@@ -552,7 +598,13 @@ mod tests {
         assert_eq!(mechanism(None).unwrap(), Mechanism::Plain);
         assert_eq!(mechanism(Some(&[])).unwrap(), Mechanism::Plain);
         let e = mechanism(Some(&list(&["GSSAPI", "OAUTHBEARER"]))).unwrap_err();
-        assert_eq!((e.status, e.message.as_str()), (400, "The Sieve server only takes sign-ins this app doesn't offer (GSSAPI, OAUTHBEARER). Ask your mail provider about a password sign-in for filters."));
+        assert_eq!(
+            (e.status, e.message.as_str()),
+            (
+                400,
+                "The Sieve server only takes sign-ins this app doesn't offer (GSSAPI, OAUTHBEARER). Ask your mail provider about a password sign-in for filters."
+            )
+        );
         let caps = vec![t(&["SASL", "PLAIN LOGIN"]), t(&["SIEVE", "FileInto vacation"])];
         assert_eq!(capability(&caps, "sasl").unwrap(), ["PLAIN", "LOGIN"]);
         assert_eq!(extensions_of(&caps).unwrap(), ["fileinto", "vacation"]);
@@ -566,7 +618,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
             let (mut s, _) = listener.accept().await.unwrap();
-            s.write_all(b"\"IMPLEMENTATION\" \"Test\"\r\n\"SASL\" \"LOGIN\"\r\n\"SIEVE\" \"fileinto\"\r\nOK \"ready\"\r\n").await.unwrap();
+            s.write_all(
+                b"\"IMPLEMENTATION\" \"Test\"\r\n\"SASL\" \"LOGIN\"\r\n\"SIEVE\" \"fileinto\"\r\nOK \"ready\"\r\n",
+            )
+            .await
+            .unwrap();
             let mut got = Vec::new();
             let answers: [&[u8]; 6] = [
                 b"\"VXNlcm5hbWU6\"\r\n",
@@ -587,7 +643,15 @@ mod tests {
                 got.extend_from_slice(&line);
                 if line.starts_with(b"PUTSCRIPT") || line.starts_with(b"CHECKSCRIPT") {
                     // the literal's bytes
-                    let n: usize = String::from_utf8_lossy(&line).split('{').nth(1).unwrap().split('+').next().unwrap().parse().unwrap();
+                    let n: usize = String::from_utf8_lossy(&line)
+                        .split('{')
+                        .nth(1)
+                        .unwrap()
+                        .split('+')
+                        .next()
+                        .unwrap()
+                        .parse()
+                        .unwrap();
                     let mut body = vec![0u8; n + 2];
                     s.read_exact(&mut body).await.unwrap();
                 }
@@ -595,14 +659,27 @@ mod tests {
             }
             String::from_utf8(got).unwrap()
         });
-        let c = SieveConn { host: "127.0.0.1".into(), port, security: Security::None, username: "u41".into(), password: "test".into() };
+        let c = SieveConn {
+            host: "127.0.0.1".into(),
+            port,
+            security: Security::None,
+            username: "u41".into(),
+            password: "test".into(),
+        };
         let mut m = ManageSieve::open(&c).await.unwrap();
         assert_eq!(m.extensions(), ["fileinto", "vacation"]);
         assert_eq!(m.put("x", "keep;\r\n").await.unwrap().as_deref(), Some("line 3: the redirect may be ignored"));
         assert_eq!(m.check("keep;\r\n").await.unwrap(), None);
         let sent = server.await.unwrap();
         let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
-        assert!(sent.starts_with(&format!("AUTHENTICATE \"LOGIN\"\r\n\"{}\"\r\n\"{}\"\r\nCAPABILITY\r\nPUTSCRIPT", b64("u41"), b64("test"))), "{sent}");
+        assert!(
+            sent.starts_with(&format!(
+                "AUTHENTICATE \"LOGIN\"\r\n\"{}\"\r\n\"{}\"\r\nCAPABILITY\r\nPUTSCRIPT",
+                b64("u41"),
+                b64("test")
+            )),
+            "{sent}"
+        );
     }
 
     /// A server that lists only ways to sign in this app doesn't have is not sent the password at all.
@@ -617,7 +694,13 @@ mod tests {
             let _ = tokio::time::timeout(Duration::from_millis(300), s.read_to_end(&mut rest)).await;
             rest
         });
-        let c = SieveConn { host: "127.0.0.1".into(), port, security: Security::None, username: "u41".into(), password: "test".into() };
+        let c = SieveConn {
+            host: "127.0.0.1".into(),
+            port,
+            security: Security::None,
+            username: "u41".into(),
+            password: "test".into(),
+        };
         let e = ManageSieve::open(&c).await.err().expect("refused");
         assert!(e.message.contains("(GSSAPI)"), "{}", e.message);
         assert!(server.await.unwrap().is_empty());
@@ -646,7 +729,9 @@ mod tests {
             let mut got = Vec::new();
             let mut buf = [0u8; 4096];
             // SETACTIVE, then LISTSCRIPTS
-            for answer in [b"OK\r\n".as_slice(), "\"Kim \\\"x\\\" \\\\ å\" ACTIVE\r\n{6}\r\nä\"\\ö\r\nOK\r\n".as_bytes()] {
+            for answer in
+                [b"OK\r\n".as_slice(), "\"Kim \\\"x\\\" \\\\ å\" ACTIVE\r\n{6}\r\nä\"\\ö\r\nOK\r\n".as_bytes()]
+            {
                 let n = s.read(&mut buf).await.unwrap();
                 got.extend_from_slice(&buf[..n]);
                 s.write_all(answer).await.unwrap();
@@ -700,7 +785,13 @@ mod live {
     #[tokio::test]
     #[ignore = "needs the test stack (testing/)"]
     async fn odd_script_names() {
-        let c = SieveConn { host: "127.0.0.1".into(), port: 14190, security: Security::None, username: "u41@example.test".into(), password: "test".into() };
+        let c = SieveConn {
+            host: "127.0.0.1".into(),
+            port: 14190,
+            security: Security::None,
+            username: "u41@example.test".into(),
+            password: "test".into(),
+        };
         let mut m = ManageSieve::open(&c).await.unwrap();
         let before = m.list().await.unwrap();
         let name = r#"Kvitton "från" Åsa \ Ödmjuk & ä"#;
@@ -726,7 +817,13 @@ mod live {
     #[tokio::test]
     #[ignore = "needs the test stack (testing/)"]
     async fn warnings_and_capabilities_after_sign_in() {
-        let c = SieveConn { host: "127.0.0.1".into(), port: 14190, security: Security::None, username: "u42@example.test".into(), password: "test".into() };
+        let c = SieveConn {
+            host: "127.0.0.1".into(),
+            port: 14190,
+            security: Security::None,
+            username: "u42@example.test".into(),
+            password: "test".into(),
+        };
         let mut m = ManageSieve::open(&c).await.unwrap();
         assert!(m.capabilities().await.unwrap().iter().any(|l| l.first().is_some_and(|k| k == "MAXREDIRECTS")));
         let odd = "require \"vacation\";\r\nvacation :days 0 \"Away\";\r\n";

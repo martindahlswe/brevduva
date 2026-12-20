@@ -16,9 +16,7 @@ enum Source {
 
 /// The role of one folder on its own: from its flags (when the server has SPECIAL-USE) or its name.
 fn candidate(special_use_ext: bool, flags: &[String], name: &str) -> Option<(&'static str, Source)> {
-    if special_use_ext
-        && let Some(f) = FLAGS.iter().find(|f| flags.iter().any(|x| x.eq_ignore_ascii_case(f)))
-    {
+    if special_use_ext && let Some(f) = FLAGS.iter().find(|f| flags.iter().any(|x| x.eq_ignore_ascii_case(f))) {
         return Some((f, Source::Extension));
     }
     let name = name.to_lowercase().replace(['\u{200e}', '\u{200f}'], "");

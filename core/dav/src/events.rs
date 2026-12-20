@@ -9,7 +9,9 @@ use serde::Serialize;
 use std::rc::Rc;
 
 use crate::ical::time::days_from_civil;
-use crate::ical::{self, Comp, Duration, Prop, R, Recur, RecurExpansion, Time, Tz, Zone, Zones, err, js_slice, refuse, tzdb};
+use crate::ical::{
+    self, Comp, Duration, Prop, R, Recur, RecurExpansion, Time, Tz, Zone, Zones, err, js_slice, refuse, tzdb,
+};
 
 pub const PRODID: &str = "-//Brevduva//Brevduva//EN";
 
@@ -172,7 +174,9 @@ fn when(t: &Time) -> i64 {
 }
 
 pub fn iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms).map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default()
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+        .unwrap_or_default()
 }
 
 fn time_out(t: &Time) -> String {
@@ -212,7 +216,11 @@ fn attendees(c: &Comp) -> Vec<Attendee> {
         .map(|p| Attendee {
             email: strip_mailto(&p.value),
             name: p.param("cn").unwrap_or_default(),
-            status: p.param("partstat").filter(|s| !s.is_empty()).unwrap_or_else(|| "NEEDS-ACTION".into()).to_uppercase(),
+            status: p
+                .param("partstat")
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "NEEDS-ACTION".into())
+                .to_uppercase(),
         })
         .collect()
 }
@@ -240,7 +248,10 @@ fn reminder_of(item: &Comp, start: &Time, end: &Time) -> Option<i64> {
     for a in item.comps.iter().filter(|a| is_reminder(a)) {
         let Some(t) = a.first("trigger") else { continue };
         let at = if t.param("value").is_some_and(|v| v.eq_ignore_ascii_case("date-time")) {
-            let Ok(mut at) = Prop::new("dtstart", t.value.clone()).time(&Zones::of(&Comp::new("valarm")), "valarm") else { continue };
+            let Ok(mut at) = Prop::new("dtstart", t.value.clone()).time(&Zones::of(&Comp::new("valarm")), "valarm")
+            else {
+                continue;
+            };
             at.to_ms()
         } else {
             let Ok(d) = t.duration() else { continue };
@@ -252,7 +263,14 @@ fn reminder_of(item: &Comp, start: &Time, end: &Time) -> Option<i64> {
     None
 }
 
-fn occurrence(item: &Comp, start: &Time, end: &Time, recurrence_id: String, recurring: bool, master: Option<&Comp>) -> R<Occurrence> {
+fn occurrence(
+    item: &Comp,
+    start: &Time,
+    end: &Time,
+    recurrence_id: String,
+    recurring: bool,
+    master: Option<&Comp>,
+) -> R<Occurrence> {
     let title = item.text("summary");
     Ok(Occurrence {
         uid: item.text("uid"),
@@ -271,7 +289,9 @@ fn occurrence(item: &Comp, start: &Time, end: &Time, recurrence_id: String, recu
         time_zone: zone_name(start),
         // an occurrence changed on its own without alarms of its own has the series' reminder
         reminder: match master {
-            Some(m) if !std::ptr::eq(m, item) && !item.comps.iter().any(|a| a.name == "valarm") => reminder_of(m, start, end),
+            Some(m) if !std::ptr::eq(m, item) && !item.comps.iter().any(|a| a.name == "valarm") => {
+                reminder_of(m, start, end)
+            }
             _ => reminder_of(item, start, end),
         },
         rrule: rule_of(master.unwrap_or(item)),
@@ -317,7 +337,8 @@ fn details(root: &Comp, master: usize, rel: &Related, occ: &Time, z: &Zones) -> 
     }
     if !rel.ranges.is_empty() {
         let utc = occ.clone().unix();
-        let at = ical::time::binsearch_insert(&rel.ranges, &utc, |a, b| (*a > b.0) as i32 - (b.0 > *a) as i32) as i64 - 1;
+        let at =
+            ical::time::binsearch_insert(&rel.ranges, &utc, |a, b| (*a > b.0) as i32 - (b.0 > *a) as i32) as i64 - 1;
         if at >= 0 && utc >= rel.ranges[at as usize].0 {
             let i = rel.by_id[&rel.ranges[at as usize].1];
             let c = &root.comps[i];
@@ -366,7 +387,9 @@ fn start_near(m: &Comp, start: &Time, end: &Time, from: i64) -> R<(Time, bool)> 
         return Ok((start.clone(), false));
     }
     let unit = if r.freq.as_deref() == Some("WEEKLY") { 7 } else { 1 };
-    let Some(by) = n.checked_mul(r.interval).and_then(|x| x.checked_mul(unit)) else { return Ok((start.clone(), false)) };
+    let Some(by) = n.checked_mul(r.interval).and_then(|x| x.checked_mul(unit)) else {
+        return Ok((start.clone(), false));
+    };
     let mut t = start.clone();
     if r.freq.as_deref() == Some("HOURLY") {
         t.adjust(0, by, 0, 0);
@@ -477,7 +500,11 @@ pub fn js_date_parse(s: &str) -> Option<i64> {
         let part = s.get(a..a + n)?;
         if part.bytes().all(|c| c.is_ascii_digit()) { part.parse().ok() } else { None }
     };
-    let (y, mo, d) = (num(0, 4)?, if b.get(4) == Some(&b'-') { num(5, 2)? } else { return None }, if b.get(7) == Some(&b'-') { num(8, 2)? } else { return None });
+    let (y, mo, d) = (
+        num(0, 4)?,
+        if b.get(4) == Some(&b'-') { num(5, 2)? } else { return None },
+        if b.get(7) == Some(&b'-') { num(8, 2)? } else { return None },
+    );
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
         return None;
     }
@@ -567,7 +594,11 @@ fn ms_of(value: &str, all_day: bool) -> Option<i64> {
 
 /// RECURRENCE-ID and EXDATE are written in UTC (or as a date): valid whatever time zone the series uses.
 fn portable(t: &Time) -> Time {
-    if t.clone().is_date() || t.zone.is_floating() || t.zone.is_utc() { t.clone() } else { t.convert_to_zone(&Zone::Utc) }
+    if t.clone().is_date() || t.zone.is_floating() || t.zone.is_utc() {
+        t.clone()
+    } else {
+        t.convert_to_zone(&Zone::Utc)
+    }
 }
 
 fn sequence(c: &Comp) -> i64 {
@@ -717,7 +748,14 @@ fn apply(c: &mut Comp, f: &EventFields, z: &Zones, zone: Option<&Zone>) -> R<()>
     set_text(c, "description", f.description.as_deref());
     let rezone = zone_changed(c, f, z, zone)?;
     if rezone || times_changed(c, f, z)? {
-        set_times(c, f.start.as_deref().unwrap_or_default(), f.end.as_deref().unwrap_or_default(), f.all_day.unwrap_or(false), z, if rezone { zone } else { None })?;
+        set_times(
+            c,
+            f.start.as_deref().unwrap_or_default(),
+            f.end.as_deref().unwrap_or_default(),
+            f.all_day.unwrap_or(false),
+            z,
+            if rezone { zone } else { None },
+        )?;
     }
     if let Some(list) = &f.attendees {
         set_people(c, list, f.organizer.as_ref());
@@ -736,13 +774,21 @@ fn mailto(email: &str) -> String {
 /// 5545 ROLE, PARTSTAT, RSVP). The organizer's own line, as some servers write it, stays. With people invited the
 /// event names its organizer; with nobody left, the organizer goes too when it is the one given here.
 fn set_people(c: &mut Comp, list: &[Person], organizer: Option<&Person>) {
-    let org = c.first("organizer").map(|p| strip_mailto(&p.value).to_lowercase()).or_else(|| organizer.map(|o| o.email.to_lowercase()));
+    let org = c
+        .first("organizer")
+        .map(|p| strip_mailto(&p.value).to_lowercase())
+        .or_else(|| organizer.map(|o| o.email.to_lowercase()));
     let old: Vec<Prop> = c.all("attendee").cloned().collect();
     c.remove_all("attendee");
-    let mut out: Vec<Prop> = old.iter().filter(|p| org.as_deref() == Some(strip_mailto(&p.value).to_lowercase().as_str()) && !list.is_empty()).cloned().collect();
+    let mut out: Vec<Prop> = old
+        .iter()
+        .filter(|p| org.as_deref() == Some(strip_mailto(&p.value).to_lowercase().as_str()) && !list.is_empty())
+        .cloned()
+        .collect();
     for person in list {
         let email = person.email.to_lowercase();
-        if org.as_deref() == Some(email.as_str()) || out.iter().any(|p| strip_mailto(&p.value).to_lowercase() == email) {
+        if org.as_deref() == Some(email.as_str()) || out.iter().any(|p| strip_mailto(&p.value).to_lowercase() == email)
+        {
             continue;
         }
         let p = match old.iter().find(|p| strip_mailto(&p.value).to_lowercase() == email) {
@@ -758,7 +804,12 @@ fn set_people(c: &mut Comp, list: &[Person], organizer: Option<&Person>) {
                 if !person.name.is_empty() {
                     p.set_param("cn", &person.name);
                 }
-                for (k, v) in [("cutype", "INDIVIDUAL"), ("role", "REQ-PARTICIPANT"), ("partstat", "NEEDS-ACTION"), ("rsvp", "TRUE")] {
+                for (k, v) in [
+                    ("cutype", "INDIVIDUAL"),
+                    ("role", "REQ-PARTICIPANT"),
+                    ("partstat", "NEEDS-ACTION"),
+                    ("rsvp", "TRUE"),
+                ] {
                     p.set_param(k, v);
                 }
                 p
@@ -826,7 +877,13 @@ fn zone_for(root: &mut Comp, f: &EventFields, z: &Zones) -> R<Option<Zone>> {
     if let Some(tz) = z.by_id(tzid)? {
         return Ok(Some(Zone::Tz(tz)));
     }
-    let year = f.start.as_deref().and_then(js_date_parse).and_then(chrono::DateTime::from_timestamp_millis).map(|d| chrono::Datelike::year(&d) as i64).unwrap_or(2026);
+    let year = f
+        .start
+        .as_deref()
+        .and_then(js_date_parse)
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|d| chrono::Datelike::year(&d) as i64)
+        .unwrap_or(2026);
     let Some(vtz) = tzdb::vtimezone(tzid, year) else { return Ok(None) };
     let at = root.comps.iter().position(|c| c.name != "vtimezone").unwrap_or(root.comps.len());
     root.comps.insert(at, vtz.clone());
@@ -890,14 +947,22 @@ fn slot(root: &Comp, mi: usize, rid: &str, z: &Zones) -> R<(Time, Details)> {
     let all = vevents(root);
     // the series' own changed occurrences, not another series' at the same time
     let uid = m.text("uid");
-    let exceptions: Vec<usize> = all.into_iter().filter(|&i| !is_master(&root.comps[i]) && root.comps[i].text("uid") == uid).collect();
+    let exceptions: Vec<usize> =
+        all.into_iter().filter(|&i| !is_master(&root.comps[i]) && root.comps[i].text("uid") == uid).collect();
     let mut rel = Related { by_id: Default::default(), ranges: Vec::new() };
     relate(root, &exceptions, z, &mut rel)?;
     if too_frequent(m)? {
         return gone();
     }
-    let date_only = rid.len() == 10 && rid.as_bytes()[4] == b'-' && rid.as_bytes()[7] == b'-' && rid.bytes().filter(u8::is_ascii_digit).count() == 8;
-    let approx = if date_only { js_date_parse(rid) } else { js_date_parse(&if rid.ends_with('Z') { rid.to_string() } else { format!("{rid}Z") }) };
+    let date_only = rid.len() == 10
+        && rid.as_bytes()[4] == b'-'
+        && rid.as_bytes()[7] == b'-'
+        && rid.bytes().filter(u8::is_ascii_digit).count() == 8;
+    let approx = if date_only {
+        js_date_parse(rid)
+    } else {
+        js_date_parse(&if rid.ends_with('Z') { rid.to_string() } else { format!("{rid}Z") })
+    };
     let Some(start) = start_of(m, z)? else { return no_start() };
     let first = match approx {
         Some(a) => start_near(m, &start, &end_of(m, z)?, a)?.0,
@@ -925,7 +990,10 @@ fn slot(root: &Comp, mi: usize, rid: &str, z: &Zones) -> R<(Time, Details)> {
 fn same_slot(a: Option<Time>, b: &Time) -> bool {
     let Some(mut a) = a else { return false };
     let mut b = b.clone();
-    a.to_string() == b.to_string() || (!a.is_date() && !b.is_date() && a.convert_to_zone(&Zone::Utc).to_string() == b.convert_to_zone(&Zone::Utc).to_string())
+    a.to_string() == b.to_string()
+        || (!a.is_date()
+            && !b.is_date()
+            && a.convert_to_zone(&Zone::Utc).to_string() == b.convert_to_zone(&Zone::Utc).to_string())
 }
 
 fn exception_for(root: &Comp, mi: usize, time: &Time, z: &Zones) -> R<Option<usize>> {
@@ -961,7 +1029,14 @@ fn stamp_by(c: &mut Comp, mine: &[String]) {
 }
 
 /// [`update`] by someone with these addresses (lower case): on an event they were only invited to, SEQUENCE stays.
-pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence_start: Option<&str>, mine: &[String]) -> R<String> {
+pub fn update_by(
+    data: &str,
+    rid: &str,
+    scope: &str,
+    f: &EventFields,
+    occurrence_start: Option<&str>,
+    mine: &[String],
+) -> R<String> {
     let mut root = ical::parse(data)?;
     let z = Zones::of(&root);
     let zone = zone_for(&mut root, f, &z)?;
@@ -978,13 +1053,17 @@ pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence
         // a series written in another zone: its occurrences keep their wall-clock times, in the new zone
         let old = root.comps[mi].clone();
         let old_start = start_of(&old, &z)?;
-        let rezone = recurring && old_start.as_ref().is_some_and(|s| !s.clone().is_date()) && zone_changed(&old, f, &z, zone)?;
+        let rezone =
+            recurring && old_start.as_ref().is_some_and(|s| !s.clone().is_date()) && zone_changed(&old, f, &z, zone)?;
         match occurrence_start.filter(|o| !o.is_empty()) {
             Some(occ) if !rid.is_empty() && recurring && times => {
                 // move the series by as much as this occurrence moved, and give it the new length; it keeps its time zone
                 let all_day = f.all_day.unwrap_or(false);
                 let (start, end) = (f.start.as_deref().unwrap_or_default(), f.end.as_deref().unwrap_or_default());
-                let (Some(s), Some(o), Some(e)) = (ms_of(start, all_day), ms_of(occ, all_day), ms_of(end, all_day)) else { return err("Invalid time value") };
+                let (Some(s), Some(o), Some(e)) = (ms_of(start, all_day), ms_of(occ, all_day), ms_of(end, all_day))
+                else {
+                    return err("Invalid time value");
+                };
                 let (delta, length) = (s - o, e - s);
                 let Some(ms) = old_start.clone() else { return no_start() };
                 // the occurrence it is changed from, when it was changed on its own before: it goes where it is put, as
@@ -996,7 +1075,8 @@ pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence
                 let s0 = match zone {
                     // as much on the clock: the occurrence's wall-clock time where it was, to the new one in the new zone
                     Some(zone) if rezone => {
-                        let moved = wall(&in_zone_of(s, Some(&Time::new(2000, 1, 1, 0, 0, 0, false, zone.clone())))) - wall(&in_zone_of(o, Some(&ms)));
+                        let moved = wall(&in_zone_of(s, Some(&Time::new(2000, 1, 1, 0, 0, 0, false, zone.clone()))))
+                            - wall(&in_zone_of(o, Some(&ms)));
                         at_wall(wall(&ms) + moved, zone).to_ms()
                     }
                     _ => when(&ms) + delta,
@@ -1010,7 +1090,12 @@ pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence
                     shift_slots(&mut root, mi, delta, &z)?;
                 }
                 if let Some(xi) = own.filter(|_| !rezone) {
-                    let h = EventFields { start: f.start.clone(), end: f.end.clone(), all_day: f.all_day, ..Default::default() };
+                    let h = EventFields {
+                        start: f.start.clone(),
+                        end: f.end.clone(),
+                        all_day: f.all_day,
+                        ..Default::default()
+                    };
                     apply(&mut root.comps[xi], &h, &z, None)?;
                     stamp_by(&mut root.comps[xi], mine);
                 }
@@ -1028,7 +1113,12 @@ pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence
         // the people and the reminder of the series are those of its changed occurrences too
         if f.attendees.is_some() || f.reminder.is_some() {
             let uid = root.comps[mi].text("uid");
-            let g = EventFields { attendees: f.attendees.clone(), organizer: f.organizer.clone(), reminder: f.reminder, ..Default::default() };
+            let g = EventFields {
+                attendees: f.attendees.clone(),
+                organizer: f.organizer.clone(),
+                reminder: f.reminder,
+                ..Default::default()
+            };
             for i in vevents(&root) {
                 if i != mi && root.comps[i].text("uid") == uid {
                     apply(&mut root.comps[i], &g, &z, None)?;
@@ -1044,7 +1134,9 @@ pub fn update_by(data: &str, rid: &str, scope: &str, f: &EventFields, occurrence
         None => {
             let m = &root.comps[mi];
             let mut x = Comp::new("vevent");
-            for name in ["uid", "summary", "location", "description", "organizer", "status", "class", "transp", "attendee"] {
+            for name in
+                ["uid", "summary", "location", "description", "organizer", "status", "class", "transp", "attendee"]
+            {
                 x.props.extend(m.all(name).cloned());
             }
             x.update_time("recurrence-id", &portable(&time));
@@ -1133,7 +1225,8 @@ fn rezone_slots(root: &mut Comp, mi: usize, old: &Comp, z: &Zones) -> R<()> {
     let (Some(s0), Some(s1)) = (start_of(old, z)?, start_of(&root.comps[mi], &z2)?) else { return no_start() };
     let moved = wall(&s1) - wall(&s0);
     let uid = root.comps[mi].text("uid");
-    let exceptions: Vec<usize> = vevents(root).into_iter().filter(|&i| !is_master(&root.comps[i]) && root.comps[i].text("uid") == uid).collect();
+    let exceptions: Vec<usize> =
+        vevents(root).into_iter().filter(|&i| !is_master(&root.comps[i]) && root.comps[i].text("uid") == uid).collect();
     // every slot named, as its wall-clock time in the old zone
     let mut named: Vec<(Time, i64)> = Vec::new();
     for &i in &exceptions {
@@ -1157,7 +1250,10 @@ fn rezone_slots(root: &mut Comp, mi: usize, old: &Comp, z: &Zones) -> R<()> {
             return Ok(portable(t)); // named no slot before either: left as it is
         }
         if !after.contains(&(w + moved)) {
-            return refuse(400, "This repeating event has occurrences changed or deleted on their own that its new time zone has no matching time for, so its time zone can't be changed. Change the time zone of a copy of it instead.");
+            return refuse(
+                400,
+                "This repeating event has occurrences changed or deleted on their own that its new time zone has no matching time for, so its time zone can't be changed. Change the time zone of a copy of it instead.",
+            );
         }
         Ok(portable(&at_wall(w + moved, &s1.zone)))
     };
@@ -1227,7 +1323,8 @@ pub fn merge_occurrences(stored: &str, incoming: &str, cancel: bool, force: bool
         let Some(rid) = rid_of(x, &z)? else { continue };
         let uid = x.text("uid");
         let mut x = x.clone();
-        let master = vevents(&root).into_iter().find(|&i| is_master(&root.comps[i]) && root.comps[i].text("uid") == uid);
+        let master =
+            vevents(&root).into_iter().find(|&i| is_master(&root.comps[i]) && root.comps[i].text("uid") == uid);
         let mut stored_x = None;
         for i in vevents(&root) {
             let o = &root.comps[i];
@@ -1262,7 +1359,8 @@ pub fn merge_occurrences(stored: &str, incoming: &str, cancel: bool, force: bool
             p.remove_param("range");
             x.props.push(p);
         }
-        if !x.has("dtend") && !x.has("duration")
+        if !x.has("dtend")
+            && !x.has("duration")
             && let Some(m) = master
             && let Some(mut end) = start_of(&x, &z)?
             && !end.clone().is_date()
@@ -1296,7 +1394,12 @@ pub struct Split {
 pub fn split(data: &str, rid: &str, new_uid: &str) -> R<Split> {
     let root = ical::parse(data)?;
     let z = Zones::of(&root);
-    let Some(mi) = master_of(&root) else { return refuse(400, "Only this occurrence of the event is in your calendar, so there is nothing that follows it.") };
+    let Some(mi) = master_of(&root) else {
+        return refuse(
+            400,
+            "Only this occurrence of the event is in your calendar, so there is nothing that follows it.",
+        );
+    };
     if !repeats(&root.comps[mi])? {
         return refuse(400, "This event does not repeat.");
     }
@@ -1323,7 +1426,8 @@ pub fn split(data: &str, rid: &str, new_uid: &str) -> R<Split> {
             made += 1;
         }
     }
-    let changed: Vec<usize> = vevents(&root).into_iter().filter(|&i| i != mi && root.comps[i].text("uid") == uid).collect();
+    let changed: Vec<usize> =
+        vevents(&root).into_iter().filter(|&i| i != mi && root.comps[i].text("uid") == uid).collect();
     let mut later = Vec::new();
     for &i in &changed {
         if rid_of(&root.comps[i], &z)?.is_some_and(|r| after_cut(&r)) {
@@ -1482,7 +1586,8 @@ pub fn people(data: &str) -> R<(String, Vec<Person>)> {
             organizer = strip_mailto(&o.value);
         }
         for a in attendees(c) {
-            if !a.email.eq_ignore_ascii_case(&organizer) && !out.iter().any(|p| p.email.eq_ignore_ascii_case(&a.email)) {
+            if !a.email.eq_ignore_ascii_case(&organizer) && !out.iter().any(|p| p.email.eq_ignore_ascii_case(&a.email))
+            {
                 out.push(Person { email: a.email, name: a.name });
             }
         }
@@ -1528,7 +1633,11 @@ pub fn cancel(data: &str, to: Option<&[String]>) -> R<String> {
         for name in ["uid", "recurrence-id", "dtstart", "dtend", "duration", "summary", "location", "organizer"] {
             x.props.extend(c.all(name).cloned());
         }
-        x.props.extend(c.all("attendee").filter(|p| to.is_none_or(|to| to.iter().any(|t| t.eq_ignore_ascii_case(&strip_mailto(&p.value))))).cloned());
+        x.props.extend(
+            c.all("attendee")
+                .filter(|p| to.is_none_or(|to| to.iter().any(|t| t.eq_ignore_ascii_case(&strip_mailto(&p.value)))))
+                .cloned(),
+        );
         x.update_raw("sequence", &(sequence(c) + 1).to_string());
         x.update_raw("status", "CANCELLED");
         x.update_time("dtstamp", &Time::now_utc());
@@ -1565,7 +1674,9 @@ pub fn reply(data: &str, mine: &[String]) -> R<Option<Reply>> {
         if me.contains(&org.to_lowercase()) {
             return Ok(None);
         }
-        let Some(line) = c.all("attendee").find(|p| me.contains(&strip_mailto(&p.value).to_lowercase())) else { continue };
+        let Some(line) = c.all("attendee").find(|p| me.contains(&strip_mailto(&p.value).to_lowercase())) else {
+            continue;
+        };
         let mut x = Comp::new("vevent");
         for name in ["uid", "recurrence-id", "dtstart", "dtend", "duration", "summary", "organizer", "sequence"] {
             x.props.extend(c.all(name).cloned());
@@ -1597,8 +1708,16 @@ pub fn apply_reply(data: &str, reply_ics: &str, mine: &[String], from: &str) -> 
     let za = Zones::of(&answer);
     let mut changed = false;
     for a in answer.subs("vevent") {
-        let Some(line) = a.all("attendee").find(|p| strip_mailto(&p.value).eq_ignore_ascii_case(from)) else { continue };
-        let Some(partstat) = line.param("partstat").map(|p| p.to_uppercase()).filter(|p| ["ACCEPTED", "TENTATIVE", "DECLINED", "DELEGATED", "NEEDS-ACTION"].contains(&p.as_str())) else { continue };
+        let Some(line) = a.all("attendee").find(|p| strip_mailto(&p.value).eq_ignore_ascii_case(from)) else {
+            continue;
+        };
+        let Some(partstat) = line
+            .param("partstat")
+            .map(|p| p.to_uppercase())
+            .filter(|p| ["ACCEPTED", "TENTATIVE", "DECLINED", "DELEGATED", "NEEDS-ACTION"].contains(&p.as_str()))
+        else {
+            continue;
+        };
         let rid = match a.first("recurrence-id") {
             Some(p) => Some(p.time(&za, "vevent")?),
             None => None,
@@ -1621,7 +1740,9 @@ pub fn apply_reply(data: &str, reply_ics: &str, mine: &[String], from: &str) -> 
             continue; // an answer to an older version of the event
         }
         let mut here = false;
-        for p in c.props.iter_mut().filter(|p| p.name == "attendee" && strip_mailto(&p.value).eq_ignore_ascii_case(from)) {
+        for p in
+            c.props.iter_mut().filter(|p| p.name == "attendee" && strip_mailto(&p.value).eq_ignore_ascii_case(from))
+        {
             if p.param("partstat").map(|x| x.to_uppercase()) != Some(partstat.clone()) {
                 p.set_param("partstat", &partstat);
                 p.remove_param("rsvp");
@@ -1760,7 +1881,10 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
     for ev in root.subs("vevent") {
         vevents += 1;
         if vevents > MAX_IMPORT_VEVENTS || groups.len() > MAX_IMPORT {
-            return refuse(400, format!("This file has more than {MAX_IMPORT} events; at most {MAX_IMPORT} can be imported at once."));
+            return refuse(
+                400,
+                format!("This file has more than {MAX_IMPORT} events; at most {MAX_IMPORT} can be imported at once."),
+            );
         }
         let mut ev = ev.clone();
         drop_people(&mut ev);
@@ -1782,7 +1906,10 @@ pub fn import_objects(ics: &str, mut new_uid: impl FnMut() -> String) -> R<Vec<(
         }
     }
     if groups.len() > MAX_IMPORT {
-        return refuse(400, format!("This file has {} events; at most {MAX_IMPORT} can be imported at once.", groups.len()));
+        return refuse(
+            400,
+            format!("This file has {} events; at most {MAX_IMPORT} can be imported at once.", groups.len()),
+        );
     }
     // TZID -> where its VTIMEZONEs are in the file
     let mut zones: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
@@ -1928,11 +2055,21 @@ mod tests {
 
     #[test]
     fn changing() {
-        let f = EventFields { title: Some("Lunch".into()), start: Some("2024-05-01T11:00:00.000Z".into()), end: Some("2024-05-01T12:00:00.000Z".into()), repeat: Some("daily".into()), ..Default::default() };
+        let f = EventFields {
+            title: Some("Lunch".into()),
+            start: Some("2024-05-01T11:00:00.000Z".into()),
+            end: Some("2024-05-01T12:00:00.000Z".into()),
+            repeat: Some("daily".into()),
+            ..Default::default()
+        };
         let data = new_object("u1", &f).unwrap();
         assert!(data.contains("DTSTART:20240501T110000Z\r\n") && data.contains("RRULE:FREQ=DAILY\r\n"));
         // one occurrence moved on its own, one left out
-        let one = EventFields { start: Some("2024-05-02T13:00:00.000Z".into()), end: Some("2024-05-02T14:00:00.000Z".into()), ..Default::default() };
+        let one = EventFields {
+            start: Some("2024-05-02T13:00:00.000Z".into()),
+            end: Some("2024-05-02T14:00:00.000Z".into()),
+            ..Default::default()
+        };
         let data = update(&data, "2024-05-02T11:00:00Z", "occurrence", &one, None).unwrap();
         let data = remove_occurrence(&data, "2024-05-03T11:00:00Z").unwrap().unwrap();
         let from = js_date_parse("2024-05-01T00:00:00Z").unwrap();
@@ -1940,7 +2077,11 @@ mod tests {
         let starts: Vec<&str> = ev.iter().map(|e| e.start.as_str()).collect();
         assert_eq!(starts, ["2024-05-01T11:00:00.000Z", "2024-05-02T13:00:00.000Z", "2024-05-04T11:00:00.000Z"]);
         // the whole series moved an hour from one of its occurrences: the moved one moves along
-        let all = EventFields { start: Some("2024-05-04T12:00:00.000Z".into()), end: Some("2024-05-04T13:00:00.000Z".into()), ..Default::default() };
+        let all = EventFields {
+            start: Some("2024-05-04T12:00:00.000Z".into()),
+            end: Some("2024-05-04T13:00:00.000Z".into()),
+            ..Default::default()
+        };
         let data = update(&data, "2024-05-04T11:00:00Z", "series", &all, Some("2024-05-04T11:00:00.000Z")).unwrap();
         let ev = expand(&data, from, from + 4 * DAY_MS, &mut Budget::default()).unwrap();
         let starts: Vec<&str> = ev.iter().map(|e| e.start.as_str()).collect();
@@ -1950,7 +2091,11 @@ mod tests {
 
     fn local_starts(data: &str, from: &str, days: i64) -> Vec<(String, String)> {
         let from = js_date_parse(from).unwrap();
-        expand(data, from, from + days * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| (e.start, e.time_zone)).collect()
+        expand(data, from, from + days * DAY_MS, &mut Budget::default())
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.start, e.time_zone))
+            .collect()
     }
 
     #[test]
@@ -1966,31 +2111,71 @@ mod tests {
         };
         let data = new_object("tz", &f).unwrap();
         assert!(data.contains("BEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\n"), "{data}");
-        assert!(data.contains("DTSTART;TZID=Europe/Stockholm:20260319T090000\r\n") && data.contains("DTEND;TZID=Europe/Stockholm:20260319T100000\r\n"), "{data}");
+        assert!(
+            data.contains("DTSTART;TZID=Europe/Stockholm:20260319T090000\r\n")
+                && data.contains("DTEND;TZID=Europe/Stockholm:20260319T100000\r\n"),
+            "{data}"
+        );
         let z = |t: &str| (t.to_string(), "Europe/Stockholm".to_string());
         // over the change to summer time (29 March) and back (25 October)
-        assert_eq!(local_starts(&data, "2026-03-18T00:00:00Z", 16), [z("2026-03-19T08:00:00.000Z"), z("2026-03-26T08:00:00.000Z"), z("2026-04-02T07:00:00.000Z")]);
-        assert_eq!(local_starts(&data, "2026-10-14T00:00:00Z", 16), [z("2026-10-15T07:00:00.000Z"), z("2026-10-22T07:00:00.000Z"), z("2026-10-29T08:00:00.000Z")]);
+        assert_eq!(
+            local_starts(&data, "2026-03-18T00:00:00Z", 16),
+            [z("2026-03-19T08:00:00.000Z"), z("2026-03-26T08:00:00.000Z"), z("2026-04-02T07:00:00.000Z")]
+        );
+        assert_eq!(
+            local_starts(&data, "2026-10-14T00:00:00Z", 16),
+            [z("2026-10-15T07:00:00.000Z"), z("2026-10-22T07:00:00.000Z"), z("2026-10-29T08:00:00.000Z")]
+        );
         // years on, from the rules
         assert_eq!(local_starts(&data, "2031-06-30T00:00:00Z", 7), [z("2031-07-03T07:00:00.000Z")]);
         // moved: it keeps its zone; one occurrence moved on its own is written in it too
-        let moved = EventFields { start: Some("2026-07-02T08:00:00.000Z".into()), end: Some("2026-07-02T09:00:00.000Z".into()), ..Default::default() };
+        let moved = EventFields {
+            start: Some("2026-07-02T08:00:00.000Z".into()),
+            end: Some("2026-07-02T09:00:00.000Z".into()),
+            ..Default::default()
+        };
         let data2 = update(&data, "2026-07-02T09:00:00", "occurrence", &moved, None).unwrap();
         assert!(data2.contains("DTSTART;TZID=Europe/Stockholm:20260702T100000\r\n"), "{data2}");
-        let all = EventFields { start: Some("2026-07-09T08:00:00.000Z".into()), end: Some("2026-07-09T09:00:00.000Z".into()), ..Default::default() };
+        let all = EventFields {
+            start: Some("2026-07-09T08:00:00.000Z".into()),
+            end: Some("2026-07-09T09:00:00.000Z".into()),
+            ..Default::default()
+        };
         let data3 = update(&data, "2026-07-09T09:00:00", "series", &all, Some("2026-07-09T07:00:00.000Z")).unwrap();
-        assert!(data3.contains("DTSTART;TZID=Europe/Stockholm:20260319T100000\r\n") && data3.matches("BEGIN:VTIMEZONE").count() == 1, "{data3}");
+        assert!(
+            data3.contains("DTSTART;TZID=Europe/Stockholm:20260319T100000\r\n")
+                && data3.matches("BEGIN:VTIMEZONE").count() == 1,
+            "{data3}"
+        );
         // another zone asked for: the same moments, written in that zone (its VTIMEZONE added)
-        let ny = EventFields { start: f.start.clone(), end: f.end.clone(), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let ny = EventFields {
+            start: f.start.clone(),
+            end: f.end.clone(),
+            time_zone: Some("America/New_York".into()),
+            ..Default::default()
+        };
         let data4 = update(&data, "", "series", &ny, None).unwrap();
-        assert!(data4.contains("DTSTART;TZID=America/New_York:20260319T040000\r\n") && data4.contains("TZID:America/New_York\r\n"), "{data4}");
+        assert!(
+            data4.contains("DTSTART;TZID=America/New_York:20260319T040000\r\n")
+                && data4.contains("TZID:America/New_York\r\n"),
+            "{data4}"
+        );
         // UTC, and a zone nobody knows: written in UTC as before
         for tz in ["UTC", "Mars/Olympus"] {
             let u = new_object("u", &EventFields { time_zone: Some(tz.into()), ..f.clone() }).unwrap();
             assert!(u.contains("DTSTART:20260319T080000Z\r\n") && !u.contains("VTIMEZONE"), "{u}");
         }
         // an all-day event has no zone
-        let d = new_object("d", &EventFields { all_day: Some(true), start: Some("2026-03-19".into()), end: Some("2026-03-20".into()), ..f.clone() }).unwrap();
+        let d = new_object(
+            "d",
+            &EventFields {
+                all_day: Some(true),
+                start: Some("2026-03-19".into()),
+                end: Some("2026-03-20".into()),
+                ..f.clone()
+            },
+        )
+        .unwrap();
         assert!(d.contains("DTSTART;VALUE=DATE:20260319\r\n") && !d.contains("VTIMEZONE"), "{d}");
     }
 
@@ -2006,37 +2191,79 @@ mod tests {
             ..Default::default()
         };
         let data = new_object("tz", &f).unwrap();
-        let moved = EventFields { title: Some("Moved".into()), start: Some("2026-07-02T08:00:00.000Z".into()), end: Some("2026-07-02T09:00:00.000Z".into()), ..Default::default() };
+        let moved = EventFields {
+            title: Some("Moved".into()),
+            start: Some("2026-07-02T08:00:00.000Z".into()),
+            end: Some("2026-07-02T09:00:00.000Z".into()),
+            ..Default::default()
+        };
         let data = update(&data, "2026-07-02T09:00:00", "occurrence", &moved, None).unwrap();
         let data = remove_occurrence(&data, "2026-07-09T09:00:00").unwrap().unwrap();
         let july = |d: &str| -> Vec<(String, String)> {
             let from = js_date_parse("2026-06-29T00:00:00Z").unwrap();
-            expand(d, from, from + 21 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| (e.title, e.start)).collect()
+            expand(d, from, from + 21 * DAY_MS, &mut Budget::default())
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.title, e.start))
+                .collect()
         };
         let s = |t: &str, at: &str| (t.to_string(), at.to_string());
         assert_eq!(july(&data), [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T07:00:00.000Z")]);
         // the series to 09:00 in New York, from the series itself and from one of its occurrences: the moved occurrence
         // stays moved, the one left out stays out
         let want = [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T13:00:00.000Z")];
-        let ny = EventFields { start: Some("2026-03-19T13:00:00.000Z".into()), end: Some("2026-03-19T14:00:00.000Z".into()), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let ny = EventFields {
+            start: Some("2026-03-19T13:00:00.000Z".into()),
+            end: Some("2026-03-19T14:00:00.000Z".into()),
+            time_zone: Some("America/New_York".into()),
+            ..Default::default()
+        };
         let a = update(&data, "", "series", &ny, None).unwrap();
         assert!(a.contains("DTSTART;TZID=America/New_York:20260319T090000\r\n"), "{a}");
         assert_eq!(july(&a), want, "{a}");
-        let ny16 = EventFields { start: Some("2026-07-16T13:00:00.000Z".into()), end: Some("2026-07-16T14:00:00.000Z".into()), ..ny.clone() };
+        let ny16 = EventFields {
+            start: Some("2026-07-16T13:00:00.000Z".into()),
+            end: Some("2026-07-16T14:00:00.000Z".into()),
+            ..ny.clone()
+        };
         let b = update(&data, "2026-07-16T09:00:00", "series", &ny16, Some("2026-07-16T07:00:00.000Z")).unwrap();
         assert!(b.contains("DTSTART;TZID=America/New_York:20260319T090000\r\n"), "{b}");
         assert_eq!(july(&b), want, "{b}");
         // and back, an hour later
-        let back = EventFields { start: Some("2026-07-16T08:00:00.000Z".into()), end: Some("2026-07-16T09:00:00.000Z".into()), time_zone: Some("Europe/Stockholm".into()), ..Default::default() };
+        let back = EventFields {
+            start: Some("2026-07-16T08:00:00.000Z".into()),
+            end: Some("2026-07-16T09:00:00.000Z".into()),
+            time_zone: Some("Europe/Stockholm".into()),
+            ..Default::default()
+        };
         let c = update(&b, "2026-07-16T13:00:00Z", "series", &back, Some("2026-07-16T13:00:00.000Z")).unwrap();
         assert_eq!(july(&c), [s("Moved", "2026-07-02T08:00:00.000Z"), s("Weekly", "2026-07-16T08:00:00.000Z")], "{c}");
         // 02:30 on the day New York's clocks skip it: left out still
-        let early = new_object("e", &EventFields { start: Some("2026-03-01T02:30:00.000Z".into()), end: Some("2026-03-01T03:00:00.000Z".into()), repeat: Some("daily".into()), time_zone: Some("UTC".into()), ..Default::default() }).unwrap();
+        let early = new_object(
+            "e",
+            &EventFields {
+                start: Some("2026-03-01T02:30:00.000Z".into()),
+                end: Some("2026-03-01T03:00:00.000Z".into()),
+                repeat: Some("daily".into()),
+                time_zone: Some("UTC".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let early = remove_occurrence(&early, "2026-03-08T02:30:00Z").unwrap().unwrap();
-        let there = EventFields { start: Some("2026-03-01T07:30:00.000Z".into()), end: Some("2026-03-01T08:00:00.000Z".into()), time_zone: Some("America/New_York".into()), ..Default::default() };
+        let there = EventFields {
+            start: Some("2026-03-01T07:30:00.000Z".into()),
+            end: Some("2026-03-01T08:00:00.000Z".into()),
+            time_zone: Some("America/New_York".into()),
+            ..Default::default()
+        };
         let early = update(&early, "", "series", &there, None).unwrap();
         let from = js_date_parse("2026-03-07T00:00:00Z").unwrap();
-        let days: Vec<String> = expand(&early, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| e.start).collect();
+        let days: Vec<String> = expand(&early, from, from + 3 * DAY_MS, &mut Budget::default())
+            .unwrap()
+            .into_iter()
+            .map(|e| e.start)
+            .collect();
         assert_eq!(days, ["2026-03-07T07:30:00.000Z", "2026-03-09T06:30:00.000Z"], "{early}");
     }
 
@@ -2057,7 +2284,10 @@ mod tests {
         let mine = vec!["Me@y.test".to_string()];
         let answered = set_answer(INVITED, &mine, "ACCEPTED").unwrap();
         let r = reply(&answered, &mine).unwrap().unwrap();
-        assert_eq!((r.organizer.as_str(), r.attendee.as_str(), r.answer.as_str()), ("org@x.test", "me@y.test", "ACCEPTED"));
+        assert_eq!(
+            (r.organizer.as_str(), r.attendee.as_str(), r.answer.as_str()),
+            ("org@x.test", "me@y.test", "ACCEPTED")
+        );
         let root = ical::parse(&r.ics).unwrap();
         assert_eq!(root.first("method").unwrap().value, "REPLY");
         let evs: Vec<&Comp> = root.subs("vevent").collect();
@@ -2068,7 +2298,12 @@ mod tests {
             assert_eq!(lines[0].param("partstat").as_deref(), Some("ACCEPTED"));
             assert!(lines[0].param("rsvp").is_none());
             assert_eq!(e.first("sequence").unwrap().value, "3");
-            assert!(e.first("dtstamp").is_some() && e.first("description").is_none() && e.first("rrule").is_none() && e.comps.is_empty());
+            assert!(
+                e.first("dtstamp").is_some()
+                    && e.first("description").is_none()
+                    && e.first("rrule").is_none()
+                    && e.comps.is_empty()
+            );
         }
         assert_eq!(evs[1].first("recurrence-id").unwrap().value, "20260317T090000Z");
         // nothing to send: your own event, or one you're not on
@@ -2082,15 +2317,28 @@ mod tests {
     fn answers_from_the_people_invited() {
         let org = vec!["org@x.test".to_string()];
         let answer = |rid: &str, seq: i64, who: &str, partstat: &str| {
-            format!("BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:m1\r\nSEQUENCE:{seq}\r\n{rid}ORGANIZER:mailto:org@x.test\r\nATTENDEE;PARTSTAT={partstat}:mailto:{who}\r\nDTSTAMP:20260102T000000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+            format!(
+                "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:m1\r\nSEQUENCE:{seq}\r\n{rid}ORGANIZER:mailto:org@x.test\r\nATTENDEE;PARTSTAT={partstat}:mailto:{who}\r\nDTSTAMP:20260102T000000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
         };
         let partstats = |data: &str| -> Vec<String> {
             let root = ical::parse(data).unwrap();
-            root.subs("vevent").map(|e| e.all("attendee").find(|p| p.value.contains("me@")).unwrap().param("partstat").unwrap_or_default()).collect()
+            root.subs("vevent")
+                .map(|e| {
+                    e.all("attendee").find(|p| p.value.contains("me@")).unwrap().param("partstat").unwrap_or_default()
+                })
+                .collect()
         };
         let out = apply_reply(INVITED, &answer("", 3, "me@y.test", "DECLINED"), &org, "me@y.test").unwrap().unwrap();
         assert_eq!(partstats(&out), ["DECLINED", "NEEDS-ACTION"]);
-        let out = apply_reply(INVITED, &answer("RECURRENCE-ID:20260317T090000Z\r\n", 3, "me@y.test", "ACCEPTED"), &org, "me@y.test").unwrap().unwrap();
+        let out = apply_reply(
+            INVITED,
+            &answer("RECURRENCE-ID:20260317T090000Z\r\n", 3, "me@y.test", "ACCEPTED"),
+            &org,
+            "me@y.test",
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(partstats(&out), ["NEEDS-ACTION", "ACCEPTED"]);
         assert!(!out.contains("SEQUENCE:4"), "an answer doesn't change the event's version");
         // an older version's answer, an answer from someone else than its sender, someone not invited: nothing
@@ -2098,7 +2346,9 @@ mod tests {
         assert!(apply_reply(INVITED, &answer("", 3, "me@y.test", "DECLINED"), &org, "other@z.test").unwrap().is_none());
         assert!(apply_reply(INVITED, &answer("", 3, "new@z.test", "ACCEPTED"), &org, "new@z.test").unwrap().is_none());
         // not your event
-        assert!(apply_reply(INVITED, &answer("", 3, "me@y.test", "DECLINED"), &["me@y.test".into()], "me@y.test").is_err());
+        assert!(
+            apply_reply(INVITED, &answer("", 3, "me@y.test", "DECLINED"), &["me@y.test".into()], "me@y.test").is_err()
+        );
     }
 
     #[test]
@@ -2118,15 +2368,29 @@ mod tests {
         assert_eq!((org.as_str(), list.len()), ("me@example.org", 2));
         // Ann answered; Bo is taken off and Cy added: Ann keeps her answer
         let data = data.replace("PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ann", "PARTSTAT=ACCEPTED:mailto:ann");
-        let g = EventFields { attendees: Some(vec![person("ANN@example.org", ""), person("cy@example.org", "Cy")]), organizer: Some(me.clone()), ..Default::default() };
+        let g = EventFields {
+            attendees: Some(vec![person("ANN@example.org", ""), person("cy@example.org", "Cy")]),
+            organizer: Some(me.clone()),
+            ..Default::default()
+        };
         let data = update(&data, "", "series", &g, None).unwrap().replace("\r\n ", "");
-        assert!(data.contains("PARTSTAT=ACCEPTED:mailto:ann@example.org") && data.contains("mailto:cy@example.org") && !data.contains("bo@example.org"), "{data}");
+        assert!(
+            data.contains("PARTSTAT=ACCEPTED:mailto:ann@example.org")
+                && data.contains("mailto:cy@example.org")
+                && !data.contains("bo@example.org"),
+            "{data}"
+        );
         // the list not sent: it stays
         let title = EventFields { title: Some("Renamed".into()), ..Default::default() };
         let data = update(&data, "", "series", &title, None).unwrap();
         assert_eq!(people(&data).unwrap().1.len(), 2);
         // an answer from one of them still finds their line
-        assert!(set_answer(&data, &["cy@example.org".into()], "DECLINED").unwrap().replace("\r\n ", "").contains("PARTSTAT=DECLINED:mailto:cy@example.org"));
+        assert!(
+            set_answer(&data, &["cy@example.org".into()], "DECLINED")
+                .unwrap()
+                .replace("\r\n ", "")
+                .contains("PARTSTAT=DECLINED:mailto:cy@example.org")
+        );
         // as an invitation, and called off for one of them
         let req = request(&data).unwrap();
         assert!(req.contains("METHOD:REQUEST\r\n") && req.contains("SUMMARY:Renamed"), "{req}");
@@ -2135,7 +2399,13 @@ mod tests {
         let req = request(&old).unwrap();
         assert!(req.contains("DTSTAMP:") && !req.contains("DTSTAMP:20200101T000000Z"), "{req}");
         let can = cancel(&data, Some(&["cy@example.org".into()])).unwrap();
-        assert!(can.contains("METHOD:CANCEL\r\n") && can.contains("STATUS:CANCELLED") && can.contains("mailto:cy@example.org") && !can.contains("mailto:ann@"), "{can}");
+        assert!(
+            can.contains("METHOD:CANCEL\r\n")
+                && can.contains("STATUS:CANCELLED")
+                && can.contains("mailto:cy@example.org")
+                && !can.contains("mailto:ann@"),
+            "{can}"
+        );
         // nobody left: the organizer written here goes too
         let none = EventFields { attendees: Some(Vec::new()), organizer: Some(me), ..Default::default() };
         let data = update(&data, "", "series", &none, None).unwrap();
@@ -2144,21 +2414,39 @@ mod tests {
 
     #[test]
     fn reminders() {
-        let f = EventFields { title: Some("Dentist".into()), start: Some("2026-05-01T09:00:00.000Z".into()), end: Some("2026-05-01T10:00:00.000Z".into()), reminder: Some(Some(15)), ..Default::default() };
+        let f = EventFields {
+            title: Some("Dentist".into()),
+            start: Some("2026-05-01T09:00:00.000Z".into()),
+            end: Some("2026-05-01T10:00:00.000Z".into()),
+            reminder: Some(Some(15)),
+            ..Default::default()
+        };
         let data = new_object("r", &f).unwrap();
-        assert!(data.contains("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Dentist\r\nEND:VALARM\r\n"), "{data}");
+        assert!(
+            data.contains("BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT15M\r\nDESCRIPTION:Dentist\r\nEND:VALARM\r\n"),
+            "{data}"
+        );
         let from = js_date_parse("2026-05-01T00:00:00Z").unwrap();
         let first = |d: &str| expand(d, from, from + DAY_MS, &mut Budget::default()).unwrap()[0].reminder;
         assert_eq!(first(&data), Some(15));
         // not sent: the alarms stay, also another app's
-        let other = data.replace("END:VEVENT", "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\nEND:VEVENT");
-        let kept = update(&other, "", "series", &EventFields { title: Some("x".into()), ..Default::default() }, None).unwrap();
+        let other = data.replace(
+            "END:VEVENT",
+            "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER;RELATED=END:PT0S\r\nEND:VALARM\r\nEND:VEVENT",
+        );
+        let kept =
+            update(&other, "", "series", &EventFields { title: Some("x".into()), ..Default::default() }, None).unwrap();
         assert_eq!(kept.matches("BEGIN:VALARM").count(), 2);
         // a day before; then none (the EMAIL alarm stays)
-        let day = update(&other, "", "series", &EventFields { reminder: Some(Some(1440)), ..Default::default() }, None).unwrap();
-        assert!(day.contains("TRIGGER:-P1D") && !day.contains("TRIGGER:-PT15M") && day.contains("ACTION:EMAIL"), "{day}");
+        let day = update(&other, "", "series", &EventFields { reminder: Some(Some(1440)), ..Default::default() }, None)
+            .unwrap();
+        assert!(
+            day.contains("TRIGGER:-P1D") && !day.contains("TRIGGER:-PT15M") && day.contains("ACTION:EMAIL"),
+            "{day}"
+        );
         assert_eq!(first(&day), Some(1440));
-        let none = update(&day, "", "series", &EventFields { reminder: Some(None), ..Default::default() }, None).unwrap();
+        let none =
+            update(&day, "", "series", &EventFields { reminder: Some(None), ..Default::default() }, None).unwrap();
         assert!(!none.contains("ACTION:DISPLAY") && none.contains("ACTION:EMAIL"));
         assert_eq!(first(&none), None);
         // from the end, and at a time of its own
@@ -2174,7 +2462,10 @@ mod tests {
         let one = EventFields { title: Some("Moved".into()), ..Default::default() };
         let series = update(&series, "2026-05-02T09:00:00Z", "occurrence", &one, None).unwrap();
         let ev = expand(&series, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap();
-        assert_eq!(ev.iter().map(|e| (e.title.as_str(), e.reminder)).collect::<Vec<_>>(), [("Dentist", Some(15)), ("Moved", Some(15)), ("Dentist", Some(15))]);
+        assert_eq!(
+            ev.iter().map(|e| (e.title.as_str(), e.reminder)).collect::<Vec<_>>(),
+            [("Dentist", Some(15)), ("Moved", Some(15)), ("Dentist", Some(15))]
+        );
     }
 
     /// A weekly meeting from Exchange, as stored: the series with one occurrence already moved.
@@ -2188,7 +2479,11 @@ mod tests {
 
     fn weekly_view(data: &str) -> Vec<(String, String, String)> {
         let from = js_date_parse("2026-12-01T00:00:00Z").unwrap();
-        expand(data, from, from + 40 * DAY_MS, &mut Budget::default()).unwrap().into_iter().map(|e| (e.title, e.start, e.status)).collect()
+        expand(data, from, from + 40 * DAY_MS, &mut Budget::default())
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.title, e.start, e.status))
+            .collect()
     }
 
     #[test]
@@ -2208,7 +2503,10 @@ mod tests {
         );
         // the same again, or older: nothing to do; the moved one changed again replaces its earlier change
         assert_eq!(merge_occurrences(&data, moved, false, false).unwrap(), None);
-        let again = moved.replace("SEQUENCE:2", "SEQUENCE:3").replace("T150000Z", "T160000Z").replace("T160000Z\r\nORG", "T170000Z\r\nORG");
+        let again = moved
+            .replace("SEQUENCE:2", "SEQUENCE:3")
+            .replace("T150000Z", "T160000Z")
+            .replace("T160000Z\r\nORG", "T170000Z\r\nORG");
         let data = merge_occurrences(&data, &again, false, false).unwrap().unwrap();
         assert_eq!(data.matches("BEGIN:VEVENT").count(), 3);
         assert_eq!(weekly_view(&data)[2].1, "2026-12-21T16:00:00.000Z");
@@ -2217,14 +2515,18 @@ mod tests {
         let cancel = "BEGIN:VCALENDAR\r\nMETHOD:CANCEL\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Stockholm\r\nBEGIN:STANDARD\r\nDTSTART:19701025T030000\r\n\
             TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:ex1\r\n\
             RECURRENCE-ID;TZID=Europe/Stockholm:20261228T100000\r\nSEQUENCE:1\r\nORGANIZER:mailto:boss@example.org\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let stored = crate::invite::ics::to_calendar_object_at(cancel, &["me@x.org".into()], true, None, "20261201T000000Z");
+        let stored =
+            crate::invite::ics::to_calendar_object_at(cancel, &["me@x.org".into()], true, None, "20261201T000000Z");
         let data = merge_occurrences(&data, &stored, true, false).unwrap().unwrap();
         assert!(data.contains("TZID:Europe/Stockholm"), "{data}");
         let view = weekly_view(&data);
         assert_eq!(view.len(), 4);
         assert_eq!(view[3], ("Weekly".into(), "2026-12-28T09:00:00.000Z".into(), "CANCELLED".into()));
         let from = js_date_parse("2026-12-28T00:00:00Z").unwrap();
-        assert_eq!(expand(&data, from, from + DAY_MS, &mut Budget::default()).unwrap()[0].end, "2026-12-28T10:00:00.000Z");
+        assert_eq!(
+            expand(&data, from, from + DAY_MS, &mut Budget::default()).unwrap()[0].end,
+            "2026-12-28T10:00:00.000Z"
+        );
         // a first change to an occurrence may have the series' SEQUENCE; an older one is not applied, unless added by hand
         assert!(merge_occurrences(WEEKLY, &stored.replace("SEQUENCE:1", "SEQUENCE:0"), true, false).unwrap().is_some());
         let newer_series = WEEKLY.replacen("SEQUENCE:0", "SEQUENCE:5", 1);
@@ -2244,10 +2546,21 @@ mod tests {
         let b = update_by(invited, "2026-12-02T09:00:00Z", "occurrence", &reminder, None, &mine).unwrap();
         assert_eq!((b.matches("SEQUENCE:3\r\n").count(), b.matches("SEQUENCE:").count()), (2, 2), "{b}");
         // the organizer's change goes up
-        let own = invited.replace("mailto:boss@example.org", "mailto:me@x.org").replace("mailto:Me@X.org", "mailto:ann@example.org");
+        let own = invited
+            .replace("mailto:boss@example.org", "mailto:me@x.org")
+            .replace("mailto:Me@X.org", "mailto:ann@example.org");
         assert!(update_by(&own, "", "series", &reminder, None, &mine).unwrap().contains("SEQUENCE:4\r\n"));
         // an event of your own without people, and someone else's you are not on: as before
-        let plain = new_object("p", &EventFields { title: Some("x".into()), start: Some("2026-12-01T09:00:00.000Z".into()), end: Some("2026-12-01T10:00:00.000Z".into()), ..Default::default() }).unwrap();
+        let plain = new_object(
+            "p",
+            &EventFields {
+                title: Some("x".into()),
+                start: Some("2026-12-01T09:00:00.000Z".into()),
+                end: Some("2026-12-01T10:00:00.000Z".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(update_by(&plain, "", "series", &reminder, None, &mine).unwrap().contains("SEQUENCE:1\r\n"));
         assert!(update(invited, "", "series", &reminder, None).unwrap().contains("SEQUENCE:4\r\n"));
     }
@@ -2261,16 +2574,28 @@ mod tests {
     fn bounds_hold_early_rdates_and_every_rrule() {
         let ms = |s: &str| js_date_parse(s).unwrap();
         // an RDATE before DTSTART is the first occurrence
-        let early = calendar("BEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260110T090000Z\r\nDTEND:20260110T100000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20260117T090000Z\r\nRDATE:20260102T090000Z\r\nEND:VEVENT\r\n");
+        let early = calendar(
+            "BEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260110T090000Z\r\nDTEND:20260110T100000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20260117T090000Z\r\nRDATE:20260102T090000Z\r\nEND:VEVENT\r\n",
+        );
         assert_eq!(bounds(&early).unwrap(), (Some(ms("2026-01-02T09:00:00Z")), Some(ms("2026-01-17T10:00:00Z"))));
         let from = ms("2026-01-01T00:00:00Z");
-        assert!(expand(&early, from, from + 5 * DAY_MS, &mut Budget::default()).unwrap().iter().any(|e| e.start == "2026-01-02T09:00:00.000Z"));
+        assert!(
+            expand(&early, from, from + 5 * DAY_MS, &mut Budget::default())
+                .unwrap()
+                .iter()
+                .any(|e| e.start == "2026-01-02T09:00:00.000Z")
+        );
         // a second RRULE that never ends leaves the end open; one with a later UNTIL moves it
         let two = |second: &str| {
-            calendar(&format!("BEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20260119T090000Z\r\n{second}END:VEVENT\r\n"))
+            calendar(&format!(
+                "BEGIN:VEVENT\r\nUID:x\r\nDTSTART:20260105T090000Z\r\nDTEND:20260105T100000Z\r\nRRULE:FREQ=WEEKLY;UNTIL=20260119T090000Z\r\n{second}END:VEVENT\r\n"
+            ))
         };
         assert_eq!(bounds(&two("RRULE:FREQ=DAILY\r\n")).unwrap(), (Some(ms("2026-01-05T09:00:00Z")), None));
-        assert_eq!(bounds(&two("RRULE:FREQ=MONTHLY;UNTIL=20260605T090000Z\r\n")).unwrap(), (Some(ms("2026-01-05T09:00:00Z")), Some(ms("2026-06-05T10:00:00Z"))));
+        assert_eq!(
+            bounds(&two("RRULE:FREQ=MONTHLY;UNTIL=20260605T090000Z\r\n")).unwrap(),
+            (Some(ms("2026-01-05T09:00:00Z")), Some(ms("2026-06-05T10:00:00Z")))
+        );
     }
 
     /// Two series in one object (as some servers keep them), the second with a changed occurrence at a time the first
@@ -2284,7 +2609,8 @@ mod tests {
         );
         let from = js_date_parse("2026-01-05T00:00:00Z").unwrap();
         let ev = expand(&data, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap();
-        let mut got: Vec<(String, String, String)> = ev.iter().map(|e| (e.uid.clone(), e.title.clone(), e.start.clone())).collect();
+        let mut got: Vec<(String, String, String)> =
+            ev.iter().map(|e| (e.uid.clone(), e.title.clone(), e.start.clone())).collect();
         got.sort();
         let want = [
             ("a", "A", "2026-01-05T09:00:00.000Z"),
@@ -2300,17 +2626,26 @@ mod tests {
         let changed = update(&data, "2026-01-06T09:00:00Z", "occurrence", &f, None).unwrap();
         let ev = expand(&changed, from, from + 3 * DAY_MS, &mut Budget::default()).unwrap();
         let a6 = ev.iter().find(|e| e.title == "A changed").unwrap();
-        assert_eq!((a6.uid.as_str(), a6.start.as_str(), a6.end.as_str()), ("a", "2026-01-06T09:00:00.000Z", "2026-01-06T10:00:00.000Z"));
+        assert_eq!(
+            (a6.uid.as_str(), a6.start.as_str(), a6.end.as_str()),
+            ("a", "2026-01-06T09:00:00.000Z", "2026-01-06T10:00:00.000Z")
+        );
     }
 
     /// A series named in a zone the object doesn't describe, from before the US moved its dates in 2007: an occurrence
     /// in March 2008 is in daylight time (the second Sunday of March), as the zone then was.
     #[test]
     fn a_zone_without_vtimezone_has_the_rules_of_each_occurrences_year() {
-        let data = calendar("BEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=America/New_York:20050309T120000\r\nDURATION:PT1H\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n");
+        let data = calendar(
+            "BEGIN:VEVENT\r\nUID:x\r\nDTSTART;TZID=America/New_York:20050309T120000\r\nDURATION:PT1H\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n",
+        );
         let at = |day: &str| {
             let from = js_date_parse(day).unwrap();
-            expand(&data, from, from + DAY_MS, &mut Budget::default()).unwrap().first().map(|e| e.start.clone()).unwrap_or_default()
+            expand(&data, from, from + DAY_MS, &mut Budget::default())
+                .unwrap()
+                .first()
+                .map(|e| e.start.clone())
+                .unwrap_or_default()
         };
         assert_eq!(at("2008-03-12"), "2008-03-12T16:00:00.000Z");
         assert_eq!(at("2006-03-15"), "2006-03-15T17:00:00.000Z");
@@ -2336,7 +2671,8 @@ mod same_as_ical_js {
         let cases: Vec<serde_json::Value> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let (mut same, mut different) = (0, 0);
         for (i, c) in cases.iter().enumerate() {
-            let (data, from, to) = (c["data"].as_str().unwrap(), c["from"].as_i64().unwrap(), c["to"].as_i64().unwrap());
+            let (data, from, to) =
+                (c["data"].as_str().unwrap(), c["from"].as_i64().unwrap(), c["to"].as_i64().unwrap());
             if c["events"] == "hang" {
                 // ical.js never answers these (NCMail's request would hang): here they must end, whatever they answer
                 let t = Instant::now();
@@ -2364,9 +2700,19 @@ mod same_as_ical_js {
                     match (a, b) {
                         (Some(a), Some(b)) => {
                             let k = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
-                            println!("{} vs {} events, first different at {k}\nical.js: {}\nours:    {}", a.len(), b.len(), a.get(k).map(|v| v.to_string()).unwrap_or_default(), b.get(k).map(|v| v.to_string()).unwrap_or_default());
+                            println!(
+                                "{} vs {} events, first different at {k}\nical.js: {}\nours:    {}",
+                                a.len(),
+                                b.len(),
+                                a.get(k).map(|v| v.to_string()).unwrap_or_default(),
+                                b.get(k).map(|v| v.to_string()).unwrap_or_default()
+                            );
                         }
-                        _ => println!("ical.js: {}\nours:    {}", c["events"].to_string().chars().take(600).collect::<String>(), ours.to_string().chars().take(600).collect::<String>()),
+                        _ => println!(
+                            "ical.js: {}\nours:    {}",
+                            c["events"].to_string().chars().take(600).collect::<String>(),
+                            ours.to_string().chars().take(600).collect::<String>()
+                        ),
                     }
                 }
                 if b != c["bounds"] {
@@ -2387,12 +2733,24 @@ mod writes_as_ical_js {
     use serde_json::{Value, json};
 
     fn norm(s: &str) -> String {
-        s.split("\r\n").filter(|l| !["DTSTAMP:", "LAST-MODIFIED:", "CREATED:", "PRODID:"].iter().any(|p| l.starts_with(p))).collect::<Vec<_>>().join("\r\n")
+        s.split("\r\n")
+            .filter(|l| !["DTSTAMP:", "LAST-MODIFIED:", "CREATED:", "PRODID:"].iter().any(|p| l.starts_with(p)))
+            .collect::<Vec<_>>()
+            .join("\r\n")
     }
 
     fn fields(f: &Value) -> EventFields {
         let s = |k: &str| f[k].as_str().map(str::to_string);
-        EventFields { title: s("title"), start: s("start"), end: s("end"), all_day: f["allDay"].as_bool(), location: s("location"), description: s("description"), repeat: s("repeat"), ..Default::default() }
+        EventFields {
+            title: s("title"),
+            start: s("start"),
+            end: s("end"),
+            all_day: f["allDay"].as_bool(),
+            location: s("location"),
+            description: s("description"),
+            repeat: s("repeat"),
+            ..Default::default()
+        }
     }
 
     fn out<T>(r: R<T>, ok: impl FnOnce(T) -> Value) -> Value {
@@ -2418,7 +2776,13 @@ mod writes_as_ical_js {
             let text = |s: String| json!(norm(&s));
             let ours = match c["kind"].as_str().unwrap() {
                 "new" => {
-                    let g = EventFields { start: op["ns"].as_str().map(str::to_string), end: op["ne"].as_str().map(str::to_string), all_day: op["nd"].as_bool(), repeat: op["f"]["repeat"].as_str().map(str::to_string), ..f };
+                    let g = EventFields {
+                        start: op["ns"].as_str().map(str::to_string),
+                        end: op["ne"].as_str().map(str::to_string),
+                        all_day: op["nd"].as_bool(),
+                        repeat: op["f"]["repeat"].as_str().map(str::to_string),
+                        ..f
+                    };
                     out(new_object("uid-1", &g), text)
                 }
                 "update" => out(update(data, rid, op["scope"].as_str().unwrap(), &f, c["occ"].as_str()), text),
@@ -2432,7 +2796,10 @@ mod writes_as_ical_js {
             }
             different += 1;
             if different <= 6 {
-                println!("--- case {i} {} rid {rid:?} f {} occ {}\n{data}\nical.js: {}\nours:    {}", c["kind"], c["f"], c["occ"], c["out"], ours);
+                println!(
+                    "--- case {i} {} rid {rid:?} f {} occ {}\n{data}\nical.js: {}\nours:    {}",
+                    c["kind"], c["f"], c["occ"], c["out"], ours
+                );
             }
         }
         println!("{same} the same, {different} different");
@@ -2451,39 +2818,83 @@ mod series {
     }
 
     fn timed(start: &str, end: &str) -> EventFields {
-        EventFields { title: Some("Planning".into()), start: Some(start.into()), end: Some(end.into()), ..Default::default() }
+        EventFields {
+            title: Some("Planning".into()),
+            start: Some(start.into()),
+            end: Some(end.into()),
+            ..Default::default()
+        }
     }
 
     #[test]
     fn rules_of_your_own() {
         // every 2nd Tuesday of the month, 3 times
-        let f = EventFields { rrule: Some("FREQ=MONTHLY;BYDAY=2TU;COUNT=3".into()), ..timed("2026-01-13T09:00:00.000Z", "2026-01-13T10:00:00.000Z") };
+        let f = EventFields {
+            rrule: Some("FREQ=MONTHLY;BYDAY=2TU;COUNT=3".into()),
+            ..timed("2026-01-13T09:00:00.000Z", "2026-01-13T10:00:00.000Z")
+        };
         let data = new_object("r1", &f).unwrap();
         assert!(data.contains("RRULE:FREQ=MONTHLY;COUNT=3;BYDAY=2TU\r\n"), "{data}");
-        assert_eq!(starts(&data, "2026-01-01T00:00:00Z", 120), ["2026-01-13T09:00:00.000Z", "2026-02-10T09:00:00.000Z", "2026-03-10T09:00:00.000Z"]);
+        assert_eq!(
+            starts(&data, "2026-01-01T00:00:00Z", 120),
+            ["2026-01-13T09:00:00.000Z", "2026-02-10T09:00:00.000Z", "2026-03-10T09:00:00.000Z"]
+        );
         let ev = expand(&data, 0, i64::MAX / 4, &mut Budget::default()).unwrap();
         assert_eq!((ev[0].repeat.as_str(), ev[0].rrule.as_str()), ("custom", "FREQ=MONTHLY;COUNT=3;BYDAY=2TU"));
 
         // the last weekday of the month, until a day: in Stockholm, so the day ends at 22:59:59 UTC in winter
-        let f = EventFields { time_zone: Some("Europe/Stockholm".into()), rrule: Some("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331".into()), ..timed("2026-01-30T08:00:00.000Z", "2026-01-30T09:00:00.000Z") };
+        let f = EventFields {
+            time_zone: Some("Europe/Stockholm".into()),
+            rrule: Some("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331".into()),
+            ..timed("2026-01-30T08:00:00.000Z", "2026-01-30T09:00:00.000Z")
+        };
         let data = new_object("r2", &f).unwrap();
-        assert!(data.contains("RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331T215959Z\r\n"), "{data}");
-        assert_eq!(starts(&data, "2026-01-01T00:00:00Z", 150), ["2026-01-30T08:00:00.000Z", "2026-02-27T08:00:00.000Z", "2026-03-31T07:00:00.000Z"]);
+        assert!(
+            data.contains("RRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331T215959Z\r\n"),
+            "{data}"
+        );
+        assert_eq!(
+            starts(&data, "2026-01-01T00:00:00Z", 150),
+            ["2026-01-30T08:00:00.000Z", "2026-02-27T08:00:00.000Z", "2026-03-31T07:00:00.000Z"]
+        );
 
         // all day: the end is a date
-        let f = EventFields { all_day: Some(true), rrule: Some("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260131".into()), ..timed("2026-01-05", "2026-01-06") };
+        let f = EventFields {
+            all_day: Some(true),
+            rrule: Some("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260131".into()),
+            ..timed("2026-01-05", "2026-01-06")
+        };
         let data = new_object("r3", &f).unwrap();
         assert!(data.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260131\r\n"), "{data}");
         assert_eq!(starts(&data, "2026-01-01T00:00:00Z", 40), ["2026-01-05", "2026-01-07", "2026-01-19", "2026-01-21"]);
 
         // changed to a plain one again, and a rule left as it is ("custom")
-        let plain = update(&data, "", "series", &EventFields { repeat: Some("daily".into()), ..Default::default() }, None).unwrap();
+        let plain =
+            update(&data, "", "series", &EventFields { repeat: Some("daily".into()), ..Default::default() }, None)
+                .unwrap();
         assert!(plain.contains("RRULE:FREQ=DAILY\r\n") && !plain.contains("BYDAY"));
-        let kept = update(&data, "", "series", &EventFields { title: Some("x".into()), repeat: Some("custom".into()), ..Default::default() }, None).unwrap();
+        let kept = update(
+            &data,
+            "",
+            "series",
+            &EventFields { title: Some("x".into()), repeat: Some("custom".into()), ..Default::default() },
+            None,
+        )
+        .unwrap();
         assert!(kept.contains("RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;UNTIL=20260131\r\n"));
 
-        for bad in ["FREQ=MINUTELY", "FREQ=DAILY;BYHOUR=9", "FREQ=DAILY;COUNT=3;UNTIL=20260101", "FREQ=DAILY;COUNT=20000", "FREQ=DAILY;UNTIL=20250101", "nonsense"] {
-            let f = EventFields { rrule: Some(bad.into()), ..timed("2026-01-05T09:00:00.000Z", "2026-01-05T10:00:00.000Z") };
+        for bad in [
+            "FREQ=MINUTELY",
+            "FREQ=DAILY;BYHOUR=9",
+            "FREQ=DAILY;COUNT=3;UNTIL=20260101",
+            "FREQ=DAILY;COUNT=20000",
+            "FREQ=DAILY;UNTIL=20250101",
+            "nonsense",
+        ] {
+            let f = EventFields {
+                rrule: Some(bad.into()),
+                ..timed("2026-01-05T09:00:00.000Z", "2026-01-05T10:00:00.000Z")
+            };
             let e = new_object("x", &f).unwrap_err();
             assert_eq!(e.status, 400, "{bad}: {}", e.message);
         }
@@ -2497,17 +2908,41 @@ mod series {
     #[test]
     fn this_and_following() {
         let all = starts(WEEKLY, "2026-01-01T00:00:00Z", 60);
-        assert_eq!(all, ["2026-01-05T09:00:00.000Z", "2026-01-19T08:00:00.000Z", "2026-01-26T09:00:00.000Z", "2026-02-09T10:00:00.000Z"]);
+        assert_eq!(
+            all,
+            [
+                "2026-01-05T09:00:00.000Z",
+                "2026-01-19T08:00:00.000Z",
+                "2026-01-26T09:00:00.000Z",
+                "2026-02-09T10:00:00.000Z"
+            ]
+        );
         let s = split(WEEKLY, "2026-01-26T09:00:00Z", "w2").unwrap();
         let before = s.before.unwrap();
         // the old series ends the second before; its own exception and EXDATE stay, the later ones go
-        assert!(before.contains("RRULE:FREQ=WEEKLY;UNTIL=20260126T085959Z\r\n") && before.contains("EXDATE:20260112T090000Z\r\n"), "{before}");
+        assert!(
+            before.contains("RRULE:FREQ=WEEKLY;UNTIL=20260126T085959Z\r\n")
+                && before.contains("EXDATE:20260112T090000Z\r\n"),
+            "{before}"
+        );
         assert!(before.contains("SUMMARY:Early") && !before.contains("SUMMARY:Late") && before.contains("SEQUENCE:1"));
-        assert_eq!(starts(&before, "2026-01-01T00:00:00Z", 60), ["2026-01-05T09:00:00.000Z", "2026-01-19T08:00:00.000Z"]);
+        assert_eq!(
+            starts(&before, "2026-01-01T00:00:00Z", 60),
+            ["2026-01-05T09:00:00.000Z", "2026-01-19T08:00:00.000Z"]
+        );
         // the new one: from that occurrence, with what was left of the count (6 made, 3 of them before)
         let after = &s.after;
-        assert!(after.contains("UID:w2\r\n") && !after.contains("UID:w\r\n") && after.contains("RRULE:FREQ=WEEKLY;COUNT=3\r\n"), "{after}");
-        assert!(after.contains("DTSTART:20260126T090000Z\r\n") && after.contains("EXDATE:20260202T090000Z\r\n") && after.contains("SUMMARY:Late"));
+        assert!(
+            after.contains("UID:w2\r\n")
+                && !after.contains("UID:w\r\n")
+                && after.contains("RRULE:FREQ=WEEKLY;COUNT=3\r\n"),
+            "{after}"
+        );
+        assert!(
+            after.contains("DTSTART:20260126T090000Z\r\n")
+                && after.contains("EXDATE:20260202T090000Z\r\n")
+                && after.contains("SUMMARY:Late")
+        );
         assert!(after.contains("ATTENDEE;PARTSTAT=ACCEPTED:mailto:ann@example.org"));
         assert_eq!(starts(after, "2026-01-01T00:00:00Z", 60), ["2026-01-26T09:00:00.000Z", "2026-02-09T10:00:00.000Z"]);
         // together, the same occurrences as before
@@ -2516,8 +2951,18 @@ mod series {
         assert_eq!(both, all);
 
         // changed from there on: the new series moves, the old one doesn't
-        let moved = update(after, "2026-01-26T09:00:00Z", "series", &timed("2026-01-26T13:00:00.000Z", "2026-01-26T14:00:00.000Z"), Some("2026-01-26T09:00:00.000Z")).unwrap();
-        assert_eq!(starts(&moved, "2026-01-01T00:00:00Z", 60), ["2026-01-26T13:00:00.000Z", "2026-02-09T10:00:00.000Z"]);
+        let moved = update(
+            after,
+            "2026-01-26T09:00:00Z",
+            "series",
+            &timed("2026-01-26T13:00:00.000Z", "2026-01-26T14:00:00.000Z"),
+            Some("2026-01-26T09:00:00.000Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            starts(&moved, "2026-01-01T00:00:00Z", 60),
+            ["2026-01-26T13:00:00.000Z", "2026-02-09T10:00:00.000Z"]
+        );
 
         // from its first occurrence: all of it follows
         let s = split(WEEKLY, "2026-01-05T09:00:00Z", "w3").unwrap();
@@ -2527,14 +2972,24 @@ mod series {
 
     #[test]
     fn this_and_following_in_a_time_zone_and_all_day() {
-        let f = EventFields { time_zone: Some("Europe/Stockholm".into()), repeat: Some("daily".into()), ..timed("2026-03-27T08:00:00.000Z", "2026-03-27T09:00:00.000Z") };
+        let f = EventFields {
+            time_zone: Some("Europe/Stockholm".into()),
+            repeat: Some("daily".into()),
+            ..timed("2026-03-27T08:00:00.000Z", "2026-03-27T09:00:00.000Z")
+        };
         let data = new_object("z", &f).unwrap();
         // 09:00 in Stockholm; summer time from the 29th
         let s = split(&data, "2026-03-30T09:00:00", "z2").unwrap();
         assert!(s.before.as_deref().unwrap().contains("RRULE:FREQ=DAILY;UNTIL=20260330T065959Z\r\n"), "{:?}", s.before);
         assert!(s.after.contains("DTSTART;TZID=Europe/Stockholm:20260330T090000\r\n"), "{}", s.after);
-        assert_eq!(starts(s.before.as_deref().unwrap(), "2026-03-27T00:00:00Z", 6), ["2026-03-27T08:00:00.000Z", "2026-03-28T08:00:00.000Z", "2026-03-29T07:00:00.000Z"]);
-        assert_eq!(starts(&s.after, "2026-03-27T00:00:00Z", 5), ["2026-03-30T07:00:00.000Z", "2026-03-31T07:00:00.000Z"]);
+        assert_eq!(
+            starts(s.before.as_deref().unwrap(), "2026-03-27T00:00:00Z", 6),
+            ["2026-03-27T08:00:00.000Z", "2026-03-28T08:00:00.000Z", "2026-03-29T07:00:00.000Z"]
+        );
+        assert_eq!(
+            starts(&s.after, "2026-03-27T00:00:00Z", 5),
+            ["2026-03-30T07:00:00.000Z", "2026-03-31T07:00:00.000Z"]
+        );
 
         let f = EventFields { all_day: Some(true), repeat: Some("weekly".into()), ..timed("2026-01-05", "2026-01-06") };
         let data = new_object("d", &f).unwrap();
@@ -2545,20 +3000,40 @@ mod series {
 
     #[test]
     fn files_in_and_out() {
-        let a = new_object("a", &EventFields { time_zone: Some("Europe/Stockholm".into()), ..timed("2026-01-05T09:00:00.000Z", "2026-01-05T10:00:00.000Z") }).unwrap();
-        let b = new_object("b", &EventFields { time_zone: Some("Europe/Stockholm".into()), ..timed("2026-01-06T09:00:00.000Z", "2026-01-06T10:00:00.000Z") }).unwrap();
+        let a = new_object(
+            "a",
+            &EventFields {
+                time_zone: Some("Europe/Stockholm".into()),
+                ..timed("2026-01-05T09:00:00.000Z", "2026-01-05T10:00:00.000Z")
+            },
+        )
+        .unwrap();
+        let b = new_object(
+            "b",
+            &EventFields {
+                time_zone: Some("Europe/Stockholm".into()),
+                ..timed("2026-01-06T09:00:00.000Z", "2026-01-06T10:00:00.000Z")
+            },
+        )
+        .unwrap();
         let file = merge(&[a, b, WEEKLY.into(), "not a calendar".into()], "Work");
         assert_eq!(file.matches("BEGIN:VTIMEZONE").count(), 1);
         assert_eq!(file.matches("BEGIN:VEVENT").count(), 5);
         assert!(file.contains("X-WR-CALNAME:Work\r\n"));
         // back in: one object per UID, each with the zone it names, without METHOD
         let mut n = 0;
-        let invite = WEEKLY.replace("VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:REQUEST\r\n").replace("UID:w\r\nSUMMARY:Standup", "SUMMARY:Standup");
+        let invite = WEEKLY
+            .replace("VERSION:2.0\r\n", "VERSION:2.0\r\nMETHOD:REQUEST\r\n")
+            .replace("UID:w\r\nSUMMARY:Standup", "SUMMARY:Standup");
         let objs = import_objects(&file, || unreachable!()).unwrap();
         assert_eq!(objs.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["a", "b", "w"]);
         assert!(objs[0].1.contains("BEGIN:VTIMEZONE") && !objs[2].1.contains("BEGIN:VTIMEZONE"));
         assert_eq!(objs[2].1.matches("BEGIN:VEVENT").count(), 3);
-        let objs = import_objects(&invite, || { n += 1; format!("new{n}") }).unwrap();
+        let objs = import_objects(&invite, || {
+            n += 1;
+            format!("new{n}")
+        })
+        .unwrap();
         assert_eq!(objs.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["new1", "w"]);
         assert!(!objs[0].1.contains("METHOD") && objs[0].1.contains("UID:new1"));
         assert_eq!(import_objects("hello", String::new).unwrap_err().status, 400);
@@ -2597,8 +3072,19 @@ mod series {
         );
         // the same with the line endings XML leaves (\n)
         assert_eq!(busy_times(&fb.replace("\r\n", "\n")).unwrap().len(), 3);
-        let req = free_busy_request("q", "me@example.org", &["ann@example.org".into()], at("2026-12-14T00:00:00Z"), at("2026-12-15T00:00:00Z"));
-        assert!(req.contains("METHOD:REQUEST\r\n") && req.contains("DTSTART:20261214T000000Z\r\nDTEND:20261215T000000Z\r\n") && req.contains("ATTENDEE:mailto:ann@example.org\r\n"), "{req}");
+        let req = free_busy_request(
+            "q",
+            "me@example.org",
+            &["ann@example.org".into()],
+            at("2026-12-14T00:00:00Z"),
+            at("2026-12-15T00:00:00Z"),
+        );
+        assert!(
+            req.contains("METHOD:REQUEST\r\n")
+                && req.contains("DTSTART:20261214T000000Z\r\nDTEND:20261215T000000Z\r\n")
+                && req.contains("ATTENDEE:mailto:ann@example.org\r\n"),
+            "{req}"
+        );
     }
 }
 
@@ -2610,7 +3096,9 @@ mod limit_tests {
     use crate::limit_tests::quickly;
 
     fn object(lines: &str) -> String {
-        format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:x\r\nDTSTART:20240101T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n")
+        format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:x\r\nSUMMARY:x\r\nDTSTART:20240101T090000Z\r\n{lines}END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
     }
 
     /// Expands an object over 2025, on a 2 MB stack, in at most 20 s.
@@ -2643,7 +3131,10 @@ mod limit_tests {
         let r = expand_2025(object(&format!("DTEND:20240101T100000Z\r\nRRULE:FREQ=DAILY;INTERVAL={i}\r\n")));
         assert!(r.is_err(), "{r:?}");
         // the largest interval read still finds its (single) occurrence in the range
-        let r = expand_2025(object(&format!("DTEND:20240101T100000Z\r\nRRULE:FREQ=HOURLY;INTERVAL={}\r\n", ical::limits::MAX_INTERVAL)));
+        let r = expand_2025(object(&format!(
+            "DTEND:20240101T100000Z\r\nRRULE:FREQ=HOURLY;INTERVAL={}\r\n",
+            ical::limits::MAX_INTERVAL
+        )));
         assert_eq!(r.unwrap().len(), 1);
     }
 
@@ -2707,9 +3198,14 @@ mod limit_tests {
         let e = quickly(20, move || import_objects(&ics, String::new)).unwrap_err();
         assert_eq!(e.status, 400);
         // up to the limit they are imported, each with the zones it names
-        let mut ics = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:A\r\nEND:VTIMEZONE\r\nBEGIN:VTIMEZONE\r\nTZID:B\r\nEND:VTIMEZONE\r\n");
+        let mut ics = String::from(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:A\r\nEND:VTIMEZONE\r\nBEGIN:VTIMEZONE\r\nTZID:B\r\nEND:VTIMEZONE\r\n",
+        );
         for i in 0..MAX_IMPORT {
-            ics.push_str(&format!("BEGIN:VEVENT\r\nUID:u{i}\r\nDTSTART;TZID={}:20250101T090000\r\nEND:VEVENT\r\n", if i % 2 == 0 { "B" } else { "A" }));
+            ics.push_str(&format!(
+                "BEGIN:VEVENT\r\nUID:u{i}\r\nDTSTART;TZID={}:20250101T090000\r\nEND:VEVENT\r\n",
+                if i % 2 == 0 { "B" } else { "A" }
+            ));
         }
         ics.push_str("END:VCALENDAR\r\n");
         let objs = quickly(20, move || import_objects(&ics, String::new)).unwrap();

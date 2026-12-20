@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 pub use rusqlite;
-pub use secrets::{Secrets, SecretError};
+pub use secrets::{SecretError, Secrets};
 
 /// The database's file in the data folder.
 pub const FILE: &str = "brevduva.sqlite";
@@ -45,7 +45,12 @@ pub fn text_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// Text with its accents and case taken away ("Åsa" → "asa"), for comparing only the letters.
 pub fn base_fold(s: &str) -> String {
-    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(s).chars().filter(|c| !('\u{300}'..='\u{36f}').contains(c)).flat_map(char::to_lowercase).collect()
+    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(s)
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 impl Store {
@@ -62,9 +67,12 @@ impl Store {
         )?;
         conn.create_collation("text", text_order)?;
         // lower() for any script (SQLite's own lowers only A to Z): search compares with it
-        conn.create_scalar_function("ulower", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
-            Ok(ctx.get::<Option<String>>(0)?.map(|s| s.to_lowercase()))
-        })?;
+        conn.create_scalar_function(
+            "ulower",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8 | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(ctx.get::<Option<String>>(0)?.map(|s| s.to_lowercase())),
+        )?;
         migrations::run(&mut conn)?;
         clear_leftovers(&conn)?;
         Ok(Store { conn: Arc::new(Mutex::new(conn)), path })
@@ -118,7 +126,11 @@ impl Store {
 /// that dropped it) is skipped.
 fn clear_leftovers(conn: &rusqlite::Connection) -> Result<(), StoreError> {
     for table in ["nextcloud_link", "moved_imports"] {
-        let there: bool = conn.query_row("select exists (select 1 from sqlite_master where type = 'table' and name = ?1)", [table], |r| r.get(0))?;
+        let there: bool = conn.query_row(
+            "select exists (select 1 from sqlite_master where type = 'table' and name = ?1)",
+            [table],
+            |r| r.get(0),
+        )?;
         if there {
             conn.execute(&format!("delete from {table}"), [])?;
         }
@@ -138,7 +150,11 @@ fn private(data_dir: &Path, db: &Path) {
     };
     tighten(data_dir, 0o700);
     let _ = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600).open(db);
-    for f in [db.to_path_buf(), PathBuf::from(format!("{}-wal", db.display())), PathBuf::from(format!("{}-shm", db.display()))] {
+    for f in [
+        db.to_path_buf(),
+        PathBuf::from(format!("{}-wal", db.display())),
+        PathBuf::from(format!("{}-shm", db.display())),
+    ] {
         tighten(&f, 0o600);
     }
 }
@@ -287,7 +303,9 @@ mod tests {
             .unwrap();
         store.set_setting("nextcloud_url", Some("https://cloud.example.com")).unwrap();
         drop(store);
-        let count = |s: &Store, table: &str| -> i64 { s.with(|c| c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))).unwrap() };
+        let count = |s: &Store, table: &str| -> i64 {
+            s.with(|c| c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))).unwrap()
+        };
         // opening twice is fine: the second finds them empty already
         for _ in 0..2 {
             let store = Store::open(dir.path()).unwrap();
@@ -295,7 +313,11 @@ mod tests {
             assert_eq!(count(&store, "nextcloud_link"), 0);
             assert_eq!(count(&store, "moved_imports"), 0);
             let kept: (String, String, String, String) = store
-                .with(|c| c.query_row("select id, base_url, username, password_enc from nextcloud_links", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))))
+                .with(|c| {
+                    c.query_row("select id, base_url, username, password_enc from nextcloud_links", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    })
+                })
                 .unwrap();
             assert_eq!(kept, ("n1".into(), "https://cloud.example.com".into(), "me".into(), "sealed".into()));
             assert_eq!(count(&store, "accounts"), 1);

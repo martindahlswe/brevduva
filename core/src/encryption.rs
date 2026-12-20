@@ -135,7 +135,12 @@ enum Fetched {
 
 fn client() -> Option<reqwest::Client> {
     crate::dav::use_ring();
-    reqwest::Client::builder().timeout(FETCH_TIMEOUT).https_only(true).redirect(reqwest::redirect::Policy::limited(3)).build().ok()
+    reqwest::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .build()
+        .ok()
 }
 
 async fn fetch(client: &reqwest::Client, url: &str) -> Fetched {
@@ -212,11 +217,16 @@ async fn submission_address(domain: &str) -> Option<String> {
 // ------------------------------------------------------------------ the rows for found keys
 
 /// Where a stored key came from, ranked: imported or made here first, then a provider's directory, then Autocrypt.
-pub(crate) const ORIGIN_RANK: &str = "case json_extract(k.info, '$.origin') when 'wkd' then 1 when 'autocrypt' then 2 else 0 end";
+pub(crate) const ORIGIN_RANK: &str =
+    "case json_extract(k.info, '$.origin') when 'wkd' then 1 when 'autocrypt' then 2 else 0 end";
 
 fn peer_of(info: &Value) -> PeerState {
     let n = |k: &str| info.get(k).and_then(Value::as_i64).unwrap_or(0);
-    PeerState { last_seen: n("lastSeen"), autocrypt_timestamp: n("autocryptTimestamp"), prefer_encrypt: info.get("preferEncrypt").and_then(Value::as_bool).unwrap_or(false) }
+    PeerState {
+        last_seen: n("lastSeen"),
+        autocrypt_timestamp: n("autocryptTimestamp"),
+        prefer_encrypt: info.get("preferEncrypt").and_then(Value::as_bool).unwrap_or(false),
+    }
 }
 
 fn set_peer(info: &mut Value, s: &PeerState) {
@@ -239,12 +249,17 @@ fn set_origin(k: &mut ParsedKey, origin: &str) {
 
 impl Core {
     pub async fn encryption_settings(&self, account_id: &str) -> Result<EncryptionSettings, Error> {
-        Ok(self.setting(&settings_key(account_id)).await?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+        Ok(self
+            .setting(&settings_key(account_id))
+            .await?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
     }
 
     async fn encryption_account(&self, account_id: &str) -> Result<(), Error> {
         let a = account_id.to_string();
-        let found = self.read(move |c| c.query_row("select 1 from accounts where id = ?1", [a], |_| Ok(())).optional()).await?;
+        let found =
+            self.read(move |c| c.query_row("select 1 from accounts where id = ?1", [a], |_| Ok(())).optional()).await?;
         found.ok_or_else(|| Error::Refused(Refusal::NotFound, "Account not found".into()))
     }
 
@@ -263,7 +278,8 @@ impl Core {
     /// `PATCH /api/accounts/:id/encryption`: changes only what is sent.
     pub async fn set_encryption(&self, account_id: &str, input: Value) -> Result<Value, Error> {
         let mut i = In::new(&input);
-        let (look, keep, send, auto) = (i.bool("lookUpKeys"), i.bool("keepAutocryptKeys"), i.bool("sendAutocrypt"), i.bool("autoEncrypt"));
+        let (look, keep, send, auto) =
+            (i.bool("lookUpKeys"), i.bool("keepAutocryptKeys"), i.bool("sendAutocrypt"), i.bool("autoEncrypt"));
         i.done()?;
         self.encryption_account(account_id).await?;
         let mut s = self.encryption_settings(account_id).await?;
@@ -285,7 +301,11 @@ impl Core {
         self.encryption_account(account_id).await?;
         let a = account_id.to_string();
         let ids: Vec<(String, String)> = self
-            .read(move |c| c.prepare("select name, email from identities where account_id = ?1 order by is_default desc, rowid")?.query_map([a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .read(move |c| {
+                c.prepare("select name, email from identities where account_id = ?1 order by is_default desc, rowid")?
+                    .query_map([a], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
             .await?;
         let mut emails: Vec<String> = Vec::new();
         for (_, e) in &ids {
@@ -306,21 +326,40 @@ impl Core {
             o.insert("backupEnc".into(), json!(sealed));
         }
         let (id, _) = self.save_key(account_id, &key, false).await?;
-        Ok(json!({ "id": id, "fingerprint": key.fingerprint, "emails": key.emails, "backup": format!("/api/keys/{id}/backup") }))
+        Ok(
+            json!({ "id": id, "fingerprint": key.fingerprint, "emails": key.emails, "backup": format!("/api/keys/{id}/backup") }),
+        )
     }
 
     /// `GET /api/keys/:id/backup`: the passphrase-locked copy of a key made here, as a file name and its content.
     pub async fn key_backup(&self, id: &str) -> Result<(String, Vec<u8>), Error> {
         let id = id.to_string();
-        let row: Option<(String, String)> = self.read(move |c| c.query_row("select info, emails from crypto_keys where id = ?1 and has_private", [id], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
-        let none = || Error::Refused(Refusal::NotFound, "There is no backup of this key here: only keys made in Brevduva have one.".into());
+        let row: Option<(String, String)> = self
+            .read(move |c| {
+                c.query_row("select info, emails from crypto_keys where id = ?1 and has_private", [id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()
+            })
+            .await?;
+        let none = || {
+            Error::Refused(
+                Refusal::NotFound,
+                "There is no backup of this key here: only keys made in Brevduva have one.".into(),
+            )
+        };
         let (info, emails) = row.ok_or_else(none)?;
         let info: Value = serde_json::from_str(&info).unwrap_or(Value::Null);
         let sealed = info.get("backupEnc").and_then(Value::as_str).ok_or_else(none)?;
         let armored = self.secrets.open(sealed)?;
-        let first: String = serde_json::from_str::<Vec<String>>(&emails).unwrap_or_default().into_iter().next().unwrap_or_default();
-        let safe: String = first.chars().map(|c| if c.is_ascii_alphanumeric() || "@.-_".contains(c) { c } else { '_' }).collect();
-        Ok((format!("{} secret key backup.asc", if safe.is_empty() { "OpenPGP".to_string() } else { safe }), armored.into_bytes()))
+        let first: String =
+            serde_json::from_str::<Vec<String>>(&emails).unwrap_or_default().into_iter().next().unwrap_or_default();
+        let safe: String =
+            first.chars().map(|c| if c.is_ascii_alphanumeric() || "@.-_".contains(c) { c } else { '_' }).collect();
+        Ok((
+            format!("{} secret key backup.asc", if safe.is_empty() { "OpenPGP".to_string() } else { safe }),
+            armored.into_bytes(),
+        ))
     }
 
     /// Stores a key found for someone (one address). A key already stored by other means stays as it is; one found
@@ -448,7 +487,11 @@ impl Core {
             })
             .await?;
         let now = now_ms();
-        let Some((_, _, info)) = rows.into_iter().find(|(b, e, _)| b.is_none_or(|b| b <= now) && e.is_none_or(|e| e >= now)) else { return Ok((Reach::None, None)) };
+        let Some((_, _, info)) =
+            rows.into_iter().find(|(b, e, _)| b.is_none_or(|b| b <= now) && e.is_none_or(|e| e >= now))
+        else {
+            return Ok((Reach::None, None));
+        };
         let info: Value = serde_json::from_str(&info).unwrap_or(Value::Null);
         let origin = info.get("origin").and_then(Value::as_str).map(str::to_string);
         let reach = match origin.as_deref() {
@@ -496,7 +539,8 @@ impl Core {
         if from.is_empty() {
             return Ok(());
         }
-        let values: Vec<&str> = hs.iter().filter(|h| h.name.eq_ignore_ascii_case("autocrypt")).map(|h| h.value.as_str()).collect();
+        let values: Vec<&str> =
+            hs.iter().filter(|h| h.name.eq_ignore_ascii_case("autocrypt")).map(|h| h.value.as_str()).collect();
         let header = autocrypt::pick(&values, &from);
         // a key its owner revoked, sent along: the copy kept here takes the revocation (only the key itself can make
         // one, so who sent it doesn't matter), whether or not keys from mail are kept
@@ -515,12 +559,20 @@ impl Core {
             return Ok(());
         }
         let f = from.clone();
-        let own: bool = self.read(move |c| c.query_row("select exists (select 1 from identities where lower(email) = ?1)", [f], |r| r.get(0))).await?;
+        let own: bool = self
+            .read(move |c| {
+                c.query_row("select exists (select 1 from identities where lower(email) = ?1)", [f], |r| r.get(0))
+            })
+            .await?;
         if own {
             return Ok(());
         }
         let now = now_ms();
-        let date = mail_parser::MessageParser::new().parse_headers(head.as_bytes()).and_then(|m| m.date().map(|d| d.to_timestamp() * 1000)).unwrap_or(now).min(now);
+        let date = mail_parser::MessageParser::new()
+            .parse_headers(head.as_bytes())
+            .and_then(|m| m.date().map(|d| d.to_timestamp() * 1000))
+            .unwrap_or(now)
+            .min(now);
         let state = peer.as_ref().map(|p| peer_of(&p.2));
         match autocrypt::update(state.as_ref(), header.as_ref(), date) {
             PeerChange::Nothing => Ok(()),
@@ -530,7 +582,8 @@ impl Core {
                 s.last_seen = t;
                 set_peer(&mut info, &s);
                 let text = info.to_string();
-                self.read(move |c| c.execute("update crypto_keys set info = ?2 where id = ?1", params![id, text])).await?;
+                self.read(move |c| c.execute("update crypto_keys set info = ?2 where id = ?1", params![id, text]))
+                    .await?;
                 Ok(())
             }
             PeerChange::Key(s) => {
@@ -538,7 +591,9 @@ impl Core {
                 let a = from.clone();
                 // only a key with a user ID for the sender's address: anyone can send someone else's public key in a
                 // header, and it must not be taken as theirs (nor take another address's key away)
-                let Some(mut k) = blocking(move || pgp::public_key_for(&h.keydata, &a, true)).await? else { return Ok(()) };
+                let Some(mut k) = blocking(move || pgp::public_key_for(&h.keydata, &a, true)).await? else {
+                    return Ok(());
+                };
                 set_origin(&mut k, "autocrypt");
                 set_peer(&mut k.info, &s);
                 // a new key for them replaces the one kept from their earlier mail
@@ -566,7 +621,11 @@ impl Core {
 
     /// What was sent for publishing: address -> { fingerprint, state ("sent" or "confirmed"), at }.
     async fn wks_state(&self, account_id: &str) -> Result<serde_json::Map<String, Value>, Error> {
-        Ok(self.setting(&Core::wks_key(account_id)).await?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
+        Ok(self
+            .setting(&Core::wks_key(account_id))
+            .await?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
     }
 
     async fn set_wks_state(&self, account_id: &str, m: &serde_json::Map<String, Value>) -> Result<(), Error> {
@@ -579,14 +638,22 @@ impl Core {
     pub async fn wks_status(&self, account_id: &str) -> Result<Value, Error> {
         self.encryption_account(account_id).await?;
         let a = account_id.to_string();
-        let ids: Vec<String> = self.read(move |c| c.prepare("select lower(email) from identities where account_id = ?1 order by is_default desc, rowid")?.query_map([a], |r| r.get(0))?.collect()).await?;
+        let ids: Vec<String> = self
+            .read(move |c| {
+                c.prepare("select lower(email) from identities where account_id = ?1 order by is_default desc, rowid")?
+                    .query_map([a], |r| r.get(0))?
+                    .collect()
+            })
+            .await?;
         let state = self.wks_state(account_id).await?;
         let mut out = Vec::new();
         for e in ids {
             let Some(key) = self.own_encryption_key(&e, Protocol::Pgp).await? else { continue };
             let Some((_, domain)) = wkd::split_address(&e) else { continue };
             let Some(submission) = submission_address(&domain).await else { continue };
-            let st = state.get(&e).filter(|s| s.get("fingerprint").and_then(Value::as_str) == Some(key.fingerprint.as_str()));
+            let st = state
+                .get(&e)
+                .filter(|s| s.get("fingerprint").and_then(Value::as_str) == Some(key.fingerprint.as_str()));
             out.push(json!({
                 "email": e, "keyId": key.id, "fingerprint": key.fingerprint, "submissionAddress": submission,
                 "state": st.and_then(|s| s.get("state")).cloned().unwrap_or(Value::Null),
@@ -598,7 +665,9 @@ impl Core {
     /// Sends a message through the account's mail server, without a copy in Sent.
     async fn send_plain(&self, account_id: &str, from: &str, to: &str, raw: &[u8]) -> Result<(), Error> {
         let (_, smtp_server) = self.account_servers(account_id).await?;
-        crate::mail::smtp::send(&smtp_server, from, &[to.to_string()], raw).await.map_err(|e| Error::Refused(Refusal::Unavailable, e.0))
+        crate::mail::smtp::send(&smtp_server, from, &[to.to_string()], raw)
+            .await
+            .map_err(|e| Error::Refused(Refusal::Unavailable, e.0))
     }
 
     /// `POST /api/accounts/:id/encryption/publish` `{ email }`: sends your key for that address to the provider's Web
@@ -611,13 +680,25 @@ impl Core {
         let email = email.unwrap_or_default().trim().to_lowercase();
         let a = account_id.to_string();
         let e = email.clone();
-        let mine: bool = self.read(move |c| c.query_row("select exists (select 1 from identities where account_id = ?1 and lower(email) = ?2)", params![a, e], |r| r.get(0))).await?;
+        let mine: bool = self
+            .read(move |c| {
+                c.query_row(
+                    "select exists (select 1 from identities where account_id = ?1 and lower(email) = ?2)",
+                    params![a, e],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
         if !mine {
             return Err(bad("That is not one of this account's sender addresses."));
         }
-        let key = self.own_encryption_key(&email, Protocol::Pgp).await?.ok_or_else(|| bad("You have no OpenPGP key for this address yet."))?;
+        let key = self
+            .own_encryption_key(&email, Protocol::Pgp)
+            .await?
+            .ok_or_else(|| bad("You have no OpenPGP key for this address yet."))?;
         let domain = wkd::split_address(&email).map(|d| d.1).unwrap_or_default();
-        let submission = submission_address(&domain).await.ok_or_else(|| bad("Your provider does not take keys for publishing."))?;
+        let submission =
+            submission_address(&domain).await.ok_or_else(|| bad("Your provider does not take keys for publishing."))?;
         let mut raw = wks_mail(&email, &submission, "Key publishing request", "application/pgp-keys", &key.public_data);
         raw = encrypted_for(&submission, raw).await?;
         self.send_plain(account_id, &email, &submission, &raw).await?;
@@ -640,10 +721,15 @@ impl Core {
         if !text.contains("confirmation-request") || !text.to_ascii_lowercase().contains("application/vnd.gnupg.wks") {
             return Ok(());
         }
-        let Some(req) = wkd::parse_wks(&text).filter(|r| r.kind == "confirmation-request" && !r.nonce.is_empty()) else { return Ok(()) };
+        let Some(req) = wkd::parse_wks(&text).filter(|r| r.kind == "confirmation-request" && !r.nonce.is_empty())
+        else {
+            return Ok(());
+        };
         let mut state = self.wks_state(account_id).await?;
         let Some(sent) = state.get(&req.address) else { return Ok(()) };
-        if sent.get("fingerprint").and_then(Value::as_str) != Some(req.fingerprint.as_str()) || sent.get("state").and_then(Value::as_str) != Some("sent") {
+        if sent.get("fingerprint").and_then(Value::as_str) != Some(req.fingerprint.as_str())
+            || sent.get("state").and_then(Value::as_str) != Some("sent")
+        {
             return Ok(());
         }
         let domain = wkd::split_address(&req.address).map(|d| d.1).unwrap_or_default();
@@ -651,10 +737,19 @@ impl Core {
         if submission_address(&domain).await.as_deref() != Some(req.sender.as_str()) || from != req.sender {
             return Ok(());
         }
-        let raw = wks_mail(&req.address, &req.sender, "Key publication confirmation", "application/vnd.gnupg.wks", &wkd::confirmation_response(&req));
+        let raw = wks_mail(
+            &req.address,
+            &req.sender,
+            "Key publication confirmation",
+            "application/vnd.gnupg.wks",
+            &wkd::confirmation_response(&req),
+        );
         let raw = encrypted_for(&req.sender, raw).await?;
         self.send_plain(account_id, &req.address, &req.sender, &raw).await?;
-        state.insert(req.address.clone(), json!({ "fingerprint": req.fingerprint, "state": "confirmed", "at": now_ms() }));
+        state.insert(
+            req.address.clone(),
+            json!({ "fingerprint": req.fingerprint, "state": "confirmed", "at": now_ms() }),
+        );
         self.set_wks_state(account_id, &state).await
     }
 }
@@ -708,14 +803,29 @@ mod tests {
     fn settings_default_on_but_not_automatic() {
         let s: EncryptionSettings = serde_json::from_str("{}").unwrap();
         // asking recipients' providers tells them whom you write to: off until you turn it on
-        assert_eq!(s, EncryptionSettings { look_up_keys: false, keep_autocrypt_keys: true, send_autocrypt: true, auto_encrypt: false });
+        assert_eq!(
+            s,
+            EncryptionSettings {
+                look_up_keys: false,
+                keep_autocrypt_keys: true,
+                send_autocrypt: true,
+                auto_encrypt: false
+            }
+        );
         let s: EncryptionSettings = serde_json::from_str(r#"{"autoEncrypt":true}"#).unwrap();
         assert!(s.auto_encrypt && !s.look_up_keys);
     }
 
     #[test]
     fn wks_mail_is_one_part() {
-        let raw = String::from_utf8(wks_mail("a@b.se", "key-submission@b.se", "Key publishing request", "application/pgp-keys", "-----BEGIN\nx\n")).unwrap();
+        let raw = String::from_utf8(wks_mail(
+            "a@b.se",
+            "key-submission@b.se",
+            "Key publishing request",
+            "application/pgp-keys",
+            "-----BEGIN\nx\n",
+        ))
+        .unwrap();
         assert!(raw.contains("\r\nContent-Type: application/pgp-keys\r\n"));
         assert!(raw.ends_with("\r\n\r\n-----BEGIN\r\nx\r\n"));
     }
@@ -725,9 +835,22 @@ mod tests {
     async fn core_with_account() -> (Core, String, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let server = |h: &str| ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
+        let server = |h: &str| ServerInput {
+            host: h.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
         let a = core
-            .add_account(AccountInput { name: "Work".into(), sender_name: Some("Me".into()), email: "me@example.com".into(), imap: server("imap.example.com"), smtp: server("smtp.example.com"), sync_months: None })
+            .add_account(AccountInput {
+                name: "Work".into(),
+                sender_name: Some("Me".into()),
+                email: "me@example.com".into(),
+                imap: server("imap.example.com"),
+                smtp: server("smtp.example.com"),
+                sync_months: None,
+            })
             .await
             .unwrap();
         (core, a.id, dir)
@@ -735,13 +858,17 @@ mod tests {
 
     fn message(from: &str, date: &str, autocrypt: Option<&str>) -> Vec<u8> {
         let ac = autocrypt.map(|h| format!("{h}\r\n")).unwrap_or_default();
-        format!("{ac}From: Bob <{from}>\r\nTo: me@example.com\r\nDate: {date}\r\nSubject: hi\r\n\r\nhello\r\n").into_bytes()
+        format!("{ac}From: Bob <{from}>\r\nTo: me@example.com\r\nDate: {date}\r\nSubject: hi\r\n\r\nhello\r\n")
+            .into_bytes()
     }
 
     #[tokio::test]
     async fn made_key_backup_and_autocrypt_out() {
         let (core, account, _dir) = core_with_account().await;
-        assert!(matches!(core.create_key(&account, json!({ "passphrase": "short" })).await, Err(Error::Refused(Refusal::BadInput, _))));
+        assert!(matches!(
+            core.create_key(&account, json!({ "passphrase": "short" })).await,
+            Err(Error::Refused(Refusal::BadInput, _))
+        ));
         let made = core.create_key(&account, json!({ "passphrase": "a good long passphrase" })).await.unwrap();
         let id = made["id"].as_str().unwrap();
         assert_eq!(made["emails"], json!(["me@example.com"]));
@@ -754,15 +881,32 @@ mod tests {
         let (name, data) = core.key_backup(id).await.unwrap();
         assert!(name.ends_with(".asc") && name.contains("me@example.com"));
         assert!(pgp::parse_pgp(&data, None).needs_password);
-        assert_eq!(pgp::parse_pgp(&data, Some("a good long passphrase")).keys[0].fingerprint, made["fingerprint"].as_str().unwrap());
+        assert_eq!(
+            pgp::parse_pgp(&data, Some("a good long passphrase")).keys[0].fingerprint,
+            made["fingerprint"].as_str().unwrap()
+        );
         // sent mail carries it in an Autocrypt header, unless that's turned off
         let h = core.autocrypt_header(&account, "Me <me@example.com>").await.unwrap();
         let parsed = autocrypt::parse(h.trim_start_matches("Autocrypt:").replace("\r\n", "").as_str()).unwrap();
         assert_eq!(parsed.addr, "me@example.com");
         assert!(!parsed.prefer_encrypt);
-        assert_eq!(pgp::public_key_for(&parsed.keydata, "me@example.com", true).unwrap().fingerprint, made["fingerprint"].as_str().unwrap());
+        assert_eq!(
+            pgp::public_key_for(&parsed.keydata, "me@example.com", true).unwrap().fingerprint,
+            made["fingerprint"].as_str().unwrap()
+        );
         core.set_encryption(&account, json!({ "autoEncrypt": true })).await.unwrap();
-        assert!(autocrypt::parse(core.autocrypt_header(&account, "me@example.com").await.unwrap().trim_start_matches("Autocrypt:").replace("\r\n", "").as_str()).unwrap().prefer_encrypt);
+        assert!(
+            autocrypt::parse(
+                core.autocrypt_header(&account, "me@example.com")
+                    .await
+                    .unwrap()
+                    .trim_start_matches("Autocrypt:")
+                    .replace("\r\n", "")
+                    .as_str()
+            )
+            .unwrap()
+            .prefer_encrypt
+        );
         core.set_encryption(&account, json!({ "sendAutocrypt": false })).await.unwrap();
         assert!(core.autocrypt_header(&account, "me@example.com").await.is_none());
         assert!(core.autocrypt_header(&account, "other@example.com").await.is_none());
@@ -776,13 +920,19 @@ mod tests {
         let (core, account, _dir) = core_with_account().await;
         let b64 = |s: &str| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, s.as_bytes());
         let revoked = b64(include_str!("../secure/testdata/rob-revoked.asc"));
-        let r = core.import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": revoked }] })).await.unwrap();
+        let r = core
+            .import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": revoked }] }))
+            .await
+            .unwrap();
         assert_eq!(r["imported"], json!([]));
         assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_none());
         let good = b64(include_str!("../secure/testdata/rob.asc"));
         core.import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": good }] })).await.unwrap();
         assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_some());
-        let r = core.import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": revoked }] })).await.unwrap();
+        let r = core
+            .import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": revoked }] }))
+            .await
+            .unwrap();
         assert!(r["errors"].to_string().contains("now marked as revoked"), "{r}");
         assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_none());
         // the old copy again doesn't bring it back
@@ -801,9 +951,15 @@ mod tests {
         core.import_keys(&account, json!({ "files": [{ "name": "rob.asc", "contentBase64": b64(include_str!("../secure/testdata/rob.asc")) }] })).await.unwrap();
         assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_some());
         core.set_encryption(&account, json!({ "keepAutocryptKeys": false })).await.unwrap();
-        let keydata = pgp::autocrypt_keydata(include_str!("../secure/testdata/rob-revoked.asc"), "rob@example.net").unwrap();
+        let keydata =
+            pgp::autocrypt_keydata(include_str!("../secure/testdata/rob-revoked.asc"), "rob@example.net").unwrap();
         let header = autocrypt::emit("rob@example.net", false, &keydata);
-        core.note_autocrypt(&account, None, &message("rob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header))).await;
+        core.note_autocrypt(
+            &account,
+            None,
+            &message("rob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header)),
+        )
+        .await;
         assert!(core.encryption_key("rob@example.net", Protocol::Pgp).await.unwrap().is_none());
         let list = core.keys(&account).await.unwrap();
         assert!(list.to_string().contains("\"status\":\"revoked\""), "{list}");
@@ -813,12 +969,26 @@ mod tests {
     async fn autocrypt_in_follows_the_rules() {
         let (core, account, _dir) = core_with_account().await;
         let bob = pgp::pgp_generate("Bob", &["bob@example.net".into()], "bobs passphrase").unwrap();
-        let header = autocrypt::emit("bob@example.net", true, &pgp::autocrypt_keydata(&bob.key.public_data, "bob@example.net").unwrap());
+        let header = autocrypt::emit(
+            "bob@example.net",
+            true,
+            &pgp::autocrypt_keydata(&bob.key.public_data, "bob@example.net").unwrap(),
+        );
         assert_eq!(core.pgp_reach("bob@example.net").await.unwrap(), (Reach::None, Option::None));
         // spam brings no keys
-        core.note_autocrypt(&account, Some("\\Junk"), &message("bob@example.net", "Mon, 01 Jan 2024 10:00:00 +0000", Some(&header))).await;
+        core.note_autocrypt(
+            &account,
+            Some("\\Junk"),
+            &message("bob@example.net", "Mon, 01 Jan 2024 10:00:00 +0000", Some(&header)),
+        )
+        .await;
         assert_eq!(core.pgp_reach("bob@example.net").await.unwrap().0, Reach::None);
-        core.note_autocrypt(&account, Some("\\Inbox"), &message("bob@example.net", "Mon, 01 Jan 2024 10:00:00 +0000", Some(&header))).await;
+        core.note_autocrypt(
+            &account,
+            Some("\\Inbox"),
+            &message("bob@example.net", "Mon, 01 Jan 2024 10:00:00 +0000", Some(&header)),
+        )
+        .await;
         assert_eq!(core.pgp_reach("bob@example.net").await.unwrap(), (Reach::Unverified, Some("autocrypt".into())));
         let k = core.encryption_key("bob@example.net", Protocol::Pgp).await.unwrap().unwrap();
         assert_eq!(k.fingerprint, bob.key.fingerprint);
@@ -829,28 +999,58 @@ mod tests {
         assert_eq!(core.pgp_reach("bob@example.net").await.unwrap().0, Reach::Stale);
         // his new key replaces the old one
         let bob2 = pgp::pgp_generate("Bob", &["bob@example.net".into()], "bobs passphrase").unwrap();
-        let header2 = autocrypt::emit("bob@example.net", false, &pgp::autocrypt_keydata(&bob2.key.public_data, "bob@example.net").unwrap());
-        core.note_autocrypt(&account, None, &message("bob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header2))).await;
+        let header2 = autocrypt::emit(
+            "bob@example.net",
+            false,
+            &pgp::autocrypt_keydata(&bob2.key.public_data, "bob@example.net").unwrap(),
+        );
+        core.note_autocrypt(
+            &account,
+            None,
+            &message("bob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header2)),
+        )
+        .await;
         assert_eq!(core.pgp_reach("bob@example.net").await.unwrap().0, Reach::Unverified);
-        assert_eq!(core.encryption_key("bob@example.net", Protocol::Pgp).await.unwrap().unwrap().fingerprint, bob2.key.fingerprint);
+        assert_eq!(
+            core.encryption_key("bob@example.net", Protocol::Pgp).await.unwrap().unwrap().fingerprint,
+            bob2.key.fingerprint
+        );
         assert_eq!(core.keys(&account).await.unwrap()["contacts"].as_array().unwrap().len(), 1, "the old key is gone");
         // a header for someone else than the sender counts for nothing
         let carol = pgp::pgp_generate("Carol", &["carol@example.net".into()], "carols passphrase").unwrap();
-        let wrong = autocrypt::emit("carol@example.net", false, &pgp::autocrypt_keydata(&carol.key.public_data, "carol@example.net").unwrap());
-        core.note_autocrypt(&account, None, &message("mallory@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&wrong))).await;
+        let wrong = autocrypt::emit(
+            "carol@example.net",
+            false,
+            &pgp::autocrypt_keydata(&carol.key.public_data, "carol@example.net").unwrap(),
+        );
+        core.note_autocrypt(
+            &account,
+            None,
+            &message("mallory@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&wrong)),
+        )
+        .await;
         assert_eq!(core.pgp_reach("carol@example.net").await.unwrap().0, Reach::None);
         assert_eq!(core.pgp_reach("mallory@example.net").await.unwrap().0, Reach::None);
         // an imported key comes before one from Autocrypt
         let imported = pgp::pgp_generate("Bob", &["bob@example.net".into()], "bobs passphrase").unwrap();
-        let file = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, imported.key.public_data.as_bytes());
+        let file =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, imported.key.public_data.as_bytes());
         core.import_keys(&account, json!({ "files": [{ "name": "bob.asc", "contentBase64": file }] })).await.unwrap();
-        assert_eq!(core.encryption_key("bob@example.net", Protocol::Pgp).await.unwrap().unwrap().fingerprint, imported.key.fingerprint);
+        assert_eq!(
+            core.encryption_key("bob@example.net", Protocol::Pgp).await.unwrap().unwrap().fingerprint,
+            imported.key.fingerprint
+        );
         assert_eq!(core.pgp_reach("bob@example.net").await.unwrap(), (Reach::Key, Option::None));
         // with "Keep keys that come with mail" off, headers are left alone
         core.set_encryption(&account, json!({ "keepAutocryptKeys": false })).await.unwrap();
         let dave = pgp::pgp_generate("Dave", &["dave@example.net".into()], "daves passphrase").unwrap();
-        let dh = autocrypt::emit("dave@example.net", false, &pgp::autocrypt_keydata(&dave.key.public_data, "dave@example.net").unwrap());
-        core.note_autocrypt(&account, None, &message("dave@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&dh))).await;
+        let dh = autocrypt::emit(
+            "dave@example.net",
+            false,
+            &pgp::autocrypt_keydata(&dave.key.public_data, "dave@example.net").unwrap(),
+        );
+        core.note_autocrypt(&account, None, &message("dave@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&dh)))
+            .await;
         assert_eq!(core.pgp_reach("dave@example.net").await.unwrap().0, Reach::None);
     }
 
@@ -867,7 +1067,10 @@ mod tests {
         // reserved domains are never looked up, so nothing is "looking"
         let s = core.security(&account, None, Some("bob@example.net, ann@example.net")).await.unwrap();
         assert_eq!(s["suggest"], Value::Null);
-        assert_eq!(s["recipients"][1], json!({ "email": "ann@example.net", "pgp": false, "smime": false, "pgpFrom": null, "pgpStale": false, "pgpUnverified": false, "looking": false }));
+        assert_eq!(
+            s["recipients"][1],
+            json!({ "email": "ann@example.net", "pgp": false, "smime": false, "pgpFrom": null, "pgpStale": false, "pgpUnverified": false, "looking": false })
+        );
         assert_eq!(s["looking"], false);
         assert_eq!(core.security(&account, None, Some("")).await.unwrap()["suggest"], Value::Null);
     }
@@ -879,12 +1082,27 @@ mod tests {
         let (core, account, _dir) = core_with_account().await;
         core.set_encryption(&account, json!({ "autoEncrypt": true })).await.unwrap();
         let bob = pgp::pgp_generate("Bob", &["bob@example.net".into()], "bobs passphrase").unwrap();
-        let header = autocrypt::emit("bob@example.net", true, &pgp::autocrypt_keydata(&bob.key.public_data, "bob@example.net").unwrap());
-        core.note_autocrypt(&account, None, &message("bob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header))).await;
+        let header = autocrypt::emit(
+            "bob@example.net",
+            true,
+            &pgp::autocrypt_keydata(&bob.key.public_data, "bob@example.net").unwrap(),
+        );
+        core.note_autocrypt(
+            &account,
+            None,
+            &message("bob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header)),
+        )
+        .await;
         let s = core.security(&account, None, Some("bob@example.net")).await.unwrap();
-        assert_eq!((&s["suggest"], &s["recipients"][0]["pgp"], &s["recipients"][0]["pgpUnverified"]), (&Value::Null, &json!(true), &json!(true)));
+        assert_eq!(
+            (&s["suggest"], &s["recipients"][0]["pgp"], &s["recipients"][0]["pgpUnverified"]),
+            (&Value::Null, &json!(true), &json!(true))
+        );
         // encrypting by hand still finds it
-        assert_eq!(core.recipient_keys(&["bob@example.net".into()], Protocol::Pgp).await.unwrap()[0].fingerprint, bob.key.fingerprint);
+        assert_eq!(
+            core.recipient_keys(&["bob@example.net".into()], Protocol::Pgp).await.unwrap()[0].fingerprint,
+            bob.key.fingerprint
+        );
         let file = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bob.key.public_data.as_bytes());
         core.import_keys(&account, json!({ "files": [{ "name": "bob.asc", "contentBase64": file }] })).await.unwrap();
         let s = core.security(&account, None, Some("bob@example.net")).await.unwrap();
@@ -898,7 +1116,11 @@ mod tests {
         use crate::secure::types::SignatureStatus;
         let (core, account, _dir) = core_with_account().await;
         let mallory = pgp::pgp_generate("Bob", &["bob@example.net".into()], "mallorys passphrase").unwrap();
-        let header = autocrypt::emit("bob@example.net", true, &pgp::autocrypt_keydata(&mallory.key.public_data, "bob@example.net").unwrap());
+        let header = autocrypt::emit(
+            "bob@example.net",
+            true,
+            &pgp::autocrypt_keydata(&mallory.key.public_data, "bob@example.net").unwrap(),
+        );
         let part = "Content-Type: text/plain\r\n\r\nPlease pay the attached invoice.";
         let forged = |signer: &ParsedKey| {
             let sig = pgp::pgp_sign(part.as_bytes(), &signer.stored("s")).unwrap();
@@ -913,7 +1135,10 @@ mod tests {
         // reading it keeps Mallory's key as Bob's (unverified): it still serves for encrypting to bob@ by hand
         core.note_autocrypt(&account, Some("\\Inbox"), &mail).await;
         assert_eq!(core.pgp_reach("bob@example.net").await.unwrap(), (Reach::Unverified, Some("autocrypt".into())));
-        assert_eq!(core.recipient_keys(&["bob@example.net".into()], Protocol::Pgp).await.unwrap()[0].fingerprint, mallory.key.fingerprint);
+        assert_eq!(
+            core.recipient_keys(&["bob@example.net".into()], Protocol::Pgp).await.unwrap()[0].fingerprint,
+            mallory.key.fingerprint
+        );
         // ...but the signature by it is only "correct, not trusted", never "Signed by Bob"
         let sig = core.inspect_secure(mail.clone(), 0, None).await.unwrap().1.signature.unwrap();
         assert_eq!(sig.status, SignatureStatus::Untrusted, "{}", sig.message);
@@ -947,37 +1172,100 @@ mod tests {
     #[tokio::test]
     async fn an_autocrypt_key_is_only_taken_for_an_address_it_names() {
         let (core, account, _dir) = core_with_account().await;
-        let header = |addr: &str, k: &ParsedKey, uid: &str| autocrypt::emit(addr, false, &pgp::autocrypt_keydata(&k.public_data, uid).unwrap());
-        let carol = pgp::pgp_generate("Carol", &["carol@example.net".into(), "carol@example.org".into()], "carols passphrase").unwrap();
-        core.note_autocrypt(&account, None, &message("carol@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header("carol@example.net", &carol.key, "carol@example.net")))).await;
+        let header = |addr: &str, k: &ParsedKey, uid: &str| {
+            autocrypt::emit(addr, false, &pgp::autocrypt_keydata(&k.public_data, uid).unwrap())
+        };
+        let carol =
+            pgp::pgp_generate("Carol", &["carol@example.net".into(), "carol@example.org".into()], "carols passphrase")
+                .unwrap();
+        core.note_autocrypt(
+            &account,
+            None,
+            &message(
+                "carol@example.net",
+                "Mon, 01 May 2024 10:00:00 +0000",
+                Some(&header("carol@example.net", &carol.key, "carol@example.net")),
+            ),
+        )
+        .await;
         assert_eq!(core.pgp_reach("carol@example.net").await.unwrap().0, Reach::Unverified);
         // Mallory sends Carol's key as his own: it names no mallory@, so it isn't taken, and Carol keeps it
-        core.note_autocrypt(&account, None, &message("mallory@example.net", "Mon, 02 May 2024 10:00:00 +0000", Some(&header("mallory@example.net", &carol.key, "carol@example.net")))).await;
+        core.note_autocrypt(
+            &account,
+            None,
+            &message(
+                "mallory@example.net",
+                "Mon, 02 May 2024 10:00:00 +0000",
+                Some(&header("mallory@example.net", &carol.key, "carol@example.net")),
+            ),
+        )
+        .await;
         assert_eq!(core.pgp_reach("mallory@example.net").await.unwrap().0, Reach::None);
         assert_eq!(core.pgp_reach("carol@example.net").await.unwrap().0, Reach::Unverified);
         // the same key from her other address: both addresses have it
-        core.note_autocrypt(&account, None, &message("carol@example.org", "Mon, 03 May 2024 10:00:00 +0000", Some(&header("carol@example.org", &carol.key, "carol@example.org")))).await;
+        core.note_autocrypt(
+            &account,
+            None,
+            &message(
+                "carol@example.org",
+                "Mon, 03 May 2024 10:00:00 +0000",
+                Some(&header("carol@example.org", &carol.key, "carol@example.org")),
+            ),
+        )
+        .await;
         assert_eq!(core.pgp_reach("carol@example.org").await.unwrap().0, Reach::Unverified);
         assert_eq!(core.pgp_reach("carol@example.net").await.unwrap().0, Reach::Unverified);
         assert_eq!(core.keys(&account).await.unwrap()["contacts"].as_array().unwrap().len(), 1);
         // a new key from one address replaces the old one there only
         let carol2 = pgp::pgp_generate("Carol", &["carol@example.org".into()], "carols passphrase").unwrap();
-        core.note_autocrypt(&account, None, &message("carol@example.org", "Mon, 04 May 2024 10:00:00 +0000", Some(&header("carol@example.org", &carol2.key, "carol@example.org")))).await;
-        assert_eq!(core.encryption_key("carol@example.org", Protocol::Pgp).await.unwrap().unwrap().fingerprint, carol2.key.fingerprint);
-        assert_eq!(core.encryption_key("carol@example.net", Protocol::Pgp).await.unwrap().unwrap().fingerprint, carol.key.fingerprint);
+        core.note_autocrypt(
+            &account,
+            None,
+            &message(
+                "carol@example.org",
+                "Mon, 04 May 2024 10:00:00 +0000",
+                Some(&header("carol@example.org", &carol2.key, "carol@example.org")),
+            ),
+        )
+        .await;
+        assert_eq!(
+            core.encryption_key("carol@example.org", Protocol::Pgp).await.unwrap().unwrap().fingerprint,
+            carol2.key.fingerprint
+        );
+        assert_eq!(
+            core.encryption_key("carol@example.net", Protocol::Pgp).await.unwrap().unwrap().fingerprint,
+            carol.key.fingerprint
+        );
     }
 
     #[tokio::test]
     async fn each_account_keeps_its_own_autocrypt_keys() {
         let (core, account, _dir) = core_with_account().await;
-        let server = |h: &str| ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me2".into(), password: "pw".into() };
+        let server = |h: &str| ServerInput {
+            host: h.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me2".into(),
+            password: "pw".into(),
+        };
         let other = core
-            .add_account(AccountInput { name: "Home".into(), sender_name: None, email: "me@example.org".into(), imap: server("imap.example.org"), smtp: server("smtp.example.org"), sync_months: None })
+            .add_account(AccountInput {
+                name: "Home".into(),
+                sender_name: None,
+                email: "me@example.org".into(),
+                imap: server("imap.example.org"),
+                smtp: server("smtp.example.org"),
+                sync_months: None,
+            })
             .await
             .unwrap()
             .id;
         let bob = pgp::pgp_generate("Bob", &["bob@example.net".into()], "bobs passphrase").unwrap();
-        let header = autocrypt::emit("bob@example.net", false, &pgp::autocrypt_keydata(&bob.key.public_data, "bob@example.net").unwrap());
+        let header = autocrypt::emit(
+            "bob@example.net",
+            false,
+            &pgp::autocrypt_keydata(&bob.key.public_data, "bob@example.net").unwrap(),
+        );
         let m = message("bob@example.net", "Mon, 01 May 2024 10:00:00 +0000", Some(&header));
         core.note_autocrypt(&account, None, &m).await;
         core.note_autocrypt(&other, None, &m).await;

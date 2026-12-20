@@ -141,7 +141,8 @@ pub async fn fetch(l: &Link, url: &str, ask: Ask<'_>) -> Result<Answer, NcError>
     if a.status == 401 {
         return Err(NcError {
             status: 400,
-            message: "Nextcloud no longer accepts the saved connection. Connect again under Settings > Nextcloud.".into(),
+            message: "Nextcloud no longer accepts the saved connection. Connect again under Settings > Nextcloud."
+                .into(),
             revoked: true,
         });
     }
@@ -150,11 +151,16 @@ pub async fn fetch(l: &Link, url: &str, ask: Ask<'_>) -> Result<Answer, NcError>
 
 /// Whether Nextcloud still accepts the connection (None: it couldn't be reached) and the user's email address there.
 pub async fn check(l: &Link) -> (Option<bool>, Option<String>) {
-    let ask = Ask { timeout: Duration::from_secs(8), ..Ask::new("GET") }.header("OCS-APIRequest", "true").header("accept", "application/json");
+    let ask = Ask { timeout: Duration::from_secs(8), ..Ask::new("GET") }
+        .header("OCS-APIRequest", "true")
+        .header("accept", "application/json");
     match send(&format!("{}/ocs/v2.php/cloud/user?format=json", l.base), Some((&l.username, &l.password)), ask).await {
         Ok(a) if a.status == 401 => (Some(false), None),
         Ok(a) if a.ok() => {
-            let email = a.json().and_then(|j| j["ocs"]["data"]["email"].as_str().map(|e| e.trim().to_lowercase())).unwrap_or_default();
+            let email = a
+                .json()
+                .and_then(|j| j["ocs"]["data"]["email"].as_str().map(|e| e.trim().to_lowercase()))
+                .unwrap_or_default();
             (Some(true), Some(email))
         }
         _ => (None, None),
@@ -180,7 +186,10 @@ fn own_addresses(base: &str, urls: &[&str]) -> Result<(), NcError> {
             continue;
         }
         if own.scheme() == "https" && u.scheme() == "http" && u.host_str() == own.host_str() {
-            return Err(fail(502, "Nextcloud answered with an unencrypted (http) address, so the sign-in was stopped. Connect with an app password instead, or ask whoever runs the Nextcloud to make it use https in its sign-in addresses."));
+            return Err(fail(
+                502,
+                "Nextcloud answered with an unencrypted (http) address, so the sign-in was stopped. Connect with an app password instead, or ask whoever runs the Nextcloud to make it use https in its sign-in addresses.",
+            ));
         }
         return Err(fail(502, NOT_OWN));
     }
@@ -211,7 +220,9 @@ pub async fn start_flow(base: &str) -> Result<Flow, NcError> {
 /// Polls a sign-in: None while the user hasn't approved yet, else the user name and app password.
 pub async fn poll_flow(endpoint: &str, token: &str) -> Result<Option<(String, String)>, NcError> {
     let body = format!("token={}", crate::text::enc(token));
-    let ask = Ask { timeout: Duration::from_secs(10), ..Ask::new("POST") }.header("content-type", "application/x-www-form-urlencoded").body(body);
+    let ask = Ask { timeout: Duration::from_secs(10), ..Ask::new("POST") }
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body);
     let r = send(endpoint, None, ask).await?;
     if r.status == 404 {
         return Ok(None);
@@ -246,14 +257,43 @@ mod tests {
     #[test]
     fn a_sign_in_answer_must_name_the_nextclouds_own_scheme_host_and_port() {
         let base = "https://cloud.example.com/nc";
-        assert!(own_addresses(base, &["https://cloud.example.com/nc/index.php/login/v2/flow/abc", "https://cloud.example.com:443/nc/index.php/login/v2/poll"]).is_ok());
-        let http = own_addresses(base, &["https://cloud.example.com/login", "http://cloud.example.com/nc/index.php/login/v2/poll"]).unwrap_err();
+        assert!(
+            own_addresses(
+                base,
+                &[
+                    "https://cloud.example.com/nc/index.php/login/v2/flow/abc",
+                    "https://cloud.example.com:443/nc/index.php/login/v2/poll"
+                ]
+            )
+            .is_ok()
+        );
+        let http = own_addresses(
+            base,
+            &["https://cloud.example.com/login", "http://cloud.example.com/nc/index.php/login/v2/poll"],
+        )
+        .unwrap_err();
         assert!(http.message.contains("unencrypted"), "{}", http.message);
         assert!(own_addresses(base, &["http://cloud.example.com/login", "https://cloud.example.com/poll"]).is_err());
-        assert_eq!(own_addresses(base, &["https://cloud.example.com:8443/login", "https://cloud.example.com/poll"]).unwrap_err().message, NOT_OWN);
-        assert_eq!(own_addresses(base, &["https://elsewhere.example/login", "https://cloud.example.com/poll"]).unwrap_err().message, NOT_OWN);
+        assert_eq!(
+            own_addresses(base, &["https://cloud.example.com:8443/login", "https://cloud.example.com/poll"])
+                .unwrap_err()
+                .message,
+            NOT_OWN
+        );
+        assert_eq!(
+            own_addresses(base, &["https://elsewhere.example/login", "https://cloud.example.com/poll"])
+                .unwrap_err()
+                .message,
+            NOT_OWN
+        );
         assert_eq!(own_addresses(base, &["undefined", "https://cloud.example.com/poll"]).unwrap_err().message, NOT_OWN);
         // a Nextcloud at home over plain http answers with its own plain http addresses
-        assert!(own_addresses("http://192.168.1.5:8080", &["http://192.168.1.5:8080/login", "http://192.168.1.5:8080/poll"]).is_ok());
+        assert!(
+            own_addresses(
+                "http://192.168.1.5:8080",
+                &["http://192.168.1.5:8080/login", "http://192.168.1.5:8080/poll"]
+            )
+            .is_ok()
+        );
     }
 }

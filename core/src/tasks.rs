@@ -78,7 +78,10 @@ struct Found {
 
 impl Core {
     async fn task_list_ids(&self, enabled_only: bool) -> Result<Vec<String>, Error> {
-        let sql = format!("select c.id from dav_collections c where c.kind = 'calendar' and {TASKS}{} order by c.rowid", if enabled_only { " and c.enabled" } else { "" });
+        let sql = format!(
+            "select c.id from dav_collections c where c.kind = 'calendar' and {TASKS}{} order by c.rowid",
+            if enabled_only { " and c.enabled" } else { "" }
+        );
         self.read(move |db| db.prepare(&sql)?.query_map([], |r| r.get(0))?.collect()).await
     }
 
@@ -86,12 +89,22 @@ impl Core {
     /// hold). One that doesn't answer is left as it was.
     async fn look_for_task_lists(&self) {
         let accounts: Vec<crate::contacts::DavAccount> = self
-            .read(|db| db.prepare(&format!("select {} from dav_accounts a order by a.created_at", crate::contacts::ACCOUNT_COLS))?.query_map([], |r| crate::contacts::account_of(r, 0))?.collect())
+            .read(|db| {
+                db.prepare(&format!(
+                    "select {} from dav_accounts a order by a.created_at",
+                    crate::contacts::ACCOUNT_COLS
+                ))?
+                .query_map([], |r| crate::contacts::account_of(r, 0))?
+                .collect()
+            })
             .await
             .unwrap_or_default();
         for a in accounts {
             let Ok(c) = self.dav_creds(&a).await else { continue };
-            if let Err(e) = tokio::time::timeout(VIEW_WAIT * 2, self.store_collections(&a, &c)).await.unwrap_or(Err(refuse(Refusal::Unavailable, "timed out"))) {
+            if let Err(e) = tokio::time::timeout(VIEW_WAIT * 2, self.store_collections(&a, &c))
+                .await
+                .unwrap_or(Err(refuse(Refusal::Unavailable, "timed out")))
+            {
                 crate::note!("looking for task lists failed: {e}");
             }
         }
@@ -128,15 +141,23 @@ impl Core {
         let cal = self.task_list(id).await?;
         if let Some(on) = enabled {
             let cid = cal.id.clone();
-            self.read(move |db| db.execute("update dav_collections set enabled = ?2 where id = ?1", params![cid, on])).await?;
+            self.read(move |db| db.execute("update dav_collections set enabled = ?2 where id = ?1", params![cid, on]))
+                .await?;
         }
         Ok(json!({ "ok": true }))
     }
 
     async fn task_list(&self, id: &str) -> Result<Col, Error> {
-        let cal = self.collection(id, Some("calendar")).await.map_err(|_| refuse(Refusal::NotFound, "That task list was not found."))?;
+        let cal = self
+            .collection(id, Some("calendar"))
+            .await
+            .map_err(|_| refuse(Refusal::NotFound, "That task list was not found."))?;
         let cid = cal.id.clone();
-        let tasks: bool = self.read(move |db| db.query_row(&format!("select {TASKS} from dav_collections c where c.id = ?1"), [cid], |r| r.get(0))).await?;
+        let tasks: bool = self
+            .read(move |db| {
+                db.query_row(&format!("select {TASKS} from dav_collections c where c.id = ?1"), [cid], |r| r.get(0))
+            })
+            .await?;
         if !tasks {
             return Err(refuse(Refusal::NotFound, "That task list was not found."));
         }
@@ -146,8 +167,22 @@ impl Core {
     /// The copied objects of one list.
     async fn list_objects(&self, cal_id: &str) -> Result<Vec<(String, String)>, Error> {
         let c = cal_id.to_string();
-        let rows: Vec<(String, Vec<u8>)> = self.read(move |db| db.prepare("select url, sealed from dav_objects where collection_id = ?1")?.query_map([c], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
-        Ok(rows.into_iter().filter_map(|(url, sealed)| self.secrets.open_for("dav", &sealed, &url).ok().map(|b| (url, String::from_utf8_lossy(&b).into_owned()))).collect())
+        let rows: Vec<(String, Vec<u8>)> = self
+            .read(move |db| {
+                db.prepare("select url, sealed from dav_objects where collection_id = ?1")?
+                    .query_map([c], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(url, sealed)| {
+                self.secrets
+                    .open_for("dav", &sealed, &url)
+                    .ok()
+                    .map(|b| (url, String::from_utf8_lossy(&b).into_owned()))
+            })
+            .collect())
     }
 
     /// `GET /api/tasks?list&refresh`: the tasks of the shown lists (or of one), from their copies. A copy older than a
@@ -171,7 +206,11 @@ impl Core {
                 continue;
             }
             let (core, c) = (self.clone(), cal.clone());
-            running.push((cal.id.clone(), cal.calendar_synced_at.is_none(), tokio::spawn(async move { core.sync_calendar(&c).await })));
+            running.push((
+                cal.id.clone(),
+                cal.calendar_synced_at.is_none(),
+                tokio::spawn(async move { core.sync_calendar(&c).await }),
+            ));
         }
         for (id, never, task) in running {
             if never {
@@ -203,9 +242,23 @@ impl Core {
             let (cid, w) = (cal.id.clone(), waiting.contains(&cal.id));
             let (err, at, n, f): (Option<String>, Option<i64>, i64, Vec<String>) = self
                 .read(move |db| {
-                    let (err, at) = db.query_row("select last_error, calendar_synced_at from dav_collections where id = ?1", [&cid], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or((None, None));
-                    let n = db.query_row("select count(*) from pending_dav_changes where collection_id = ?1", [&cid], |r| r.get(0))?;
-                    let f = db.prepare("delete from pending_dav_failures where collection_id = ?1 returning error")?.query_map([&cid], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+                    let (err, at) = db
+                        .query_row(
+                            "select last_error, calendar_synced_at from dav_collections where id = ?1",
+                            [&cid],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()?
+                        .unwrap_or((None, None));
+                    let n = db.query_row(
+                        "select count(*) from pending_dav_changes where collection_id = ?1",
+                        [&cid],
+                        |r| r.get(0),
+                    )?;
+                    let f = db
+                        .prepare("delete from pending_dav_failures where collection_id = ?1 returning error")?
+                        .query_map([&cid], |r| r.get(0))?
+                        .collect::<Result<Vec<String>, _>>()?;
                     Ok((err, at, n, f))
                 })
                 .await?;
@@ -272,13 +325,23 @@ impl Core {
                 }
                 self.mark_down(&k);
                 let (ci, u) = (cal.id.clone(), url.clone());
-                let row: Option<(String, Vec<u8>)> =
-                    self.read(move |db| db.query_row("select etag, sealed from dav_objects where collection_id = ?1 and url = ?2", params![ci, u], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+                let row: Option<(String, Vec<u8>)> = self
+                    .read(move |db| {
+                        db.query_row(
+                            "select etag, sealed from dav_objects where collection_id = ?1 and url = ?2",
+                            params![ci, u],
+                            |r| Ok((r.get(0)?, r.get(1)?)),
+                        )
+                        .optional()
+                    })
+                    .await?;
                 let Some((etag, sealed)) = row else { return Err(dav_refused(e)) };
                 Some((etag, String::from_utf8_lossy(&self.secrets.open_for("dav", &sealed, &url)?).into_owned()))
             }
         };
-        let Some((etag, data)) = obj else { return Err(refuse(Refusal::NotFound, "That task was deleted in the meantime.")) };
+        let Some((etag, data)) = obj else {
+            return Err(refuse(Refusal::NotFound, "That task was deleted in the meantime."));
+        };
         Ok(Found { cal, url, uid, etag, data, creds })
     }
 
@@ -296,10 +359,17 @@ impl Core {
     /// `DELETE /api/tasks/:id`: removes the task (with the object it's in, when that holds nothing else of its own).
     pub async fn remove_task(&self, id: &str) -> Result<Value, Error> {
         let t = self.found(id).await?;
-        let others: HashSet<String> =
-            todo::todos(&t.data).map_err(crate::calendar::ical_refused)?.into_iter().map(|x| x.uid).filter(|u| *u != t.uid).collect();
+        let others: HashSet<String> = todo::todos(&t.data)
+            .map_err(crate::calendar::ical_refused)?
+            .into_iter()
+            .map(|x| x.uid)
+            .filter(|u| *u != t.uid)
+            .collect();
         if !others.is_empty() {
-            return Err(refuse(Refusal::BadInput, "This task is stored together with other tasks; delete it in your task app."));
+            return Err(refuse(
+                Refusal::BadInput,
+                "This task is stored together with other tasks; delete it in your task app.",
+            ));
         }
         let queued = self.write_object(&t.cal.id, &t.creds, &t.url, None, false, &t.etag).await?;
         Ok(json!({ "ok": true, "queued": queued }))
@@ -358,19 +428,28 @@ mod tests {
         .unwrap();
         LOOKED.store(true, Ordering::SeqCst);
         let lists = core.task_lists(false).await.unwrap();
-        assert_eq!(lists.as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Chores"]);
+        assert_eq!(
+            lists.as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["Chores"]
+        );
         // the list of tasks alone is not a calendar
         let cals = core.calendars().await.unwrap();
         assert_eq!(cals.as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Cal"]);
         assert!(core.add_task(json!({ "listId": cal, "title": "Not here" })).await.is_err());
 
         core.mark_down(&key(&list));
-        let made = core.add_task(json!({ "listId": list, "title": "Water the plants", "due": "2027-01-02", "priority": 1 })).await.unwrap();
+        let made = core
+            .add_task(json!({ "listId": list, "title": "Water the plants", "due": "2027-01-02", "priority": 1 }))
+            .await
+            .unwrap();
         assert_eq!(made["queued"], true);
         let id = made["id"].as_str().unwrap().to_string();
         let shown = core.tasks(None, false).await.unwrap();
         let t = &shown["tasks"][0];
-        assert_eq!((t["title"].as_str(), t["due"].as_str(), t["priority"].as_i64(), t["done"].as_bool()), (Some("Water the plants"), Some("2027-01-02"), Some(1), Some(false)));
+        assert_eq!(
+            (t["title"].as_str(), t["due"].as_str(), t["priority"].as_i64(), t["done"].as_bool()),
+            (Some("Water the plants"), Some("2027-01-02"), Some(1), Some(false))
+        );
         assert_eq!(shown["pending"], 1);
 
         assert_eq!(core.update_task(&id, json!({ "done": true })).await.unwrap()["queued"], true);
@@ -398,9 +477,18 @@ mod tests {
         .unwrap();
         assert!(core.add_task(json!({ "listId": list, "title": "x", "messageId": "7; drop" })).await.is_err());
         assert!(core.add_task(json!({ "listId": list, "title": "x", "messageId": "99" })).await.is_err());
-        core.add_task(json!({ "listId": list, "title": "Send the budget", "note": "From the summary", "messageId": "7" })).await.unwrap();
+        core.add_task(
+            json!({ "listId": list, "title": "Send the budget", "note": "From the summary", "messageId": "7" }),
+        )
+        .await
+        .unwrap();
         let t = &core.tasks(None, false).await.unwrap()["tasks"][0];
         let note = t["note"].as_str().unwrap();
-        assert!(note.starts_with("From the summary\nFrom: Anna <anna@x.test>") && note.contains("Subject: Budget 2027") && !note.contains("Open in Mail"), "{note}");
+        assert!(
+            note.starts_with("From the summary\nFrom: Anna <anna@x.test>")
+                && note.contains("Subject: Budget 2027")
+                && !note.contains("Open in Mail"),
+            "{note}"
+        );
     }
 }

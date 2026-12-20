@@ -28,7 +28,9 @@ impl Line {
 
 fn is_qp_head(prev: &str) -> bool {
     let head = slice(prev, 0, Some(index_of(prev, ":") + 1)).to_ascii_uppercase();
-    head.contains("ENCODING=QUOTED-PRINTABLE") || head.contains(";QUOTED-PRINTABLE;") || head.contains(";QUOTED-PRINTABLE:")
+    head.contains("ENCODING=QUOTED-PRINTABLE")
+        || head.contains(";QUOTED-PRINTABLE;")
+        || head.contains(";QUOTED-PRINTABLE:")
 }
 
 fn raw_lines(text: &str) -> Vec<String> {
@@ -107,7 +109,12 @@ fn lenient_base64(s: &str) -> Vec<u8> {
     if clean.len() % 4 == 1 {
         clean.pop();
     }
-    let lenient = base64::engine::GeneralPurpose::new(&base64::alphabet::STANDARD, base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true).with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent));
+    let lenient = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
     lenient.decode(clean.as_bytes()).unwrap_or_default()
 }
 
@@ -219,7 +226,12 @@ fn date_value(v: &str, zone: &Zone) -> Option<DateValue> {
     }
     let n = |r: std::ops::Range<usize>| t[r].parse::<i64>().unwrap_or(0);
     let as_utc = utc_ms(n(0..4), n(4..6) - 1, n(6..8), n(9..11), n(11..13), secs.parse().unwrap_or(0));
-    let off = zone.dst.iter().find(|d| as_utc - d.0 * 60_000 >= d.1 && as_utc - d.0 * 60_000 < d.2).map(|d| d.0).unwrap_or(zone.std.unwrap_or(0));
+    let off = zone
+        .dst
+        .iter()
+        .find(|d| as_utc - d.0 * 60_000 >= d.1 && as_utc - d.0 * 60_000 < d.2)
+        .map(|d| d.0)
+        .unwrap_or(zone.std.unwrap_or(0));
     Some(DateValue { value: js_iso_stamp(as_utc - off * 60_000)?, date: false })
 }
 
@@ -250,7 +262,13 @@ fn address(v: &str, cn: Option<&str>) -> Option<Addr> {
         Some((name.to_string(), inner.to_string()))
     })();
     let raw = angle.as_ref().map(|a| a.1.as_str()).unwrap_or(v);
-    let email = if raw.len() >= 7 && raw.is_char_boundary(7) && raw[..7].eq_ignore_ascii_case("mailto:") { &raw[7..] } else { raw }.trim().to_string();
+    let email = if raw.len() >= 7 && raw.is_char_boundary(7) && raw[..7].eq_ignore_ascii_case("mailto:") {
+        &raw[7..]
+    } else {
+        raw
+    }
+    .trim()
+    .to_string();
     let parts: Vec<&str> = email.split('@').collect();
     if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || p.chars().any(char::is_whitespace)) {
         return None;
@@ -283,13 +301,14 @@ pub fn rrule1(rule: &str, until: impl Fn(&str) -> Option<String>) -> Option<Stri
         t.push("");
     }
     let head = t.remove(0);
-    let kind_len = if head.starts_with("MP") || head.starts_with("MD") || head.starts_with("YM") || head.starts_with("YD") {
-        2
-    } else if head.starts_with('D') || head.starts_with('W') {
-        1
-    } else {
-        return None;
-    };
+    let kind_len =
+        if head.starts_with("MP") || head.starts_with("MD") || head.starts_with("YM") || head.starts_with("YD") {
+            2
+        } else if head.starts_with('D') || head.starts_with('W') {
+            1
+        } else {
+            return None;
+        };
     let (kind, n) = head.split_at(kind_len);
     if !all_digits(n) {
         return None;
@@ -346,7 +365,10 @@ pub fn rrule1(rule: &str, until: impl Fn(&str) -> Option<String>) -> Option<Stri
             let mut n = String::new();
             for x in &mods {
                 let xb = x.as_bytes();
-                if !xb.is_empty() && xb[0].is_ascii_digit() && (xb.len() == 1 || (xb.len() == 2 && matches!(xb[1], b'+' | b'-'))) {
+                if !xb.is_empty()
+                    && xb[0].is_ascii_digit()
+                    && (xb.len() == 1 || (xb.len() == 2 && matches!(xb[1], b'+' | b'-')))
+                {
                     n = if x.ends_with('-') { format!("-{}", &x[..1]) } else { x[..1].to_string() };
                 } else if DAYS.contains(x) && !n.is_empty() {
                     by.push(format!("{n}{x}"));
@@ -411,7 +433,11 @@ pub fn from_vcalendar(text: &str, fallback_organizer: Option<&Addr>) -> String {
 }
 
 fn organizer_line(a: &Addr) -> String {
-    format!("ORGANIZER{}:mailto:{}", if a.name.is_empty() { String::new() } else { format!(";CN={}", quote_param(&a.name)) }, a.email)
+    format!(
+        "ORGANIZER{}:mailto:{}",
+        if a.name.is_empty() { String::new() } else { format!(";CN={}", quote_param(&a.name)) },
+        a.email
+    )
 }
 
 pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, now: i64) -> String {
@@ -424,25 +450,37 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
         }
         if l.name == "DAYLIGHT" {
             let p: Vec<&str> = l.value.split(';').collect();
-            let (on, off, from, to) = (p.first().copied().unwrap_or(""), p.get(1).copied().unwrap_or(""), p.get(2).copied().unwrap_or(""), p.get(3).copied().unwrap_or(""));
+            let (on, off, from, to) = (
+                p.first().copied().unwrap_or(""),
+                p.get(1).copied().unwrap_or(""),
+                p.get(2).copied().unwrap_or(""),
+                p.get(3).copied().unwrap_or(""),
+            );
             let o = offset_minutes(off);
             let base = Zone { std: zone.std, dst: Vec::new() };
             let ms = |v: Option<DateValue>| -> Option<i64> {
                 let v = v?.value;
                 let b = v.as_bytes();
-                if b.len() != 16 || b[8] != b'T' || b[15] != b'Z' || !b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit) {
+                if b.len() != 16
+                    || b[8] != b'T'
+                    || b[15] != b'Z'
+                    || !b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit)
+                {
                     return None;
                 }
                 let n = |r: std::ops::Range<usize>| v[r].parse::<i64>().unwrap_or(0);
                 Some(utc_ms(n(0..4), n(4..6) - 1, n(6..8), n(9..11), n(11..13), n(13..15)))
             };
-            if let (true, Some(o), Some(f), Some(e)) = (on.eq_ignore_ascii_case("TRUE"), o, ms(date_value(from, &base)), ms(date_value(to, &base))) {
+            if let (true, Some(o), Some(f), Some(e)) =
+                (on.eq_ignore_ascii_case("TRUE"), o, ms(date_value(from, &base)), ms(date_value(to, &base)))
+            {
                 zone.dst.push((o, f, e));
             }
         }
     }
     let at = |v: &str| date_value(v, &zone);
-    let mut out = vec!["BEGIN:VCALENDAR".to_string(), "VERSION:2.0".into(), "PRODID:-//Brevduva//vCalendar 1.0//EN".into()];
+    let mut out =
+        vec!["BEGIN:VCALENDAR".to_string(), "VERSION:2.0".into(), "PRODID:-//Brevduva//vCalendar 1.0//EN".into()];
     let mut events: Vec<Vec<String>> = Vec::new();
     let mut ev: Option<Vec<String>> = None;
     let (mut depth, mut organizer, mut has_uid, mut has_stamp, mut attendees) = (0i64, false, false, false, 0);
@@ -497,7 +535,11 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
                 if l.name == "DTSTART" || l.name == "DTEND" {
                     key.push_str(&format!("{}={};", l.name, d.value));
                 }
-                e.push(if d.date { format!("{};VALUE=DATE:{}", l.name, d.value) } else { format!("{}:{}", l.name, d.value) });
+                e.push(if d.date {
+                    format!("{};VALUE=DATE:{}", l.name, d.value)
+                } else {
+                    format!("{}:{}", l.name, d.value)
+                });
             }
             "DCREATED" | "LAST-MODIFIED" | "DTSTAMP" => {
                 let Some(d) = at(v).filter(|d| !d.date) else { continue };
@@ -512,15 +554,25 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
                 if l.name == "SUMMARY" {
                     key.push_str(&format!("SUMMARY={v};"));
                 }
-                e.push(format!("{}:{}", l.name, if l.name == "URL" || l.name == "CLASS" { v.trim().to_string() } else { escape_text(v) }));
+                e.push(format!(
+                    "{}:{}",
+                    l.name,
+                    if l.name == "URL" || l.name == "CLASS" { v.trim().to_string() } else { escape_text(v) }
+                ));
             }
-            "CATEGORIES" => e.push(format!("CATEGORIES:{}", v.split(';').map(|c| escape_text(c.trim())).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(","))),
+            "CATEGORIES" => e.push(format!(
+                "CATEGORIES:{}",
+                v.split(';').map(|c| escape_text(c.trim())).filter(|c| !c.is_empty()).collect::<Vec<_>>().join(",")
+            )),
             "PRIORITY" | "SEQUENCE" => {
                 if all_digits(v.trim()) {
                     e.push(format!("{}:{}", l.name, v.trim()));
                 }
             }
-            "TRANSP" => e.push(format!("TRANSP:{}", if v.trim() == "0" || v.trim().eq_ignore_ascii_case("OPAQUE") { "OPAQUE" } else { "TRANSPARENT" })),
+            "TRANSP" => e.push(format!(
+                "TRANSP:{}",
+                if v.trim() == "0" || v.trim().eq_ignore_ascii_case("OPAQUE") { "OPAQUE" } else { "TRANSPARENT" }
+            )),
             "STATUS" => {
                 let s = v.trim().to_uppercase();
                 if ["TENTATIVE", "CONFIRMED", "CANCELLED"].contains(&s.as_str()) {
@@ -528,7 +580,9 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
                 }
             }
             "RRULE" => {
-                let r = rrule1(v, |u| at(u).map(|d| if d.date || d.value.ends_with('Z') { d.value } else { format!("{}Z", d.value) }));
+                let r = rrule1(v, |u| {
+                    at(u).map(|d| if d.date || d.value.ends_with('Z') { d.value } else { format!("{}Z", d.value) })
+                });
                 if let Some(r) = r {
                     e.push(format!("RRULE:{r}"));
                 }
@@ -554,7 +608,12 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
                 let role = l
                     .param("ROLE")
                     .map(str::to_string)
-                    .or_else(|| l.bare.iter().find(|b| ["ATTENDEE", "OWNER", "ORGANIZER", "DELEGATE"].contains(&b.as_str())).cloned())
+                    .or_else(|| {
+                        l.bare
+                            .iter()
+                            .find(|b| ["ATTENDEE", "OWNER", "ORGANIZER", "DELEGATE"].contains(&b.as_str()))
+                            .cloned()
+                    })
                     .unwrap_or_else(|| "ATTENDEE".into())
                     .to_uppercase();
                 if role == "OWNER" || role == "ORGANIZER" {
@@ -577,7 +636,16 @@ pub(crate) fn from_vcalendar_at(text: &str, fallback_organizer: Option<&Addr>, n
                 if !a.name.is_empty() {
                     ps.push(format!("CN={}", quote_param(&a.name)));
                 }
-                ps.push(format!("ROLE={}", if expect == "FYI" { "NON-PARTICIPANT" } else if expect == "REQUEST" { "OPT-PARTICIPANT" } else { "REQ-PARTICIPANT" }));
+                ps.push(format!(
+                    "ROLE={}",
+                    if expect == "FYI" {
+                        "NON-PARTICIPANT"
+                    } else if expect == "REQUEST" {
+                        "OPT-PARTICIPANT"
+                    } else {
+                        "REQ-PARTICIPANT"
+                    }
+                ));
                 ps.push(format!("PARTSTAT={}", partstat(&status).unwrap_or("NEEDS-ACTION")));
                 if !rsvp.is_empty() {
                     ps.push(format!("RSVP={}", if rsvp == "YES" || rsvp == "TRUE" { "TRUE" } else { "FALSE" }));
@@ -685,13 +753,27 @@ mod tests {
         assert!(l.contains(&"EXDATE:20261012T080000Z,20261105T090000Z"), "{out}");
         assert!(l.contains(&"SUMMARY:Styrelsemöte"), "{out}");
         assert!(l.contains(&"ORGANIZER;CN=Ann Berg:mailto:ann@example.test"), "{out}");
-        assert!(l.contains(&"ATTENDEE;CN=Bo Ek;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bo@example.test"), "{out}");
-        assert!(l.contains(&"ATTENDEE;CN=\"Cy, the intern\";ROLE=NON-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:cy@example.test"), "{out}");
+        assert!(
+            l.contains(
+                &"ATTENDEE;CN=Bo Ek;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bo@example.test"
+            ),
+            "{out}"
+        );
+        assert!(
+            l.contains(&"ATTENDEE;CN=\"Cy, the intern\";ROLE=NON-PARTICIPANT;PARTSTAT=ACCEPTED:mailto:cy@example.test"),
+            "{out}"
+        );
         assert!(l.contains(&"ATTENDEE;ROLE=OPT-PARTICIPANT;PARTSTAT=TENTATIVE:mailto:dag@example.test"), "{out}");
         assert!(!out.contains("relay@example.test") && !out.contains("not an address"), "{out}");
         assert!(l.contains(&"RRULE:FREQ=WEEKLY;BYDAY=MO,TH;COUNT=10"), "{out}");
-        assert!(l.contains(&"CATEGORIES:Business,Meeting") && l.contains(&"CLASS:PUBLIC") && l.contains(&"TRANSP:OPAQUE"), "{out}");
-        assert!(l.contains(&"STATUS:TENTATIVE") && l.contains(&"SEQUENCE:2") && l.contains(&"CREATED:20261001T060000Z"), "{out}");
+        assert!(
+            l.contains(&"CATEGORIES:Business,Meeting") && l.contains(&"CLASS:PUBLIC") && l.contains(&"TRANSP:OPAQUE"),
+            "{out}"
+        );
+        assert!(
+            l.contains(&"STATUS:TENTATIVE") && l.contains(&"SEQUENCE:2") && l.contains(&"CREATED:20261001T060000Z"),
+            "{out}"
+        );
         // no UID in the file: one made from what the event is, the same each time
         let uid = l.iter().find(|x| x.starts_with("UID:vcal-")).expect("a UID");
         assert_eq!(uid.len(), "UID:vcal-".len() + 32);
@@ -714,8 +796,18 @@ mod tests {
         assert_eq!(l.iter().filter(|x| **x == "BEGIN:VEVENT").count(), 2);
         assert!(!out.contains("not an event"));
         assert!(l.contains(&"DTSTART;VALUE=DATE:20261224") && l.contains(&"DTEND;VALUE=DATE:20261226"), "{out}");
-        assert!(l.contains(&"EXDATE;VALUE=DATE:20261225") && l.contains(&"RRULE:FREQ=YEARLY;BYMONTH=12") && l.contains(&"TRANSP:TRANSPARENT"), "{out}");
-        assert!(l.contains(&"DTSTART:20261201T083015Z") && l.contains(&"RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20261231T235959Z") && l.contains(&"URL:https://example.test/x"), "{out}");
+        assert!(
+            l.contains(&"EXDATE;VALUE=DATE:20261225")
+                && l.contains(&"RRULE:FREQ=YEARLY;BYMONTH=12")
+                && l.contains(&"TRANSP:TRANSPARENT"),
+            "{out}"
+        );
+        assert!(
+            l.contains(&"DTSTART:20261201T083015Z")
+                && l.contains(&"RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20261231T235959Z")
+                && l.contains(&"URL:https://example.test/x"),
+            "{out}"
+        );
         // what can't be read is left out: the end in another form, a priority that isn't a number, an unknown status
         assert!(!out.contains("DTEND:2026") && !out.contains("PRIORITY") && !out.contains("STATUS"), "{out}");
         assert_eq!(l[3], "METHOD:PUBLISH");
@@ -724,7 +816,14 @@ mod tests {
     /// Nothing to add: no event, not vCalendar 1.0 at all, or empty.
     #[test]
     fn files_without_events_give_nothing() {
-        assert_eq!(from_vcalendar_at("BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VTODO\r\nSUMMARY:x\r\nEND:VTODO\r\nEND:VCALENDAR\r\n", None, NOW), "");
+        assert_eq!(
+            from_vcalendar_at(
+                "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VTODO\r\nSUMMARY:x\r\nEND:VTODO\r\nEND:VCALENDAR\r\n",
+                None,
+                NOW
+            ),
+            ""
+        );
         assert_eq!(from_vcalendar_at("", None, NOW), "");
         assert_eq!(from_vcalendar_at("garbage\r\n:::\r\n;;;\r\n", None, NOW), "");
         assert!(!is_vcalendar1("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"));
@@ -779,7 +878,15 @@ mod tests {
     /// Offsets as the TZ property writes them.
     #[test]
     fn time_zone_offsets() {
-        for (v, want) in [("+01:00", Some(60)), ("-0500", Some(-300)), ("+1", Some(60)), ("-05", Some(-300)), (" +0530 ", Some(330)), ("+5:30", Some(330)), ("+123", Some(83))] {
+        for (v, want) in [
+            ("+01:00", Some(60)),
+            ("-0500", Some(-300)),
+            ("+1", Some(60)),
+            ("-05", Some(-300)),
+            (" +0530 ", Some(330)),
+            ("+5:30", Some(330)),
+            ("+123", Some(83)),
+        ] {
             assert_eq!(offset_minutes(v), want, "{v:?}");
         }
         for v in ["", "0100", "+", "+abc", "+01:0", "+01:000", "+12345"] {
@@ -792,7 +899,10 @@ mod tests {
     fn addresses_in_the_forms_old_files_use() {
         let a = |v: &str, cn: Option<&str>| address(v, cn).map(|a| (a.email, a.name));
         assert_eq!(a("Jane Doe <jane@example.test>", None), Some(("jane@example.test".into(), "Jane Doe".into())));
-        assert_eq!(a("\"Doe, Jane\" <MAILTO:jane@example.test>", None), Some(("jane@example.test".into(), "Doe, Jane".into())));
+        assert_eq!(
+            a("\"Doe, Jane\" <MAILTO:jane@example.test>", None),
+            Some(("jane@example.test".into(), "Doe, Jane".into()))
+        );
         assert_eq!(a("mailto:jane@example.test", Some("J")), Some(("jane@example.test".into(), "J".into())));
         assert_eq!(a("jane@example.test", None), Some(("jane@example.test".into(), String::new())));
         for bad in ["", "jane", "a@b@c", "jane doe@example.test", "<>", "x <a@b> <c@d>", "@example.test"] {
@@ -813,8 +923,15 @@ mod tests {
     fn encoded_values_are_decoded_leniently() {
         assert_eq!(parse_line("SUMMARY;ENCODING=BASE64:SGVq-_8").unwrap().value.as_bytes()[..3], *b"Hej");
         assert_eq!(parse_line("SUMMARY;BASE64;CHARSET=ISO-8859-1:5Q==").unwrap().value, "å");
-        assert_eq!(parse_line("SUMMARY;ENCODING=BASE64;CHARSET=x-unknown:SGVq").unwrap().value, "SGVq", "left as it is");
-        assert_eq!(parse_line("SUMMARY;QUOTED-PRINTABLE;CHARSET=ISO-8859-1:Sm=E5land =ZZ").unwrap().value, "Småland =ZZ");
+        assert_eq!(
+            parse_line("SUMMARY;ENCODING=BASE64;CHARSET=x-unknown:SGVq").unwrap().value,
+            "SGVq",
+            "left as it is"
+        );
+        assert_eq!(
+            parse_line("SUMMARY;QUOTED-PRINTABLE;CHARSET=ISO-8859-1:Sm=E5land =ZZ").unwrap().value,
+            "Småland =ZZ"
+        );
         assert_eq!(parse_line("SUMMARY;CHARSET=nonsense;ENCODING=QUOTED-PRINTABLE:a=41").unwrap().value, "aA");
         assert!(parse_line(":no name").is_none() && parse_line("no colon").is_none());
     }
@@ -822,7 +939,9 @@ mod tests {
     #[test]
     fn millions_of_continuation_lines_are_read_in_linear_time() {
         // each continuation line made the whole joined line be read again, so this took hours
-        let mut text = String::from("BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nDESCRIPTION;ENCODING=QUOTED-PRINTABLE:a=\r\n");
+        let mut text = String::from(
+            "BEGIN:VCALENDAR\r\nVERSION:1.0\r\nBEGIN:VEVENT\r\nDESCRIPTION;ENCODING=QUOTED-PRINTABLE:a=\r\n",
+        );
         for _ in 0..300_000 {
             text.push_str("x=\r\n");
         }
@@ -852,7 +971,8 @@ mod tests {
 
     #[test]
     fn soft_breaks_only_in_quoted_printable_values() {
-        let lines = super::raw_lines("A;ENCODING=QUOTED-PRINTABLE:x=\r\ny\r\nB:z=\r\nw\r\nC\r\n :QUOTED-PRINTABLE;=\r\nD\r\n");
+        let lines =
+            super::raw_lines("A;ENCODING=QUOTED-PRINTABLE:x=\r\ny\r\nB:z=\r\nw\r\nC\r\n :QUOTED-PRINTABLE;=\r\nD\r\n");
         assert_eq!(lines, ["A;ENCODING=QUOTED-PRINTABLE:xy", "B:z=", "w", "C:QUOTED-PRINTABLE;=", "D"]);
     }
 }

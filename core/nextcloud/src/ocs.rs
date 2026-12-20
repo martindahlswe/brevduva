@@ -21,7 +21,8 @@ pub async fn ocs(l: &Link, method: &str, path: &str, body: Option<&Value>) -> Re
     if !r.ok() {
         let data_msg = j.as_ref().and_then(|j| j["ocs"]["data"]["message"].as_str()).filter(|s| !s.is_empty());
         let meta_msg = j.as_ref().and_then(|j| j["ocs"]["meta"]["message"].as_str()).filter(|s| !s.is_empty());
-        let said = data_msg.or(meta_msg).map(str::to_string).unwrap_or_else(|| format!("Nextcloud answered {}", r.status));
+        let said =
+            data_msg.or(meta_msg).map(str::to_string).unwrap_or_else(|| format!("Nextcloud answered {}", r.status));
         return Err(fail(if [400, 403, 404].contains(&r.status) { r.status } else { 502 }, said));
     }
     Ok(j.map(|j| j["ocs"]["data"].clone()).unwrap_or(Value::Null))
@@ -35,7 +36,8 @@ pub async fn capabilities(l: &Link) -> Option<Value> {
 /// What this Talk can do for a meeting, from the capabilities (NCMail's `talkOptions`).
 pub fn talk_options(caps: Option<&Value>) -> Value {
     let Some(s) = caps.map(|c| &c["capabilities"]["spreed"]).filter(|s| !s.is_null()) else { return Value::Null };
-    let f: Vec<&str> = s["features"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let f: Vec<&str> =
+        s["features"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let c = &s["config"]["conversations"];
     let length = js_number(&c["description-length"]);
     json!({
@@ -66,7 +68,9 @@ pub fn js_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => "null".into(),
-        Value::Array(a) => a.iter().map(|x| if x.is_null() { String::new() } else { js_string(x) }).collect::<Vec<_>>().join(","),
+        Value::Array(a) => {
+            a.iter().map(|x| if x.is_null() { String::new() } else { js_string(x) }).collect::<Vec<_>>().join(",")
+        }
         Value::Object(_) => "[object Object]".into(),
         other => other.to_string(),
     }
@@ -129,7 +133,9 @@ pub fn num(f: f64) -> Value {
 pub async fn address_books(l: &Link) -> Result<Vec<String>, NcError> {
     let home = format!("{}/remote.php/dav/addressbooks/users/{}/", l.base, enc(&l.username));
     let body = r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#;
-    let r = fetch(l, &home, Ask::new("PROPFIND").header("depth", "1").header("content-type", "application/xml").body(body)).await?;
+    let r =
+        fetch(l, &home, Ask::new("PROPFIND").header("depth", "1").header("content-type", "application/xml").body(body))
+            .await?;
     if r.status >= 300 {
         return Err(fail(502, format!("Nextcloud answered {} for the address books", r.status)));
     }
@@ -151,7 +157,10 @@ fn card_url(book: &str, uid: &str) -> Option<String> {
 /// Puts a new contact card into an address book; returns where it went.
 pub async fn put_card(l: &Link, book: &str, uid: &str, vcf: &str) -> Result<String, NcError> {
     let url = card_url(book, uid).ok_or_else(|| fail(500, "Something went wrong on the server"))?;
-    let ask = Ask::new("PUT").header("content-type", "text/vcard; charset=utf-8").header("if-none-match", "*").body(vcf.as_bytes().to_vec());
+    let ask = Ask::new("PUT")
+        .header("content-type", "text/vcard; charset=utf-8")
+        .header("if-none-match", "*")
+        .body(vcf.as_bytes().to_vec());
     let r = fetch(l, &url, ask).await?;
     if !r.ok() {
         return Err(fail(502, format!("Nextcloud refused the contact ({})", r.status)));
@@ -165,17 +174,32 @@ mod tests {
 
     #[test]
     fn talk_links_go_through_index_php() {
-        assert_eq!(talk_link("https://cloud.example.org", "abcd1234"), "https://cloud.example.org/index.php/call/abcd1234");
+        assert_eq!(
+            talk_link("https://cloud.example.org", "abcd1234"),
+            "https://cloud.example.org/index.php/call/abcd1234"
+        );
         assert_eq!(talk_link("https://example.org/nc/", "abcd1234"), "https://example.org/nc/index.php/call/abcd1234");
-        assert_eq!(talk_link("https://example.org/nc/index.php", "abcd1234"), "https://example.org/nc/index.php/call/abcd1234");
+        assert_eq!(
+            talk_link("https://example.org/nc/index.php", "abcd1234"),
+            "https://example.org/nc/index.php/call/abcd1234"
+        );
         let l = Link { base: "https://cloud.example.org".into(), username: "u".into(), password: "p".into() };
-        assert_eq!(meeting_of(&l, &json!({ "token": "abcd1234" }))["url"], "https://cloud.example.org/index.php/call/abcd1234");
+        assert_eq!(
+            meeting_of(&l, &json!({ "token": "abcd1234" }))["url"],
+            "https://cloud.example.org/index.php/call/abcd1234"
+        );
     }
 
     #[test]
     fn a_card_stays_in_its_book() {
         let book = "https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts";
-        assert_eq!(card_url(book, "abc").as_deref(), Some("https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts/abc.vcf"));
-        assert_eq!(card_url(book, "../../x?y#z").as_deref(), Some("https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts/..%2F..%2Fx%3Fy%23z.vcf"));
+        assert_eq!(
+            card_url(book, "abc").as_deref(),
+            Some("https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts/abc.vcf")
+        );
+        assert_eq!(
+            card_url(book, "../../x?y#z").as_deref(),
+            Some("https://nc.example.test/remote.php/dav/addressbooks/users/me/contacts/..%2F..%2Fx%3Fy%23z.vcf")
+        );
     }
 }

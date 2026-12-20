@@ -139,7 +139,8 @@ fn part_value(name: &str, v: &str) -> R<Pv> {
     Ok(Pv::N(n))
 }
 
-const PART_NAMES: [&str; 9] = ["BYSECOND", "BYMINUTE", "BYHOUR", "BYDAY", "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO", "BYMONTH", "BYSETPOS"];
+const PART_NAMES: [&str; 9] =
+    ["BYSECOND", "BYMINUTE", "BYHOUR", "BYDAY", "BYMONTHDAY", "BYYEARDAY", "BYWEEKNO", "BYMONTH", "BYSETPOS"];
 
 impl Recur {
     pub fn freq(freq: &str) -> Recur {
@@ -179,7 +180,8 @@ impl Recur {
                 }
                 "UNTIL" => {
                     let Some(u) = value else { return err("Cannot read properties of undefined (reading 'length')") };
-                    let s = if u.chars().count() > 10 { super::from_ical_date_time(u) } else { super::from_ical_date(u) };
+                    let s =
+                        if u.chars().count() > 10 { super::from_ical_date_time(u) } else { super::from_ical_date(u) };
                     r.until = Some(Time::from_string(&s)?);
                 }
                 "WKST" => match value {
@@ -355,7 +357,10 @@ impl RecurIterator {
             dtstart,
             days: Vec::new(),
             days_index: 0,
-            by_indices: ["BYSECOND", "BYMINUTE", "BYHOUR", "BYDAY", "BYMONTH", "BYWEEKNO", "BYMONTHDAY"].iter().map(|k| (k.to_string(), 0)).collect(),
+            by_indices: ["BYSECOND", "BYMINUTE", "BYHOUR", "BYDAY", "BYMONTH", "BYWEEKNO", "BYMONTHDAY"]
+                .iter()
+                .map(|k| (k.to_string(), 0))
+                .collect(),
             occurrence_number: 0,
             completed: false,
             work: 0,
@@ -440,10 +445,14 @@ impl RecurIterator {
             return Err(err::<()>("BYWEEKNO does not fit to BYMONTHDAY").unwrap_err().into());
         }
         if self.freq() == "MONTHLY" && (has("BYYEARDAY") || has("BYWEEKNO")) {
-            return Err(err::<()>("For MONTHLY recurrences neither BYYEARDAY nor BYWEEKNO may appear").unwrap_err().into());
+            return Err(err::<()>("For MONTHLY recurrences neither BYYEARDAY nor BYWEEKNO may appear")
+                .unwrap_err()
+                .into());
         }
         if self.freq() == "WEEKLY" && (has("BYYEARDAY") || has("BYMONTHDAY")) {
-            return Err(err::<()>("For WEEKLY recurrences neither BYMONTHDAY nor BYYEARDAY may appear").unwrap_err().into());
+            return Err(err::<()>("For WEEKLY recurrences neither BYMONTHDAY nor BYYEARDAY may appear")
+                .unwrap_err()
+                .into());
         }
         if self.freq() != "YEARLY" && has("BYYEARDAY") {
             return Err(err::<()>("BYYEARDAY may only appear in YEARLY rules").unwrap_err().into());
@@ -505,7 +514,8 @@ impl RecurIterator {
                 let mut temp_last: Option<Time> = None;
                 let mut init_last = self.last.clone();
                 let mut dim = days_in_month(self.last.month(), self.last.year());
-                let bydays: Vec<String> = self.bd("BYDAY").map(|v| v.iter().map(Pv::text).collect()).unwrap_or_default();
+                let bydays: Vec<String> =
+                    self.bd("BYDAY").map(|v| v.iter().map(Pv::text).collect()).unwrap_or_default();
                 for bydow in bydays {
                     self.last = init_last.clone();
                     let (pos, dow) = rule_day_of_week(&bydow, 0);
@@ -522,7 +532,9 @@ impl RecurIterator {
                         while dom > dim || dom <= 0 {
                             // ical.js would go on for ever on, say, the fifth Monday of every fourth February
                             if !self.spend(1) {
-                                return Err(err::<()>("This repeat rule takes too long to work out.").unwrap_err().into());
+                                return Err(err::<()>("This repeat rule takes too long to work out.")
+                                    .unwrap_err()
+                                    .into());
                             }
                             self.increment_month();
                             dim = days_in_month(self.last.month(), self.last.year());
@@ -548,7 +560,8 @@ impl RecurIterator {
                 self.last.set_day(1);
                 let (y, m, d) = (self.last.year(), self.last.month(), self.last.day());
                 let rules = self.rule.part("BYMONTHDAY").cloned().unwrap_or_default();
-                let normalized: Vec<i64> = normalize_by_month_day(y, m, &rules).into_iter().filter(|x| *x >= d).collect();
+                let normalized: Vec<i64> =
+                    normalize_by_month_day(y, m, &rules).into_iter().filter(|x| *x >= d).collect();
                 if let Some(first) = normalized.first() {
                     self.last.set_day(*first);
                     set_part(&mut self.by_data, "BYMONTHDAY", normalized.into_iter().map(Pv::N).collect());
@@ -570,7 +583,9 @@ impl RecurIterator {
     fn next_again(&mut self, again: bool) -> R<Option<Time>> {
         let before = self.last.clone();
         let until = self.rule.until.clone();
-        if (self.rule.count != 0 && self.occurrence_number >= self.rule.count) || until.as_ref().is_some_and(|u| self.last.compare(u) > 0) {
+        if (self.rule.count != 0 && self.occurrence_number >= self.rule.count)
+            || until.as_ref().is_some_and(|u| self.last.compare(u) > 0)
+        {
             self.completed = true;
         }
         if self.completed {
@@ -655,7 +670,14 @@ impl RecurIterator {
         }
     }
 
-    fn next_generic(&mut self, rule_type: &str, interval: &str, attr: &str, following: &str, previous: Option<fn(&mut Self) -> i64>) -> i64 {
+    fn next_generic(
+        &mut self,
+        rule_type: &str,
+        interval: &str,
+        attr: &str,
+        following: &str,
+        previous: Option<fn(&mut Self) -> i64>,
+    ) -> i64 {
         let has = self.bd(rule_type).is_some();
         let this_freq = self.freq() == interval;
         let mut end_of_data = 0;
@@ -759,7 +781,14 @@ impl RecurIterator {
         let mut last_day = self.last.day();
         let mut valid = false;
 
-        fn init_month(s: &mut RecurIterator, by_month_day: &mut Vec<i64>, dim: &mut i64, date_idx: &mut usize, last_day: i64, is_init: bool) {
+        fn init_month(
+            s: &mut RecurIterator,
+            by_month_day: &mut Vec<i64>,
+            dim: &mut i64,
+            date_idx: &mut usize,
+            last_day: i64,
+            is_init: bool,
+        ) {
             *dim = days_in_month(s.last.month(), s.last.year());
             let rules = s.bd("BYMONTHDAY").cloned().unwrap_or_default();
             *by_month_day = normalize_by_month_day(s.last.year(), s.last.month(), &rules);
@@ -781,7 +810,11 @@ impl RecurIterator {
         while !valid && months_counter > 0 {
             months_counter -= 1;
             let date = last_day + 1;
-            let next_month = |s: &mut RecurIterator, by_month_day: &mut Vec<i64>, dim: &mut i64, date_idx: &mut usize, last_day: &mut i64| {
+            let next_month = |s: &mut RecurIterator,
+                              by_month_day: &mut Vec<i64>,
+                              dim: &mut i64,
+                              date_idx: &mut usize,
+                              last_day: &mut i64| {
                 *last_day = 0;
                 s.increment_month();
                 *date_idx = 0;
@@ -1046,7 +1079,10 @@ impl RecurIterator {
         let mut t = Time::blank();
         self.days = Vec::new();
         let wkst = self.rule.wkst;
-        let mut parts: Vec<&str> = ["BYDAY", "BYWEEKNO", "BYMONTHDAY", "BYMONTH", "BYYEARDAY"].into_iter().filter(|p| self.rule.part(p).is_some()).collect();
+        let mut parts: Vec<&str> = ["BYDAY", "BYWEEKNO", "BYMONTHDAY", "BYMONTH", "BYYEARDAY"]
+            .into_iter()
+            .filter(|p| self.rule.part(p).is_some())
+            .collect();
         let has = |parts: &Vec<&str>, k: &str| parts.contains(&k);
         if has(&parts, "BYMONTH") && has(&parts, "BYWEEKNO") {
             let mut valid = true;
@@ -1131,7 +1167,9 @@ impl RecurIterator {
                     self.days.push(t.day_of_year());
                 }
             }
-        } else if (count == 1 && has(&parts, "BYWEEKNO")) || (count == 2 && has(&parts, "BYWEEKNO") && has(&parts, "BYMONTHDAY")) {
+        } else if (count == 1 && has(&parts, "BYWEEKNO"))
+            || (count == 2 && has(&parts, "BYWEEKNO") && has(&parts, "BYMONTHDAY"))
+        {
             // nothing (as in ical.js)
         } else if count == 1 && has(&parts, "BYDAY") {
             let d = self.expand_by_day(year);
@@ -1515,14 +1553,20 @@ mod tests {
 
     #[test]
     fn dtstart_is_an_occurrence_when_only_rdates_repeat_it() {
-        assert_eq!(occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\n", 10), ["2026-01-10T09:00:00Z", "2026-01-20T09:00:00Z"]);
+        assert_eq!(
+            occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\n", 10),
+            ["2026-01-10T09:00:00Z", "2026-01-20T09:00:00Z"]
+        );
         // an RDATE on DTSTART is the same occurrence, and one before it still comes first
         assert_eq!(
             occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260105T090000Z,20260110T090000Z\r\n", 10),
             ["2026-01-05T09:00:00Z", "2026-01-10T09:00:00Z"]
         );
         // EXDATE can still leave it out
-        assert_eq!(occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\nEXDATE:20260110T090000Z\r\n", 10), ["2026-01-20T09:00:00Z"]);
+        assert_eq!(
+            occurrences("DTSTART:20260110T090000Z\r\nRDATE:20260120T090000Z\r\nEXDATE:20260110T090000Z\r\n", 10),
+            ["2026-01-20T09:00:00Z"]
+        );
     }
 
     #[test]
@@ -1542,7 +1586,13 @@ mod tests {
         // Monday 5 January 2026: weekly on Mondays, and daily twice
         assert_eq!(
             occurrences("DTSTART:20260105T090000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO\r\nRRULE:FREQ=DAILY;COUNT=2\r\n", 5),
-            ["2026-01-05T09:00:00Z", "2026-01-06T09:00:00Z", "2026-01-12T09:00:00Z", "2026-01-19T09:00:00Z", "2026-01-26T09:00:00Z"]
+            [
+                "2026-01-05T09:00:00Z",
+                "2026-01-06T09:00:00Z",
+                "2026-01-12T09:00:00Z",
+                "2026-01-19T09:00:00Z",
+                "2026-01-26T09:00:00Z"
+            ]
         );
         // the same order the other way round
         assert_eq!(
@@ -1613,8 +1663,14 @@ mod tests {
         // INTERVAL had no upper bound
         assert!(Recur::from_ical("FREQ=DAILY;INTERVAL=99999999999999999").is_err());
         assert!(Recur::from_ical(&format!("FREQ=DAILY;INTERVAL={}", limits::MAX_INTERVAL + 1)).is_err());
-        assert_eq!(Recur::from_ical(&format!("FREQ=DAILY;INTERVAL={}", limits::MAX_INTERVAL)).unwrap().interval, limits::MAX_INTERVAL);
-        assert_eq!(Recur::from_ical("FREQ=DAILY;BYHOUR=+7,23").unwrap().part("BYHOUR"), Some(&vec![Pv::N(7), Pv::N(23)]));
+        assert_eq!(
+            Recur::from_ical(&format!("FREQ=DAILY;INTERVAL={}", limits::MAX_INTERVAL)).unwrap().interval,
+            limits::MAX_INTERVAL
+        );
+        assert_eq!(
+            Recur::from_ical("FREQ=DAILY;BYHOUR=+7,23").unwrap().part("BYHOUR"),
+            Some(&vec![Pv::N(7), Pv::N(23)])
+        );
     }
 
     #[test]
@@ -1622,7 +1678,8 @@ mod tests {
         // the fifth Monday of every fourth February never comes, and setting the rule up looped for ever
         let r = quickly(20, || {
             let rule = Rc::new(Recur::from_ical("FREQ=MONTHLY;INTERVAL=48;BYDAY=5MO").unwrap());
-            RecurIterator::new(rule, Time::new(2025, 2, 1, 9, 0, 0, false, super::super::Zone::Utc)).map(|it| it.completed)
+            RecurIterator::new(rule, Time::new(2025, 2, 1, 9, 0, 0, false, super::super::Zone::Utc))
+                .map(|it| it.completed)
         });
         assert!(r.is_err() || r == Ok(true), "{r:?}");
     }
@@ -1631,7 +1688,8 @@ mod tests {
     fn the_largest_interval_takes_no_time() {
         let n = quickly(20, || {
             let rule = Rc::new(Recur::from_ical(&format!("FREQ=WEEKLY;INTERVAL={}", limits::MAX_INTERVAL)).unwrap());
-            let mut it = RecurIterator::new(rule, Time::new(2025, 2, 1, 9, 0, 0, false, super::super::Zone::Utc)).unwrap();
+            let mut it =
+                RecurIterator::new(rule, Time::new(2025, 2, 1, 9, 0, 0, false, super::super::Zone::Utc)).unwrap();
             (0..10).filter_map(|_| it.next().ok().flatten()).count()
         });
         assert!(n >= 1);

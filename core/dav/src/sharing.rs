@@ -3,7 +3,7 @@
 //! What a calendar allows is in its `{http://calendarserver.org/ns/}allowed-sharing-modes`; a server without these
 //! answers none of it, and nothing here is offered there.
 
-use crate::client::{DavError, Request, Response, fail, multistatus, request, same_origin, Creds};
+use crate::client::{Creds, DavError, Request, Response, fail, multistatus, request, same_origin};
 
 const XML: &str = "application/xml; charset=utf-8";
 
@@ -49,9 +49,16 @@ pub fn sharing_of(body: &str, base: &str) -> Sharing {
     // a published calendar's invite also lists its owner (Nextcloud keeps the public link as a share of the owner's):
     // not someone it's shared with
     let owner = owner_of(base);
-    let Ok(doc) = roxmltree::Document::parse_with_options(body, roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() }) else { return out };
+    let Ok(doc) = roxmltree::Document::parse_with_options(
+        body,
+        roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() },
+    ) else {
+        return out;
+    };
     let named = |n: &roxmltree::Node, name: &str| n.is_element() && n.tag_name().name() == name;
-    let text = |n: roxmltree::Node| n.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect::<String>().trim().to_string();
+    let text = |n: roxmltree::Node| {
+        n.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect::<String>().trim().to_string()
+    };
     // only what came back with 200
     for ps in doc.descendants().filter(|n| named(n, "propstat")) {
         if !ps.children().find(|n| named(n, "status")).map(text).unwrap_or_default().contains(" 200") {
@@ -60,7 +67,8 @@ pub fn sharing_of(body: &str, base: &str) -> Sharing {
         for p in ps.descendants().filter(|n| n.is_element()) {
             match p.tag_name().name() {
                 "allowed-sharing-modes" => {
-                    let kids: Vec<String> = p.children().filter(|n| n.is_element()).map(|n| n.tag_name().name().to_string()).collect();
+                    let kids: Vec<String> =
+                        p.children().filter(|n| n.is_element()).map(|n| n.tag_name().name().to_string()).collect();
                     (out.can_share, out.can_publish) = sharing_modes(&kids);
                 }
                 "publish-url" => {
@@ -73,8 +81,16 @@ pub fn sharing_of(body: &str, base: &str) -> Sharing {
                         if !href.starts_with("principal:") || owner.as_deref() == Some(href.as_str()) {
                             continue;
                         }
-                        let name = u.children().find(|n| named(n, "common-name")).map(text).filter(|s| !s.is_empty()).unwrap_or_else(|| short_name(&href));
-                        let write = u.children().find(|n| named(n, "access")).is_some_and(|a| a.children().any(|n| named(&n, "read-write")));
+                        let name = u
+                            .children()
+                            .find(|n| named(n, "common-name"))
+                            .map(text)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| short_name(&href));
+                        let write = u
+                            .children()
+                            .find(|n| named(n, "access"))
+                            .is_some_and(|a| a.children().any(|n| named(&n, "read-write")));
                         out.sharees.push(Sharee { href, name, write });
                     }
                 }
@@ -104,7 +120,10 @@ pub async fn sharing(c: &Creds, calendar: &str) -> Result<Sharing, DavError> {
     let body = r#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:" xmlns:o="http://owncloud.org/ns" xmlns:cs="http://calendarserver.org/ns/"><d:prop><o:invite/><cs:publish-url/><cs:allowed-sharing-modes/></d:prop></d:propfind>"#;
     let r = xml(c, calendar, "PROPFIND", Some("0"), body.into()).await?;
     if r.status != 207 {
-        return Err(fail(502, format!("The calendar server answered {} when asked how the calendar is shared.", r.status)));
+        return Err(fail(
+            502,
+            format!("The calendar server answered {} when asked how the calendar is shared.", r.status),
+        ));
     }
     Ok(sharing_of(&r.body, &r.url))
 }
@@ -113,7 +132,10 @@ pub async fn sharing(c: &Creds, calendar: &str) -> Result<Sharing, DavError> {
 pub fn valid_sharee(href: &str) -> bool {
     let Some(path) = href.strip_prefix("principal:principals/") else { return false };
     let Some((kind, id)) = path.split_once('/') else { return false };
-    ["users", "groups", "circles"].contains(&kind) && !id.is_empty() && !id.contains('/') && !id.contains(['<', '>', '&', '"'])
+    ["users", "groups", "circles"].contains(&kind)
+        && !id.is_empty()
+        && !id.contains('/')
+        && !id.contains(['<', '>', '&', '"'])
 }
 
 /// Shares a calendar with someone (`write`: may change it), or stops sharing it with them.
@@ -126,7 +148,9 @@ pub async fn share(c: &Creds, calendar: &str, href: &str, write: bool, remove: b
     } else {
         format!("<o:set><d:href>{href}</d:href>{}</o:set>", if write { "<o:read-write/>" } else { "" })
     };
-    let body = format!(r#"<?xml version="1.0" encoding="utf-8"?><o:share xmlns:d="DAV:" xmlns:o="http://owncloud.org/ns">{what}</o:share>"#);
+    let body = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><o:share xmlns:d="DAV:" xmlns:o="http://owncloud.org/ns">{what}</o:share>"#
+    );
     let r = xml(c, calendar, "POST", None, body).await?;
     answered(&r, "share the calendar")
 }
@@ -174,11 +198,18 @@ pub fn principals_in(body: &str, base: &str) -> Vec<Principal> {
         let path = url::Url::parse(&x.href).map(|u| u.path().to_string()).unwrap_or_else(|_| x.href.clone());
         let Some(rel) = path.strip_prefix(&root_path) else { continue };
         let href = format!("principal:{}", crate::client::decode_component(rel.trim_end_matches('/')));
-        if !valid_sharee(&href) || (group != href.starts_with("principal:principals/groups/") && !href.starts_with("principal:principals/circles/")) {
+        if !valid_sharee(&href)
+            || (group != href.starts_with("principal:principals/groups/")
+                && !href.starts_with("principal:principals/circles/"))
+        {
             continue;
         }
         let email = x.prop("email-address").map(|p| p.text.clone()).unwrap_or_default();
-        let name = x.prop("displayname").map(|p| p.text.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| short_name(&href));
+        let name = x
+            .prop("displayname")
+            .map(|p| p.text.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| short_name(&href));
         out.push(Principal { href, name, email, group });
     }
     out.truncate(20);
@@ -238,9 +269,15 @@ mod tests {
         // the same user on another calendar's list is
         let theirs = sharing_of(ANSWER, "https://cloud.example.com/remote.php/dav/calendars/bob/home/");
         assert!(theirs.sharees.iter().any(|s| s.href == "principal:principals/users/me"));
-        assert_eq!(owner_of("https://c.example/remote.php/dav/calendars/anna%40example.com/work/").as_deref(), Some("principal:principals/users/anna@example.com"));
+        assert_eq!(
+            owner_of("https://c.example/remote.php/dav/calendars/anna%40example.com/work/").as_deref(),
+            Some("principal:principals/users/anna@example.com")
+        );
         // a server without sharing: nothing offered
-        let none = sharing_of(r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/c/</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"#, "https://x.example/c/");
+        let none = sharing_of(
+            r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/c/</d:href><d:propstat><d:prop/><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"#,
+            "https://x.example/c/",
+        );
         assert_eq!(none, Sharing::default());
         // another server's address is not taken as the public link
         let other = ANSWER.replace("https://cloud.example.com/remote", "https://evil.example/remote");
@@ -255,7 +292,10 @@ mod tests {
         assert!(!valid_sharee("mailto:bob@example.com"));
         assert!(!valid_sharee("principal:principals/users/bob</d:href><o:read-write/>"));
         assert!(!valid_sharee("principal:principals/system/x"));
-        assert_eq!(dav_root("https://c.example/remote.php/dav/calendars/me/work/").as_deref(), Some("https://c.example/remote.php/dav/"));
+        assert_eq!(
+            dav_root("https://c.example/remote.php/dav/calendars/me/work/").as_deref(),
+            Some("https://c.example/remote.php/dav/")
+        );
         assert_eq!(dav_root("https://c.example/cal/me/"), None);
     }
 
@@ -268,7 +308,10 @@ mod tests {
 </d:multistatus>"#;
         let p = principals_in(body, "https://c.example/remote.php/dav/");
         assert_eq!(p.len(), 2);
-        assert_eq!((p[0].href.as_str(), p[0].email.as_str(), p[0].group), ("principal:principals/users/bob", "bob@example.com", false));
+        assert_eq!(
+            (p[0].href.as_str(), p[0].email.as_str(), p[0].group),
+            ("principal:principals/users/bob", "bob@example.com", false)
+        );
         assert_eq!((p[1].href.as_str(), p[1].group), ("principal:principals/groups/Sales team", true));
     }
 }

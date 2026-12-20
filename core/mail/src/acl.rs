@@ -50,7 +50,8 @@ fn capabilities_in(line: &str) -> Option<Vec<String>> {
 
 /// An argument: an atom-safe string goes as it is, others quoted, and anything with CR, LF or 8-bit text as a literal.
 fn arg(s: &str) -> Vec<u8> {
-    let plain = !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&'+,-./:;<=>?@[]^_`|~".contains(&b));
+    let plain =
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$&'+,-./:;<=>?@[]^_`|~".contains(&b));
     if plain {
         return s.as_bytes().to_vec();
     }
@@ -75,7 +76,8 @@ impl AclSession {
             .await
             .map_err(|e| ImapError::Connect(crate::connect_error(WHAT, &server.host, server.port, &e)))?;
         // without encryption a password only goes to this computer or the local network: the address connected to
-        let plain_ok = server.security != Security::None || tcp.peer_addr().is_ok_and(|a| crate::password_may_go_plain(a.ip()));
+        let plain_ok =
+            server.security != Security::None || tcp.peer_addr().is_ok_and(|a| crate::password_may_go_plain(a.ip()));
         let (mut s, greeting) = match server.security {
             Security::Tls => {
                 let mut s = AclSession::wrap(Box::new(crate::imap::upgrade(tcp, &server.host).await?));
@@ -104,7 +106,8 @@ impl AclSession {
                 (s, g.0)
             }
         };
-        if !crate::imap::signed_in_by_greeting(greeting.to_ascii_uppercase().starts_with("* PREAUTH"), server.security) {
+        if !crate::imap::signed_in_by_greeting(greeting.to_ascii_uppercase().starts_with("* PREAUTH"), server.security)
+        {
             // what may be done before signing in: from the greeting, else (and always after STARTTLS) by asking
             let said = if server.security == Security::Starttls { None } else { capabilities_in(&greeting) };
             let caps = match said {
@@ -119,12 +122,18 @@ impl AclSession {
             s.capabilities = None;
             let mut outcome = Ok(());
             if how == crate::imap::SignIn::Plain {
-                outcome = s.authenticate_plain(&server.username, &server.password, caps.iter().any(|c| c == "SASL-IR")).await?;
+                outcome = s
+                    .authenticate_plain(&server.username, &server.password, caps.iter().any(|c| c == "SASL-IR"))
+                    .await?;
             }
             // LOGIN where the server lists no AUTH=PLAIN, or once when it couldn't parse AUTHENTICATE (a BAD without a code)
             let retry = matches!(&outcome, Err((bad, code, _)) if *bad && code.is_empty() && !caps.iter().any(|c| c == "LOGINDISABLED"));
             if how == crate::imap::SignIn::Login || retry {
-                outcome = s.run_coded(&["LOGIN", &server.username, &server.password]).await?.map(|_| ()).map_err(|(c, t)| (false, c, t));
+                outcome = s
+                    .run_coded(&["LOGIN", &server.username, &server.password])
+                    .await?
+                    .map(|_| ())
+                    .map_err(|(c, t)| (false, c, t));
             }
             if let Err((_, code, text)) = outcome {
                 return Err(crate::imap::login_refused(&code, &text));
@@ -162,12 +171,21 @@ impl AclSession {
 
     /// AUTHENTICATE PLAIN (RFC 4616), in the command itself where the server lists SASL-IR (RFC 4959). A refusal is
     /// (whether it was BAD, its response code, its words).
-    async fn authenticate_plain(&mut self, user: &str, password: &str, at_once: bool) -> Result<Result<(), (bool, String, String)>, ImapError> {
+    async fn authenticate_plain(
+        &mut self,
+        user: &str,
+        password: &str,
+        at_once: bool,
+    ) -> Result<Result<(), (bool, String, String)>, ImapError> {
         use base64::Engine;
         let tag = format!("C{}", self.next_tag);
         self.next_tag += 1;
         let message = base64::engine::general_purpose::STANDARD.encode(crate::imap::plain_message(user, password));
-        let command = if at_once { format!("{tag} AUTHENTICATE PLAIN {message}\r\n") } else { format!("{tag} AUTHENTICATE PLAIN\r\n") };
+        let command = if at_once {
+            format!("{tag} AUTHENTICATE PLAIN {message}\r\n")
+        } else {
+            format!("{tag} AUTHENTICATE PLAIN\r\n")
+        };
         self.send(command.as_bytes()).await?;
         let mut sent = at_once;
         loop {
@@ -183,7 +201,9 @@ impl AclSession {
                 self.note_capabilities(&l.0);
                 return Ok(match outcome_of(rest) {
                     Ok(()) => Ok(()),
-                    Err((code, text)) => Err((rest.get(..3).is_some_and(|w| w.eq_ignore_ascii_case("BAD")), code, text)),
+                    Err((code, text)) => {
+                        Err((rest.get(..3).is_some_and(|w| w.eq_ignore_ascii_case("BAD")), code, text))
+                    }
                 });
             }
             if l.0.to_ascii_uppercase().starts_with("* BYE") {
@@ -210,7 +230,8 @@ impl AclSession {
         if let Some(c) = &self.capabilities {
             return Ok(c.clone());
         }
-        let caps: Vec<String> = self.run(&["CAPABILITY"]).await?.iter().filter_map(|l| capabilities_in(&l.0)).flatten().collect();
+        let caps: Vec<String> =
+            self.run(&["CAPABILITY"]).await?.iter().filter_map(|l| capabilities_in(&l.0)).flatten().collect();
         self.capabilities = Some(caps.clone());
         Ok(caps)
     }
@@ -485,11 +506,16 @@ mod tests {
         use crate::scripted::{scripted, server};
         let port = scripted(vec![("LOGIN", vec!["{tag} NO [ALERT] Please sign in with your web browser first"])]).await;
         let e = AclSession::open(&server(port)).await.err().expect("refused").to_string();
-        assert_eq!(e, "The mail server did not accept the sign-in. It said: Please sign in with your web browser first");
+        assert_eq!(
+            e,
+            "The mail server did not accept the sign-in. It said: Please sign in with your web browser first"
+        );
         let port = scripted(vec![("LOGIN", vec!["{tag} NO [UNAVAILABLE] Try later"])]).await;
         assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Try again later"));
         let port = scripted(vec![("LOGIN", vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."])]).await;
-        assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password"));
+        assert!(
+            AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password")
+        );
     }
 
     /// This connection signs in with AUTHENTICATE PLAIN too where the server lists it, in one go with SASL-IR or
@@ -497,7 +523,14 @@ mod tests {
     #[tokio::test]
     async fn plain_sign_in() {
         use crate::scripted::{scripted_from, server};
-        let port = scripted_from("* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready", vec![("AUTHENTICATE PLAIN AHUAcA==", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"]), ("NOOP", vec!["{tag} OK"])]).await;
+        let port = scripted_from(
+            "* OK [CAPABILITY IMAP4rev1 SASL-IR AUTH=PLAIN] ready",
+            vec![
+                ("AUTHENTICATE PLAIN AHUAcA==", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"]),
+                ("NOOP", vec!["{tag} OK"]),
+            ],
+        )
+        .await;
         let mut a = AclSession::open(&server(port)).await.unwrap();
         assert!(a.run(&["NOOP"]).await.is_ok());
         let port = scripted_from(
@@ -515,7 +548,10 @@ mod tests {
         assert!(a.run(&["NOOP"]).await.is_ok());
         let port = scripted_from(
             "* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN SASL-IR] ready",
-            vec![("AUTHENTICATE PLAIN", vec!["{tag} BAD what?"]), ("LOGIN u p", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"])],
+            vec![
+                ("AUTHENTICATE PLAIN", vec!["{tag} BAD what?"]),
+                ("LOGIN u p", vec!["{tag} OK [CAPABILITY IMAP4rev1] in"]),
+            ],
         )
         .await;
         assert!(AclSession::open(&server(port)).await.is_ok());
@@ -524,7 +560,9 @@ mod tests {
             vec![("AUTHENTICATE PLAIN", vec!["{tag} NO [AUTHENTICATIONFAILED] Authentication failed."])],
         )
         .await;
-        assert!(AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password"));
+        assert!(
+            AclSession::open(&server(port)).await.err().expect("refused").to_string().contains("Check the password")
+        );
     }
 
     /// A server that lists COMPRESS=DEFLATE but refuses it leaves the connection as it was: the next command goes
@@ -570,7 +608,10 @@ mod tests {
         .await;
         let mut a = AclSession::open(&crate::scripted::server(port)).await.unwrap();
         assert_eq!(a.my_rights("Shared/team").await.unwrap().as_deref(), Some("lrswicdkxte"));
-        assert_eq!(a.get_acl("Shared/team").await.unwrap(), vec![("anna".into(), "lrswicdakxte".into()), ("bob".into(), "lrs".into())]);
+        assert_eq!(
+            a.get_acl("Shared/team").await.unwrap(),
+            vec![("anna".into(), "lrswicdakxte".into()), ("bob".into(), "lrs".into())]
+        );
         a.set_acl("Shared/team", "carl", "lrswipte").await.unwrap();
         let port = scripted(vec![
             ("LOGIN", vec!["{tag} OK in"]),

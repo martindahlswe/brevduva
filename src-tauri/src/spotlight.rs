@@ -53,10 +53,10 @@ mod mac {
     use std::time::Duration;
 
     use block2::RcBlock;
+    use brevduva_core::spotlight::{SpotlightBatch, SpotlightItem, BATCH};
     use brevduva_core::Core;
-    use brevduva_core::spotlight::{BATCH, SpotlightBatch, SpotlightItem};
     use objc2::encode::Encode;
-    use objc2::rc::{Allocated, Retained, autoreleasepool};
+    use objc2::rc::{autoreleasepool, Allocated, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
     use objc2::{msg_send, sel};
     use objc2_foundation::{NSArray, NSError, NSString};
@@ -76,7 +76,8 @@ mod mac {
     /// Results opened before the app was set up (a click that started the app): opened once it is.
     static EARLY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    type Continue = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject) -> Bool;
+    type Continue =
+        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject) -> Bool;
 
     /// Puts this app's handling in front of the delegate's (tao's) `application:continueUserActivity:restorationHandler:`,
     /// which AppKit calls for a Spotlight result of this app. Called as soon as the app is built, before it runs, so a
@@ -146,7 +147,13 @@ mod mac {
         }
     }
 
-    unsafe extern "C-unwind" fn continue_activity(this: *mut AnyObject, cmd: Sel, app: *mut AnyObject, activity: *mut AnyObject, handler: *mut AnyObject) -> Bool {
+    unsafe extern "C-unwind" fn continue_activity(
+        this: *mut AnyObject,
+        cmd: Sel,
+        app: *mut AnyObject,
+        activity: *mut AnyObject,
+        handler: *mut AnyObject,
+    ) -> Bool {
         unsafe {
             let Some(found) = activity.as_ref() else { return Bool::NO };
             match spotlight_message(found) {
@@ -239,10 +246,12 @@ mod mac {
                 })?;
             }
             if !b.remove.is_empty() {
-                let ids: Vec<Retained<NSString>> = b.remove.iter().map(|id| NSString::from_str(&super::item_id(id))).collect();
+                let ids: Vec<Retained<NSString>> =
+                    b.remove.iter().map(|id| NSString::from_str(&super::item_id(id))).collect();
                 let ids = NSArray::from_retained_slice(&ids);
                 wait(|done| {
-                    let _: () = msg_send![&*index, deleteSearchableItemsWithIdentifiers: &*ids, completionHandler: done];
+                    let _: () =
+                        msg_send![&*index, deleteSearchableItemsWithIdentifiers: &*ids, completionHandler: done];
                 })?;
             }
             if !b.add.is_empty() {
@@ -282,7 +291,8 @@ mod mac {
             let set: Allocated<AnyObject> = msg_send![set_class, alloc];
             let set: Option<Retained<AnyObject>> = msg_send![set, initWithItemContentType: &*kind];
             let set = set.ok_or("could not make an attribute set")?;
-            let subject = if i.subject.trim().is_empty() { crate::lang::tr("(no subject)") } else { i.subject.as_str() };
+            let subject =
+                if i.subject.trim().is_empty() { crate::lang::tr("(no subject)") } else { i.subject.as_str() };
             let subject = NSString::from_str(subject);
             let _: () = msg_send![&*set, setTitle: &*subject];
             let _: () = msg_send![&*set, setDisplayName: &*subject];
@@ -299,14 +309,16 @@ mod mac {
                 let addrs = NSArray::from_retained_slice(&[NSString::from_str(&i.from_addr)]);
                 let _: () = msg_send![&*set, setAuthorEmailAddresses: &*addrs];
             }
-            let when: Option<Retained<AnyObject>> = msg_send![date_class, dateWithTimeIntervalSince1970: i.date as f64 / 1000.0];
+            let when: Option<Retained<AnyObject>> =
+                msg_send![date_class, dateWithTimeIntervalSince1970: i.date as f64 / 1000.0];
             if let Some(when) = when {
                 let _: () = msg_send![&*set, setContentCreationDate: &*when];
             }
             let id = NSString::from_str(&super::item_id(&i.id));
             let domain = NSString::from_str(&i.account_id);
             let item: Allocated<AnyObject> = msg_send![item_class, alloc];
-            let item: Option<Retained<AnyObject>> = msg_send![item, initWithUniqueIdentifier: &*id, domainIdentifier: &*domain, attributeSet: &*set];
+            let item: Option<Retained<AnyObject>> =
+                msg_send![item, initWithUniqueIdentifier: &*id, domainIdentifier: &*domain, attributeSet: &*set];
             let item = item.ok_or("could not make a searchable item")?;
             let never: Option<Retained<AnyObject>> = msg_send![date_class, distantFuture];
             if let Some(never) = never {
@@ -344,7 +356,8 @@ mod tests {
         };
         objc2::rc::autoreleasepool(|_| {
             let item = unsafe { super::mac::item(&i) }.unwrap();
-            let id: Option<objc2::rc::Retained<objc2_foundation::NSString>> = unsafe { objc2::msg_send![&*item, uniqueIdentifier] };
+            let id: Option<objc2::rc::Retained<objc2_foundation::NSString>> =
+                unsafe { objc2::msg_send![&*item, uniqueIdentifier] };
             assert_eq!(id.unwrap().to_string(), "message:7");
         });
     }
@@ -358,7 +371,13 @@ mod tests {
         use objc2::{msg_send, sel};
         use std::sync::atomic::{AtomicUsize, Ordering};
         static OLD_CALLS: AtomicUsize = AtomicUsize::new(0);
-        unsafe extern "C-unwind" fn old(_: *mut AnyObject, _: Sel, _: *mut AnyObject, _: *mut AnyObject, _: *mut AnyObject) -> Bool {
+        unsafe extern "C-unwind" fn old(
+            _: *mut AnyObject,
+            _: Sel,
+            _: *mut AnyObject,
+            _: *mut AnyObject,
+            _: *mut AnyObject,
+        ) -> Bool {
             OLD_CALLS.fetch_add(1, Ordering::SeqCst);
             Bool::YES
         }
@@ -367,10 +386,22 @@ mod tests {
             let superclass = AnyClass::get(c"NSObject").unwrap();
             let class = objc2::ffi::objc_allocateClassPair(superclass, c"BrevduvaTestDelegate".as_ptr(), 0);
             assert!(!class.is_null());
-            type F = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject, *mut AnyObject) -> Bool;
+            type F = unsafe extern "C-unwind" fn(
+                *mut AnyObject,
+                Sel,
+                *mut AnyObject,
+                *mut AnyObject,
+                *mut AnyObject,
+            ) -> Bool;
             let imp = std::mem::transmute::<F, objc2::runtime::Imp>(old);
             let types = std::ffi::CString::new(format!("{}@:@@@", <Bool as objc2::encode::Encode>::ENCODING)).unwrap();
-            assert!(objc2::ffi::class_addMethod(class, sel!(application:continueUserActivity:restorationHandler:), imp, types.as_ptr()).as_bool());
+            assert!(objc2::ffi::class_addMethod(
+                class,
+                sel!(application:continueUserActivity:restorationHandler:),
+                imp,
+                types.as_ptr()
+            )
+            .as_bool());
             objc2::ffi::objc_registerClassPair(class);
             let class = &*class;
 
@@ -379,19 +410,22 @@ mod tests {
             let none = std::ptr::null_mut::<AnyObject>();
 
             let web = super::mac::activity(Some("NSUserActivityTypeBrowsingWeb"), "message:1");
-            let r: Bool = msg_send![&*delegate, application: none, continueUserActivity: &*web, restorationHandler: none];
+            let r: Bool =
+                msg_send![&*delegate, application: none, continueUserActivity: &*web, restorationHandler: none];
             assert!(r.as_bool());
             assert_eq!(OLD_CALLS.load(Ordering::SeqCst), 1, "another kind of activity goes on to the old handler");
             assert!(super::mac::early().is_empty());
 
             let found = super::mac::activity(None, "message:42");
-            let r: Bool = msg_send![&*delegate, application: none, continueUserActivity: &*found, restorationHandler: none];
+            let r: Bool =
+                msg_send![&*delegate, application: none, continueUserActivity: &*found, restorationHandler: none];
             assert!(r.as_bool());
             assert_eq!(OLD_CALLS.load(Ordering::SeqCst), 1, "a Spotlight result is not passed on");
             assert_eq!(super::mac::early(), vec!["42".to_string()], "held until the app is set up");
 
             let stray = super::mac::activity(None, "event:1");
-            let r: Bool = msg_send![&*delegate, application: none, continueUserActivity: &*stray, restorationHandler: none];
+            let r: Bool =
+                msg_send![&*delegate, application: none, continueUserActivity: &*stray, restorationHandler: none];
             assert!(!r.as_bool());
         });
     }

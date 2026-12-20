@@ -28,8 +28,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::compose::In;
-use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::store::now_ms;
+use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Refusal, blocking, store};
 
 const MARKS: &str = "notify_marks";
@@ -93,7 +93,14 @@ pub struct Quiet {
 
 impl Default for Quiet {
     fn default() -> Quiet {
-        Quiet { on: false, from: "18:00".into(), to: "08:00".into(), days: (0..7).collect(), all_day: vec![0, 6], vips_through: true }
+        Quiet {
+            on: false,
+            from: "18:00".into(),
+            to: "08:00".into(),
+            days: (0..7).collect(),
+            all_day: vec![0, 6],
+            vips_through: true,
+        }
     }
 }
 
@@ -121,7 +128,9 @@ pub fn is_quiet(q: &Quiet, weekday: u8, minute: u16) -> bool {
     match from.cmp(&to) {
         std::cmp::Ordering::Equal => false,
         std::cmp::Ordering::Less => q.days.contains(&weekday) && (from..to).contains(&minute),
-        std::cmp::Ordering::Greater => (minute >= from && q.days.contains(&weekday)) || (minute < to && q.days.contains(&yesterday)),
+        std::cmp::Ordering::Greater => {
+            (minute >= from && q.days.contains(&weekday)) || (minute < to && q.days.contains(&yesterday))
+        }
     }
 }
 
@@ -155,7 +164,10 @@ fn get(c: &rusqlite::Connection, key: &str) -> rusqlite::Result<Option<String>> 
 }
 
 fn put(c: &rusqlite::Connection, key: &str, value: &str) -> rusqlite::Result<()> {
-    c.execute("insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value", params![key, value])?;
+    c.execute(
+        "insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value",
+        params![key, value],
+    )?;
     Ok(())
 }
 
@@ -183,7 +195,8 @@ struct Watched {
 /// week and the minute of the day, for the quiet hours.
 fn notices(c: &mut rusqlite::Connection, now: i64, clock: (u8, u16)) -> rusqlite::Result<Notices> {
     let tx = c.transaction()?;
-    let wanted: bool = tx.query_row("select notify_new_mail from prefs where id = 1", [], |r| r.get(0)).optional()?.unwrap_or(true);
+    let wanted: bool =
+        tx.query_row("select notify_new_mail from prefs where id = 1", [], |r| r.get(0)).optional()?.unwrap_or(true);
     let muted: HashSet<String> = json_of::<Vec<String>>(&tx, MUTED)?.into_iter().collect();
     let vip_only: HashSet<String> = json_of::<Vec<String>>(&tx, VIP_ONLY)?.into_iter().collect();
     let chosen: HashMap<String, bool> = json_of(&tx, FOLDERS)?;
@@ -194,7 +207,11 @@ fn notices(c: &mut rusqlite::Connection, now: i64, clock: (u8, u16)) -> rusqlite
     // with the split inbox, only an Inbox's Important mail is announced; a refused sender's new mail is moved to Junk, never
     // (and not mail whose sender could not be confirmed: its From address is no reason to announce it, senders.rs)
     let important = if crate::screener::split_on(&tx)? {
-        format!("and {} and not {}", crate::screener::tab_sql("m", crate::screener::Tab::Important), crate::messages::UNVERIFIED_SQL)
+        format!(
+            "and {} and not {}",
+            crate::screener::tab_sql("m", crate::screener::Tab::Important),
+            crate::messages::UNVERIFIED_SQL
+        )
     } else {
         String::new()
     };
@@ -282,7 +299,9 @@ fn notices(c: &mut rusqlite::Connection, now: i64, clock: (u8, u16)) -> rusqlite
             )
             .optional()?;
         match unread {
-            Some((folder, account)) if wanted && watched.contains(&folder) && !muted.contains(&account) => still.push(id),
+            Some((folder, account)) if wanted && watched.contains(&folder) && !muted.contains(&account) => {
+                still.push(id)
+            }
             _ => done.push(id),
         }
     }
@@ -398,15 +417,33 @@ impl Core {
                         o.extend(patch);
                     }
                     let q = match serde_json::from_value::<Quiet>(q) {
-                        Ok(q) if minutes(&q.from).is_some() && minutes(&q.to).is_some() && q.days.iter().chain(&q.all_day).all(|d| *d < 7) => q,
-                        _ => return Ok(Err(Error::Refused(Refusal::BadInput, "Quiet hours need times as HH:MM and days from 0 (Sunday) to 6.".into()))),
+                        Ok(q)
+                            if minutes(&q.from).is_some()
+                                && minutes(&q.to).is_some()
+                                && q.days.iter().chain(&q.all_day).all(|d| *d < 7) =>
+                        {
+                            q
+                        }
+                        _ => {
+                            return Ok(Err(Error::Refused(
+                                Refusal::BadInput,
+                                "Quiet hours need times as HH:MM and days from 0 (Sunday) to 6.".into(),
+                            )));
+                        }
                     };
-                    let tidy = |d: &[u8]| d.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+                    let tidy = |d: &[u8]| {
+                        d.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+                    };
                     let q = Quiet { days: tidy(&q.days), all_day: tidy(&q.all_day), ..q };
                     put(c, QUIET, &serde_json::to_string(&q).unwrap_or_default())?;
                 }
                 let tidy = |m: Vec<String>| -> String {
-                    let m: Vec<String> = m.into_iter().filter(|s| !s.is_empty()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+                    let m: Vec<String> = m
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .collect();
                     serde_json::to_string(&m).unwrap_or_default()
                 };
                 if let Some(m) = muted {
@@ -444,7 +481,10 @@ fn read_settings(c: &rusqlite::Connection) -> rusqlite::Result<NotifySettings> {
 }
 
 fn reply_delay(c: &rusqlite::Connection) -> rusqlite::Result<i64> {
-    Ok(get(c, REPLY_DELAY)?.and_then(|s| s.parse().ok()).filter(|d| (0..=60).contains(d)).unwrap_or(DEFAULT_REPLY_DELAY))
+    Ok(get(c, REPLY_DELAY)?
+        .and_then(|s| s.parse().ok())
+        .filter(|d| (0..=60).contains(d))
+        .unwrap_or(DEFAULT_REPLY_DELAY))
 }
 
 /// What a quick reply needs of the message it answers, when its body can't be read (offline): the mirror's headers.
@@ -479,7 +519,12 @@ fn addresses(json: &str) -> Vec<(String, String)> {
 
 /// Whom a quick reply goes to, as the composer's Reply: your own sent mail continues with its To recipients (other
 /// than yourself); other mail goes to every Reply-To address, else to the sender.
-fn reply_targets(a: &Answered, sent_by_me: bool, reply_to: &[(String, String)], mine: &[String]) -> Vec<(String, String)> {
+fn reply_targets(
+    a: &Answered,
+    sent_by_me: bool,
+    reply_to: &[(String, String)],
+    mine: &[String],
+) -> Vec<(String, String)> {
     let sender = || vec![(a.from_name.clone(), a.from_addr.clone())];
     if sent_by_me {
         let mut out: Vec<(String, String)> = Vec::new();
@@ -494,7 +539,15 @@ fn reply_targets(a: &Answered, sent_by_me: bool, reply_to: &[(String, String)], 
     if reply_to.is_empty() {
         return sender();
     }
-    reply_to.iter().map(|(n, addr)| (if n.is_empty() && addr.eq_ignore_ascii_case(&a.from_addr) { a.from_name.clone() } else { n.clone() }, addr.clone())).collect()
+    reply_to
+        .iter()
+        .map(|(n, addr)| {
+            (
+                if n.is_empty() && addr.eq_ignore_ascii_case(&a.from_addr) { a.from_name.clone() } else { n.clone() },
+                addr.clone(),
+            )
+        })
+        .collect()
 }
 
 /// An identity of the account, to answer from, with its signature.
@@ -514,7 +567,13 @@ fn esc(s: &str) -> String {
 /// The reply as the composer would write it: what was typed, the identity's signature under it, then the message quoted
 /// ("On …, Ann wrote:"), as rich text when the message was, as plain text otherwise. `quoted`: the message's sanitised
 /// HTML (rich) or its text (plain), when it could be read. Returns (html, text): one of them.
-fn reply_body(typed: &str, me: &Identity, who: &str, when: &str, quoted: Option<(Option<&str>, &str)>) -> (Option<String>, String) {
+fn reply_body(
+    typed: &str,
+    me: &Identity,
+    who: &str,
+    when: &str,
+    quoted: Option<(Option<&str>, &str)>,
+) -> (Option<String>, String) {
     let rich = quoted.is_none_or(|(html, _)| html.is_some());
     let said = format!("On {when}, {who} wrote:");
     if rich {
@@ -525,7 +584,14 @@ fn reply_body(typed: &str, me: &Identity, who: &str, when: &str, quoted: Option<
         } else {
             String::new()
         };
-        let sig = if sig.is_empty() { String::new() } else { format!("<div data-signature=\"{}\">{sig}</div>", if me.signature_is_html && !me.signature_html.trim().is_empty() { "html" } else { "true" }) };
+        let sig = if sig.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<div data-signature=\"{}\">{sig}</div>",
+                if me.signature_is_html && !me.signature_html.trim().is_empty() { "html" } else { "true" }
+            )
+        };
         let quote = match quoted {
             Some((Some(h), _)) => format!("<p>{}</p><blockquote>{h}</blockquote>", esc(&said)),
             _ => String::new(),
@@ -535,7 +601,15 @@ fn reply_body(typed: &str, me: &Identity, who: &str, when: &str, quoted: Option<
         let sig = if !me.signature_text.trim().is_empty() {
             me.signature_text.trim().to_string()
         } else if !me.signature_html.trim().is_empty() {
-            crate::mail::compose::plain_text(&format!("<div data-signature=\"true\">{}</div>", me.signature_html), &me.signature_html, "").trim().trim_start_matches("--").trim().to_string()
+            crate::mail::compose::plain_text(
+                &format!("<div data-signature=\"true\">{}</div>", me.signature_html),
+                &me.signature_html,
+                "",
+            )
+            .trim()
+            .trim_start_matches("--")
+            .trim()
+            .to_string()
         } else {
             String::new()
         };
@@ -544,7 +618,8 @@ fn reply_body(typed: &str, me: &Identity, who: &str, when: &str, quoted: Option<
             text += &format!("\n\n-- \n{sig}");
         }
         if let Some((_, t)) = quoted {
-            let lines: Vec<String> = t.lines().map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") }).collect();
+            let lines: Vec<String> =
+                t.lines().map(|l| if l.is_empty() { ">".to_string() } else { format!("> {l}") }).collect();
             text += &format!("\n\n{said}\n{}", lines.join("\n"));
         }
         (None, text)
@@ -558,7 +633,10 @@ impl Core {
     pub(crate) async fn announced_folders(&self, account_id: &str) -> Result<Vec<String>, Error> {
         let a = account_id.to_string();
         self.read(move |c| {
-            let wanted: bool = c.query_row("select notify_new_mail from prefs where id = 1", [], |r| r.get(0)).optional()?.unwrap_or(true);
+            let wanted: bool = c
+                .query_row("select notify_new_mail from prefs where id = 1", [], |r| r.get(0))
+                .optional()?
+                .unwrap_or(true);
             let muted: Vec<String> = json_of(c, MUTED)?;
             if !wanted || muted.contains(&a) {
                 return Ok(Vec::new());
@@ -570,7 +648,9 @@ impl Core {
                    and not (special_use = '\\Inbox' and namespace = 'personal')
                    and cast(id as text) in (select value from json_each(?2)) order by id",
             )?
-            .query_map(params![a, serde_json::to_string(&on).unwrap_or_default()], |r| Ok(r.get::<_, i64>(0)?.to_string()))?
+            .query_map(params![a, serde_json::to_string(&on).unwrap_or_default()], |r| {
+                Ok(r.get::<_, i64>(0)?.to_string())
+            })?
             .collect()
         })
         .await
@@ -621,8 +701,15 @@ impl Core {
                 .optional()
             })
             .await?;
-        let Some(mut a) = a else { return Err(Error::Refused(Refusal::NotFound, "That message could not be found.".into())) };
-        let encrypted = || Error::Refused(Refusal::BadInput, "This conversation is encrypted: answer it in Brevduva, so your reply is encrypted too.".into());
+        let Some(mut a) = a else {
+            return Err(Error::Refused(Refusal::NotFound, "That message could not be found.".into()));
+        };
+        let encrypted = || {
+            Error::Refused(
+                Refusal::BadInput,
+                "This conversation is encrypted: answer it in Brevduva, so your reply is encrypted too.".into(),
+            )
+        };
         // the whole message: its Reply-To, where it was delivered, and what to quote; offline, the mirror's headers do
         let mut reply_to: Vec<(String, String)> = Vec::new();
         let mut quoted: Option<(Option<String>, String)> = None;
@@ -632,7 +719,12 @@ impl Core {
                 if !v.security["encryption"].is_null() {
                     return Err(encrypted());
                 }
-                reply_to = v.reply_to.iter().filter(|r| !r.address.is_empty()).map(|r| (r.name.clone(), r.address.clone())).collect();
+                reply_to = v
+                    .reply_to
+                    .iter()
+                    .filter(|r| !r.address.is_empty())
+                    .map(|r| (r.name.clone(), r.address.clone()))
+                    .collect();
                 a.references = v.references.clone();
                 a.message_id = v.message_id.clone().or(a.message_id);
                 a.to.extend(v.delivered_to.iter().map(|d| d.to_lowercase()));
@@ -660,12 +752,19 @@ impl Core {
         // account's default
         let from = a.from_addr.to_lowercase();
         let own = ids.iter().find(|i| i.email == from);
-        let Some(me) = own.or_else(|| ids.iter().find(|i| a.to.contains(&i.email))).or_else(|| ids.iter().find(|i| i.default)).or(ids.first()) else {
+        let Some(me) = own
+            .or_else(|| ids.iter().find(|i| a.to.contains(&i.email)))
+            .or_else(|| ids.iter().find(|i| i.default))
+            .or(ids.first())
+        else {
             return Err(Error::Refused(Refusal::BadInput, "This account has no address to send from.".into()));
         };
         let who = if a.from_name.is_empty() { a.from_addr.clone() } else { a.from_name.clone() };
-        let when = chrono::DateTime::from_timestamp_millis(a.date).map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y at %H:%M").to_string()).unwrap_or_default();
-        let (html, text) = reply_body(&typed, me, &who, &when, quoted.as_ref().map(|(h, t)| (h.as_deref(), t.as_str())));
+        let when = chrono::DateTime::from_timestamp_millis(a.date)
+            .map(|d| d.with_timezone(&chrono::Local).format("%-d %b %Y at %H:%M").to_string())
+            .unwrap_or_default();
+        let (html, text) =
+            reply_body(&typed, me, &who, &when, quoted.as_ref().map(|(h, t)| (h.as_deref(), t.as_str())));
         let targets = reply_targets(&a, own.is_some(), &reply_to, &mine);
         // the composer encrypts a reply by itself when the account says so and every recipient has a key: a reply
         // from a notification, which can't, is answered in the app instead
@@ -680,9 +779,15 @@ impl Core {
         }
         let to: Vec<String> = targets
             .into_iter()
-            .map(|(name, address)| crate::mail::compose::format_recipient(&crate::mail::compose::Recipient { name, address }))
+            .map(|(name, address)| {
+                crate::mail::compose::format_recipient(&crate::mail::compose::Recipient { name, address })
+            })
             .collect();
-        let subject = if a.subject.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("re:")) { a.subject.clone() } else { format!("Re: {}", a.subject) };
+        let subject = if a.subject.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("re:")) {
+            a.subject.clone()
+        } else {
+            format!("Re: {}", a.subject)
+        };
         let mut references = a.references.clone();
         if let Some(m) = &a.message_id
             && !references.contains(m)
@@ -699,7 +804,9 @@ impl Core {
         }
         let sent = self.send(&a.account_id, body).await?;
         // answered: read, and its notification goes with the next check
-        if let Err(e) = self.bulk(json!({ "action": "read", "messageIds": [id], "folderId": a.folder_id.to_string() })).await {
+        if let Err(e) =
+            self.bulk(json!({ "action": "read", "messageIds": [id], "folderId": a.folder_id.to_string() })).await
+        {
             crate::note!("could not mark the answered message read: {e}");
         }
         Ok(sent)
@@ -814,7 +921,10 @@ mod tests {
         core.store.with(|c| mail(c, 3, 10, now, false));
         assert_eq!(core.desktop_notifications().await.unwrap().new[0].id, "3");
         assert!(core.notification_action(json!({ "id": "3", "action": "delete" })).await.is_err());
-        assert!(matches!(core.notification_action(json!({ "id": "99", "action": "read" })).await, Err(Error::Refused(Refusal::NotFound, _))));
+        assert!(matches!(
+            core.notification_action(json!({ "id": "99", "action": "read" })).await,
+            Err(Error::Refused(Refusal::NotFound, _))
+        ));
     }
 
     #[tokio::test]
@@ -829,12 +939,16 @@ mod tests {
         core.desktop_notifications().await.unwrap();
         core.store.with(|c| mail(c, 1, 10, now, false));
         assert_eq!(core.desktop_notifications().await.unwrap().new.len(), 1);
-        core.set_prefs(crate::settings::PrefsPatch { notify_new_mail: Some(false), ..Default::default() }).await.unwrap();
+        core.set_prefs(crate::settings::PrefsPatch { notify_new_mail: Some(false), ..Default::default() })
+            .await
+            .unwrap();
         assert_eq!(core.desktop_notifications().await.unwrap().done, vec!["1"]);
         core.store.with(|c| mail(c, 2, 10, now, false));
         assert!(core.desktop_notifications().await.unwrap().new.is_empty());
         // back on: only mail from then on
-        core.set_prefs(crate::settings::PrefsPatch { notify_new_mail: Some(true), ..Default::default() }).await.unwrap();
+        core.set_prefs(crate::settings::PrefsPatch { notify_new_mail: Some(true), ..Default::default() })
+            .await
+            .unwrap();
         assert!(core.desktop_notifications().await.unwrap().new.is_empty());
         core.store.with(|c| mail(c, 3, 10, now, false));
         assert_eq!(core.desktop_notifications().await.unwrap().new[0].id, "3");
@@ -855,16 +969,19 @@ mod tests {
         core.desktop_notifications().await.unwrap();
         let from = |c: &rusqlite::Connection, id: i64, addr: &str, kind: &str| {
             mail(c, id, 10, now, false);
-            c.execute("update messages set from_addr = ?2, category = ?3 where id = ?1", params![id, addr, kind]).unwrap();
+            c.execute("update messages set from_addr = ?2, category = ?3 where id = ?1", params![id, addr, kind])
+                .unwrap();
         };
         core.store.with(|c| {
-            c.execute("insert into contacts (account_id, email, to_count) values ('a1', 'bo@example.com', 2)", []).unwrap();
+            c.execute("insert into contacts (account_id, email, to_count) values ('a1', 'bo@example.com', 2)", [])
+                .unwrap();
             from(c, 1, "bo@example.com", "people"); // known
             from(c, 2, "new@example.com", "people"); // in the Screener
             from(c, 3, "news@shop.test", "newsletter");
             from(c, 4, "noreply@shop.test", "notification");
             from(c, 5, "old@example.com", "people");
-            c.execute("insert into screener (address, decision, decided_at) values ('old@example.com', 'no', 0)", []).unwrap();
+            c.execute("insert into screener (address, decision, decided_at) values ('old@example.com', 'no', 0)", [])
+                .unwrap();
         });
         // off: everything but a refused sender's mail (on its way to Junk)
         let ids = |n: Notices| n.new.into_iter().map(|m| m.id).collect::<Vec<_>>();
@@ -893,7 +1010,14 @@ mod tests {
 
     #[test]
     fn quiet_hours_by_the_day_they_start_on() {
-        let q = Quiet { on: true, from: "18:00".into(), to: "08:00".into(), days: vec![1, 2, 3, 4, 5], all_day: vec![], vips_through: true };
+        let q = Quiet {
+            on: true,
+            from: "18:00".into(),
+            to: "08:00".into(),
+            days: vec![1, 2, 3, 4, 5],
+            all_day: vec![],
+            vips_through: true,
+        };
         let (sun, mon, fri, sat) = (0, 1, 5, 6);
         let at = |h: u16, m: u16| h * 60 + m;
         // a weekday evening, and on past midnight into the next morning
@@ -919,7 +1043,10 @@ mod tests {
         assert!(!is_quiet(&day, mon, at(13, 30)) && !is_quiet(&day, 2, at(12, 30)));
         assert!(!is_quiet(&Quiet { to: "18:00".into(), ..q.clone() }, mon, at(18, 0)));
         assert!(!is_quiet(&Quiet { on: false, ..weekend }, sat, at(12, 0)));
-        assert_eq!((minutes("8:05"), minutes("23:59"), minutes("24:00"), minutes("12:5"), minutes("ab:cd")), (Some(485), Some(1439), None, None, None));
+        assert_eq!(
+            (minutes("8:05"), minutes("23:59"), minutes("24:00"), minutes("12:5"), minutes("ab:cd")),
+            (Some(485), Some(1439), None, None, None)
+        );
     }
 
     /// The setup's account, synced and counted, with a folder shared with you (12) and another account (a2).
@@ -983,7 +1110,9 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         counted(&core).await;
         assert!(core.announced_folders("a1").await.unwrap().is_empty());
-        core.set_notify_settings(json!({ "folders": { "12": true, "11": false, "10": true, "20": true } })).await.unwrap();
+        core.set_notify_settings(json!({ "folders": { "12": true, "11": false, "10": true, "20": true } }))
+            .await
+            .unwrap();
         assert_eq!(core.announced_folders("a1").await.unwrap(), ["12"]);
         assert!(core.announced_folders("a2").await.unwrap().is_empty());
         core.set_notify_settings(json!({ "mutedAccounts": ["a1"] })).await.unwrap();
@@ -1017,8 +1146,21 @@ mod tests {
         let now = now_ms();
         counted(&core).await;
         core.add_vips(json!({ "addresses": ["vip@example.com"] })).await.unwrap();
-        let s = core.set_notify_settings(json!({ "quiet": { "on": true, "from": "22:00", "to": "07:00", "days": [5, 1, 5] } })).await.unwrap();
-        assert_eq!(s.quiet, Quiet { on: true, from: "22:00".into(), to: "07:00".into(), days: vec![1, 5], all_day: vec![0, 6], vips_through: true });
+        let s = core
+            .set_notify_settings(json!({ "quiet": { "on": true, "from": "22:00", "to": "07:00", "days": [5, 1, 5] } }))
+            .await
+            .unwrap();
+        assert_eq!(
+            s.quiet,
+            Quiet {
+                on: true,
+                from: "22:00".into(),
+                to: "07:00".into(),
+                days: vec![1, 5],
+                all_day: vec![0, 6],
+                vips_through: true
+            }
+        );
         let add = |id: i64, from: &str| {
             core.store.with(|c| {
                 mail(c, id, 10, now, false);
@@ -1044,9 +1186,20 @@ mod tests {
 
     #[test]
     fn a_quick_reply_is_written_as_the_composer_writes_one() {
-        let me = Identity { id: String::new(), email: "me@example.com".into(), default: true, signature_html: "<p>Anna <b>A</b></p>".into(), signature_text: "Anna A".into(), signature_is_html: false };
-        let (html, _) = reply_body("Yes!\n\nSee you", &me, "Bo", "1 May 2026 at 10:00", Some((Some("<p>Lunch?</p>"), "Lunch?")));
-        assert_eq!(html.unwrap(), "<p>Yes!</p><p>See you</p><div data-signature=\"true\"><p>Anna <b>A</b></p></div><p>On 1 May 2026 at 10:00, Bo wrote:</p><blockquote><p>Lunch?</p></blockquote>");
+        let me = Identity {
+            id: String::new(),
+            email: "me@example.com".into(),
+            default: true,
+            signature_html: "<p>Anna <b>A</b></p>".into(),
+            signature_text: "Anna A".into(),
+            signature_is_html: false,
+        };
+        let (html, _) =
+            reply_body("Yes!\n\nSee you", &me, "Bo", "1 May 2026 at 10:00", Some((Some("<p>Lunch?</p>"), "Lunch?")));
+        assert_eq!(
+            html.unwrap(),
+            "<p>Yes!</p><p>See you</p><div data-signature=\"true\"><p>Anna <b>A</b></p></div><p>On 1 May 2026 at 10:00, Bo wrote:</p><blockquote><p>Lunch?</p></blockquote>"
+        );
         // a plain-text message is answered in plain text
         let (html, text) = reply_body("Yes!", &me, "Bo <b>", "1 May", Some((None, "Lunch?\n\nOr not")));
         assert!(html.is_none());
@@ -1061,9 +1214,22 @@ mod tests {
         use crate::accounts::{AccountInput, ServerInput};
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let server = |port: i64| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: "me".into(), password: "pw".into() };
+        let server = |port: i64| ServerInput {
+            host: "127.0.0.1".into(),
+            port,
+            security: "none".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
         let a = core
-            .add_account(AccountInput { name: "Work".into(), sender_name: Some("Me".into()), email: "me@example.com".into(), imap: server(1), smtp: server(1), sync_months: None })
+            .add_account(AccountInput {
+                name: "Work".into(),
+                sender_name: Some("Me".into()),
+                email: "me@example.com".into(),
+                imap: server(1),
+                smtp: server(1),
+                sync_months: None,
+            })
             .await
             .unwrap();
         core.store.with(|c| c.execute("insert into folders (id, account_id, path, name, special_use) values (10, ?1, 'INBOX', 'Inbox', '\\Inbox')", [&a.id]).unwrap());
@@ -1090,7 +1256,8 @@ mod tests {
         let r = core.quick_reply(json!({ "id": "1", "text": "Yes" })).await;
         assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("encrypted")), "{r:?}");
         assert!(waiting_to(&core).await.is_empty());
-        let seen: bool = core.store.with(|c| c.query_row("select seen from messages where id = 1", [], |r| r.get(0)).unwrap());
+        let seen: bool =
+            core.store.with(|c| c.query_row("select seen from messages where id = 1", [], |r| r.get(0)).unwrap());
         assert!(!seen, "a refused reply leaves it unread");
     }
 
@@ -1126,7 +1293,10 @@ mod tests {
         core.import_keys(&account, json!({ "files": [{ "name": "bo.asc", "contentBase64": file }] })).await.unwrap();
         core.store.with(|c| c.execute("update messages set seen = 0 where id = 1", []).unwrap());
         let r = core.quick_reply(json!({ "id": "1", "text": "Again" })).await;
-        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("encrypted automatically")), "{r:?}");
+        assert!(
+            matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("encrypted automatically")),
+            "{r:?}"
+        );
         assert_eq!(waiting_to(&core).await.len(), 2);
     }
 
@@ -1136,9 +1306,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         // a server that isn't there: the message is answered from the mirror's headers, and the reply waits
-        let server = |port: i64| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: "me".into(), password: "pw".into() };
+        let server = |port: i64| ServerInput {
+            host: "127.0.0.1".into(),
+            port,
+            security: "none".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
         let a = core
-            .add_account(AccountInput { name: "Work".into(), sender_name: Some("Me".into()), email: "me@example.com".into(), imap: server(1), smtp: server(1), sync_months: None })
+            .add_account(AccountInput {
+                name: "Work".into(),
+                sender_name: Some("Me".into()),
+                email: "me@example.com".into(),
+                imap: server(1),
+                smtp: server(1),
+                sync_months: None,
+            })
             .await
             .unwrap();
         core.store.with(|c| {
@@ -1154,16 +1337,21 @@ mod tests {
         core.set_notify_settings(json!({ "replyDelay": 30 })).await.unwrap();
         assert!(core.set_notify_settings(json!({ "replyDelay": 61 })).await.is_err());
         assert!(core.quick_reply(json!({ "id": "1", "text": "  " })).await.is_err());
-        assert!(matches!(core.quick_reply(json!({ "id": "9", "text": "Yes" })).await, Err(Error::Refused(Refusal::NotFound, _))));
+        assert!(matches!(
+            core.quick_reply(json!({ "id": "9", "text": "Yes" })).await,
+            Err(Error::Refused(Refusal::NotFound, _))
+        ));
         let r = core.quick_reply(json!({ "id": "1", "text": "Yes, at noon" })).await.unwrap();
         assert_eq!(r["queued"], true);
         let waiting = core.outbox().await.unwrap();
         let w = serde_json::to_value(&waiting).unwrap();
         assert_eq!(w[0]["subject"], "Re: Lunch?");
         assert!(w[0]["to"].to_string().contains("bo@example.com"), "{w}");
-        let wait = chrono::DateTime::parse_from_rfc3339(w[0]["sendAt"].as_str().unwrap()).unwrap().timestamp_millis() - now_ms();
+        let wait = chrono::DateTime::parse_from_rfc3339(w[0]["sendAt"].as_str().unwrap()).unwrap().timestamp_millis()
+            - now_ms();
         assert!((20_000..=31_000).contains(&wait), "{wait}");
-        let seen: bool = core.store.with(|c| c.query_row("select seen from messages where id = 1", [], |r| r.get(0)).unwrap());
+        let seen: bool =
+            core.store.with(|c| c.query_row("select seen from messages where id = 1", [], |r| r.get(0)).unwrap());
         assert!(seen);
     }
 }

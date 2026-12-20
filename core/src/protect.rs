@@ -8,7 +8,9 @@ use std::pin::Pin;
 use serde_json::{Value, json};
 
 use crate::secure::mime::{self, Header, SignedPart};
-use crate::secure::types::{EncryptionInfo, EncryptionStatus, Protocol, SecurityInfo, SignatureInfo, SignatureStatus, StoredKey, addr_of};
+use crate::secure::types::{
+    EncryptionInfo, EncryptionStatus, Protocol, SecurityInfo, SignatureInfo, SignatureStatus, StoredKey, addr_of,
+};
 use crate::secure::{pgp, smime};
 use crate::{Core, Error, Refusal};
 
@@ -59,7 +61,8 @@ fn join(outer: &[Header], part: &[u8]) -> (Vec<u8>, bool) {
     let named = |hs: &[Header], n: &str| hs.iter().any(|h| h.name.eq_ignore_ascii_case(n));
     let protected = PROTECTED.iter().any(|n| named(&inner, n));
     if !protected {
-        let mut out = mime::latin1_bytes(&(outer.iter().map(|h| h.raw.as_str()).collect::<Vec<_>>().join("\r\n") + "\r\n"));
+        let mut out =
+            mime::latin1_bytes(&(outer.iter().map(|h| h.raw.as_str()).collect::<Vec<_>>().join("\r\n") + "\r\n"));
         out.extend_from_slice(part);
         return (out, false);
     }
@@ -75,7 +78,8 @@ fn join(outer: &[Header], part: &[u8]) -> (Vec<u8>, bool) {
 
 /// The content headers and the body again, as one entity (for S/MIME's application/pkcs7-mime).
 fn content_entity(hs: &[Header], body: &[u8]) -> Vec<u8> {
-    let head: Vec<&str> = hs.iter().filter(|h| h.name.to_lowercase().starts_with("content-")).map(|h| h.raw.as_str()).collect();
+    let head: Vec<&str> =
+        hs.iter().filter(|h| h.name.to_lowercase().starts_with("content-")).map(|h| h.raw.as_str()).collect();
     let mut out = mime::latin1_bytes(&(head.join("\r\n") + "\r\n\r\n"));
     out.extend_from_slice(body);
     out
@@ -96,7 +100,11 @@ type Opened<'a> = Pin<Box<dyn Future<Output = Result<(Vec<u8>, SecurityInfo), Er
 
 impl Core {
     /// The encryption key for every recipient, or a 400 that names all recipients without one.
-    pub(crate) async fn recipient_keys(&self, recipients: &[String], protocol: Protocol) -> Result<Vec<StoredKey>, Error> {
+    pub(crate) async fn recipient_keys(
+        &self,
+        recipients: &[String],
+        protocol: Protocol,
+    ) -> Result<Vec<StoredKey>, Error> {
         let mut found = Vec::new();
         let mut missing: Vec<String> = Vec::new();
         let mut seen: Vec<String> = Vec::new();
@@ -122,7 +130,13 @@ impl Core {
     }
 
     /// Signs and/or encrypts a finished message. Signing happens first, so what gets encrypted is the signed message.
-    pub(crate) async fn protect_message(&self, raw: &[u8], from: &str, recipients: &[String], req: SecurityRequest) -> Result<Vec<u8>, Error> {
+    pub(crate) async fn protect_message(
+        &self,
+        raw: &[u8],
+        from: &str,
+        recipients: &[String],
+        req: SecurityRequest,
+    ) -> Result<Vec<u8>, Error> {
         if !req.sign && !req.encrypt {
             return Ok(raw.to_vec());
         }
@@ -153,25 +167,33 @@ impl Core {
                 let bytes = mime::trim_trailing_crlf(&entity).to_vec();
                 msg = if protocol == Protocol::Pgp {
                     let sig = pgp::pgp_sign(&bytes, &own).map_err(failed)?;
-                    mime::assemble_signed(&outer, &entity, SignedPart {
-                        protocol: "application/pgp-signature",
-                        micalg: "pgp-sha256",
-                        sig_type: "application/pgp-signature",
-                        sig_name: "signature.asc",
-                        signature: sig.as_bytes(),
-                        base64: false,
-                    })
+                    mime::assemble_signed(
+                        &outer,
+                        &entity,
+                        SignedPart {
+                            protocol: "application/pgp-signature",
+                            micalg: "pgp-sha256",
+                            sig_type: "application/pgp-signature",
+                            sig_name: "signature.asc",
+                            signature: sig.as_bytes(),
+                            base64: false,
+                        },
+                    )
                 } else {
                     let sig = smime::smime_sign(&bytes, &own).map_err(failed)?;
                     let micalg = smime::smime_micalg(&own).map_err(failed)?;
-                    mime::assemble_signed(&outer, &entity, SignedPart {
-                        protocol: "application/pkcs7-signature",
-                        micalg,
-                        sig_type: "application/pkcs7-signature",
-                        sig_name: "smime.p7s",
-                        signature: &sig,
-                        base64: true,
-                    })
+                    mime::assemble_signed(
+                        &outer,
+                        &entity,
+                        SignedPart {
+                            protocol: "application/pkcs7-signature",
+                            micalg,
+                            sig_type: "application/pkcs7-signature",
+                            sig_name: "smime.p7s",
+                            signature: &sig,
+                            base64: true,
+                        },
+                    )
                 };
                 (outer, entity) = mime::entity_of(&msg);
             }
@@ -189,15 +211,26 @@ impl Core {
 
     /// A draft of a message marked for encryption, encrypted to the sender's own key only, so the copy on the mail
     /// server is not readable there. None when the sender has no own key to decrypt it with again.
-    pub(crate) async fn encrypt_draft(&self, raw: &[u8], from: &str, protocol: Protocol) -> Result<Option<Vec<u8>>, Error> {
+    pub(crate) async fn encrypt_draft(
+        &self,
+        raw: &[u8],
+        from: &str,
+        protocol: Protocol,
+    ) -> Result<Option<Vec<u8>>, Error> {
         let Some(me) = self.own_encryption_key(&addr_of(from), protocol).await? else { return Ok(None) };
         let raw = raw.to_vec();
         crate::blocking(move || -> Result<Option<Vec<u8>>, Error> {
             let (outer, entity) = mime::entity_of(&raw);
             Ok(Some(if protocol == Protocol::Pgp {
-                mime::assemble_pgp_encrypted(&outer, &pgp::pgp_encrypt(&entity, std::slice::from_ref(&me)).map_err(failed)?)
+                mime::assemble_pgp_encrypted(
+                    &outer,
+                    &pgp::pgp_encrypt(&entity, std::slice::from_ref(&me)).map_err(failed)?,
+                )
             } else {
-                mime::assemble_smime_enveloped(&outer, &smime::smime_encrypt(&entity, std::slice::from_ref(&me)).map_err(failed)?)
+                mime::assemble_smime_enveloped(
+                    &outer,
+                    &smime::smime_encrypt(&entity, std::slice::from_ref(&me)).map_err(failed)?,
+                )
             }))
         })
         .await?
@@ -225,13 +258,19 @@ impl Core {
         Box::pin(async move {
             let (head, body) = mime::split_message(&raw);
             let hs = mime::parse_headers(&head);
-            let Some(kind) = mime::secure_kind_of(mime::header_value(&hs, "content-type")) else { return Ok((raw, SecurityInfo::default())) };
+            let Some(kind) = mime::secure_kind_of(mime::header_value(&hs, "content-type")) else {
+                return Ok((raw, SecurityInfo::default()));
+            };
             if depth > 2 {
                 return Ok((raw, SecurityInfo::default()));
             }
             let body = body.to_vec();
-            let outer: Vec<Header> = hs.iter().filter(|h| !h.name.to_lowercase().starts_with("content-")).cloned().collect();
-            let from = sender.unwrap_or_else(|| from_address(mime::header_value(&hs, "from").unwrap_or(""))).trim().to_lowercase();
+            let outer: Vec<Header> =
+                hs.iter().filter(|h| !h.name.to_lowercase().starts_with("content-")).cloned().collect();
+            let from = sender
+                .unwrap_or_else(|| from_address(mime::header_value(&hs, "from").unwrap_or("")))
+                .trim()
+                .to_lowercase();
             let (_, params) = mime::parse_content_type(mime::header_value(&hs, "content-type"));
             let boundary = mime::param(&params, "boundary").unwrap_or("").to_string();
             let r: Result<(Vec<u8>, SecurityInfo), String> = async {
@@ -353,11 +392,25 @@ impl Core {
                 Ok(x) => Ok(x),
                 Err(e) => {
                     let protocol = if kind.starts_with("pgp") { Protocol::Pgp } else { Protocol::Smime };
-                    let msg = format!("This {} message could not be processed ({e}).", if protocol == Protocol::Pgp { "PGP" } else { "S/MIME" });
+                    let msg = format!(
+                        "This {} message could not be processed ({e}).",
+                        if protocol == Protocol::Pgp { "PGP" } else { "S/MIME" }
+                    );
                     let sec = if kind.contains("encrypted") {
-                        SecurityInfo { encryption: Some(EncryptionInfo { protocol, status: EncryptionStatus::Failed, message: msg, authenticated: None }), ..Default::default() }
+                        SecurityInfo {
+                            encryption: Some(EncryptionInfo {
+                                protocol,
+                                status: EncryptionStatus::Failed,
+                                message: msg,
+                                authenticated: None,
+                            }),
+                            ..Default::default()
+                        }
                     } else {
-                        SecurityInfo { signature: Some(SignatureInfo::new(protocol, SignatureStatus::Invalid, msg)), ..Default::default() }
+                        SecurityInfo {
+                            signature: Some(SignatureInfo::new(protocol, SignatureStatus::Invalid, msg)),
+                            ..Default::default()
+                        }
                     };
                     Ok((raw, sec))
                 }
@@ -377,15 +430,22 @@ impl Core {
         };
         // the verdict is worked out again here: only a correct signature that nothing vouches for yet can be trusted
         if sig.status != SignatureStatus::Untrusted {
-            return Err(bad("Only a correct signature from a certificate you do not trust yet can be kept here".into()));
+            return Err(
+                bad("Only a correct signature from a certificate you do not trust yet can be kept here".into()),
+            );
         }
         let from = addr_of(&m.from_addr);
         let data = sig.signer_data.clone().unwrap_or_default().into_bytes();
-        let r = crate::blocking(move || smime::parse_smime(&[smime::SmimeFile { name: "signature", data: &data }], None)).await?;
+        let r =
+            crate::blocking(move || smime::parse_smime(&[smime::SmimeFile { name: "signature", data: &data }], None))
+                .await?;
         let Some(mut key) = r.keys.into_iter().next() else {
             return Err(bad(r.errors.into_iter().next().unwrap_or_else(|| "Could not read the certificate".into())));
         };
-        if Some(&key.fingerprint) != sig.signer.as_ref().map(|s| &s.fingerprint) || from.is_empty() || !key.emails.contains(&from) {
+        if Some(&key.fingerprint) != sig.signer.as_ref().map(|s| &s.fingerprint)
+            || from.is_empty()
+            || !key.emails.contains(&from)
+        {
             return Err(bad("The certificate does not belong to the sender of this message".into()));
         }
         key.emails = vec![from];
@@ -411,7 +471,8 @@ mod tests {
 
     #[test]
     fn a_part_with_its_own_headers_wins_over_the_outer_ones() {
-        let outer = headers("From: Ann <ann@example.net>\r\nTo: bob@example.net\r\nSubject: ...\r\nX-Mailer: m\r\n\r\n");
+        let outer =
+            headers("From: Ann <ann@example.net>\r\nTo: bob@example.net\r\nSubject: ...\r\nX-Mailer: m\r\n\r\n");
         let part = b"Content-Type: text/plain; protected-headers=\"v1\"\r\nSubject: Quarterly figures\r\nFrom: Eve <eve@example.org>\r\nTo: Bob <bob@example.net>\r\nHP-Outer: Subject: ...\r\n\r\nhello\r\n";
         let (joined, protected) = join(&outer, part);
         assert!(protected);
@@ -429,10 +490,16 @@ mod tests {
     fn a_part_with_content_headers_only_is_joined_as_before() {
         let outer = headers("From: ann@example.net\r\nSubject: Lunch\r\n\r\n");
         let part = b"Content-Type: text/plain\r\n\r\nhello\r\n";
-        assert_eq!(join(&outer, part), (b"From: ann@example.net\r\nSubject: Lunch\r\nContent-Type: text/plain\r\n\r\nhello\r\n".to_vec(), false));
+        assert_eq!(
+            join(&outer, part),
+            (b"From: ann@example.net\r\nSubject: Lunch\r\nContent-Type: text/plain\r\n\r\nhello\r\n".to_vec(), false)
+        );
         // no headers at all: the body's first lines are not mistaken for any
         let part = b"\r\nSubject: not a header\r\n";
-        assert_eq!(join(&outer, part), (b"From: ann@example.net\r\nSubject: Lunch\r\n\r\nSubject: not a header\r\n".to_vec(), false));
+        assert_eq!(
+            join(&outer, part),
+            (b"From: ann@example.net\r\nSubject: Lunch\r\n\r\nSubject: not a header\r\n".to_vec(), false)
+        );
     }
 
     /// Thunderbird and others encrypt the real Subject and send "..." outside: the opened message has the real one.
@@ -440,9 +507,22 @@ mod tests {
     async fn an_encrypted_message_shows_its_protected_subject() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let server = |h: &str| ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
+        let server = |h: &str| ServerInput {
+            host: h.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
         let account = core
-            .add_account(AccountInput { name: "Work".into(), sender_name: None, email: "me@example.com".into(), imap: server("imap.example.com"), smtp: server("smtp.example.com"), sync_months: None })
+            .add_account(AccountInput {
+                name: "Work".into(),
+                sender_name: None,
+                email: "me@example.com".into(),
+                imap: server("imap.example.com"),
+                smtp: server("smtp.example.com"),
+                sync_months: None,
+            })
             .await
             .unwrap()
             .id;
@@ -452,7 +532,9 @@ mod tests {
                      To: Me <me@example.com>, Carol <carol@example.net>\r\nDate: Tue, 02 May 2024 09:00:00 +0000\r\n\r\n\
                      --in\r\nContent-Type: text/plain\r\n\r\nhello\r\n--in--\r\n";
         let armored = pgp::pgp_encrypt(inner.as_bytes(), &[me.key.stored("me")]).unwrap();
-        let outer = headers("From: Ann <ann@example.net>\r\nTo: Me <me@example.com>\r\nDate: Mon, 01 May 2024 10:00:00 +0000\r\nSubject: ...\r\nMIME-Version: 1.0\r\n\r\n");
+        let outer = headers(
+            "From: Ann <ann@example.net>\r\nTo: Me <me@example.com>\r\nDate: Mon, 01 May 2024 10:00:00 +0000\r\nSubject: ...\r\nMIME-Version: 1.0\r\n\r\n",
+        );
         let raw = mime::assemble_pgp_encrypted(&outer, &armored);
         let (shown, sec) = core.inspect_secure(raw, 0, None).await.unwrap();
         assert_eq!(sec.encryption.as_ref().map(|e| e.status), Some(EncryptionStatus::Decrypted));

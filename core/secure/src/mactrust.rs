@@ -13,7 +13,10 @@ use security_framework_sys::certificate::kSecPolicyAppleSMIME;
 
 unsafe extern "C" {
     // Security.framework (macOS 10.9+); security-framework doesn't wrap it. Properties may be null.
-    fn SecPolicyCreateWithProperties(policy_identifier: CFStringRef, properties: *const std::ffi::c_void) -> SecPolicyRef;
+    fn SecPolicyCreateWithProperties(
+        policy_identifier: CFStringRef,
+        properties: *const std::ffi::c_void,
+    ) -> SecPolicyRef;
 }
 
 /// Seconds from 1970 to 2001, where Core Foundation counts from.
@@ -37,7 +40,10 @@ pub fn smime_trusted(signer: &[u8], pool: &[&[u8]], at_ms: i64, anchors: Option<
     };
     // revocation as far as macOS already knows it (answers it has kept, its own lists), never asked over the network:
     // a certificate it knows to be revoked fails
-    let revocation = SecPolicy::create_revocation(RevocationPolicy::USE_ANY_METHOD_AVAILABLE | RevocationPolicy::NETWORK_ACCESS_DISABLED).ok()?;
+    let revocation = SecPolicy::create_revocation(
+        RevocationPolicy::USE_ANY_METHOD_AVAILABLE | RevocationPolicy::NETWORK_ACCESS_DISABLED,
+    )
+    .ok()?;
     let mut trust = SecTrust::create_with_certificates(&certs, &[policy, revocation]).ok()?;
     trust.set_network_fetch_allowed(false).ok()?;
     trust.set_trust_verify_date(&CFDate::new(at_ms as f64 / 1000.0 - CF_EPOCH)).ok()?;

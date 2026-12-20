@@ -115,11 +115,8 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
         return Err(BadDomain);
     }
     crate::tls::use_ring();
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(FETCH_TIMEOUT)
-        .build()
-        .ok();
+    let client =
+        reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(FETCH_TIMEOUT).build().ok();
     // 1) the domain's own file
     if let Some(client) = &client {
         for (url, from) in [
@@ -129,7 +126,9 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
             ),
             (format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"), domain.clone()),
         ] {
-            if let Some(found) = fetch_xml(client, &url, None, "<clientconfig").await.and_then(|x| parse_autoconfig(&x, &domain)) {
+            if let Some(found) =
+                fetch_xml(client, &url, None, "<clientconfig").await.and_then(|x| parse_autoconfig(&x, &domain))
+            {
                 return Ok(Some(found.with(Source::Autoconfig, from)));
             }
         }
@@ -143,7 +142,10 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
             && provider != domain
             && let Some(found) = ispdb_lookup(client, &provider, &domain).await
         {
-            return Ok(Some(found.with(Source::Ispdb, format!("Thunderbird's list of mail providers ({provider}, which takes mail for {domain})"))));
+            return Ok(Some(found.with(
+                Source::Ispdb,
+                format!("Thunderbird's list of mail providers ({provider}, which takes mail for {domain})"),
+            )));
         }
     }
     // 3) DNS. A domain whose records say it offers no mail service ("." targets) is not guessed at below.
@@ -172,7 +174,10 @@ pub async fn discover(domain: &str, email: Option<&str>, ispdb: bool) -> Result<
 /// The autodiscover addresses tried first, in the specification's order: on the domain itself, then on
 /// autodiscover.<domain>.
 pub fn autodiscover_urls(domain: &str) -> [String; 2] {
-    [format!("https://{domain}/autodiscover/autodiscover.xml"), format!("https://autodiscover.{domain}/autodiscover/autodiscover.xml")]
+    [
+        format!("https://{domain}/autodiscover/autodiscover.xml"),
+        format!("https://autodiscover.{domain}/autodiscover/autodiscover.xml"),
+    ]
 }
 
 /// Where a plain-http autodiscover answer redirects to, when that is somewhere usable: an https address on a public
@@ -194,7 +199,11 @@ async fn http_redirect(client: &reqwest::Client, url: &str) -> Option<url::Url> 
 
 /// The autodiscover address an `_autodiscover._tcp` SRV record names.
 pub fn autodiscover_srv_url(host: &str, port: u16) -> String {
-    if port == 443 { format!("https://{host}/autodiscover/autodiscover.xml") } else { format!("https://{host}:{port}/autodiscover/autodiscover.xml") }
+    if port == 443 {
+        format!("https://{host}/autodiscover/autodiscover.xml")
+    } else {
+        format!("https://{host}:{port}/autodiscover/autodiscover.xml")
+    }
 }
 
 /// Where an autodiscover answer came from counts as the domain's own when it is the domain or within it; a host
@@ -207,7 +216,9 @@ fn autodiscover_source(host: &str, domain: &str, protected: bool) -> Source {
 /// Windows domain): the two https addresses, then the plain-http redirect, then the SRV record.
 async fn autodiscover(client: &reqwest::Client, domain: &str, email: &str) -> Option<Discovery> {
     let body = autodiscover_request(email);
-    let ask = async |url: &str| fetch_xml(client, url, Some(&body), "<autodiscover").await.and_then(|x| parse_autodiscover(&x, email));
+    let ask = async |url: &str| {
+        fetch_xml(client, url, Some(&body), "<autodiscover").await.and_then(|x| parse_autodiscover(&x, email))
+    };
     for url in autodiscover_urls(domain) {
         if let Some(found) = ask(&url).await {
             let host = url::Url::parse(&url).ok()?.host_str()?.to_string();
@@ -218,7 +229,10 @@ async fn autodiscover(client: &reqwest::Client, domain: &str, email: &str) -> Op
     let redirect = http_redirect(client, &format!("http://autodiscover.{domain}/autodiscover/autodiscover.xml")).await;
     let srv = async {
         let resolver = hickory_resolver::Resolver::builder_tokio().ok()?.build().ok()?;
-        let found = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(format!("_autodiscover._tcp.{domain}."))).await.ok()?.ok()?;
+        let found = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(format!("_autodiscover._tcp.{domain}.")))
+            .await
+            .ok()?
+            .ok()?;
         match pick_srv(&srv_answers(&found)) {
             SrvAnswer::At(host, port) => Some(autodiscover_srv_url(&host, port)),
             _ => None,
@@ -257,13 +271,27 @@ async fn mx_provider(domain: &str) -> Option<String> {
 /// The SRV records of an answer as (priority, weight, port, target), leaving out any other kind (a CNAME on the way).
 fn srv_answers(found: &hickory_resolver::lookup::Lookup) -> Vec<(u16, u16, u16, String)> {
     use hickory_resolver::proto::rr::RData;
-    found.answers().iter().filter_map(|r| match &r.data { RData::SRV(s) => Some((s.priority, s.weight, s.port, s.target.to_utf8())), _ => None }).collect()
+    found
+        .answers()
+        .iter()
+        .filter_map(|r| match &r.data {
+            RData::SRV(s) => Some((s.priority, s.weight, s.port, s.target.to_utf8())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The most preferred (lowest preference number) MX host of an answer, without its final dot, in lower case.
 fn preferred_mx(found: &hickory_resolver::lookup::Lookup) -> Option<String> {
     use hickory_resolver::proto::rr::RData;
-    let mx = found.answers().iter().filter_map(|r| match &r.data { RData::MX(m) => Some(m), _ => None }).min_by_key(|m| m.preference)?;
+    let mx = found
+        .answers()
+        .iter()
+        .filter_map(|r| match &r.data {
+            RData::MX(m) => Some(m),
+            _ => None,
+        })
+        .min_by_key(|m| m.preference)?;
     Some(mx.exchange.to_utf8().trim_end_matches('.').to_lowercase())
 }
 
@@ -275,7 +303,13 @@ pub fn base_domain(host: &str) -> String {
     if n <= 2 {
         return host.to_string();
     }
-    let take = if labels[n - 1].len() == 2 && ["co", "com", "net", "org", "ac", "gov", "edu", "ne", "or"].contains(&labels[n - 2]) { 3 } else { 2 };
+    let take = if labels[n - 1].len() == 2
+        && ["co", "com", "net", "org", "ac", "gov", "edu", "ne", "or"].contains(&labels[n - 2])
+    {
+        3
+    } else {
+        2
+    };
     labels[n - take.min(n)..].join(".")
 }
 
@@ -291,7 +325,15 @@ pub struct Servers {
 
 impl Servers {
     fn with(self, source: Source, from: String) -> Discovery {
-        Discovery { source, from, imap: self.imap, smtp: self.smtp, sieve: self.sieve, username: self.username, name: self.name }
+        Discovery {
+            source,
+            from,
+            imap: self.imap,
+            smtp: self.smtp,
+            sieve: self.sieve,
+            username: self.username,
+            name: self.name,
+        }
     }
 }
 
@@ -482,7 +524,11 @@ pub fn parse_autodiscover(xml: &str, email: &str) -> Option<Servers> {
         imap,
         smtp,
         sieve: None,
-        username: if !login.is_empty() && login.eq_ignore_ascii_case(local) { Username::Local } else { Username::Email },
+        username: if !login.is_empty() && login.eq_ignore_ascii_case(local) {
+            Username::Local
+        } else {
+            Username::Email
+        },
         name: (!name.is_empty()).then_some(name),
     })
 }
@@ -531,9 +577,18 @@ pub async fn answers(f: &Found, hello: &str) -> bool {
 async fn guess(domain: &str) -> Option<Servers> {
     let (imap, smtp) = guesses(domain);
     use futures_util::future::join_all;
-    let (imap_ok, smtp_ok) = tokio::join!(join_all(imap.iter().map(|f| answers(f, "* OK"))), join_all(smtp.iter().map(|f| answers(f, "220"))));
+    let (imap_ok, smtp_ok) = tokio::join!(
+        join_all(imap.iter().map(|f| answers(f, "* OK"))),
+        join_all(smtp.iter().map(|f| answers(f, "220")))
+    );
     let pick = |all: Vec<Found>, ok: Vec<bool>| all.into_iter().zip(ok).find(|(_, ok)| *ok).map(|(f, _)| f);
-    Some(Servers { imap: pick(imap, imap_ok)?, smtp: pick(smtp, smtp_ok)?, sieve: None, username: Username::Email, name: None })
+    Some(Servers {
+        imap: pick(imap, imap_ok)?,
+        smtp: pick(smtp, smtp_ok)?,
+        sieve: None,
+        username: Username::Email,
+        name: None,
+    })
 }
 
 /// Whether a server named in the DNS records of `domain` is the domain itself or under it (imap.example.com for
@@ -570,7 +625,8 @@ pub fn srv_order<T>(records: &[(u16, u16, u16, T)], mut random: impl FnMut(u32) 
     let mut out = Vec::with_capacity(records.len());
     for group in by_priority.chunk_by(|a, b| a.0 == b.0) {
         // weight 0 first (the RFC's ordering), otherwise as given
-        let mut left: Vec<_> = group.iter().filter(|r| r.1 == 0).chain(group.iter().filter(|r| r.1 != 0)).copied().collect();
+        let mut left: Vec<_> =
+            group.iter().filter(|r| r.1 == 0).chain(group.iter().filter(|r| r.1 != 0)).copied().collect();
         while !left.is_empty() {
             let sum: u32 = left.iter().map(|r| u32::from(r.1)).sum();
             // with all weights 0 every record is as likely as the next
@@ -581,11 +637,12 @@ pub fn srv_order<T>(records: &[(u16, u16, u16, T)], mut random: impl FnMut(u32) 
                 let low = u32::from(left[0].1 != 0);
                 let draw = (low + random(sum - low)).min(sum);
                 let mut running = 0;
-                left.iter().position(|r| {
-                    running += u32::from(r.1);
-                    running >= draw
-                })
-                .unwrap_or(0)
+                left.iter()
+                    .position(|r| {
+                        running += u32::from(r.1);
+                        running >= draw
+                    })
+                    .unwrap_or(0)
             };
             out.push(left.remove(at));
         }
@@ -644,18 +701,25 @@ fn servers_from_srv(imaps: SrvAnswer, imap: SrvAnswer, subs: SrvAnswer, sub: Srv
     if none(&imaps, &imap) || none(&subs, &sub) {
         return FromSrv::NoMail;
     }
-    let (Some(imap), Some(smtp)) = (at(imaps, Security::Tls).or(at(imap, Security::Starttls)), at(subs, Security::Tls).or(at(sub, Security::Starttls))) else {
+    let (Some(imap), Some(smtp)) = (
+        at(imaps, Security::Tls).or(at(imap, Security::Starttls)),
+        at(subs, Security::Tls).or(at(sub, Security::Starttls)),
+    ) else {
         return FromSrv::Nothing;
     };
     FromSrv::Found(Servers { imap, smtp, sieve: at(sieve, Security::Starttls), username: Username::Email, name: None })
 }
 
 async fn from_srv(domain: &str) -> FromSrv {
-    let Ok(Ok(resolver)) = hickory_resolver::Resolver::builder_tokio().map(|b| b.build()) else { return FromSrv::Nothing };
+    let Ok(Ok(resolver)) = hickory_resolver::Resolver::builder_tokio().map(|b| b.build()) else {
+        return FromSrv::Nothing;
+    };
     let srv = |name: String| {
         let resolver = resolver.clone();
         async move {
-            let Ok(Ok(found)) = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(name)).await else { return SrvAnswer::Nothing };
+            let Ok(Ok(found)) = tokio::time::timeout(FETCH_TIMEOUT, resolver.srv_lookup(name)).await else {
+                return SrvAnswer::Nothing;
+            };
             pick_srv(&srv_answers(&found))
         }
     };
@@ -713,7 +777,10 @@ mod tests {
         assert_eq!(s.name.as_deref(), Some("Kim Akers"));
         // only unencrypted servers: none offered (the form asks for them by hand)
         let plain = AUTODISCOVER
-            .replace("<Port>993</Port><LoginName>kim</LoginName><SSL>on</SSL>", "<Port>143</Port><LoginName>kim</LoginName><SSL>off</SSL>")
+            .replace(
+                "<Port>993</Port><LoginName>kim</LoginName><SSL>on</SSL>",
+                "<Port>143</Port><LoginName>kim</LoginName><SSL>off</SSL>",
+            )
             .replace("<SSL>on</SSL><Encryption>TLS</Encryption>", "<SSL>on</SSL><Encryption>None</Encryption>");
         assert!(parse_autodiscover(&plain, "kim@contoso.com").is_none());
         let smtp_plain = AUTODISCOVER.replace("<SSL>on</SSL><Encryption>Auto</Encryption>", "<SSL>off</SSL>");
@@ -722,26 +789,57 @@ mod tests {
         assert!(parse_autodiscover("<Autodiscover><Response><Account><Action>redirectAddr</Action><RedirectAddr>a@b.com</RedirectAddr></Account></Response></Autodiscover>", "kim@contoso.com").is_none());
         // the request carries the address, and nothing else of the person's
         let req = autodiscover_request("kim&co@contoso.com");
-        assert!(req.contains("<EMailAddress>kim&amp;co@contoso.com</EMailAddress>") && !req.to_lowercase().contains("password"));
+        assert!(
+            req.contains("<EMailAddress>kim&amp;co@contoso.com</EMailAddress>")
+                && !req.to_lowercase().contains("password")
+        );
     }
 
     #[test]
     fn autodiscover_where_and_in_which_order() {
         // the domain first, then autodiscover.<domain> (MS-OXDISCO 3.1.5)
-        assert_eq!(autodiscover_urls("contoso.com"), ["https://contoso.com/autodiscover/autodiscover.xml", "https://autodiscover.contoso.com/autodiscover/autodiscover.xml"]);
+        assert_eq!(
+            autodiscover_urls("contoso.com"),
+            [
+                "https://contoso.com/autodiscover/autodiscover.xml",
+                "https://autodiscover.contoso.com/autodiscover/autodiscover.xml"
+            ]
+        );
         // a redirect is taken only to https, on a public host, without a login in it
-        assert_eq!(autodiscover_redirect("https://mail.contoso.com/autodiscover/autodiscover.xml").unwrap().host_str(), Some("mail.contoso.com"));
-        for bad in ["http://mail.contoso.com/autodiscover/autodiscover.xml", "https://10.0.0.1/autodiscover/autodiscover.xml", "https://localhost/a", "https://u:p@mail.contoso.com/a", "/autodiscover/autodiscover.xml", "ftp://mail.contoso.com/"] {
+        assert_eq!(
+            autodiscover_redirect("https://mail.contoso.com/autodiscover/autodiscover.xml").unwrap().host_str(),
+            Some("mail.contoso.com")
+        );
+        for bad in [
+            "http://mail.contoso.com/autodiscover/autodiscover.xml",
+            "https://10.0.0.1/autodiscover/autodiscover.xml",
+            "https://localhost/a",
+            "https://u:p@mail.contoso.com/a",
+            "/autodiscover/autodiscover.xml",
+            "ftp://mail.contoso.com/",
+        ] {
             assert!(autodiscover_redirect(bad).is_none(), "{bad}");
         }
-        assert_eq!(autodiscover_srv_url("mail.contoso.com", 443), "https://mail.contoso.com/autodiscover/autodiscover.xml");
-        assert_eq!(autodiscover_srv_url("mail.contoso.com", 8443), "https://mail.contoso.com:8443/autodiscover/autodiscover.xml");
+        assert_eq!(
+            autodiscover_srv_url("mail.contoso.com", 443),
+            "https://mail.contoso.com/autodiscover/autodiscover.xml"
+        );
+        assert_eq!(
+            autodiscover_srv_url("mail.contoso.com", 8443),
+            "https://mail.contoso.com:8443/autodiscover/autodiscover.xml"
+        );
         // an answer from the domain's own https addresses counts; one from where an unprotected answer pointed counts
         // only inside the domain
         assert_eq!(autodiscover_source("contoso.com", "contoso.com", true), Source::Autodiscover);
         assert_eq!(autodiscover_source("mail.contoso.com", "contoso.com", false), Source::Autodiscover);
-        assert_eq!(autodiscover_source("autodiscover.hoster.example", "contoso.com", false), Source::AutodiscoverElsewhere);
-        assert_eq!(autodiscover_source("contoso.com.hoster.example", "contoso.com", false), Source::AutodiscoverElsewhere);
+        assert_eq!(
+            autodiscover_source("autodiscover.hoster.example", "contoso.com", false),
+            Source::AutodiscoverElsewhere
+        );
+        assert_eq!(
+            autodiscover_source("contoso.com.hoster.example", "contoso.com", false),
+            Source::AutodiscoverElsewhere
+        );
         assert_eq!(serde_json::to_value(Source::AutodiscoverElsewhere).unwrap(), "autodiscover-elsewhere");
     }
 
@@ -758,18 +856,33 @@ mod tests {
                 let mut buf = vec![0; 8192];
                 let n = t.read(&mut buf).await.unwrap_or(0);
                 let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let to = if asked.starts_with("GET /plain") { "http://mail.contoso.com/autodiscover/autodiscover.xml" } else { "https://mail.contoso.com/autodiscover/autodiscover.xml" };
-                let _ = t.write_all(format!("HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").as_bytes()).await;
+                let to = if asked.starts_with("GET /plain") {
+                    "http://mail.contoso.com/autodiscover/autodiscover.xml"
+                } else {
+                    "https://mail.contoso.com/autodiscover/autodiscover.xml"
+                };
+                let _ = t
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 302 Found\r\nlocation: {to}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
                 let _ = tx.send(asked);
             }
         });
         let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-        let to = http_redirect(&client, &format!("http://127.0.0.1:{port}/autodiscover/autodiscover.xml")).await.unwrap();
+        let to =
+            http_redirect(&client, &format!("http://127.0.0.1:{port}/autodiscover/autodiscover.xml")).await.unwrap();
         assert_eq!(to.as_str(), "https://mail.contoso.com/autodiscover/autodiscover.xml");
         assert!(http_redirect(&client, &format!("http://127.0.0.1:{port}/plain")).await.is_none());
         for _ in 0..2 {
             let asked = rx.recv().await.unwrap();
-            assert!(asked.starts_with("GET ") && !asked.contains('@') && !asked.to_lowercase().contains("content-length: "), "{asked}");
+            assert!(
+                asked.starts_with("GET ") && !asked.contains('@') && !asked.to_lowercase().contains("content-length: "),
+                "{asked}"
+            );
         }
     }
 
@@ -777,7 +890,10 @@ mod tests {
     fn guesses_and_providers() {
         let (imap, smtp) = guesses("example.org");
         assert_eq!(imap[0], Found { host: "imap.example.org".into(), port: 993, security: Security::Tls });
-        assert_eq!(smtp.last().unwrap(), &Found { host: "mail.example.org".into(), port: 587, security: Security::Starttls });
+        assert_eq!(
+            smtp.last().unwrap(),
+            &Found { host: "mail.example.org".into(), port: 587, security: Security::Starttls }
+        );
         assert_eq!(base_domain("aspmx.l.google.com"), "google.com");
         assert_eq!(base_domain("mx1.mail.example.co.uk"), "example.co.uk");
         assert_eq!(base_domain("example.com"), "example.com");
@@ -806,27 +922,54 @@ mod tests {
 
     #[test]
     fn an_autoconfig_with_only_unencrypted_servers_finds_nothing() {
-        let plain_imap = XML.replace("<socketType>STARTTLS</socketType><username>", "<socketType>plain</socketType><username>").replace("<socketType>SSL</socketType><username>", "<socketType>plain</socketType><username>");
+        let plain_imap = XML
+            .replace("<socketType>STARTTLS</socketType><username>", "<socketType>plain</socketType><username>")
+            .replace("<socketType>SSL</socketType><username>", "<socketType>plain</socketType><username>");
         assert!(parse_autoconfig(&plain_imap, "example.com").is_none());
-        let plain_smtp = XML.replace("<port>587</port><socketType>STARTTLS</socketType>", "<port>587</port><socketType>plain</socketType>");
+        let plain_smtp = XML.replace(
+            "<port>587</port><socketType>STARTTLS</socketType>",
+            "<port>587</port><socketType>plain</socketType>",
+        );
         assert!(parse_autoconfig(&plain_smtp, "example.com").is_none());
         // an encrypted server next to a plain one is the one offered
-        let mixed = XML.replace("<port>143</port><socketType>STARTTLS</socketType>", "<port>143</port><socketType>plain</socketType>");
+        let mixed = XML.replace(
+            "<port>143</port><socketType>STARTTLS</socketType>",
+            "<port>143</port><socketType>plain</socketType>",
+        );
         assert_eq!(parse_autoconfig(&mixed, "example.com").unwrap().imap.security, Security::Tls);
     }
 
     #[test]
     fn autoconfig_quirks() {
         // single quotes and spaces around "=" are as valid XML as double quotes; socketType in any case
-        let single = XML.replace("type=\"imap\"", "type = 'imap'").replace("type=\"smtp\"", "type='smtp' ").replace("<socketType>SSL</socketType>", "<socketType>ssl</socketType>");
+        let single = XML
+            .replace("type=\"imap\"", "type = 'imap'")
+            .replace("type=\"smtp\"", "type='smtp' ")
+            .replace("<socketType>SSL</socketType>", "<socketType>ssl</socketType>");
         let s = parse_autoconfig(&single, "example.com").unwrap();
         assert_eq!(s.imap, Found { host: "imap.example.com".into(), port: 993, security: Security::Tls });
         assert_eq!(s.smtp.host, "smtp.example.com");
         // an element whose name only starts the same is not a server
-        let longer = XML.replace("<incomingServer type=\"imap\"><hostname>imap.example.com", "<incomingServerX type=\"imap\"><hostname>imap.example.com").replacen("</incomingServer>\n<incomingServer type=\"pop3\">", "</incomingServerX>\n<incomingServer type=\"pop3\">", 1);
+        let longer = XML
+            .replace(
+                "<incomingServer type=\"imap\"><hostname>imap.example.com",
+                "<incomingServerX type=\"imap\"><hostname>imap.example.com",
+            )
+            .replacen(
+                "</incomingServer>\n<incomingServer type=\"pop3\">",
+                "</incomingServerX>\n<incomingServer type=\"pop3\">",
+                1,
+            );
         assert_eq!(parse_autoconfig(&longer, "example.com").unwrap().imap.port, 143);
         // the login: only the whole placeholder is the part before the @
-        let login = |u: &str| parse_autoconfig(&XML.replace("<username>%EMAILLOCALPART%</username>", &format!("<username>{u}</username>")), "example.com").unwrap().username;
+        let login = |u: &str| {
+            parse_autoconfig(
+                &XML.replace("<username>%EMAILLOCALPART%</username>", &format!("<username>{u}</username>")),
+                "example.com",
+            )
+            .unwrap()
+            .username
+        };
         assert_eq!(login("%EMAILLOCALPART%"), Username::Local);
         assert_eq!(login(" %EMAILLOCALPART% "), Username::Local);
         assert_eq!(login("%EMAILADDRESS%"), Username::Email);
@@ -861,15 +1004,40 @@ mod tests {
         let at = |h: &str, port| SrvAnswer::At(h.into(), port);
         use SrvAnswer::{NotOffered, Nothing};
         // implicit TLS first
-        let FromSrv::Found(s) = servers_from_srv(at("imap.example.com", 993), at("imap.example.com", 143), at("smtp.example.com", 465), at("smtp.example.com", 587), at("example.com", 4190)) else { panic!() };
-        assert_eq!((s.imap.port, s.imap.security, s.smtp.port, s.smtp.security), (993, Security::Tls, 465, Security::Tls));
+        let FromSrv::Found(s) = servers_from_srv(
+            at("imap.example.com", 993),
+            at("imap.example.com", 143),
+            at("smtp.example.com", 465),
+            at("smtp.example.com", 587),
+            at("example.com", 4190),
+        ) else {
+            panic!()
+        };
+        assert_eq!(
+            (s.imap.port, s.imap.security, s.smtp.port, s.smtp.security),
+            (993, Security::Tls, 465, Security::Tls)
+        );
         assert_eq!(s.sieve, Some(Found { host: "example.com".into(), port: 4190, security: Security::Starttls }));
         // "." for implicit TLS: the STARTTLS record is used
-        let FromSrv::Found(s) = servers_from_srv(NotOffered, at("imap.example.com", 143), NotOffered, at("smtp.example.com", 587), NotOffered) else { panic!() };
+        let FromSrv::Found(s) = servers_from_srv(
+            NotOffered,
+            at("imap.example.com", 143),
+            NotOffered,
+            at("smtp.example.com", 587),
+            NotOffered,
+        ) else {
+            panic!()
+        };
         assert_eq!((s.imap.port, s.imap.security, s.smtp.port, s.sieve), (143, Security::Starttls, 587, None));
         // both say "." for IMAP or for submission: no mail service here, so nothing is guessed either
-        assert_eq!(servers_from_srv(NotOffered, NotOffered, at("smtp.example.com", 465), Nothing, Nothing), FromSrv::NoMail);
-        assert_eq!(servers_from_srv(at("imap.example.com", 993), Nothing, NotOffered, NotOffered, Nothing), FromSrv::NoMail);
+        assert_eq!(
+            servers_from_srv(NotOffered, NotOffered, at("smtp.example.com", 465), Nothing, Nothing),
+            FromSrv::NoMail
+        );
+        assert_eq!(
+            servers_from_srv(at("imap.example.com", 993), Nothing, NotOffered, NotOffered, Nothing),
+            FromSrv::NoMail
+        );
         // one "." and no other record: nothing said about the other way, so the later steps go on
         assert_eq!(servers_from_srv(NotOffered, Nothing, Nothing, Nothing, Nothing), FromSrv::Nothing);
         assert_eq!(servers_from_srv(Nothing, Nothing, Nothing, Nothing, Nothing), FromSrv::Nothing);
@@ -907,11 +1075,23 @@ mod tests {
             username: Username::Email,
             name: None,
         };
-        assert_eq!(srv_source(&at("imap.example.com", "smtp.example.com", Some("example.com")), "example.com"), Source::Srv);
+        assert_eq!(
+            srv_source(&at("imap.example.com", "smtp.example.com", Some("example.com")), "example.com"),
+            Source::Srv
+        );
         assert_eq!(srv_source(&at("example.com", "mail.example.com", None), "mail.example.com"), Source::Srv);
-        assert_eq!(srv_source(&at("imap.attacker.example", "smtp.example.com", None), "example.com"), Source::SrvElsewhere);
-        assert_eq!(srv_source(&at("imap.example.com", "smtp.example.com.attacker.example", None), "example.com"), Source::SrvElsewhere);
-        assert_eq!(srv_source(&at("imap.example.com", "smtp.example.com", Some("sieve.elsewhere.example")), "example.com"), Source::SrvElsewhere);
+        assert_eq!(
+            srv_source(&at("imap.attacker.example", "smtp.example.com", None), "example.com"),
+            Source::SrvElsewhere
+        );
+        assert_eq!(
+            srv_source(&at("imap.example.com", "smtp.example.com.attacker.example", None), "example.com"),
+            Source::SrvElsewhere
+        );
+        assert_eq!(
+            srv_source(&at("imap.example.com", "smtp.example.com", Some("sieve.elsewhere.example")), "example.com"),
+            Source::SrvElsewhere
+        );
         assert_eq!(srv_source(&at("notexample.com", "smtp.example.com", None), "example.com"), Source::SrvElsewhere);
         assert_eq!(serde_json::to_value(Source::SrvElsewhere).unwrap(), "srv-elsewhere");
     }
@@ -942,7 +1122,10 @@ mod tests {
             ],
         );
         let recs = srv_answers(&srv);
-        assert_eq!(recs, vec![(10, 5, 993, "IMAP.example.com.".to_string()), (20, 0, 143, "old.example.com.".to_string())]);
+        assert_eq!(
+            recs,
+            vec![(10, 5, 993, "IMAP.example.com.".to_string()), (20, 0, 143, "old.example.com.".to_string())]
+        );
         assert_eq!(pick_srv(&recs), SrvAnswer::At("imap.example.com".into(), 993));
 
         let mx = Lookup::new_with_max_ttl(
@@ -954,7 +1137,10 @@ mod tests {
             ],
         );
         assert_eq!(preferred_mx(&mx).as_deref(), Some("aspmx.l.google.com"));
-        assert_eq!(preferred_mx(&Lookup::new_with_max_ttl(Query::query(name("example.com."), RecordType::MX), [])), None);
+        assert_eq!(
+            preferred_mx(&Lookup::new_with_max_ttl(Query::query(name("example.com."), RecordType::MX), [])),
+            None
+        );
     }
 }
 
@@ -967,7 +1153,8 @@ mod live {
     #[ignore = "needs the internet"]
     async fn lookups() {
         let extra = std::env::var("BREVDUVA_DOMAINS").unwrap_or_default();
-        let mut domains = vec!["gmail.com", "fastmail.com", "posteo.de", "riseup.net", "kth.se", "nosuchdomain-brevduva.example"];
+        let mut domains =
+            vec!["gmail.com", "fastmail.com", "posteo.de", "riseup.net", "kth.se", "nosuchdomain-brevduva.example"];
         if !extra.is_empty() {
             domains = extra.split(',').collect();
         }
@@ -975,7 +1162,18 @@ mod live {
             let t = std::time::Instant::now();
             let found = discover(d, Some(&format!("someone@{d}")), true).await;
             match found {
-                Ok(Some(f)) => println!("{d}: {:?} ({}) imap {}:{} {:?}, smtp {}:{} {:?} in {:?}", f.source, f.from, f.imap.host, f.imap.port, f.imap.security, f.smtp.host, f.smtp.port, f.smtp.security, t.elapsed()),
+                Ok(Some(f)) => println!(
+                    "{d}: {:?} ({}) imap {}:{} {:?}, smtp {}:{} {:?} in {:?}",
+                    f.source,
+                    f.from,
+                    f.imap.host,
+                    f.imap.port,
+                    f.imap.security,
+                    f.smtp.host,
+                    f.smtp.port,
+                    f.smtp.security,
+                    t.elapsed()
+                ),
                 other => println!("{d}: {other:?} in {:?}", t.elapsed()),
             }
         }

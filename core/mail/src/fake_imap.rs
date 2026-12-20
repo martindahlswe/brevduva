@@ -16,7 +16,8 @@ use tokio::net::TcpStream;
 use crate::Server;
 
 /// What the server offers unless told otherwise ([`FakeImap::with_capabilities`]).
-pub const CAPABILITIES: &[&str] = &["UIDPLUS", "MOVE", "UNSELECT", "IDLE", "NAMESPACE", "SPECIAL-USE", "ENABLE", "CONDSTORE", "QRESYNC"];
+pub const CAPABILITIES: &[&str] =
+    &["UIDPLUS", "MOVE", "UNSELECT", "IDLE", "NAMESPACE", "SPECIAL-USE", "ENABLE", "CONDSTORE", "QRESYNC"];
 
 /// A message in a folder.
 #[derive(Debug, Clone)]
@@ -42,7 +43,14 @@ pub struct Folder {
 
 impl Folder {
     fn new(uid_validity: u32, special_use: Option<&str>) -> Folder {
-        Folder { uid_validity, uid_next: 1, highest_modseq: 1, special_use: special_use.map(str::to_string), messages: Vec::new(), expunged: Vec::new() }
+        Folder {
+            uid_validity,
+            uid_next: 1,
+            highest_modseq: 1,
+            special_use: special_use.map(str::to_string),
+            messages: Vec::new(),
+            expunged: Vec::new(),
+        }
     }
 
     fn add(&mut self, raw: &[u8], flags: Vec<String>, internal_date: chrono::DateTime<chrono::Utc>) -> u32 {
@@ -104,7 +112,8 @@ impl FakeImap {
         let port = listener.local_addr().expect("an address").port();
         let mut state = State { caps: caps.iter().map(|c| c.to_string()).collect(), ..State::default() };
         state.folders.insert("INBOX".into(), Folder::new(1, None));
-        let fake = FakeImap { port, state: Arc::new(Mutex::new(state)), changed: Arc::new(tokio::sync::watch::channel(0).0) };
+        let fake =
+            FakeImap { port, state: Arc::new(Mutex::new(state)), changed: Arc::new(tokio::sync::watch::channel(0).0) };
         let server = fake.clone();
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
@@ -141,7 +150,11 @@ impl FakeImap {
 
     /// New mail in `path`, received at `date`: its UID.
     pub fn deliver_dated(&self, path: &str, raw: &[u8], flags: &[&str], date: chrono::DateTime<chrono::Utc>) -> u32 {
-        let uid = self.lock().folders.get_mut(path).expect("a folder").add(raw, flags.iter().map(|f| f.to_string()).collect(), date);
+        let uid = self.lock().folders.get_mut(path).expect("a folder").add(
+            raw,
+            flags.iter().map(|f| f.to_string()).collect(),
+            date,
+        );
         self.touch();
         uid
     }
@@ -287,7 +300,13 @@ impl FakeImap {
 
     /// IDLE until DONE, saying how many messages the open folder has whenever the mailbox changes. Whether the
     /// connection is still there.
-    async fn idle(&self, tag: &str, conn: &Conn, r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>, w: &mut tokio::net::tcp::OwnedWriteHalf) -> bool {
+    async fn idle(
+        &self,
+        tag: &str,
+        conn: &Conn,
+        r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+        w: &mut tokio::net::tcp::OwnedWriteHalf,
+    ) -> bool {
         let mut changes = self.changed.subscribe();
         changes.borrow_and_update();
         if w.write_all(b"+ idling\r\n").await.is_err() {
@@ -343,7 +362,10 @@ struct Conn {
 }
 
 /// One command: its line, a literal standing as "\0<index>\0", and the literals. None when the connection ended.
-async fn read_command(r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>, w: &mut tokio::net::tcp::OwnedWriteHalf) -> Option<(String, Vec<Vec<u8>>)> {
+async fn read_command(
+    r: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+    w: &mut tokio::net::tcp::OwnedWriteHalf,
+) -> Option<(String, Vec<Vec<u8>>)> {
     let (mut text, mut literals) = (String::new(), Vec::new());
     loop {
         let mut line = Vec::new();
@@ -375,7 +397,10 @@ fn shown(text: &str, literals: &[Vec<u8>]) -> String {
     let mut out = String::new();
     for (i, part) in text.split('\0').enumerate() {
         if i % 2 == 1 {
-            out.push_str(&format!("{{{}}}", part.parse::<usize>().ok().and_then(|n| literals.get(n)).map_or(0, Vec::len)));
+            out.push_str(&format!(
+                "{{{}}}",
+                part.parse::<usize>().ok().and_then(|n| literals.get(n)).map_or(0, Vec::len)
+            ));
         } else {
             out.push_str(part);
         }
@@ -543,7 +568,8 @@ fn answer(st: &mut State, conn: &mut Conn, caps: &str, tag: &str, rest: &str, li
     let toks = tokens(rest.as_bytes(), &mut i, literals);
     let Some(first) = toks.first() else { return (format!("{tag} BAD empty\r\n").into_bytes(), false) };
     let verb = first.upper();
-    let (uid, verb, args) = if verb == "UID" && toks.len() > 1 { (true, toks[1].upper(), &toks[2..]) } else { (false, verb, &toks[1..]) };
+    let (uid, verb, args) =
+        if verb == "UID" && toks.len() > 1 { (true, toks[1].upper(), &toks[2..]) } else { (false, verb, &toks[1..]) };
     let ok = |text: &str| format!("{tag} OK {text}\r\n").into_bytes();
     match verb.as_str() {
         "CAPABILITY" => (format!("* CAPABILITY {caps}\r\n{tag} OK done\r\n").into_bytes(), false),
@@ -616,7 +642,9 @@ fn answer(st: &mut State, conn: &mut Conn, caps: &str, tag: &str, rest: &str, li
         "NOOP" | "CHECK" => (ok("done"), false),
         _ => {
             // the rest acts on the open folder
-            let Some(path) = conn.selected.clone() else { return (format!("{tag} BAD no folder open\r\n").into_bytes(), false) };
+            let Some(path) = conn.selected.clone() else {
+                return (format!("{tag} BAD no folder open\r\n").into_bytes(), false);
+            };
             if !st.folders.contains_key(&path) {
                 return (b"* BYE the folder went away\r\n".to_vec(), true);
             }
@@ -656,7 +684,10 @@ fn select(st: &mut State, conn: &mut Conn, verb: &str, tag: &str, args: &[Tok]) 
     let params: Vec<Tok> = args.get(1).map(|l| l.list().to_vec()).unwrap_or_default();
     if let Some(q) = params.iter().position(|t| t.upper() == "QRESYNC").and_then(|i| params.get(i + 1)) {
         let q = q.list();
-        let (uv, since) = (q.first().map(Tok::text).and_then(|v| v.parse::<u32>().ok()), q.get(1).map(Tok::text).and_then(|v| v.parse::<u64>().ok()));
+        let (uv, since) = (
+            q.first().map(Tok::text).and_then(|v| v.parse::<u32>().ok()),
+            q.get(1).map(Tok::text).and_then(|v| v.parse::<u64>().ok()),
+        );
         let known = q.get(2).map(Tok::text);
         if let (Some(uv), Some(since)) = (uv, since)
             && uv == f.uid_validity
@@ -671,7 +702,13 @@ fn select(st: &mut State, conn: &mut Conn, verb: &str, tag: &str, args: &[Tok]) 
                 out.push_str(&format!("* VANISHED (EARLIER) {}\r\n", gone.join(",")));
             }
             for (i, m) in f.messages.iter().enumerate().filter(|(_, m)| m.modseq > since) {
-                out.push_str(&format!("* {} FETCH (UID {} FLAGS {} MODSEQ ({}))\r\n", i + 1, m.uid, flag_list(&m.flags), m.modseq));
+                out.push_str(&format!(
+                    "* {} FETCH (UID {} FLAGS {} MODSEQ ({}))\r\n",
+                    i + 1,
+                    m.uid,
+                    flag_list(&m.flags),
+                    m.modseq
+                ));
             }
         }
     }
@@ -684,8 +721,14 @@ fn select(st: &mut State, conn: &mut Conn, verb: &str, tag: &str, args: &[Tok]) 
 
 fn append(st: &mut State, tag: &str, args: &[Tok]) -> Vec<u8> {
     let path = args.first().map(folder_name).unwrap_or_default();
-    let Some(f) = st.folders.get_mut(&path) else { return format!("{tag} NO [TRYCREATE] no such folder\r\n").into_bytes() };
-    let flags: Vec<String> = args.iter().skip(1).find_map(|t| if let Tok::List(l) = t { Some(l.iter().map(Tok::text).collect()) } else { None }).unwrap_or_default();
+    let Some(f) = st.folders.get_mut(&path) else {
+        return format!("{tag} NO [TRYCREATE] no such folder\r\n").into_bytes();
+    };
+    let flags: Vec<String> = args
+        .iter()
+        .skip(1)
+        .find_map(|t| if let Tok::List(l) = t { Some(l.iter().map(Tok::text).collect()) } else { None })
+        .unwrap_or_default();
     let Some(Tok::Str(raw)) = args.last() else { return format!("{tag} BAD no message\r\n").into_bytes() };
     let uid = f.add(raw, flags, chrono::Utc::now());
     format!("{tag} OK [APPENDUID {} {uid}] saved\r\n", f.uid_validity).into_bytes()
@@ -752,11 +795,14 @@ fn matches(f: &Folder, i: usize, uid_star: u32, keys: &[Tok]) -> bool {
             }
             "OR" => {
                 k += 2;
-                matches(f, i, uid_star, std::slice::from_ref(&keys[k - 2])) || matches(f, i, uid_star, std::slice::from_ref(&keys[k - 1]))
+                matches(f, i, uid_star, std::slice::from_ref(&keys[k - 2]))
+                    || matches(f, i, uid_star, std::slice::from_ref(&keys[k - 1]))
             }
             _ if matches!(keys[k - 1], Tok::List(_)) => matches(f, i, uid_star, keys[k - 1].list()),
             // a sequence set
-            _ if key.starts_with(|c: char| c.is_ascii_digit() || c == '*') => in_set(&key, i as u32 + 1, f.messages.len() as u32),
+            _ if key.starts_with(|c: char| c.is_ascii_digit() || c == '*') => {
+                in_set(&key, i as u32 + 1, f.messages.len() as u32)
+            }
             _ => true,
         };
         if !ok {
@@ -791,11 +837,17 @@ fn fetch(f: &mut Folder, conn: &Conn, uid: bool, tag: &str, args: &[Tok]) -> Vec
     let set = args.first().map(Tok::text).unwrap_or_default();
     let mut items: Vec<String> = args.get(1).map(|t| t.list().iter().map(Tok::text).collect()).unwrap_or_default();
     let modifiers: Vec<String> = args.get(2).map(|t| t.list().iter().map(Tok::upper).collect()).unwrap_or_default();
-    let since = modifiers.iter().position(|m| m == "CHANGEDSINCE").and_then(|i| modifiers.get(i + 1)).and_then(|n| n.parse::<u64>().ok());
+    let since = modifiers
+        .iter()
+        .position(|m| m == "CHANGEDSINCE")
+        .and_then(|i| modifiers.get(i + 1))
+        .and_then(|n| n.parse::<u64>().ok());
     if items.len() == 1 {
         match items[0].to_ascii_uppercase().as_str() {
             "FAST" => items = vec!["FLAGS".into(), "INTERNALDATE".into(), "RFC822.SIZE".into()],
-            "ALL" | "FULL" => items = vec!["FLAGS".into(), "INTERNALDATE".into(), "RFC822.SIZE".into(), "BODYSTRUCTURE".into()],
+            "ALL" | "FULL" => {
+                items = vec!["FLAGS".into(), "INTERNALDATE".into(), "RFC822.SIZE".into(), "BODYSTRUCTURE".into()]
+            }
             _ => {}
         }
     }
@@ -805,7 +857,10 @@ fn fetch(f: &mut Folder, conn: &Conn, uid: bool, tag: &str, args: &[Tok]) -> Vec
             continue;
         }
         // reading a message's body (not PEEK) marks it read
-        if items.iter().any(|x| x.to_ascii_uppercase().starts_with("BODY[")) && !f.messages[i].flags.iter().any(|x| x == "\\Seen") && !conn.read_only {
+        if items.iter().any(|x| x.to_ascii_uppercase().starts_with("BODY["))
+            && !f.messages[i].flags.iter().any(|x| x == "\\Seen")
+            && !conn.read_only
+        {
             f.highest_modseq += 1;
             f.messages[i].flags.push("\\Seen".into());
             f.messages[i].modseq = f.highest_modseq;
@@ -879,8 +934,11 @@ fn section(name: &str, raw: &[u8]) -> (String, Vec<u8>) {
     } else if inner == "TEXT" || inner == "1" {
         // a message of one part: its part 1 is its text
         body.to_vec()
-    } else if let Some(fields) = inner.strip_prefix("HEADER.FIELDS.NOT ").or_else(|| inner.strip_prefix("HEADER.FIELDS ")) {
-        let names: Vec<String> = fields.trim_matches(['(', ')']).split_whitespace().map(|s| s.trim_matches('"').to_string()).collect();
+    } else if let Some(fields) =
+        inner.strip_prefix("HEADER.FIELDS.NOT ").or_else(|| inner.strip_prefix("HEADER.FIELDS "))
+    {
+        let names: Vec<String> =
+            fields.trim_matches(['(', ')']).split_whitespace().map(|s| s.trim_matches('"').to_string()).collect();
         header_fields(raw, &names, inner.starts_with("HEADER.FIELDS.NOT"))
     } else {
         Vec::new()
@@ -900,7 +958,11 @@ fn store(f: &mut Folder, conn: &Conn, uid: bool, tag: &str, args: &[Tok]) -> Vec
     }
     let set = args.first().map(Tok::text).unwrap_or_default();
     // UNCHANGEDSINCE, if given, is a list before the operation
-    let rest: Vec<&Tok> = args.iter().skip(1).filter(|t| !matches!(t, Tok::List(l) if l.first().is_some_and(|x| x.upper() == "UNCHANGEDSINCE"))).collect();
+    let rest: Vec<&Tok> = args
+        .iter()
+        .skip(1)
+        .filter(|t| !matches!(t, Tok::List(l) if l.first().is_some_and(|x| x.upper() == "UNCHANGEDSINCE")))
+        .collect();
     let op = rest.first().map(|t| t.upper()).unwrap_or_default();
     let flags: Vec<String> = rest.iter().skip(1).flat_map(|t| t.list().iter().map(Tok::text)).collect();
     let silent = op.ends_with(".SILENT");
@@ -970,13 +1032,18 @@ fn expunge(st: &mut State, conn: &Conn, set: Option<&str>, quiet: bool) -> Strin
     }
     let star = f.max_uid();
     let at: Vec<usize> = (0..f.messages.len())
-        .filter(|i| f.messages[*i].flags.iter().any(|x| x == "\\Deleted") && set.is_none_or(|s| in_set(s, f.messages[*i].uid, star)))
+        .filter(|i| {
+            f.messages[*i].flags.iter().any(|x| x == "\\Deleted")
+                && set.is_none_or(|s| in_set(s, f.messages[*i].uid, star))
+        })
         .collect();
     let gone = f.remove(at);
     if quiet {
         return String::new();
     }
-    gone.into_iter().map(|(seq, u)| if conn.qresync { format!("* VANISHED {u}\r\n") } else { format!("* {seq} EXPUNGE\r\n") }).collect()
+    gone.into_iter()
+        .map(|(seq, u)| if conn.qresync { format!("* VANISHED {u}\r\n") } else { format!("* {seq} EXPUNGE\r\n") })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1002,7 +1069,10 @@ mod tests {
         assert_eq!((sel.exists, sel.uid_validity, sel.uid_next, sel.highest_modseq), (2, 1, 3, Some(3)));
         assert_eq!(s.uids_from(2).await.unwrap(), [2]);
         let rows = s.fetch_rows(&[1, 2]).await.unwrap();
-        assert_eq!(rows.iter().map(|r| (r.uid, r.subject.as_str(), r.from_addr.as_str())).collect::<Vec<_>>(), [(1, "Note 1", "ann@example.test"), (2, "Note 2", "ann@example.test")]);
+        assert_eq!(
+            rows.iter().map(|r| (r.uid, r.subject.as_str(), r.from_addr.as_str())).collect::<Vec<_>>(),
+            [(1, "Note 1", "ann@example.test"), (2, "Note 2", "ann@example.test")]
+        );
         assert_eq!(rows[1].flags, ["\\Seen"]);
         assert_eq!(s.fetch_message_ids(&[2]).await.unwrap(), [(2, Some("<n2@example.test>".to_string()))]);
         assert_eq!(s.uids_with_message_id("n1@example.test").await.unwrap(), [1]);

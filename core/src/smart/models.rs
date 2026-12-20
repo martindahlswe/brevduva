@@ -171,7 +171,11 @@ pub fn memory() -> Option<u64> {
 /// need the rest), in words when it doesn't.
 pub fn fits_memory(size: u64, memory: Option<u64>) -> Result<(), String> {
     match memory {
-        Some(m) if size > m / 4 * 3 => Err(format!("That model file is too large for this computer's memory: the file is {} and the computer has {}.", gb(size), gb(m))),
+        Some(m) if size > m / 4 * 3 => Err(format!(
+            "That model file is too large for this computer's memory: the file is {} and the computer has {}.",
+            gb(size),
+            gb(m)
+        )),
         _ => Ok(()),
     }
 }
@@ -222,7 +226,11 @@ struct PartFile {
 
 impl PartFile {
     async fn open(path: PathBuf, append: bool) -> Result<PartFile, String> {
-        let file = off(move || std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&path)).await?.map_err(write_failed)?;
+        let file = off(move || {
+            std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&path)
+        })
+        .await?
+        .map_err(write_failed)?;
         Ok(PartFile { file: Some(file), held: Vec::with_capacity(WRITE_AT) })
     }
 
@@ -257,7 +265,14 @@ async fn remove(part: &Path) {
 /// SHA-256 `sha256`. `progress` hears the bytes received so far (`size` when the file is being checked); `stop` is
 /// asked between pieces ([`PAUSE`], [`CANCEL`]). A damaged download is deleted. The disk is used off the async
 /// threads.
-pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &AtomicU8, progress: &(dyn Fn(u64) + Send + Sync)) -> Result<Fetched, String> {
+pub async fn fetch(
+    url: &str,
+    dest: &Path,
+    size: u64,
+    sha256: &str,
+    stop: &AtomicU8,
+    progress: &(dyn Fn(u64) + Send + Sync),
+) -> Result<Fetched, String> {
     let part = part_of(dest);
     let (p, dir) = (part.clone(), dest.parent().map(Path::to_path_buf));
     let mut have = off(move || {
@@ -289,7 +304,9 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
             req.send()
         };
         let mut resp = get(have).await.map_err(|e| format!("Could not reach the download server: {e}"))?;
-        if resp.status().as_u16() == 206 && range_start(resp.headers().get("content-range").and_then(|v| v.to_str().ok())) != Some(have) {
+        if resp.status().as_u16() == 206
+            && range_start(resp.headers().get("content-range").and_then(|v| v.to_str().ok())) != Some(have)
+        {
             // a piece from somewhere else than where the part ends: the part can't be trusted to go on; start over
             drop(resp);
             remove(&part).await;
@@ -333,7 +350,9 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
                     Err(e) => {
                         // what came is kept, for Download to go on from
                         f.write_out().await?;
-                        return Err(format!("The download stopped: {e}. Press Download to go on from where it stopped."));
+                        return Err(format!(
+                            "The download stopped: {e}. Press Download to go on from where it stopped."
+                        ));
                     }
                 };
                 have += chunk.len() as u64;
@@ -356,7 +375,9 @@ pub async fn fetch(url: &str, dest: &Path, size: u64, sha256: &str, stop: &Atomi
         let sum = sha256_of(&p).map_err(|e| e.to_string())?;
         if !sum.eq_ignore_ascii_case(&want) {
             let _ = std::fs::remove_file(&p);
-            return Err("The downloaded file was damaged (its checksum did not match) and was deleted. Try again.".to_string());
+            return Err(
+                "The downloaded file was damaged (its checksum did not match) and was deleted. Try again.".to_string()
+            );
         }
         std::fs::rename(&p, &dest).map_err(|e| format!("Could not put the model file in place: {e}"))
     })
@@ -374,11 +395,20 @@ mod tests {
     /// A file server on loopback for `body`: it honours `Range: bytes=N-` (or answers from `skew` bytes further on,
     /// saying so in its Content-Range), can cut the first answer short after `cut` bytes (the connection dropped), or
     /// ignore ranges. Counts the requests.
-    async fn server(body: Vec<u8>, cut: Option<usize>, ranges: bool) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+    async fn server(
+        body: Vec<u8>,
+        cut: Option<usize>,
+        ranges: bool,
+    ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
         skewed(body, cut, ranges, 0).await
     }
 
-    async fn skewed(body: Vec<u8>, cut: Option<usize>, ranges: bool, skew: usize) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
+    async fn skewed(
+        body: Vec<u8>,
+        cut: Option<usize>,
+        ranges: bool,
+        skew: usize,
+    ) -> (String, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<String>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let count = Arc::new(AtomicUsize::new(0));
@@ -398,7 +428,11 @@ mod tests {
                     got += r;
                 }
                 let head = String::from_utf8_lossy(&buf[..got]).to_string();
-                let range = head.lines().find_map(|l| l.to_lowercase().strip_prefix("range: bytes=").map(|r| r.trim_end_matches('-').trim().parse::<usize>().unwrap()));
+                let range = head.lines().find_map(|l| {
+                    l.to_lowercase()
+                        .strip_prefix("range: bytes=")
+                        .map(|r| r.trim_end_matches('-').trim().parse::<usize>().unwrap())
+                });
                 s.lock().unwrap().push(range.map_or("whole".to_string(), |r| format!("from {r}")));
                 let from = if ranges { range.map_or(0, |r| (r + skew).min(body.len())) } else { 0 };
                 if from >= body.len() && from > 0 {
@@ -407,8 +441,13 @@ mod tests {
                 }
                 let rest = &body[from..];
                 let status = if from > 0 { "206 Partial Content" } else { "200 OK" };
-                let range = if from > 0 { format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len()) } else { String::new() };
-                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n", rest.len());
+                let range = if from > 0 {
+                    format!("Content-Range: bytes {from}-{}/{}\r\n", body.len() - 1, body.len())
+                } else {
+                    String::new()
+                };
+                let head =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n{range}Connection: close\r\n\r\n", rest.len());
                 sock.write_all(head.as_bytes()).await.unwrap();
                 let send = if n == 0 { cut.map_or(rest.len(), |c| c.min(rest.len())) } else { rest.len() };
                 let _ = sock.write_all(&rest[..send]).await;
@@ -432,7 +471,11 @@ mod tests {
         let dest = dir.path().join("models/m.gguf");
         let last = Arc::new(AtomicUsize::new(0));
         let l = last.clone();
-        let got = fetch(&url, &dest, b.len() as u64, &sum, &AtomicU8::new(GO), &move |n| l.store(n as usize, Ordering::SeqCst)).await.unwrap();
+        let got = fetch(&url, &dest, b.len() as u64, &sum, &AtomicU8::new(GO), &move |n| {
+            l.store(n as usize, Ordering::SeqCst)
+        })
+        .await
+        .unwrap();
         assert_eq!(got, Fetched::Done);
         assert_eq!(std::fs::read(&dest).unwrap(), b);
         assert!(!part_of(&dest).exists());
@@ -486,7 +529,10 @@ mod tests {
     fn a_model_must_fit_in_memory() {
         assert!(fits_memory(5_000_000_000, Some(16_000_000_000)).is_ok());
         let e = fits_memory(13_000_000_000, Some(16_000_000_000)).unwrap_err();
-        assert_eq!(e, "That model file is too large for this computer's memory: the file is 13.0 GB and the computer has 16.0 GB.");
+        assert_eq!(
+            e,
+            "That model file is too large for this computer's memory: the file is 13.0 GB and the computer has 16.0 GB."
+        );
         assert!(fits_memory(u64::MAX, None).is_ok(), "not known: not refused");
         if cfg!(unix) {
             assert!(memory().is_some_and(|m| m > 100_000_000));
@@ -531,7 +577,10 @@ mod tests {
         let e = fetch(&url, &dest, size, &sum, &AtomicU8::new(GO), &move |n| h.lock().unwrap().push(n)).await;
         assert_eq!(e, Ok(Fetched::Done));
         assert_eq!(*heard.lock().unwrap(), vec![b.len() as u64, size], "on to checking");
-        assert_eq!((count.load(Ordering::SeqCst), seen.lock().unwrap().clone()), (1, vec![format!("from {}", b.len())]));
+        assert_eq!(
+            (count.load(Ordering::SeqCst), seen.lock().unwrap().clone()),
+            (1, vec![format!("from {}", b.len())])
+        );
         assert_eq!(std::fs::read(&dest).unwrap(), b);
     }
 
@@ -579,7 +628,12 @@ mod tests {
             assert_eq!(m.sha256.len(), 64, "{}", m.id);
             assert!(m.url.starts_with("https://huggingface.co/Qwen/") && m.url.ends_with(m.file), "{}", m.id);
             // pinned to a commit (40 hex digits), not a branch that can move
-            let commit = m.url.strip_prefix(m.page).and_then(|r| r.strip_prefix("/resolve/")).and_then(|r| r.split('/').next()).unwrap_or("");
+            let commit = m
+                .url
+                .strip_prefix(m.page)
+                .and_then(|r| r.strip_prefix("/resolve/"))
+                .and_then(|r| r.split('/').next())
+                .unwrap_or("");
             assert!(commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()), "{}: {commit}", m.id);
             assert!(m.page.starts_with("https://huggingface.co/Qwen/") && m.url.starts_with(m.page));
             assert_eq!(m.licence, "Apache-2.0");

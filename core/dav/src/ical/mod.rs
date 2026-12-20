@@ -154,7 +154,9 @@ fn params(line: &str, s: usize) -> R<(Vec<(String, String)>, usize)> {
     loop {
         // b[i] == ';'
         let name_start = i + 1;
-        let Some(eq) = line[name_start..].find('=').map(|p| p + name_start) else { return err(format!("Invalid parameters in '{line}'")) };
+        let Some(eq) = line[name_start..].find('=').map(|p| p + name_start) else {
+            return err(format!("Invalid parameters in '{line}'"));
+        };
         if let Some(colon) = line[name_start..eq].find(':') {
             let _ = colon;
             return err(format!("Invalid parameters in '{line}'"));
@@ -168,7 +170,9 @@ fn params(line: &str, s: usize) -> R<(Vec<(String, String)>, usize)> {
         if b.get(j) == Some(&b'"') {
             // quoted, perhaps several quoted values joined by commas
             loop {
-                let Some(close) = line[j + 1..].find('"').map(|p| p + j + 1) else { return err(format!("invalid line (no matching double quote) \"{line}\"")) };
+                let Some(close) = line[j + 1..].find('"').map(|p| p + j + 1) else {
+                    return err(format!("invalid line (no matching double quote) \"{line}\""));
+                };
                 j = close + 1;
                 if b.get(j) == Some(&b',') && b.get(j + 1) == Some(&b'"') {
                     j += 1;
@@ -221,7 +225,9 @@ pub fn parse(input: &str) -> R<Comp> {
                 continue;
             }
             if name == "end" {
-                let Some(done) = stack.pop() else { return err("invalid ical body. component ended but did not begin") };
+                let Some(done) = stack.pop() else {
+                    return err("invalid ical body. component ended but did not begin");
+                };
                 match stack.last_mut() {
                     Some(parent) => parent.comps.push(done),
                     None => roots.push(done),
@@ -249,15 +255,17 @@ pub fn parse(input: &str) -> R<Comp> {
 /// The value types of the iCalendar properties (ical.js's design), for the ones that matter here.
 fn default_type(name: &str) -> &'static str {
     match name {
-        "dtstart" | "dtend" | "due" | "recurrence-id" | "exdate" | "rdate" | "completed" | "created" | "dtstamp" | "last-modified" => "date-time",
+        "dtstart" | "dtend" | "due" | "recurrence-id" | "exdate" | "rdate" | "completed" | "created" | "dtstamp"
+        | "last-modified" => "date-time",
         "duration" => "duration",
         "rrule" | "exrule" => "recur",
         "tzoffsetfrom" | "tzoffsetto" => "utc-offset",
         "sequence" | "priority" | "percent-complete" | "repeat" => "integer",
         "attendee" | "organizer" => "cal-address",
         "attach" | "tzurl" | "url" | "source" => "uri",
-        "action" | "calscale" | "class" | "comment" | "contact" | "description" | "location" | "method" | "prodid" | "related-to" | "status" | "summary" | "transp" | "tzid"
-        | "tzname" | "uid" | "version" | "categories" | "resources" | "name" | "refresh-interval" => "text",
+        "action" | "calscale" | "class" | "comment" | "contact" | "description" | "location" | "method" | "prodid"
+        | "related-to" | "status" | "summary" | "transp" | "tzid" | "tzname" | "uid" | "version" | "categories"
+        | "resources" | "name" | "refresh-interval" => "text",
         _ => "unknown",
     }
 }
@@ -385,7 +393,11 @@ impl Prop {
     /// The (first) value as text: TEXT values unescaped, others as written.
     pub fn text(&self) -> String {
         if self.vtype() == "text" {
-            let first = if matches!(self.name.as_str(), "categories" | "resources") { split_unescaped(&self.value, ',')[0] } else { &self.value };
+            let first = if matches!(self.name.as_str(), "categories" | "resources") {
+                split_unescaped(&self.value, ',')[0]
+            } else {
+                &self.value
+            };
             unescape(first)
         } else {
             self.value.clone()
@@ -395,13 +407,21 @@ impl Prop {
     /// The times of a DATE or DATE-TIME property (several for EXDATE and RDATE). `parent` is the component it's in.
     pub fn times(&self, zones: &Zones, parent: &str) -> R<Vec<Time>> {
         let ty = self.vtype();
-        let pieces = if matches!(self.name.as_str(), "exdate" | "rdate") { split_unescaped(&self.value, ',') } else { vec![self.value.as_str()] };
+        let pieces = if matches!(self.name.as_str(), "exdate" | "rdate") {
+            split_unescaped(&self.value, ',')
+        } else {
+            vec![self.value.as_str()]
+        };
         pieces.into_iter().map(|p| self.time_of(p, &ty, zones, parent)).collect()
     }
 
     pub fn time(&self, zones: &Zones, parent: &str) -> R<Time> {
         let ty = self.vtype();
-        let first = if matches!(self.name.as_str(), "exdate" | "rdate") { split_unescaped(&self.value, ',')[0] } else { self.value.as_str() };
+        let first = if matches!(self.name.as_str(), "exdate" | "rdate") {
+            split_unescaped(&self.value, ',')[0]
+        } else {
+            self.value.as_str()
+        };
         self.time_of(first, &ty, zones, parent)
     }
 
@@ -489,7 +509,11 @@ impl Prop {
 
 /// `20240102` → `2024-01-02` (a longer value is a date-time, as ical.js reads it when not strict).
 fn from_ical_date(v: &str) -> String {
-    if v.chars().count() >= 15 { from_ical_date_time(v) } else { format!("{}-{}-{}", js_slice(v, 0, 4), js_slice(v, 4, 6), js_slice(v, 6, 8)) }
+    if v.chars().count() >= 15 {
+        from_ical_date_time(v)
+    } else {
+        format!("{}-{}-{}", js_slice(v, 0, 4), js_slice(v, 4, 6), js_slice(v, 6, 8))
+    }
 }
 
 /// `20240102T030405Z` → `2024-01-02T03:04:05Z`.
@@ -497,7 +521,15 @@ fn from_ical_date_time(v: &str) -> String {
     if v.chars().count() == 8 {
         return from_ical_date(v);
     }
-    let mut r = format!("{}-{}-{}T{}:{}:{}", js_slice(v, 0, 4), js_slice(v, 4, 6), js_slice(v, 6, 8), js_slice(v, 9, 11), js_slice(v, 11, 13), js_slice(v, 13, 15));
+    let mut r = format!(
+        "{}-{}-{}T{}:{}:{}",
+        js_slice(v, 0, 4),
+        js_slice(v, 4, 6),
+        js_slice(v, 6, 8),
+        js_slice(v, 9, 11),
+        js_slice(v, 11, 13),
+        js_slice(v, 13, 15)
+    );
     if v.chars().nth(15) == Some('Z') {
         r.push('Z');
     }
@@ -616,7 +648,11 @@ pub struct Zones {
 
 impl Zones {
     pub fn of(root: &Comp) -> Zones {
-        Zones { root_is_calendar: root.name == "vcalendar", vtimezones: root.subs("vtimezone").cloned().collect(), cache: RefCell::default() }
+        Zones {
+            root_is_calendar: root.name == "vcalendar",
+            vtimezones: root.subs("vtimezone").cloned().collect(),
+            cache: RefCell::default(),
+        }
     }
 
     pub(crate) fn by_id(&self, tzid: &str) -> R<Option<Rc<Tz>>> {
@@ -628,7 +664,9 @@ impl Zones {
         }
         let mut found = None;
         for z in &self.vtimezones {
-            let Some(id) = z.first("tzid") else { return err("Cannot read properties of null (reading 'getFirstValue')") };
+            let Some(id) = z.first("tzid") else {
+                return err("Cannot read properties of null (reading 'getFirstValue')");
+            };
             if id.text() == tzid {
                 found = Some(Rc::new(Tz::new(tzid, z.clone())));
                 break;
@@ -649,7 +687,8 @@ impl Zones {
         if let Some(z) = self.cache.borrow().get(&key) {
             return z.clone();
         }
-        let found = tzdb::known_zone(tzid).and_then(|name| tzdb::history(&name, year)).map(|c| Rc::new(Tz::new(tzid, c)));
+        let found =
+            tzdb::known_zone(tzid).and_then(|name| tzdb::history(&name, year)).map(|c| Rc::new(Tz::new(tzid, c)));
         let mut cache = self.cache.borrow_mut();
         // a few hundred years and names at most per object, so a file can't fill memory with them
         if cache.len() < 1000 {
@@ -668,10 +707,20 @@ mod tests {
     #[test]
     fn zones_the_object_does_not_describe() {
         let offset = |tzid: &str, value: &str, extra: &str| {
-            let text = format!("BEGIN:VCALENDAR\r\n{extra}BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=\"{tzid}\":{value}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+            let text = format!(
+                "BEGIN:VCALENDAR\r\n{extra}BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=\"{tzid}\":{value}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            );
             let root = parse(&text).unwrap();
             let z = Zones::of(&root);
-            let mut t = root.comps.iter().find(|c| c.name == "vevent").unwrap().first("dtstart").unwrap().time(&z, "vevent").unwrap();
+            let mut t = root
+                .comps
+                .iter()
+                .find(|c| c.name == "vevent")
+                .unwrap()
+                .first("dtstart")
+                .unwrap()
+                .time(&z, "vevent")
+                .unwrap();
             (t.utc_offset(), matches!(t.zone, Zone::Floating))
         };
         assert_eq!(offset("W. Europe Standard Time", "20260701T100000", ""), (7200, false));

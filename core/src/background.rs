@@ -58,9 +58,17 @@ const FRESH_ENOUGH: i64 = 15;
 /// others' connection limits): worth a long pause, not a quick retry.
 pub(crate) fn server_busy(message: &str) -> bool {
     let m = message.to_ascii_lowercase();
-    ["unavailable", "too many", "maximum number of connections", "connection limit", "try again later", "server busy", "overquota"]
-        .iter()
-        .any(|w| m.contains(w))
+    [
+        "unavailable",
+        "too many",
+        "maximum number of connections",
+        "connection limit",
+        "try again later",
+        "server busy",
+        "overquota",
+    ]
+    .iter()
+    .any(|w| m.contains(w))
 }
 
 pub(crate) type Watchers = Arc<Mutex<HashMap<String, Watcher>>>;
@@ -199,7 +207,10 @@ fn unavailable(e: crate::mail::imap::ImapError) -> crate::Error {
 }
 
 fn stale() -> crate::Error {
-    crate::Error::Refused(crate::Refusal::Unavailable, "The connection to the mail server went quiet; connecting again.".into())
+    crate::Error::Refused(
+        crate::Refusal::Unavailable,
+        "The connection to the mail server went quiet; connecting again.".into(),
+    )
 }
 
 impl Core {
@@ -275,7 +286,8 @@ impl Core {
             }
         });
         // calendar copies: changes made offline every half minute, every shown calendar every few minutes
-        let every = std::env::var("BREVDUVA_DAV_SYNC_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(5 * 60_000);
+        let every =
+            std::env::var("BREVDUVA_DAV_SYNC_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(5 * 60_000);
         if every > 0 {
             let core = self.clone();
             tokio::spawn(async move {
@@ -407,7 +419,8 @@ impl Core {
             for (fid, path) in busy {
                 if let std::collections::hash_map::Entry::Vacant(e) = watcher.extras.entry(fid) {
                     let live = Live::new();
-                    let (core, l, account, target) = (self.clone(), live.clone(), id.clone(), Target::Folder(fid, path.clone()));
+                    let (core, l, account, target) =
+                        (self.clone(), live.clone(), id.clone(), Target::Folder(fid, path.clone()));
                     tokio::spawn(async move { core.watch(account, target, l).await });
                     e.insert((path, live));
                 }
@@ -437,7 +450,12 @@ impl Core {
     }
 
     async fn watching_extra(&self, account_id: &str) -> Result<u8, crate::Error> {
-        Ok(self.setting(&watch_key(account_id)).await?.and_then(|v| v.parse::<u8>().ok()).unwrap_or(MAX_EXTRA).min(MAX_EXTRA))
+        Ok(self
+            .setting(&watch_key(account_id))
+            .await?
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(MAX_EXTRA)
+            .min(MAX_EXTRA))
     }
 
     /// How the account hears about new mail in its other folders.
@@ -502,7 +520,11 @@ impl Core {
 
     /// Whether the account's live connection is up.
     pub fn is_idle_healthy(&self, account_id: &str) -> bool {
-        self.watchers.lock().unwrap_or_else(|p| p.into_inner()).get(account_id).is_some_and(|w| w.main.state() == "idle")
+        self.watchers
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(account_id)
+            .is_some_and(|w| w.main.state() == "idle")
     }
 
     pub fn idle_status(&self) -> Vec<IdleState> {
@@ -510,7 +532,13 @@ impl Core {
         w.iter()
             .map(|(id, w)| {
                 let (state, last) = w.main.state.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                IdleState { account_id: id.clone(), state, last_event: last, mode: w.main.mode(), watching: extra_paths(w) }
+                IdleState {
+                    account_id: id.clone(),
+                    state,
+                    last_event: last,
+                    mode: w.main.mode(),
+                    watching: extra_paths(w),
+                }
             })
             .collect()
     }
@@ -545,7 +573,11 @@ impl Core {
                 _ = tokio::time::sleep(backoff) => {}
                 _ = live.ended() => {}
             }
-            backoff = if backoff >= BUSY_PAUSE { (backoff * 2).min(BUSY_PAUSE_MAX) } else { (backoff * 2).min(Duration::from_secs(60)) };
+            backoff = if backoff >= BUSY_PAUSE {
+                (backoff * 2).min(BUSY_PAUSE_MAX)
+            } else {
+                (backoff * 2).min(Duration::from_secs(60))
+            };
         }
         live.set("stopped");
     }
@@ -556,7 +588,9 @@ impl Core {
             Some(i) => i,
             None => {
                 self.sync_account(account_id).await?;
-                self.inbox(account_id).await?.ok_or_else(|| crate::Error::Refused(crate::Refusal::NotFound, "INBOX not found".into()))?
+                self.inbox(account_id)
+                    .await?
+                    .ok_or_else(|| crate::Error::Refused(crate::Refusal::NotFound, "INBOX not found".into()))?
             }
         };
         let (imap, _) = self.account_servers(account_id).await?;
@@ -566,7 +600,9 @@ impl Core {
             live.set("idle");
             self.trigger(account_id, inbox.0, live.catch_up_why(), &live.state);
             loop {
-                let waited = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, n.wait(IDLE_RENEW, &live.stop)).await.map_err(|_| stale())?;
+                let waited = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, n.wait(IDLE_RENEW, &live.stop))
+                    .await
+                    .map_err(|_| stale())?;
                 let waited = waited.map_err(unavailable)?;
                 // a whole wait went well: the next failure starts again from the shortest pause
                 *backoff = Duration::from_secs(2);
@@ -575,7 +611,9 @@ impl Core {
                         let (mut list, mut overflow) = (false, false);
                         for c in changes {
                             match c {
-                                Change::Folder(path) => list |= !self.trigger_path(account_id, &path, &live.state).await,
+                                Change::Folder(path) => {
+                                    list |= !self.trigger_path(account_id, &path, &live.state).await
+                                }
                                 Change::Folders => list = true,
                                 Change::Overflow => overflow = true,
                             }
@@ -626,7 +664,14 @@ impl Core {
     }
 
     /// An extra connection waiting in IDLE on one busy folder.
-    async fn watch_folder(&self, account_id: &str, fid: i64, path: &str, live: &Live, backoff: &mut Duration) -> Result<(), crate::Error> {
+    async fn watch_folder(
+        &self,
+        account_id: &str,
+        fid: i64,
+        path: &str,
+        live: &Live,
+        backoff: &mut Duration,
+    ) -> Result<(), crate::Error> {
         let (imap, _) = self.account_servers(account_id).await?;
         let mut s = Session::open(&imap).await.map_err(unavailable)?;
         s.examine(path).await.map_err(unavailable)?;
@@ -644,9 +689,18 @@ impl Core {
     /// Waits in IDLE on the open folder until stopped, syncing it after each change. Each whole wait that went well
     /// puts the pause before reconnecting back to the shortest (not connecting alone: a server that takes the
     /// connection and then fails at once is tried less and less often).
-    async fn idle_on(&self, account_id: &str, fid: i64, mut s: Session, live: &Live, backoff: &mut Duration) -> Result<(), crate::Error> {
+    async fn idle_on(
+        &self,
+        account_id: &str,
+        fid: i64,
+        mut s: Session,
+        live: &Live,
+        backoff: &mut Duration,
+    ) -> Result<(), crate::Error> {
         loop {
-            let ended = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, s.idle(IDLE_RENEW, &live.stop)).await.map_err(|_| stale())?;
+            let ended = tokio::time::timeout(IDLE_RENEW + STALE_AFTER, s.idle(IDLE_RENEW, &live.stop))
+                .await
+                .map_err(|_| stale())?;
             let ended = ended.map_err(unavailable)?;
             self.note_alerts(account_id, &mut s);
             *backoff = Duration::from_secs(2);
@@ -684,8 +738,13 @@ impl Core {
                 let (id, p) = (account_id.to_string(), path.to_string());
                 self.read(move |c| {
                     let mut st = c.prepare("select id, path from folders where account_id = ?1 and selectable")?;
-                    let rows = st.query_map([&id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-                    Ok(rows.into_iter().find(|(_, kept)| crate::mail::notify::is_announced(kept, &p)).map(|(fid, _)| fid))
+                    let rows = st
+                        .query_map([&id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(rows
+                        .into_iter()
+                        .find(|(_, kept)| crate::mail::notify::is_announced(kept, &p))
+                        .map(|(fid, _)| fid))
                 })
                 .await
                 .ok()
@@ -704,7 +763,8 @@ impl Core {
     /// A change: the folder is synced shortly (a burst of announcements makes one sync; one landing during a sync
     /// makes it run once more).
     fn trigger(&self, account_id: &str, folder: i64, why: &str, state: &Arc<Mutex<(String, Option<String>)>>) {
-        state.lock().unwrap_or_else(|p| p.into_inner()).1 = Some(format!("{why} @ {}", crate::store::iso(crate::store::now_ms())));
+        state.lock().unwrap_or_else(|p| p.into_inner()).1 =
+            Some(format!("{why} @ {}", crate::store::iso(crate::store::now_ms())));
         let core = self.clone();
         let account = account_id.to_string();
         // only the first connection's catch-up is skipped after a fresh sync (the account was just added or synced)
@@ -794,8 +854,21 @@ mod tests {
         });
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let server = |port: u16| crate::accounts::ServerInput { host: "127.0.0.1".into(), port: i64::from(port), security: "none".into(), username: "me".into(), password: "pw".into() };
-        let input = crate::accounts::AccountInput { name: "Work".into(), sender_name: None, email: "me@example.com".into(), imap: server(port), smtp: server(1), sync_months: None };
+        let server = |port: u16| crate::accounts::ServerInput {
+            host: "127.0.0.1".into(),
+            port: i64::from(port),
+            security: "none".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
+        let input = crate::accounts::AccountInput {
+            name: "Work".into(),
+            sender_name: None,
+            email: "me@example.com".into(),
+            imap: server(port),
+            smtp: server(1),
+            sync_months: None,
+        };
         let a = core.add_account(input).await.unwrap().id;
         let mut backoff = Duration::from_secs(16);
         assert!(core.watch_folder(&a, 1, "Lists", &Live::new(), &mut backoff).await.is_err());
@@ -807,8 +880,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         assert!(core.watching("nope").await.is_err());
-        let server = |h: &str| crate::accounts::ServerInput { host: h.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() };
-        let input = crate::accounts::AccountInput { name: "Work".into(), sender_name: Some("Me".into()), email: "me@example.com".into(), imap: server("imap.example.com"), smtp: server("smtp.example.com"), sync_months: None };
+        let server = |h: &str| crate::accounts::ServerInput {
+            host: h.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        };
+        let input = crate::accounts::AccountInput {
+            name: "Work".into(),
+            sender_name: Some("Me".into()),
+            email: "me@example.com".into(),
+            imap: server("imap.example.com"),
+            smtp: server("smtp.example.com"),
+            sync_months: None,
+        };
         let a = core.add_account(input).await.unwrap().id;
         let w = core.watching(&a).await.unwrap();
         assert_eq!((w.extra, w.max, w.mode, w.folders.len()), (2, 2, "", 0));
@@ -841,7 +927,8 @@ mod live {
     /// A message mailed just now (so that it makes its folder busy).
     fn recent(subject: &str) -> Vec<u8> {
         let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S +0000");
-        format!("From: ann@example.test\r\nTo: me@example.test\r\nSubject: {subject}\r\nDate: {date}\r\n\r\nx\r\n").into_bytes()
+        format!("From: ann@example.test\r\nTo: me@example.test\r\nSubject: {subject}\r\nDate: {date}\r\n\r\nx\r\n")
+            .into_bytes()
     }
 
     /// The account synced, and its watchers started as the app starts them (without the rest of the background).
@@ -925,7 +1012,10 @@ mod live {
         k.imap.deliver("INBOX", &mail("ann@example.test", "While away"), &[]);
         // the change ends the wait, DONE is cut off: the connection is down, and back after the first pause (2 s)
         mirrored(&k, "INBOX", 1).await;
-        until("back in IDLE", async || k.core.is_idle_healthy("a") && k.imap.commands().iter().filter(|c| *c == "IDLE").count() >= 2).await;
+        until("back in IDLE", async || {
+            k.core.is_idle_healthy("a") && k.imap.commands().iter().filter(|c| *c == "IDLE").count() >= 2
+        })
+        .await;
         k.imap.deliver("INBOX", &mail("ann@example.test", "After"), &[]);
         mirrored(&k, "INBOX", 2).await;
     }

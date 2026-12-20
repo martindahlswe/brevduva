@@ -1,6 +1,36 @@
 // The app's own commands are declared here, which makes Tauri generate an allow-<command> permission for each. Tauri
 // refuses any command a capability doesn't grant by name: capabilities/ lists them.
-const COMMANDS: &[&str] = &["bridge_ready", "focus_window", "open_app_window", "close_app_window", "close_window", "print_document", "update_notice", "update_notice_action", "open_talk", "talk_apps", "set_talk_app", "set_language", "set_view", "set_native_look", "set_menubar", "toggle_menu", "spike_log", "spike_menu", "spike_notify", "spike_delivered", "spike_snapshot", "spike_buttons", "spike_theme", "events", "page_memory", "quick_compose", "pick_model_file", "old_folder", "old_folder_start_fresh"];
+const COMMANDS: &[&str] = &[
+    "bridge_ready",
+    "focus_window",
+    "open_app_window",
+    "close_app_window",
+    "close_window",
+    "print_document",
+    "update_notice",
+    "update_notice_action",
+    "open_talk",
+    "talk_apps",
+    "set_talk_app",
+    "set_language",
+    "set_view",
+    "set_native_look",
+    "set_menubar",
+    "toggle_menu",
+    "spike_log",
+    "spike_menu",
+    "spike_notify",
+    "spike_delivered",
+    "spike_snapshot",
+    "spike_buttons",
+    "spike_theme",
+    "events",
+    "page_memory",
+    "quick_compose",
+    "pick_model_file",
+    "old_folder",
+    "old_folder_start_fresh",
+];
 
 fn main() {
     // the release key's public half (updater.rs PUBKEY), given by stage.mjs
@@ -21,5 +51,9 @@ fn with_checks() -> bool {
 
 /// The capability files for this build: capabilities/checks/ (the hooks' permissions) only where the hooks do something.
 fn capabilities(checks: bool) -> &'static str {
-    if checks { "./capabilities/**/*" } else { "./capabilities/*" }
+    if checks {
+        "./capabilities/**/*"
+    } else {
+        "./capabilities/*"
+    }
 }

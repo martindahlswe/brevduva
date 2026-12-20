@@ -16,7 +16,7 @@ use serde_json::json;
 use tauri::{AppHandle, Manager, Url};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::{MAIN, log, read_config, write_config};
+use crate::{log, read_config, write_config, MAIN};
 
 /// The import page's path on the app's scheme.
 pub const IMPORT_PATH: &str = "/__brevduva/import";
@@ -196,7 +196,10 @@ mod tests {
             let mut got = String::new();
             s.read_to_string(&mut got).await.unwrap();
             let (head, body) = got.split_once("\r\n\r\n").unwrap();
-            assert!(head.starts_with("HTTP/1.1 200 OK") && head.contains(&format!("content-length: {}", READER.len())), "{head}");
+            assert!(
+                head.starts_with("HTTP/1.1 200 OK") && head.contains(&format!("content-length: {}", READER.len())),
+                "{head}"
+            );
             assert_eq!(body, READER);
         }
         server.abort();
@@ -205,7 +208,10 @@ mod tests {
     /// The import page puts the entries in place, and what they hold can't end its script early.
     #[test]
     fn the_import_page_carries_the_entries_safely() {
-        let page = import_html(&[("theme".into(), "dark".into()), ("note".into(), "</script><script>alert(1)</script>".into())]);
+        let page = import_html(&[
+            ("theme".into(), "dark".into()),
+            ("note".into(), "</script><script>alert(1)</script>".into()),
+        ]);
         assert!(page.contains(r#"[["theme","dark"],["note","<\/script><script>alert(1)<\/script>"]]"#), "{page}");
         assert_eq!(page.matches("</script>").count(), 1);
         assert!(page.contains("location.replace(\"/\")"));

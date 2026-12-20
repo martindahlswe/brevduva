@@ -61,7 +61,10 @@ pub(crate) enum NcFound {
     /// Nextcloud Mail doesn't have this account.
     NoAccount,
     /// Nextcloud Mail has it, but Sieve is switched off for it there (`provisioned`: the admin sets it).
-    SieveOff { nc: NcSieve, provisioned: bool },
+    SieveOff {
+        nc: NcSieve,
+        provisioned: bool,
+    },
     /// Nextcloud didn't answer, or answered something unexpected.
     Failed(String),
 }
@@ -88,11 +91,14 @@ fn app_url(l: &Link, path: &str) -> String {
 /// Nextcloud Mail's own words for a refusal (`{"message"}` or `{"data": {"message"}}`), if any.
 fn said(a: &Answer) -> Option<String> {
     let j = a.json()?;
-    [&j["message"], &j["data"]["message"]].iter().find_map(|m| m.as_str().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string))
+    [&j["message"], &j["data"]["message"]]
+        .iter()
+        .find_map(|m| m.as_str().map(str::trim).filter(|m| !m.is_empty()).map(str::to_string))
 }
 
 async fn call(l: &Link, method: &str, path: &str, body: Option<&Value>) -> Result<Answer, Error> {
-    let mut ask = Ask { timeout: WAIT, ..Ask::new(method) }.header("OCS-APIRequest", "true").header("accept", "application/json");
+    let mut ask =
+        Ask { timeout: WAIT, ..Ask::new(method) }.header("OCS-APIRequest", "true").header("accept", "application/json");
     if let Some(b) = body {
         ask = ask.header("content-type", "application/json").body(b.to_string());
     }
@@ -116,9 +122,13 @@ fn unexpected(a: &Answer) -> Error {
 /// IMAP server too. (Nextcloud may reach the mail server by another name from inside the network, so the server alone
 /// doesn't decide.)
 pub(crate) fn pick_account(list: &[Value], email: &str, imap_user: &str, imap_host: &str) -> Option<Value> {
-    let same = |v: &Value, k: &str, x: &str| v[k].as_str().is_some_and(|s| !x.is_empty() && s.trim().eq_ignore_ascii_case(x.trim()));
-    let both: Vec<&Value> = list.iter().filter(|v| same(v, "emailAddress", email) && same(v, "imapUser", imap_user)).collect();
-    let either: Vec<&Value> = list.iter().filter(|v| same(v, "emailAddress", email) || same(v, "imapUser", imap_user)).collect();
+    let same = |v: &Value, k: &str, x: &str| {
+        v[k].as_str().is_some_and(|s| !x.is_empty() && s.trim().eq_ignore_ascii_case(x.trim()))
+    };
+    let both: Vec<&Value> =
+        list.iter().filter(|v| same(v, "emailAddress", email) && same(v, "imapUser", imap_user)).collect();
+    let either: Vec<&Value> =
+        list.iter().filter(|v| same(v, "emailAddress", email) || same(v, "imapUser", imap_user)).collect();
     for set in [both, either] {
         match set.as_slice() {
             [] => continue,
@@ -229,7 +239,8 @@ pub(crate) fn nc_own(p: &Parts) -> (usize, bool) {
     let mut vacation = false;
     for l in p.head.lines().chain(p.tail.lines()) {
         if let Some(j) = l.strip_prefix("# FILTER: ") {
-            filters += serde_json::from_str::<Value>(j.trim()).ok().and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0);
+            filters +=
+                serde_json::from_str::<Value>(j.trim()).ok().and_then(|v| v.as_array().map(Vec::len)).unwrap_or(0);
         } else if let Some(j) = l.strip_prefix("# DATA: ") {
             vacation |= serde_json::from_str::<Value>(j.trim()).ok().is_some_and(|v| v["enabled"] == true);
         }
@@ -253,16 +264,23 @@ impl NcSieve {
             return Err(unexpected(&a));
         }
         let j = a.json().filter(|j| j.get("script").is_some()).ok_or_else(|| unexpected(&a))?;
-        Ok((j["scriptName"].as_str().unwrap_or_default().to_string(), j["script"].as_str().unwrap_or_default().to_string()))
+        Ok((
+            j["scriptName"].as_str().unwrap_or_default().to_string(),
+            j["script"].as_str().unwrap_or_default().to_string(),
+        ))
     }
 
     /// Saves the active script (Nextcloud Mail makes and switches on one called "nextcloud" when none is active). The
     /// mail server checks it: its refusal is passed on as the user's mistake.
     pub(crate) async fn put(&self, script: &str) -> Result<(), Error> {
-        let a = call(&self.link, "PUT", &format!("/api/sieve/active/{}", self.id), Some(&json!({ "script": script }))).await?;
+        let a = call(&self.link, "PUT", &format!("/api/sieve/active/{}", self.id), Some(&json!({ "script": script })))
+            .await?;
         match a.status {
             200..=299 => Ok(()),
-            422 => Err(Error::Refused(Refusal::BadInput, said(&a).unwrap_or_else(|| "The mail server did not accept the filters.".into()))),
+            422 => Err(Error::Refused(
+                Refusal::BadInput,
+                said(&a).unwrap_or_else(|| "The mail server did not accept the filters.".into()),
+            )),
             _ => Err(unexpected(&a)),
         }
     }
@@ -339,7 +357,10 @@ impl NcSession {
     /// with `set_active` (putting it there replaces what else is there).
     pub(crate) async fn put(&mut self, name: &str, text: &str) -> Result<Option<String>, SieveError> {
         if name != SCRIPT_NAME {
-            return Err(SieveError { status: 400, message: "Only the app's own filters can be saved through Nextcloud.".into() });
+            return Err(SieveError {
+                status: 400,
+                message: "Only the app's own filters can be saved through Nextcloud.".into(),
+            });
         }
         self.pending = Some(text.to_string());
         if self.ours() {
@@ -372,7 +393,8 @@ impl NcSession {
 
 const CHANGED: &str = "Your filters were changed in Nextcloud Mail after you opened them here.";
 /// When the account's Nextcloud refuses the app password.
-pub(crate) const REVOKED: &str = "Your Nextcloud no longer accepts Brevduva's sign-in. Sign in to it again under Settings > Nextcloud.";
+pub(crate) const REVOKED: &str =
+    "Your Nextcloud no longer accepts Brevduva's sign-in. Sign in to it again under Settings > Nextcloud.";
 
 impl Core {
     /// What Nextcloud can do for this account's filters: the Nextcloud this mail account uses (its own, or the main one;
@@ -411,7 +433,9 @@ impl Core {
             .flatten()
             .unwrap_or_default();
         let Some(found) = pick_account(&list, &email, &imap.username, &imap.host) else { return NcFound::NoAccount };
-        let Some(id) = found["id"].as_i64() else { return NcFound::Failed("Nextcloud Mail listed an account without an id.".into()) };
+        let Some(id) = found["id"].as_i64() else {
+            return NcFound::Failed("Nextcloud Mail listed an account without an id.".into());
+        };
         let (key, value) = (nc_account_key(account_id), id.to_string());
         let _ = self.read(move |c| c.execute("insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value", [key, value])).await;
         let nc = NcSieve { link, id };
@@ -428,12 +452,18 @@ impl Core {
         let nc = match self.nc_sieve(account_id).await {
             NcFound::Ready(_) => return Ok(json!({ "ok": true })),
             NcFound::SieveOff { provisioned: true, .. } => {
-                return Err(Error::Refused(Refusal::Forbidden, "Your Nextcloud's administrator sets up filters for this account. Ask them to switch Sieve on.".into()));
+                return Err(Error::Refused(
+                    Refusal::Forbidden,
+                    "Your Nextcloud's administrator sets up filters for this account. Ask them to switch Sieve on."
+                        .into(),
+                ));
             }
             NcFound::SieveOff { nc, .. } => nc,
             NcFound::Failed(m) => return Err(Error::Refused(Refusal::Unavailable, m)),
             NcFound::Revoked => return Err(Error::Refused(Refusal::Forbidden, REVOKED.into())),
-            NcFound::NotConnected | NcFound::NoneChosen => return Err(Error::Refused(Refusal::BadInput, "This mail account uses no Nextcloud.".into())),
+            NcFound::NotConnected | NcFound::NoneChosen => {
+                return Err(Error::Refused(Refusal::BadInput, "This mail account uses no Nextcloud.".into()));
+            }
             _ => return Err(Error::Refused(Refusal::BadInput, "Nextcloud Mail doesn't have this account.".into())),
         };
         let a = call(&nc.link, "GET", "/api/accounts", None).await?;
@@ -475,7 +505,10 @@ mod tests {
     fn the_apps_part_is_replaced_and_nextcloud_mails_sections_stay() {
         let p = split(SHARED);
         assert!(p.head.contains("require \"vacation\"") && p.head.contains("require [\"imap4flags\"]"));
-        assert_eq!(p.own, "# Managed by Mail.\r\n# ncmail:config:e30=\r\nrequire [\"fileinto\"];\r\nif true {\r\n  stop;\r\n}");
+        assert_eq!(
+            p.own,
+            "# Managed by Mail.\r\n# ncmail:config:e30=\r\nrequire [\"fileinto\"];\r\nif true {\r\n  stop;\r\n}"
+        );
         assert!(p.tail.starts_with("### Nextcloud Mail: Filters") && p.tail.contains("vacation \"x\";"));
         assert!(has_ours(&p.own) && !is_off(&p.own));
         assert_eq!(nc_own(&p), (2, true));
@@ -492,21 +525,27 @@ mod tests {
         assert_eq!(split(""), Parts::default());
         assert_eq!(join(&Parts::default(), ""), "");
         let p = split("require \"fileinto\";\nif true { stop; }\n");
-        assert_eq!((p.head.as_str(), p.own.as_str(), p.tail.as_str()), ("", "require \"fileinto\";\nif true { stop; }", ""));
+        assert_eq!(
+            (p.head.as_str(), p.own.as_str(), p.tail.as_str()),
+            ("", "require \"fileinto\";\nif true { stop; }", "")
+        );
         assert_eq!(join(&p, "x"), "x\r\n");
         // a section left open is kept, never dropped
         let p = split("# mine\r\n### Nextcloud Mail: Filters ### DON'T EDIT ###\r\n# FILTER: []\r\n");
         assert_eq!(p.own, "# mine");
         assert!(p.tail.contains("# FILTER: []"));
         // only Nextcloud Mail's sections: the app's part goes between them
-        let p = split("### Nextcloud Mail: Filters ### DON'T EDIT ###\r\nrequire [\"x\"];\r\n### Nextcloud Mail: Filters ### DON'T EDIT ###\r\n");
+        let p = split(
+            "### Nextcloud Mail: Filters ### DON'T EDIT ###\r\nrequire [\"x\"];\r\n### Nextcloud Mail: Filters ### DON'T EDIT ###\r\n",
+        );
         assert_eq!(p.own, "");
         assert!(join(&p, "# mine").ends_with("### DON'T EDIT ###\r\n# mine\r\n"));
     }
 
     #[test]
     fn switched_off_keeps_the_settings_only() {
-        let built = "# Managed by Mail.\r\n# ncmail:config:abc=\r\nrequire [\"fileinto\"];\r\nif true {\r\n  stop;\r\n}\r\n";
+        let built =
+            "# Managed by Mail.\r\n# ncmail:config:abc=\r\nrequire [\"fileinto\"];\r\nif true {\r\n  stop;\r\n}\r\n";
         let off = switched_off(built);
         assert_eq!(off, "# Managed by Mail.\r\n# ncmail:config:abc=\r\n# ncmail:off");
         assert!(has_ours(&off) && is_off(&off));
@@ -522,7 +561,10 @@ mod tests {
         assert_eq!(pick_account(&list, "me@work.example", "someone", "x").unwrap()["id"], 1);
         assert!(pick_account(&list, "nobody@x", "nobody", "x").is_none());
         // two with the same address: the one on our server, or none rather than a guess
-        let twice = vec![json!({ "id": 3, "emailAddress": "a@x", "imapUser": "a", "imapHost": "h1" }), json!({ "id": 4, "emailAddress": "a@x", "imapUser": "a", "imapHost": "h2" })];
+        let twice = vec![
+            json!({ "id": 3, "emailAddress": "a@x", "imapUser": "a", "imapHost": "h1" }),
+            json!({ "id": 4, "emailAddress": "a@x", "imapUser": "a", "imapHost": "h2" }),
+        ];
         assert_eq!(pick_account(&twice, "a@x", "a", "H2").unwrap()["id"], 4);
         assert!(pick_account(&twice, "a@x", "a", "h3").is_none());
     }
@@ -550,8 +592,25 @@ mod tests {
         let [base, nc_user, nc_pw] = spec.splitn(3, '|').map(str::to_string).collect::<Vec<_>>().try_into().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let s = |port| ServerInput { host: "127.0.0.1".into(), port, security: "none".into(), username: user.clone(), password: "test".into() };
-        let a = core.add_account(AccountInput { name: "Live".into(), sender_name: Some("Live".into()), email: user.clone(), imap: s(11143), smtp: s(11025), sync_months: None }).await.unwrap().id;
+        let s = |port| ServerInput {
+            host: "127.0.0.1".into(),
+            port,
+            security: "none".into(),
+            username: user.clone(),
+            password: "test".into(),
+        };
+        let a = core
+            .add_account(AccountInput {
+                name: "Live".into(),
+                sender_name: Some("Live".into()),
+                email: user.clone(),
+                imap: s(11143),
+                smtp: s(11025),
+                sync_months: None,
+            })
+            .await
+            .unwrap()
+            .id;
         let id = a.clone();
         core.read(move |c| c.execute("insert into sieve_settings (account_id, host, port, security, username, password_enc) values (?1, '127.0.0.1', 1, 'none', '', null)", [id])).await.unwrap();
         // the main Nextcloud is one that doesn't answer; the mail account uses a second one, the real one
@@ -566,7 +625,9 @@ mod tests {
         .await
         .unwrap();
         core.set_account_nextcloud(&a, json!({ "nextcloud": "live" })).await.unwrap();
-        let NcFound::Ready(nc) = core.nc_sieve(&a).await else { panic!("Nextcloud Mail has the account, with Sieve on") };
+        let NcFound::Ready(nc) = core.nc_sieve(&a).await else {
+            panic!("Nextcloud Mail has the account, with Sieve on")
+        };
         let (_, before) = nc.active().await.unwrap();
         let theirs = split(&before);
 
@@ -582,9 +643,16 @@ mod tests {
         let (_, now) = nc.active().await.unwrap();
         let p = split(&now);
         assert!(has_ours(&p.own) && p.own.contains("fileinto :create \"Live NC\";"), "{now}");
-        assert_eq!((p.head.trim_end(), p.tail.trim_end()), (theirs.head.trim_end(), theirs.tail.trim_end()), "Nextcloud Mail's sections kept");
+        assert_eq!(
+            (p.head.trim_end(), p.tail.trim_end()),
+            (theirs.head.trim_end(), theirs.tail.trim_end()),
+            "Nextcloud Mail's sections kept"
+        );
         let st = core.sieve(&a).await.unwrap();
-        assert_eq!((st["oursActive"].as_bool(), st["config"]["rules"][0]["name"].as_str()), (Some(true), Some("Live NC")));
+        assert_eq!(
+            (st["oursActive"].as_bool(), st["config"]["rules"][0]["name"].as_str()),
+            (Some(true), Some("Live NC"))
+        );
 
         // saving over filters that changed since they were shown: refused as a conflict
         let mut stale = rule.clone();
@@ -616,12 +684,18 @@ mod tests {
         core.set_account_nextcloud(&a, json!({ "nextcloud": "none" })).await.unwrap();
         core.forget_fallback(&a).await;
         let st = core.sieve(&a).await.unwrap();
-        assert_eq!((st["available"].as_bool(), st["via"].as_str(), st["nc"]["state"].as_str()), (Some(false), Some("none"), Some("none-chosen")), "{st}");
+        assert_eq!(
+            (st["available"].as_bool(), st["via"].as_str(), st["nc"]["state"].as_str()),
+            (Some(false), Some("none"), Some("none-chosen")),
+            "{st}"
+        );
         core.set_account_nextcloud(&a, json!({ "nextcloud": "live" })).await.unwrap();
 
         // its app password no longer taken there: said plainly
         let wrong = core.secrets.seal("not-the-app-password").unwrap();
-        core.read(move |c| c.execute("update nextcloud_links set password_enc = ?1 where id = 'live'", [wrong])).await.unwrap();
+        core.read(move |c| c.execute("update nextcloud_links set password_enc = ?1 where id = 'live'", [wrong]))
+            .await
+            .unwrap();
         let st = core.sieve(&a).await.unwrap();
         assert_eq!((st["available"].as_bool(), st["nc"]["state"].as_str()), (Some(false), Some("revoked")), "{st}");
         assert!(matches!(core.set_sieve(&a, rule.clone()).await, Err(Error::Refused(_, m)) if m == REVOKED));

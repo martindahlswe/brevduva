@@ -8,9 +8,47 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 const TAGS: &[&str] = &[
-    "a", "b", "i", "u", "s", "em", "strong", "small", "big", "sub", "sup", "span", "font", "div", "p", "br", "hr",
-    "center", "blockquote", "pre", "code", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "thead",
-    "tbody", "tfoot", "tr", "td", "th", "caption", "colgroup", "col", "img",
+    "a",
+    "b",
+    "i",
+    "u",
+    "s",
+    "em",
+    "strong",
+    "small",
+    "big",
+    "sub",
+    "sup",
+    "span",
+    "font",
+    "div",
+    "p",
+    "br",
+    "hr",
+    "center",
+    "blockquote",
+    "pre",
+    "code",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "ul",
+    "ol",
+    "li",
+    "table",
+    "thead",
+    "tbody",
+    "tfoot",
+    "tr",
+    "td",
+    "th",
+    "caption",
+    "colgroup",
+    "col",
+    "img",
 ];
 const LAYOUT: &[&str] = &["style", "align", "valign", "width", "height", "bgcolor", "dir", "title"];
 
@@ -74,7 +112,9 @@ mod tests {
     #[test]
     fn keeps_layout_and_drops_what_runs_or_reaches_out() {
         assert_eq!(
-            clean(r#"<table cellpadding="2"><tr><td style="color:red" onclick="x()">Hi<script>alert(1)</script></td></tr></table>"#),
+            clean(
+                r#"<table cellpadding="2"><tr><td style="color:red" onclick="x()">Hi<script>alert(1)</script></td></tr></table>"#
+            ),
             r#"<table cellpadding="2"><tbody><tr><td style="color:red">Hi</td></tr></tbody></table>"#
         );
         assert_eq!(clean(r#"<a href="javascript:alert(1)">x</a>"#), "<a>x</a>");

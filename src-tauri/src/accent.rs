@@ -87,7 +87,12 @@ mod mac {
         let color = NSColor::controlAccentColor();
         let srgb = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
         let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        Some(format!("#{:02x}{:02x}{:02x}", byte(srgb.redComponent()), byte(srgb.greenComponent()), byte(srgb.blueComponent())))
+        Some(format!(
+            "#{:02x}{:02x}{:02x}",
+            byte(srgb.redComponent()),
+            byte(srgb.greenComponent()),
+            byte(srgb.blueComponent())
+        ))
     }
 
     pub fn watch(app: AppHandle) {
@@ -97,7 +102,14 @@ mod mac {
         let center = NSDistributedNotificationCenter::defaultCenter();
         let name = NSString::from_str("AppleColorPreferencesChangedNotification");
         // SAFETY: the block only sends an event; it runs on the main queue, and the observer lives as long as the app.
-        let observer = unsafe { center.addObserverForName_object_queue_usingBlock(Some(&name), None, Some(&NSOperationQueue::mainQueue()), &block) };
+        let observer = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(&name),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &block,
+            )
+        };
         std::mem::forget(observer);
     }
 }
@@ -105,9 +117,9 @@ mod mac {
 #[cfg(windows)]
 mod win {
     use tauri::{AppHandle, Emitter};
+    use windows::core::IInspectable;
     use windows::Foundation::TypedEventHandler;
     use windows::UI::ViewManagement::{UIColorType, UISettings};
-    use windows::core::IInspectable;
 
     /// Settings > Personalisation > Colours > Accent colour.
     pub fn accent() -> Option<String> {
@@ -165,7 +177,10 @@ mod linux {
 
     /// GNOME 47's own setting, for a desktop without the portal's accent colour.
     fn from_gsettings() -> Option<String> {
-        let out = std::process::Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "accent-color"]).output().ok()?;
+        let out = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "accent-color"])
+            .output()
+            .ok()?;
         if !out.status.success() {
             return None;
         }

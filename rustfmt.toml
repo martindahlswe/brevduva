@@ -1,0 +1,5 @@
+# How `cargo fmt` lays out the Rust code (CI checks it: `cargo fmt --all --check`). The settings closest to how the code
+# was written by hand before the check: lines up to 120 characters, and short calls, structs and chains kept on one
+# line when they fit (the code's comments wrap at 120 too). Only stable options, so the pinned toolchain's rustfmt runs it.
+max_width = 120
+use_small_heuristics = "Max"

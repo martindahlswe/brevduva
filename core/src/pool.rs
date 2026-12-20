@@ -61,10 +61,19 @@ impl Core {
     /// server can't have it, so it is sent once more on a new connection (which then takes the place of `s`): a
     /// connection closed by the server or the network as the save began costs the user nothing. One that broke later
     /// is not tried again, so that no copy is saved twice.
-    pub(crate) async fn imap_append(&self, server: &Server, s: &mut Session, path: &str, flags: &[&str], raw: &[u8]) -> Result<Option<u32>, ImapError> {
+    pub(crate) async fn imap_append(
+        &self,
+        server: &Server,
+        s: &mut Session,
+        path: &str,
+        flags: &[&str],
+        raw: &[u8],
+    ) -> Result<Option<u32>, ImapError> {
         match s.append(path, flags, raw).await {
             Err(ImapError::Lost(e)) if s.broke_before_sent() => {
-                crate::note!("saving a message broke off before it was sent ({e}); trying once more on a new connection");
+                crate::note!(
+                    "saving a message broke off before it was sent ({e}); trying once more on a new connection"
+                );
                 *s = Session::open(server).await?;
                 s.append(path, flags, raw).await
             }
@@ -115,7 +124,8 @@ impl Core {
             let mut w = self.pool.waiting.lock().unwrap_or_else(|p| p.into_inner());
             let mut out = Vec::new();
             for list in w.values_mut() {
-                let (keep, go): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|(_, t)| t.elapsed() <= IDLE_FOR);
+                let (keep, go): (Vec<_>, Vec<_>) =
+                    std::mem::take(list).into_iter().partition(|(_, t)| t.elapsed() <= IDLE_FOR);
                 *list = keep;
                 out.extend(go.into_iter().map(|(s, _)| s));
             }
@@ -180,7 +190,10 @@ pub(crate) mod tests {
                 let (saved, hang_up, hung_up_on) = (sv.clone(), hu.clone(), hung_up_on.clone());
                 tokio::spawn(async move {
                     let mut io = BufReader::new(tcp);
-                    io.get_mut().write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN UIDPLUS UNSELECT] ready\r\n").await.unwrap();
+                    io.get_mut()
+                        .write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=PLAIN UIDPLUS UNSELECT] ready\r\n")
+                        .await
+                        .unwrap();
                     loop {
                         let mut line = String::new();
                         let n = tokio::select! {
@@ -204,7 +217,12 @@ pub(crate) mod tests {
                             if hung_up_on.fetch_add(1, SeqCst) < script.hang_up_on_append {
                                 return; // closed before the go-ahead: the message never comes
                             }
-                            let size: usize = line.trim_end().rsplit('{').next().and_then(|n| n.trim_end_matches('}').parse().ok()).unwrap_or(0);
+                            let size: usize = line
+                                .trim_end()
+                                .rsplit('{')
+                                .next()
+                                .and_then(|n| n.trim_end_matches('}').parse().ok())
+                                .unwrap_or(0);
                             io.get_mut().write_all(b"+ go ahead\r\n").await.unwrap();
                             let mut message = vec![0; size];
                             io.read_exact(&mut message).await.unwrap();
@@ -287,7 +305,13 @@ pub(crate) mod tests {
     }
 
     fn server(port: u16) -> Server {
-        Server { host: "127.0.0.1".into(), port, security: Security::None, username: "me".into(), password: "pw".into() }
+        Server {
+            host: "127.0.0.1".into(),
+            port,
+            security: Security::None,
+            username: "me".into(),
+            password: "pw".into(),
+        }
     }
 
     /// A scripted IMAP server that counts sign-ins and answers everything else with OK.

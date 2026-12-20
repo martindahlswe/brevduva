@@ -664,7 +664,10 @@ mod tests {
 
     /// The tables of the schema (not SQLite's own, nor the full-text indexes and their shadow tables).
     fn tables(c: &Connection) -> Vec<String> {
-        column_list(c, "select name from pragma_table_list where schema = 'main' and type = 'table' and name not like 'sqlite_%' order by name")
+        column_list(
+            c,
+            "select name from pragma_table_list where schema = 'main' and type = 'table' and name not like 'sqlite_%' order by name",
+        )
     }
 
     /// Everything the schema is made of: each table, index, trigger and view as SQLite keeps it, and each table's
@@ -673,7 +676,15 @@ mod tests {
         let mut out: Vec<String> = c
             .prepare("select type, name, tbl_name, coalesce(sql, '') from sqlite_master order by type, name")
             .unwrap()
-            .query_map([], |r| Ok(format!("{} {} on {}: {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))
+            .query_map([], |r| {
+                Ok(format!(
+                    "{} {} on {}: {}",
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?
+                ))
+            })
             .unwrap()
             .map(Result::unwrap)
             .collect();
@@ -738,7 +749,10 @@ mod tests {
 
     fn row_of(c: &Connection, table: &str, columns: &[String]) -> Vec<Value> {
         let cols = columns.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
-        c.query_row(&format!("select {cols} from \"{table}\""), [], |r| (0..columns.len()).map(|i| r.get::<_, Value>(i)).collect()).unwrap()
+        c.query_row(&format!("select {cols} from \"{table}\""), [], |r| {
+            (0..columns.len()).map(|i| r.get::<_, Value>(i)).collect()
+        })
+        .unwrap()
     }
 
     /// Tables a migration drops and makes again (their rows are let go: a mirror that syncs again, a cache), by the
@@ -760,7 +774,11 @@ mod tests {
             assert_eq!(schema(&c), new, "the schema upgraded from {version}");
             for (t, columns, before) in filled {
                 if REMADE.iter().any(|(m, r)| *r == t && version < *m) {
-                    assert_eq!(one::<i64>(&c, &format!("select count(*) from \"{t}\"")), 0, "{t} upgraded from {version}");
+                    assert_eq!(
+                        one::<i64>(&c, &format!("select count(*) from \"{t}\"")),
+                        0,
+                        "{t} upgraded from {version}"
+                    );
                     continue;
                 }
                 assert_eq!(row_of(&c, &t, &columns), before, "the row of {t} upgraded from {version}");
@@ -773,7 +791,9 @@ mod tests {
     fn a_database_from_a_newer_release_is_refused() {
         let mut c = at_version(MIGRATIONS.len());
         c.pragma_update(None, "user_version", latest() + 1).unwrap();
-        assert!(matches!(run(&mut c), Err(StoreError::Newer { found, known }) if found == latest() + 1 && known == latest()));
+        assert!(
+            matches!(run(&mut c), Err(StoreError::Newer { found, known }) if found == latest() + 1 && known == latest())
+        );
     }
 
     /// A migration that fails changes nothing: not its first statements, nor the version. The ones before it stay done.
@@ -802,10 +822,16 @@ mod tests {
              insert into messages (folder_id, uid, date) values (7, 1, 0);",
         );
         assert_eq!(one::<String>(&c, "select email from accounts"), "me@example.test");
-        assert_eq!(one::<String>(&c, "select email from identities where account_id = 'a' and is_default"), "me@example.test");
+        assert_eq!(
+            one::<String>(&c, "select email from identities where account_id = 'a' and is_default"),
+            "me@example.test"
+        );
         assert_eq!(one::<i64>(&c, "select count(*) from folders") + one::<i64>(&c, "select count(*) from messages"), 0);
         // a folder mirrored again never takes an id one had before it was removed
-        c.execute_batch("insert into folders (account_id, path, name) values ('a', 'INBOX', 'INBOX'); delete from folders;").unwrap();
+        c.execute_batch(
+            "insert into folders (account_id, path, name) values ('a', 'INBOX', 'INBOX'); delete from folders;",
+        )
+        .unwrap();
         c.execute_batch("insert into folders (account_id, path, name) values ('a', 'INBOX', 'INBOX');").unwrap();
         assert_eq!(one::<i64>(&c, "select id from folders"), 2);
     }
@@ -821,10 +847,18 @@ mod tests {
              insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
              insert into messages (id, folder_id, uid, date, search_text) values (10, 1, 1, 0, 'quarterly report from anna'), (11, 1, 2, 0, 'lunch on friday');",
         );
-        let found = |q: &str| column_list::<i64>(&c, &format!("select rowid from messages_trigram where search_text like '%{q}%' order by rowid"));
+        let found = |q: &str| {
+            column_list::<i64>(
+                &c,
+                &format!("select rowid from messages_trigram where search_text like '%{q}%' order by rowid"),
+            )
+        };
         assert_eq!(found("report"), [10]);
         assert_eq!(found("friday"), [11]);
-        c.execute_batch("update messages set search_text = 'dinner on friday' where id = 11; delete from messages where id = 10;").unwrap();
+        c.execute_batch(
+            "update messages set search_text = 'dinner on friday' where id = 11; delete from messages where id = 10;",
+        )
+        .unwrap();
         assert_eq!(found("dinner"), [11]);
         assert!(found("lunch").is_empty() && found("report").is_empty());
     }
@@ -839,7 +873,11 @@ mod tests {
              insert into dav_collections (id, dav_account_id, kind, url, name) values ('b', 'd', 'addressbook', 'https://dav.example.test/b/', 'B');
              insert into dav_contacts (collection_id, href, name, emails, etag) values ('b', 'https://dav.example.test/b/1.vcf', 'Anna', '[\"anna@example.test\"]', '\"v7\"');",
         );
-        let kept: (String, String, String, String) = c.query_row("select name, emails, etag, photo from dav_contacts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        let kept: (String, String, String, String) = c
+            .query_row("select name, emails, etag, photo from dav_contacts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
         assert_eq!(kept, ("Anna".into(), "[\"anna@example.test\"]".into(), String::new(), String::new()));
     }
 
@@ -872,7 +910,10 @@ mod tests {
     fn the_smart_cache_from_before_is_let_go() {
         let c = upgraded(25, "insert into smart_cache (key, sealed, made_at) values ('summary:1', x'00', 1);");
         assert_eq!(one::<i64>(&c, "select count(*) from smart_cache"), 0);
-        assert_eq!(one::<i64>(&c, "select count(*) from pragma_table_info('smart_cache') where name = 'account_id'"), 1);
+        assert_eq!(
+            one::<i64>(&c, "select count(*) from pragma_table_info('smart_cache') where name = 'account_id'"),
+            1
+        );
     }
 
     /// Mail mirrored before the columns of migrations 17, 23 and 31 has no kind yet, counts as not encrypted and as
@@ -887,9 +928,17 @@ mod tests {
              insert into folders (id, account_id, path, name) values (1, 'a', 'INBOX', 'INBOX');
              insert into messages (id, folder_id, uid, date, subject) values (3, 1, 1, 0, 'Hello');",
         );
-        let m: (String, Option<String>, i64, i64) = c.query_row("select subject, category, encrypted, unverified from messages", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        let m: (String, Option<String>, i64, i64) = c
+            .query_row("select subject, category, encrypted, unverified from messages", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
         assert_eq!(m, ("Hello".into(), None, 0, 0));
-        let a: (Option<String>, i64, Option<String>) = c.query_row("select authserv_ids, senders_checked, nextcloud_id from accounts", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        let a: (Option<String>, i64, Option<String>) = c
+            .query_row("select authserv_ids, senders_checked, nextcloud_id from accounts", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
         assert_eq!(a, (None, 0, None));
     }
 
@@ -916,18 +965,25 @@ mod tests {
             "insert into pending_changes (account_id, message_id, folder_id, uid, action, created_at) values ('a', 1, 2, 30, 'expunge', 0);
              insert into snoozes (account_id, dest_folder_id, dest_path, dest_uid, return_path, until) values ('a', 3, 'Snoozed', 40, 'INBOX', 9);",
         );
-        let kept: (i64, Option<i64>) = c.query_row("select uid, uidvalidity from pending_changes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let kept: (i64, Option<i64>) =
+            c.query_row("select uid, uidvalidity from pending_changes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (30, None));
-        let kept: (i64, Option<i64>) = c.query_row("select dest_uid, uidvalidity from snoozes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        let kept: (i64, Option<i64>) =
+            c.query_row("select dest_uid, uidvalidity from snoozes", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(kept, (40, None));
     }
 
     /// The Nextcloud connected before 32 is kept, as the first of the list; mail accounts use the main one until set.
     #[test]
     fn the_nextcloud_connection_moves_to_the_list() {
-        let c = upgraded(31, "insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://cloud.example.com', 'me', 'sealed');");
+        let c = upgraded(
+            31,
+            "insert into nextcloud_link (id, base_url, username, password_enc) values (1, 'https://cloud.example.com', 'me', 'sealed');",
+        );
         let kept: (String, String, String, String, i64) = c
-            .query_row("select base_url, username, password_enc, label, length(id) from nextcloud_links", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .query_row("select base_url, username, password_enc, label, length(id) from nextcloud_links", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
             .unwrap();
         assert_eq!(kept, ("https://cloud.example.com".into(), "me".into(), "sealed".into(), String::new(), 16));
         let set: i64 = one(&c, "select count(*) from pragma_table_info('accounts') where name = 'nextcloud_id'");

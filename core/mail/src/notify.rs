@@ -51,7 +51,10 @@ fn with_shared(prefixes: &[String]) -> Option<String> {
 /// The other users' and shared namespaces' prefixes in a NAMESPACE answer
 /// (`* NAMESPACE (("" "/")) (("Shared/" "/")) (("Public/" "/"))`; NIL where there are none).
 fn shared_prefixes(line: &str) -> Vec<String> {
-    let Some(rest) = line.get(12..).filter(|_| line.get(..12).is_some_and(|h| h.eq_ignore_ascii_case("* NAMESPACE "))) else { return Vec::new() };
+    let Some(rest) = line.get(12..).filter(|_| line.get(..12).is_some_and(|h| h.eq_ignore_ascii_case("* NAMESPACE ")))
+    else {
+        return Vec::new();
+    };
     let (mut group, mut depth, mut want, mut out) = (0, 0, false, Vec::new());
     let mut chars = rest.chars();
     while let Some(c) = chars.next() {
@@ -145,7 +148,9 @@ pub fn change_of(line: &str) -> Option<Change> {
             }))
         }
         Some("LIST") | Some("LSUB") => Some(Change::Folders),
-        Some("OK") | Some("NO") if w.get(2).is_some_and(|c| c.eq_ignore_ascii_case("[NOTIFICATIONOVERFLOW]")) => Some(Change::Overflow),
+        Some("OK") | Some("NO") if w.get(2).is_some_and(|c| c.eq_ignore_ascii_case("[NOTIFICATIONOVERFLOW]")) => {
+            Some(Change::Overflow)
+        }
         _ => None,
     }
 }
@@ -311,22 +316,43 @@ mod tests {
     #[test]
     fn announcements_recorded_from_dovecot() {
         // as Dovecot 2.3 sent them after NOTIFY SET (personal ...) while in IDLE
-        assert_eq!(change_of("* STATUS Archive (MESSAGES 1 UIDNEXT 2 UNSEEN 1 HIGHESTMODSEQ 2)"), Some(Change::Folder("Archive".into())));
+        assert_eq!(
+            change_of("* STATUS Archive (MESSAGES 1 UIDNEXT 2 UNSEEN 1 HIGHESTMODSEQ 2)"),
+            Some(Change::Folder("Archive".into()))
+        );
         assert_eq!(change_of("* STATUS Archive (UNSEEN 0 HIGHESTMODSEQ 3)"), Some(Change::Folder("Archive".into())));
-        assert_eq!(change_of("* STATUS INBOX (MESSAGES 1 UIDNEXT 4 UNSEEN 1 HIGHESTMODSEQ 8)"), Some(Change::Folder("INBOX".into())));
+        assert_eq!(
+            change_of("* STATUS INBOX (MESSAGES 1 UIDNEXT 4 UNSEEN 1 HIGHESTMODSEQ 8)"),
+            Some(Change::Folder("INBOX".into()))
+        );
         assert_eq!(change_of("* STATUS inbox (MESSAGES 1)"), Some(Change::Folder("INBOX".into())));
-        assert_eq!(change_of("* STATUS \"Lists/Rust users\" (MESSAGES 3)"), Some(Change::Folder("Lists/Rust users".into())));
-        assert_eq!(change_of("* STATUS Kvitton/R&AOQ-kningar (MESSAGES 3)"), Some(Change::Folder("Kvitton/Räkningar".into())));
+        assert_eq!(
+            change_of("* STATUS \"Lists/Rust users\" (MESSAGES 3)"),
+            Some(Change::Folder("Lists/Rust users".into()))
+        );
+        assert_eq!(
+            change_of("* STATUS Kvitton/R&AOQ-kningar (MESSAGES 3)"),
+            Some(Change::Folder("Kvitton/Räkningar".into()))
+        );
         // Dovecot 2.3 sends a name with å, ä, ö as a literal in plain UTF-8 (`* STATUS {19}`), which the line client
         // puts in the line: it is the folder's name as kept, not decoded again
-        assert_eq!(change_of("* STATUS \"INBOX.Kunder åäö\" (MESSAGES 1 UIDNEXT 2 UNSEEN 1)"), Some(Change::Folder("INBOX.Kunder åäö".into())));
+        assert_eq!(
+            change_of("* STATUS \"INBOX.Kunder åäö\" (MESSAGES 1 UIDNEXT 2 UNSEEN 1)"),
+            Some(Change::Folder("INBOX.Kunder åäö".into()))
+        );
         assert_eq!(change_of("* LIST () \"/\" NewFolder"), Some(Change::Folders));
         assert_eq!(change_of("* OK Still here"), None);
         // the server had too many changes to announce and stopped (RFC 5465 §5.8)
         assert_eq!(change_of("* OK [NOTIFICATIONOVERFLOW] Too many events"), Some(Change::Overflow));
         assert_eq!(change_of("* OK [notificationoverflow]"), Some(Change::Overflow));
         // a name some other program wrote oddly stays as the server sent it, for the folder to be found
-        assert_eq!(change_of("* STATUS Foo&bar (MESSAGES 1)").map(|c| match c { Change::Folder(p) => utf7::encode(&p), _ => String::new() }), Some("Foo&bar".into()));
+        assert_eq!(
+            change_of("* STATUS Foo&bar (MESSAGES 1)").map(|c| match c {
+                Change::Folder(p) => utf7::encode(&p),
+                _ => String::new(),
+            }),
+            Some("Foo&bar".into())
+        );
         assert_eq!(change_of("* 3 EXISTS"), None);
         // a folder listed in raw UTF-8 is kept with marks; its STATUS name in plain UTF-8 still finds it
         let Some(Change::Folder(raw)) = change_of("* STATUS \"R\u{e4}kningar\" (MESSAGES 1)") else { panic!() };
@@ -352,7 +378,11 @@ mod tests {
         // a prefix with non-ASCII letters is sent as the server wrote it, not encoded a second time
         let ns = shared_prefixes(r#"* NAMESPACE (("" "/")) NIL (("Delade mappar &AOQ-/" "/"))"#);
         assert_eq!(ns, vec!["Delade mappar &AOQ-/"]);
-        assert!(filters(&ns)[0].ends_with(r#"(subtree ("Delade mappar &AOQ-") (MessageNew MessageExpunge FlagChange))"#), "{}", filters(&ns)[0]);
+        assert!(
+            filters(&ns)[0].ends_with(r#"(subtree ("Delade mappar &AOQ-") (MessageNew MessageExpunge FlagChange))"#),
+            "{}",
+            filters(&ns)[0]
+        );
     }
 
     /// After an overflow the wait reports it, so every folder is caught up and NOTIFY set again: on a new connection
@@ -388,7 +418,13 @@ mod tests {
     #[tokio::test]
     #[ignore = "needs the test stack's Dovecot"]
     async fn dovecot_takes_the_shared_namespaces() {
-        let server = Server { host: "127.0.0.1".into(), port: 11143, security: crate::Security::None, username: "u47@example.test".into(), password: "test".into() };
+        let server = Server {
+            host: "127.0.0.1".into(),
+            port: 11143,
+            security: crate::Security::None,
+            username: "u47@example.test".into(),
+            password: "test".into(),
+        };
         let n = Notifier::open(&server).await.unwrap().expect("NOTIFY");
         assert!(n.filter.contains("(subtree (\"Shared\" \"Public\")"), "{}", n.filter);
         n.logout().await;
@@ -479,12 +515,23 @@ mod live {
     async fn plain_sign_in_id_and_notify_against_dovecot() {
         let (port, sent) = relay().await;
         let user = "u52@example.test";
-        let server = Server { host: "127.0.0.1".into(), port, security: crate::Security::None, username: user.into(), password: "test".into() };
+        let server = Server {
+            host: "127.0.0.1".into(),
+            port,
+            security: crate::Security::None,
+            username: user.into(),
+            password: "test".into(),
+        };
         let s = crate::imap::Session::open(&server).await.expect("signed in");
         s.logout().await;
         {
             let sent = sent.lock().unwrap();
-            println!("main connection sent: {:?}", sent.iter().map(|l| if l.contains("AUTHENTICATE") { "AUTHENTICATE PLAIN <credentials>" } else { l.as_str() }).collect::<Vec<_>>());
+            println!(
+                "main connection sent: {:?}",
+                sent.iter()
+                    .map(|l| if l.contains("AUTHENTICATE") { "AUTHENTICATE PLAIN <credentials>" } else { l.as_str() })
+                    .collect::<Vec<_>>()
+            );
             assert!(sent.iter().any(|l| l.contains(" AUTHENTICATE PLAIN ")), "{sent:?}");
             assert!(!sent.iter().any(|l| l.contains(" LOGIN ")), "{sent:?}");
             let id = format!(" ID (\"name\" \"Brevduva\" \"version\" \"{}\")", crate::imap::app_version());

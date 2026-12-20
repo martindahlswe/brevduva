@@ -38,7 +38,11 @@ fn file_name(name: &str, fallback: &str) -> String {
 
 /// The name a new card is kept under on the server: its UID when that's safe in an address, else a new one.
 fn object_name(uid: &str) -> String {
-    if !uid.is_empty() && uid.len() <= 200 && uid.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@".contains(&b)) && !uid.starts_with('.') {
+    if !uid.is_empty()
+        && uid.len() <= 200
+        && uid.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@".contains(&b))
+        && !uid.starts_with('.')
+    {
         format!("{uid}.vcf")
     } else {
         format!("{}.vcf", store::new_id())
@@ -49,8 +53,16 @@ impl Core {
     /// A card as copied here: its ETag and text. None when it isn't copied (yet).
     async fn copied_card(&self, book_id: &str, url: &str) -> Result<Option<(String, String)>, Error> {
         let (b, u) = (book_id.to_string(), url.to_string());
-        let row: Option<(String, Option<Vec<u8>>)> =
-            self.read(move |c| c.query_row("select etag, sealed from dav_contacts where collection_id = ?1 and href = ?2", params![b, u], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+        let row: Option<(String, Option<Vec<u8>>)> = self
+            .read(move |c| {
+                c.query_row(
+                    "select etag, sealed from dav_contacts where collection_id = ?1 and href = ?2",
+                    params![b, u],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .await?;
         Ok(row.and_then(|(etag, sealed)| {
             let s = sealed?;
             let data = self.secrets.open_for("card", &s, url).ok()?;
@@ -120,7 +132,14 @@ impl Core {
         }
         let mut sets = Vec::new();
         for (book, idx) in by_book {
-            let items: Vec<vcard::DupItem> = idx.iter().map(|&i| vcard::DupItem { name: rows[i].3.clone(), emails: list(&rows[i].4), phones: list(&rows[i].5) }).collect();
+            let items: Vec<vcard::DupItem> = idx
+                .iter()
+                .map(|&i| vcard::DupItem {
+                    name: rows[i].3.clone(),
+                    emails: list(&rows[i].4),
+                    phones: list(&rows[i].5),
+                })
+                .collect();
             for (set, why) in vcard::find_duplicates(&items) {
                 let cards: Vec<Value> = set
                     .iter()
@@ -168,11 +187,17 @@ impl Core {
         if ids.len() > MAX_MERGE {
             return Err(refuse(Refusal::BadInput, "At most 10 contacts can be merged at once."));
         }
-        let Some(k) = ids.iter().position(|x| *x == keep) else { return Err(refuse(Refusal::BadInput, "The contact to keep must be one of those merged.")) };
+        let Some(k) = ids.iter().position(|x| *x == keep) else {
+            return Err(refuse(Refusal::BadInput, "The contact to keep must be one of those merged."));
+        };
         ids.swap(0, k);
         let photo = match &photo_from {
             None => None,
-            Some(p) => Some(ids.iter().position(|x| x == p).ok_or_else(|| refuse(Refusal::BadInput, "The photo must be one of the merged contacts'."))?),
+            Some(p) => Some(
+                ids.iter()
+                    .position(|x| x == p)
+                    .ok_or_else(|| refuse(Refusal::BadInput, "The photo must be one of the merged contacts'."))?,
+            ),
         };
         let mut book: Option<crate::contacts::Col> = None;
         let mut urls = Vec::new();
@@ -199,7 +224,12 @@ impl Core {
         for url in &urls {
             match client::get_object(&c, url).await.map_err(dav_refused)? {
                 Some(o) => found.push(o),
-                None => return Err(refuse(Refusal::NotFound, "One of the contacts was not found. It may have been deleted in another app.")),
+                None => {
+                    return Err(refuse(
+                        Refusal::NotFound,
+                        "One of the contacts was not found. It may have been deleted in another app.",
+                    ));
+                }
             }
         }
         if found.iter().any(|o| vcard::parse_card(&o.data).kind == "group") {
@@ -209,7 +239,11 @@ impl Core {
         let fields = vcard::merge(&texts, 0, photo);
         let data = vcard::build_card(&fields, Some(&found[0].data), "", store::now_ms());
         let etag = client::put_object(&c, &urls[0], &data, false, Some(&found[0].etag), VCARD).await.map_err(|e| {
-            if e.status == 409 { refuse(Refusal::Conflict, "A contact was changed in another app at the same moment. Try again.") } else { dav_refused(e) }
+            if e.status == 409 {
+                refuse(Refusal::Conflict, "A contact was changed in another app at the same moment. Try again.")
+            } else {
+                dav_refused(e)
+            }
         })?;
         self.written(&c, &b.id, &urls[0], &data, &etag).await?;
         let mut failed = Vec::new();
@@ -217,7 +251,10 @@ impl Core {
             match client::delete_object(&c, url, Some(&o.etag)).await {
                 Ok(()) => {
                     let (bid, u) = (b.id.clone(), url.clone());
-                    self.read(move |c| c.execute("delete from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u])).await?;
+                    self.read(move |c| {
+                        c.execute("delete from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u])
+                    })
+                    .await?;
                 }
                 Err(e) => failed.push(e.message),
             }
@@ -251,7 +288,9 @@ impl Core {
             let url = inside(&b.url, &name, "That contact was not found.")?;
             let c = self.dav_creds(&b.account).await?;
             let now = client::get_object(&c, &url).await.map_err(dav_refused)?;
-            let etag = client::put_object(&c, &url, data, now.is_none(), now.as_ref().map(|o| o.etag.as_str()), VCARD).await.map_err(dav_refused)?;
+            let etag = client::put_object(&c, &url, data, now.is_none(), now.as_ref().map(|o| o.etag.as_str()), VCARD)
+                .await
+                .map_err(dav_refused)?;
             self.written(&c, &b.id, &url, data, &etag).await?;
         }
         Ok(json!({ "restored": cards.len() }))
@@ -280,7 +319,10 @@ impl Core {
             return Err(refuse(Refusal::BadInput, "Choose the contacts to export."));
         }
         if ids.len() > MAX_IMPORT {
-            return Err(refuse(Refusal::BadInput, "At most 5000 contacts can be exported at once; export the address book instead."));
+            return Err(refuse(
+                Refusal::BadInput,
+                "At most 5000 contacts can be exported at once; export the address book instead.",
+            ));
         }
         let mut books: HashMap<String, crate::contacts::Col> = HashMap::new();
         for id in ids {
@@ -304,7 +346,8 @@ impl Core {
         if cards.is_empty() {
             return Err(refuse(Refusal::NotFound, "Those contacts were not found."));
         }
-        let name = if cards.len() == 1 { file_name(&names[0], "Contact") } else { format!("{} contacts.vcf", cards.len()) };
+        let name =
+            if cards.len() == 1 { file_name(&names[0], "Contact") } else { format!("{} contacts.vcf", cards.len()) };
         Ok((name, vcard::join_cards(&cards)))
     }
 
@@ -323,14 +366,24 @@ impl Core {
         let b = self.book(&book_id.unwrap_or_default(), true).await?;
         let cards = vcard::split_cards(&text.unwrap_or_default());
         if cards.is_empty() {
-            return Err(refuse(Refusal::BadInput, "No contacts were found in that file. A .vcf file holds cards from BEGIN:VCARD to END:VCARD."));
+            return Err(refuse(
+                Refusal::BadInput,
+                "No contacts were found in that file. A .vcf file holds cards from BEGIN:VCARD to END:VCARD.",
+            ));
         }
         if cards.len() > MAX_IMPORT {
-            return Err(refuse(Refusal::TooLarge, "A file can hold at most 5000 contacts here. Split it, and import the parts one by one."));
+            return Err(refuse(
+                Refusal::TooLarge,
+                "A file can hold at most 5000 contacts here. Split it, and import the parts one by one.",
+            ));
         }
         let bid = b.id.clone();
         let have: HashMap<String, String> = self
-            .read(move |c| c.prepare("select uid, href from dav_contacts where collection_id = ?1 and uid != ''")?.query_map([bid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .read(move |c| {
+                c.prepare("select uid, href from dav_contacts where collection_id = ?1 and uid != ''")?
+                    .query_map([bid], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
             .await?;
         let c = self.dav_creds(&b.account).await?;
         // a UID twice in the file: the last card is the one that stays
@@ -341,31 +394,48 @@ impl Core {
             seen.insert(uid.clone(), prepared.len());
             prepared.push((data, uid));
         }
-        let jobs: Vec<(String, String)> = prepared.into_iter().enumerate().filter(|(n, (_, uid))| seen.get(uid) == Some(n)).map(|(_, x)| x).collect();
-        let results: Vec<Result<bool, (String, String)>> = futures_util::stream::iter(jobs.into_iter().map(|(data, uid)| {
-            let (c, b, have) = (&c, &b, &have);
-            async move {
-                let who = || {
-                    let n = vcard::parse_card(&data).name;
-                    if n.is_empty() { "A contact".to_string() } else { n }
-                };
-                if data.len() > MAX_CARD {
-                    return Err((who(), "The card is larger than 1 MB.".to_string()));
+        let jobs: Vec<(String, String)> =
+            prepared.into_iter().enumerate().filter(|(n, (_, uid))| seen.get(uid) == Some(n)).map(|(_, x)| x).collect();
+        let results: Vec<Result<bool, (String, String)>> =
+            futures_util::stream::iter(jobs.into_iter().map(|(data, uid)| {
+                let (c, b, have) = (&c, &b, &have);
+                async move {
+                    let who = || {
+                        let n = vcard::parse_card(&data).name;
+                        if n.is_empty() { "A contact".to_string() } else { n }
+                    };
+                    if data.len() > MAX_CARD {
+                        return Err((who(), "The card is larger than 1 MB.".to_string()));
+                    }
+                    self.import_one(c, b, &data, &uid, have.get(&uid).map(String::as_str))
+                        .await
+                        .map_err(|e| (who(), e.to_string()))
                 }
-                self.import_one(c, b, &data, &uid, have.get(&uid).map(String::as_str)).await.map_err(|e| (who(), e.to_string()))
-            }
-        }))
-        .buffer_unordered(AT_ONCE)
-        .collect()
-        .await;
+            }))
+            .buffer_unordered(AT_ONCE)
+            .collect()
+            .await;
         let updated = results.iter().filter(|r| matches!(r, Ok(true))).count();
         let added = results.iter().filter(|r| matches!(r, Ok(false))).count();
-        let failed: Vec<Value> = results.iter().filter_map(|r| r.as_ref().err()).map(|(name, error)| json!({ "name": name, "error": error })).collect();
-        Ok(json!({ "added": added, "updated": updated, "failedCount": failed.len(), "failed": failed.into_iter().take(20).collect::<Vec<_>>() }))
+        let failed: Vec<Value> = results
+            .iter()
+            .filter_map(|r| r.as_ref().err())
+            .map(|(name, error)| json!({ "name": name, "error": error }))
+            .collect();
+        Ok(
+            json!({ "added": added, "updated": updated, "failedCount": failed.len(), "failed": failed.into_iter().take(20).collect::<Vec<_>>() }),
+        )
     }
 
     /// One card of an import: over the card with its UID (`existing`, its address), or new. Whether it replaced one.
-    async fn import_one(&self, c: &Creds, b: &crate::contacts::Col, data: &str, uid: &str, existing: Option<&str>) -> Result<bool, Error> {
+    async fn import_one(
+        &self,
+        c: &Creds,
+        b: &crate::contacts::Col,
+        data: &str,
+        uid: &str,
+        existing: Option<&str>,
+    ) -> Result<bool, Error> {
         let (url, mut replace) = match existing {
             Some(href) => (href.to_string(), true),
             None => (inside(&b.url, &object_name(uid), "That contact was not found.")?, false),
@@ -406,7 +476,10 @@ mod tests {
         let id = |name: &str| crate::contacts::b64(&json!(["00000000-0000-4000-8000-000000000001", name]));
         let (a, same) = (id("a.vcf"), id("./a.vcf"));
         let r = core.merge_cards(json!({ "ids": [a, same], "keep": a })).await;
-        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m == "The same contact was chosen twice."), "{r:?}");
+        assert!(
+            matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m == "The same contact was chosen twice."),
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -442,13 +515,22 @@ mod tests {
             .as_str()
             .unwrap()
             .to_string();
-        let without = core.add_card(json!({ "bookId": books[0], "name": "Nils", "emails": [{ "value": "nils@example.test" }] })).await.unwrap()["id"].as_str().unwrap().to_string();
+        let without = core
+            .add_card(json!({ "bookId": books[0], "name": "Nils", "emails": [{ "value": "nils@example.test" }] }))
+            .await
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let (mime, bytes) = core.card_photo(&with).await.unwrap();
         assert_eq!((mime.as_str(), bytes.as_slice()), ("image/png", b"\x89PNG\r\n\x1a\n".as_slice()));
         assert!(refused_as(&core.card_photo(&without).await, Refusal::NotFound));
         let photos = core.contact_photos().await.unwrap();
         let v = vcard::fingerprint("data:image/png;base64,iVBORw0KGgo=");
-        assert_eq!(photos, json!({ "pia@example.test": { "id": with, "v": v }, "p@example.test": { "id": with, "v": v } }));
+        assert_eq!(
+            photos,
+            json!({ "pia@example.test": { "id": with, "v": v }, "p@example.test": { "id": with, "v": v } })
+        );
     }
 
     /// Cards in one book with the same address are offered as duplicates; merged, the kept card gets everything of
@@ -466,7 +548,8 @@ mod tests {
         let (a1, a2) = (id_at(&dav, &books[0], "friends", "a1"), id_at(&dav, &books[0], "friends", "a2"));
         let dups = core.duplicate_cards().await.unwrap();
         assert_eq!(dups.as_array().unwrap().len(), 1);
-        let mut ids: Vec<&str> = dups[0]["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
+        let mut ids: Vec<&str> =
+            dups[0]["cards"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
         ids.sort();
         let mut want = [a1.as_str(), a2.as_str()];
         want.sort();
@@ -483,7 +566,10 @@ mod tests {
 
         let r = core.restore_cards(json!({ "cards": merged["undo"] })).await.unwrap();
         assert_eq!(r["restored"], 2);
-        assert_eq!((dav.card("/books/friends/a1.vcf").unwrap(), dav.card("/books/friends/a2.vcf").unwrap()), (one, two));
+        assert_eq!(
+            (dav.card("/books/friends/a1.vcf").unwrap(), dav.card("/books/friends/a2.vcf").unwrap()),
+            (one, two)
+        );
         assert_eq!(core.duplicate_cards().await.unwrap().as_array().unwrap().len(), 1);
     }
 
@@ -497,7 +583,9 @@ mod tests {
         let (_dir, core, books) = core_with_books(&dav).await;
         let id = |book: usize, name: &str| id_at(&dav, &books[book], if book == 0 { "friends" } else { "work" }, name);
         let (a, b, team, w) = (id(0, "a"), id(0, "b"), id(0, "team"), id(1, "w"));
-        let bad = |r: Result<Value, Error>, words: &str| assert!(matches!(&r, Err(Error::Refused(_, m)) if m.contains(words)), "{words}: {r:?}");
+        let bad = |r: Result<Value, Error>, words: &str| {
+            assert!(matches!(&r, Err(Error::Refused(_, m)) if m.contains(words)), "{words}: {r:?}")
+        };
         bad(core.merge_cards(json!({ "ids": [a], "keep": a })).await, "at least two");
         let many: Vec<String> = (0..11).map(|i| id(0, &format!("c{i}"))).collect();
         bad(core.merge_cards(json!({ "ids": many, "keep": many[0] })).await, "At most 10");
@@ -507,7 +595,10 @@ mod tests {
         bad(core.merge_cards(json!({ "ids": [a, b], "keep": a })).await, "not found");
         bad(core.merge_cards(json!({ "ids": [a, team], "keep": a, "photoFrom": null })).await, "group card");
         assert!(matches!(core.merge_cards(json!({ "ids": [a, b] })).await, Err(Error::Invalid(_))));
-        assert!(matches!(core.merge_cards(json!({ "ids": [a, b], "keep": a, "photoFrom": 1 })).await, Err(Error::Invalid(_))));
+        assert!(matches!(
+            core.merge_cards(json!({ "ids": [a, b], "keep": a, "photoFrom": 1 })).await,
+            Err(Error::Invalid(_))
+        ));
         assert!(dav.sent("PUT").is_empty() && dav.sent("DELETE").is_empty());
         // and what is put back must be one card each
         bad(core.restore_cards(json!({ "cards": [] })).await, "Nothing to put back");
@@ -534,7 +625,10 @@ mod tests {
         assert_eq!(name, "2 contacts.vcf");
         assert!(refused_as(&core.export_cards(None, Some(" , ")).await, Refusal::BadInput));
         assert!(refused_as(&core.export_cards(None, Some(&id("gone"))).await, Refusal::NotFound));
-        assert!(refused_as(&core.export_cards(Some("00000000-0000-4000-8000-000000000099"), None).await, Refusal::NotFound));
+        assert!(refused_as(
+            &core.export_cards(Some("00000000-0000-4000-8000-000000000099"), None).await,
+            Refusal::NotFound
+        ));
     }
 
     /// An import adds each card of the file; one whose UID the book has (or that is already on the server under its
@@ -565,7 +659,10 @@ mod tests {
         dav.with(|s| s.fail.push(("PUT", 500)));
         let r = core.import_cards(json!({ "bookId": books[0], "text": vcard("z", "FN:Zed\r\n") })).await.unwrap();
         assert_eq!((r["failedCount"].as_i64(), r["failed"][0]["name"].as_str()), (Some(1), Some("Zed")));
-        assert!(refused_as(&core.import_cards(json!({ "bookId": books[0], "text": "not a card" })).await, Refusal::BadInput));
+        assert!(refused_as(
+            &core.import_cards(json!({ "bookId": books[0], "text": "not a card" })).await,
+            Refusal::BadInput
+        ));
         assert!(refused_as(&core.import_cards(json!({ "bookId": books[1], "text": file })).await, Refusal::Forbidden));
         assert!(matches!(core.import_cards(json!({ "text": file })).await, Err(Error::Invalid(_))));
     }

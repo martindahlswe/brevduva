@@ -93,7 +93,11 @@ pub(crate) fn after_failure(e: &Error) -> AfterFailure {
 /// When to try again after `attempts` failed tries (counting the one just now) that began failing at `since`, or None
 /// when it has been tried for long enough.
 pub(crate) fn next_try(attempts: i64, since: i64, now: i64) -> Option<i64> {
-    let wait = usize::try_from(attempts - 1).ok().and_then(|i| RETRY_MINUTES.get(i)).map(|m| m * 60_000).unwrap_or(RETRY_LAST_MS);
+    let wait = usize::try_from(attempts - 1)
+        .ok()
+        .and_then(|i| RETRY_MINUTES.get(i))
+        .map(|m| m * 60_000)
+        .unwrap_or(RETRY_LAST_MS);
     let at = now + wait;
     (at - since <= RETRY_FOR_MS).then_some(at)
 }
@@ -133,7 +137,12 @@ impl Core {
             copies.push(json!({ "to": to, "raw": STANDARD.encode(self.secrets.seal_for("outbox", raw, account_id)?) }));
         }
         let copies = (!copies.is_empty()).then(|| Value::Array(copies).to_string());
-        let (a, from, to, subject) = (account_id.to_string(), p.from.clone(), serde_json::to_string(&p.to).unwrap_or_default(), subject.to_string());
+        let (a, from, to, subject) = (
+            account_id.to_string(),
+            p.from.clone(),
+            serde_json::to_string(&p.to).unwrap_or_default(),
+            subject.to_string(),
+        );
         let mid = (!p.message_id.is_empty()).then(|| p.message_id.clone());
         let max = max_queued();
         let now = store::now_ms();
@@ -196,7 +205,9 @@ impl Core {
                     .optional()
             })
             .await?;
-        let Some(account) = account else { return Err(Error::Refused(Refusal::Conflict, "It has already been sent".into())) };
+        let Some(account) = account else {
+            return Err(Error::Refused(Refusal::Conflict, "It has already been sent".into()));
+        };
         self.publish(Event::Outbox { account_id: account });
         Ok(json!({ "cancelled": true }))
     }
@@ -221,7 +232,10 @@ impl Core {
             })
             .await?;
         if changed == 0 {
-            return Err(Error::Refused(Refusal::Conflict, "It is being sent already, or it can no longer be sent.".into()));
+            return Err(Error::Refused(
+                Refusal::Conflict,
+                "It is being sent already, or it can no longer be sent.".into(),
+            ));
         }
         self.outbox_tick().await;
         Ok(json!({ "ok": true }))
@@ -251,7 +265,8 @@ impl Core {
 
     async fn process_due(&self) -> Result<(), Error> {
         let now = store::now_ms();
-        let in_flight: Vec<String> = self.outbox.in_flight.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
+        let in_flight: Vec<String> =
+            self.outbox.in_flight.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect();
         // a row still 'sending' that no delivery of this run holds was being sent by one that stopped
         let held = serde_json::to_string(&in_flight).unwrap_or_default();
         let stale = format!("Sending was interrupted. {MAYBE_SENT}");
@@ -296,13 +311,25 @@ impl Core {
             for (id, account_id, from, to, raw, copies, draft_uid, main_sent) in rows {
                 self.outbox.in_flight.lock().unwrap_or_else(|p| p.into_inner()).insert(account_id.clone());
                 let raw = raw.and_then(|r| self.secrets.open_for("outbox", &r, &account_id).ok()).unwrap_or_default();
-                let row = Row { id, account_id, from, to: serde_json::from_str(&to).unwrap_or_default(), raw, copies, draft_uid: draft_uid.map(|u| u as u32), main_sent };
+                let row = Row {
+                    id,
+                    account_id,
+                    from,
+                    to: serde_json::from_str(&to).unwrap_or_default(),
+                    raw,
+                    copies,
+                    draft_uid: draft_uid.map(|u| u as u32),
+                    main_sent,
+                };
                 let core = self.clone();
                 tokio::spawn(async move { core.deliver_row(row).await });
             }
         }
         let hour_ago = now - 3_600_000;
-        self.read(move |c| c.execute("delete from outbox where status in ('sent', 'cancelled') and created_at < ?1", [hour_ago])).await?;
+        self.read(move |c| {
+            c.execute("delete from outbox where status in ('sent', 'cancelled') and created_at < ?1", [hour_ago])
+        })
+        .await?;
         Ok(())
     }
 
@@ -329,7 +356,13 @@ impl Core {
             // the Date says when it actually goes (send later, a try after a failure), not when it was written
             let now = store::now_ms();
             let copies = copies.into_iter().map(|(to, raw)| (to, crate::mail::compose::with_date(&raw, now))).collect();
-            let p = Prepared { raw: crate::mail::compose::with_date(&r.raw, now), from: r.from.clone(), to: r.to.clone(), copies, message_id: String::new() };
+            let p = Prepared {
+                raw: crate::mail::compose::with_date(&r.raw, now),
+                from: r.from.clone(),
+                to: r.to.clone(),
+                copies,
+                message_id: String::new(),
+            };
             let (id, account, draft) = (r.id, r.account_id.clone(), r.draft_uid);
             let flag = delivered.clone();
             // what an earlier try sent is kept, so that this one sends only the rest
@@ -488,7 +521,10 @@ mod tests {
         // the server busy: tried again in a minute, counted
         core.failed_try(1, &Error::Refused(Refusal::Lost, "The outgoing mail server is busy.".into())).await.unwrap();
         let w = core.outbox().await.unwrap().remove(0);
-        assert_eq!((w.status.as_str(), w.retry.as_deref(), w.attempts, w.error.as_deref(), w.scheduled), ("pending", Some("later"), 1, Some("The outgoing mail server is busy."), false));
+        assert_eq!(
+            (w.status.as_str(), w.retry.as_deref(), w.attempts, w.error.as_deref(), w.scheduled),
+            ("pending", Some("later"), 1, Some("The outgoing mail server is busy."), false)
+        );
         let at = chrono::DateTime::parse_from_rfc3339(&w.send_at).unwrap().timestamp_millis();
         assert!((now + MIN - 1000..=now + MIN + 5000).contains(&at), "{at}");
         // no network: waits for the connection, not counted
@@ -505,9 +541,17 @@ mod tests {
         assert!(w.error.unwrap().starts_with("Brevduva tried for a day"));
         // a refusal stops at once, with the reason
         sending(&core).await;
-        core.failed_try(1, &Error::Refused(Refusal::Unavailable, "The server refused bo@x.test: no such address.".into())).await.unwrap();
+        core.failed_try(
+            1,
+            &Error::Refused(Refusal::Unavailable, "The server refused bo@x.test: no such address.".into()),
+        )
+        .await
+        .unwrap();
         let w = core.outbox().await.unwrap().remove(0);
-        assert_eq!((w.status.as_str(), w.retry, w.error.as_deref()), ("failed", None, Some("The server refused bo@x.test: no such address.")));
+        assert_eq!(
+            (w.status.as_str(), w.retry, w.error.as_deref()),
+            ("failed", None, Some("The server refused bo@x.test: no such address."))
+        );
     }
 
     #[test]
@@ -515,15 +559,27 @@ mod tests {
         let r = |why, m: &str| Error::Refused(why, m.into());
         assert_eq!(after_failure(&r(Refusal::Offline, "no network")), AfterFailure::WaitForConnection);
         assert_eq!(after_failure(&r(Refusal::Lost, "busy")), AfterFailure::TryLater);
-        assert_eq!(after_failure(&r(Refusal::Unavailable, "The server refused bo@x: no such address.")), AfterFailure::Stop);
+        assert_eq!(
+            after_failure(&r(Refusal::Unavailable, "The server refused bo@x: no such address.")),
+            AfterFailure::Stop
+        );
         assert_eq!(after_failure(&r(Refusal::NotFound, "no account")), AfterFailure::Stop);
         // a real refusal from the server, through the core's error
         let e = crate::compose::smtp_refused(crate::mail::smtp::refused(550, "5.1.1 <bo@x.test>: User unknown"));
         assert_eq!(after_failure(&e), AfterFailure::Stop);
-        assert_eq!(e.to_string(), "The server refused bo@x.test: no such address. Check the address, then send it again.");
-        assert_eq!(after_failure(&crate::compose::smtp_refused(crate::mail::smtp::refused(421, "try later"))), AfterFailure::TryLater);
+        assert_eq!(
+            e.to_string(),
+            "The server refused bo@x.test: no such address. Check the address, then send it again."
+        );
+        assert_eq!(
+            after_failure(&crate::compose::smtp_refused(crate::mail::smtp::refused(421, "try later"))),
+            AfterFailure::TryLater
+        );
         // lost once the message itself went: it may have been delivered, so it is never sent again by itself
-        let maybe = crate::mail::smtp::SmtpError(format!("The connection was lost. {MAYBE_SENT}"), crate::mail::smtp::Failure::MaybeSent);
+        let maybe = crate::mail::smtp::SmtpError(
+            format!("The connection was lost. {MAYBE_SENT}"),
+            crate::mail::smtp::Failure::MaybeSent,
+        );
         assert_eq!(after_failure(&crate::compose::smtp_refused(maybe)), AfterFailure::Stop);
     }
 
@@ -536,7 +592,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (took, dates) = (std::sync::Arc::new(Mutex::new(Vec::new())), std::sync::Arc::new(Mutex::new(Vec::new())));
-        let (t, d, refused) = (took.clone(), dates.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        let (t, d, refused) =
+            (took.clone(), dates.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
         tokio::spawn(async move {
             loop {
                 let Ok((s, _)) = listener.accept().await else { return };
@@ -613,7 +670,10 @@ mod tests {
         .await
         .unwrap();
         let mut events = core.events();
-        let r = core.send("a", json!({ "to": ["bo@x.test"], "subject": "Report", "text": "Attached.", "draftUid": 7 })).await.unwrap();
+        let r = core
+            .send("a", json!({ "to": ["bo@x.test"], "subject": "Report", "text": "Attached.", "draftUid": 7 }))
+            .await
+            .unwrap();
         assert_eq!(r, json!({ "ok": true }));
         assert_eq!(*took.lock().unwrap(), [vec!["bo@x.test".to_string()]]);
         let told = loop {
@@ -626,7 +686,20 @@ mod tests {
         assert!(told.2.as_deref().is_some_and(|e| e.contains("internal error")), "{:?}", told.2);
         // the draft was not deleted: nothing but the copy was asked of the mail server
         let commands = imap.commands.lock().unwrap().clone();
-        assert!(commands.iter().all(|c| ["AUTHENTICATE", "LOGIN", "ID", "CAPABILITY", "NOOP", "APPEND", "UNSELECT", "LOGOUT"].contains(&c.as_str())), "{commands:?}");
+        assert!(
+            commands.iter().all(|c| [
+                "AUTHENTICATE",
+                "LOGIN",
+                "ID",
+                "CAPABILITY",
+                "NOOP",
+                "APPEND",
+                "UNSELECT",
+                "LOGOUT"
+            ]
+            .contains(&c.as_str())),
+            "{commands:?}"
+        );
         assert_eq!(commands.iter().filter(|c| *c == "APPEND").count(), 1, "{commands:?}");
     }
 
@@ -634,8 +707,14 @@ mod tests {
     fn a_failed_send_says_whether_it_went() {
         use crate::compose::{NOT_SENT, PARTLY_SENT, not_sent};
         let lost = || Error::Refused(Refusal::Lost, "The outgoing mail server could not be reached.".into());
-        assert_eq!(not_sent(lost(), false).to_string(), format!("The outgoing mail server could not be reached. {NOT_SENT}"));
-        assert_eq!(not_sent(lost(), true).to_string(), format!("The outgoing mail server could not be reached. {PARTLY_SENT}"));
+        assert_eq!(
+            not_sent(lost(), false).to_string(),
+            format!("The outgoing mail server could not be reached. {NOT_SENT}")
+        );
+        assert_eq!(
+            not_sent(lost(), true).to_string(),
+            format!("The outgoing mail server could not be reached. {PARTLY_SENT}")
+        );
         // in doubt already: said as it is
         let maybe = Error::Refused(Refusal::Unavailable, format!("The connection was lost. {MAYBE_SENT}"));
         assert_eq!(not_sent(maybe, false).to_string(), format!("The connection was lost. {MAYBE_SENT}"));
@@ -660,7 +739,13 @@ mod tests {
         .await
         .unwrap();
         let raw = b"From: me@x.test\r\nTo: bo@x.test\r\nSubject: Hi\r\nDate: Wed, 01 Jan 2020 10:00:00\r\n +0000\r\n\r\nDate: in the text stays\r\n".to_vec();
-        let p = Prepared { raw: raw.clone(), from: "me@x.test".into(), to: vec!["bo@x.test".into()], copies: vec![("cy@x.test".into(), raw)], message_id: String::new() };
+        let p = Prepared {
+            raw: raw.clone(),
+            from: "me@x.test".into(),
+            to: vec!["bo@x.test".into()],
+            copies: vec![("cy@x.test".into(), raw)],
+            message_id: String::new(),
+        };
         core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
         core.outbox_tick().await;
         for _ in 0..200 {
@@ -696,7 +781,13 @@ mod tests {
         .await
         .unwrap();
         let raw = b"From: me@x.test\r\nTo: bo@x.test\r\nSubject: Hi\r\n\r\nHello\r\n".to_vec();
-        let p = Prepared { raw: raw.clone(), from: "me@x.test".into(), to: vec!["bo@x.test".into()], copies: vec![("cy@x.test".into(), raw.clone()), ("dy@x.test".into(), raw)], message_id: String::new() };
+        let p = Prepared {
+            raw: raw.clone(),
+            from: "me@x.test".into(),
+            to: vec!["bo@x.test".into()],
+            copies: vec![("cy@x.test".into(), raw.clone()), ("dy@x.test".into(), raw)],
+            message_id: String::new(),
+        };
         core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
         let settled = async || {
             for _ in 0..200 {
@@ -742,7 +833,13 @@ mod tests {
         .await
         .unwrap();
         let raw = b"From: me@x.test\r\nTo: bo@x.test\r\nSubject: Hi\r\n\r\nHello\r\n".to_vec();
-        let p = Prepared { raw: raw.clone(), from: "me@x.test".into(), to: vec!["bo@x.test".into()], copies: vec![("cy@x.test".into(), raw)], message_id: String::new() };
+        let p = Prepared {
+            raw: raw.clone(),
+            from: "me@x.test".into(),
+            to: vec!["bo@x.test".into()],
+            copies: vec![("cy@x.test".into(), raw)],
+            message_id: String::new(),
+        };
         core.queue_outbox("a", &p, "Hi", 0, None, None).await.unwrap();
         let settled = async || {
             for _ in 0..200 {
@@ -786,7 +883,13 @@ mod end_to_end {
     }
 
     fn prepared(to: &[&str]) -> Prepared {
-        Prepared { raw: RAW.to_vec(), from: ME.into(), to: to.iter().map(|s| s.to_string()).collect(), copies: Vec::new(), message_id: String::new() }
+        Prepared {
+            raw: RAW.to_vec(),
+            from: ME.into(),
+            to: to.iter().map(|s| s.to_string()).collect(),
+            copies: Vec::new(),
+            message_id: String::new(),
+        }
     }
 
     async fn queue(k: &Kit, to: &[&str], send_at: i64) -> String {
@@ -800,7 +903,11 @@ mod end_to_end {
         let sending = k.number("select count(*) from outbox where status = 'sending'").await;
         for _ in 0..sending {
             loop {
-                match tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("a delivery that ends").unwrap() {
+                match tokio::time::timeout(Duration::from_secs(10), events.recv())
+                    .await
+                    .expect("a delivery that ends")
+                    .unwrap()
+                {
                     Event::Outbox { .. } => break,
                     _ => continue,
                 }
@@ -810,7 +917,12 @@ mod end_to_end {
 
     async fn status(k: &Kit, id: &str) -> (String, Option<String>, Option<String>, i64) {
         let id: i64 = id.parse().unwrap();
-        k.with(move |c| c.query_row("select status, retry, error, attempts from outbox where id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))).await
+        k.with(move |c| {
+            c.query_row("select status, retry, error, attempts from outbox where id = ?1", [id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+        })
+        .await
     }
 
     /// A queued message goes once: to its envelope's recipients as written, with its copy in Sent (read) and its
@@ -823,7 +935,10 @@ mod end_to_end {
         tick(&k).await;
         let taken = k.smtp.taken();
         assert_eq!(taken.len(), 1);
-        assert_eq!((taken[0].from.as_str(), taken[0].to.clone()), (ME, vec!["bo@example.test".to_string(), "hidden@example.test".into()]));
+        assert_eq!(
+            (taken[0].from.as_str(), taken[0].to.clone()),
+            (ME, vec!["bo@example.test".to_string(), "hidden@example.test".into()])
+        );
         let body = String::from_utf8_lossy(&taken[0].data).into_owned();
         assert!(body.contains("Subject: Minutes") && body.contains("Attached."), "{body}");
         assert_eq!(status(&k, &id).await.0, "sent");
@@ -863,7 +978,10 @@ mod end_to_end {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_refused_recipient_stops_the_message() {
         let k = ready().await;
-        k.smtp.on("RCPT nobody@example.test", Reply::Say("550 5.1.1 <nobody@example.test>: Recipient address rejected: User unknown".into()));
+        k.smtp.on(
+            "RCPT nobody@example.test",
+            Reply::Say("550 5.1.1 <nobody@example.test>: Recipient address rejected: User unknown".into()),
+        );
         let id = queue(&k, &["bo@example.test", "nobody@example.test"], 0).await;
         tick(&k).await;
         let (st, retry, error, _) = status(&k, &id).await;

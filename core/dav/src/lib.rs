@@ -35,6 +35,7 @@ pub(crate) mod limit_tests {
                 let _ = tx.send(f());
             })
             .unwrap();
-        rx.recv_timeout(Duration::from_secs(secs)).unwrap_or_else(|_| panic!("still working after {secs} s (or panicked)"))
+        rx.recv_timeout(Duration::from_secs(secs))
+            .unwrap_or_else(|_| panic!("still working after {secs} s (or panicked)"))
     }
 }

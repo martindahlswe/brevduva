@@ -83,7 +83,10 @@ pub fn wkd_urls(addr: &str) -> Option<WkdUrls> {
 /// Where a provider that runs a Web Key Service names its submission address (advanced, then direct).
 pub fn submission_address_urls(domain: &str) -> [String; 2] {
     let d = domain.trim().trim_end_matches('.').to_lowercase();
-    [format!("https://openpgpkey.{d}/.well-known/openpgpkey/{d}/submission-address"), format!("https://{d}/.well-known/openpgpkey/submission-address")]
+    [
+        format!("https://openpgpkey.{d}/.well-known/openpgpkey/{d}/submission-address"),
+        format!("https://{d}/.well-known/openpgpkey/submission-address"),
+    ]
 }
 
 /// The submission address file's content: its first line, when that is an address.
@@ -97,7 +100,8 @@ pub fn read_submission_address(body: &str) -> Option<String> {
 pub fn reserved_domain(domain: &str) -> bool {
     let d = domain.trim_end_matches('.').to_lowercase();
     let tld = d.rsplit('.').next().unwrap_or("");
-    ["test", "example", "invalid", "localhost", "local"].contains(&tld) || ["example.com", "example.net", "example.org"].iter().any(|e| d == *e || d.ends_with(&format!(".{e}")))
+    ["test", "example", "invalid", "localhost", "local"].contains(&tld)
+        || ["example.com", "example.net", "example.org"].iter().any(|e| d == *e || d.ends_with(&format!(".{e}")))
 }
 
 /// The fields of a Web Key Service message (`application/vnd.gnupg.wks`): `name: value` lines.
@@ -130,7 +134,10 @@ pub fn parse_wks(text: &str) -> Option<WksMessage> {
 
 /// The answer to a confirmation request, as its body.
 pub fn confirmation_response(req: &WksMessage) -> String {
-    format!("type: confirmation-response\nsender: {}\naddress: {}\nfingerprint: {}\nnonce: {}\n", req.sender, req.address, req.fingerprint, req.nonce)
+    format!(
+        "type: confirmation-response\nsender: {}\naddress: {}\nfingerprint: {}\nnonce: {}\n",
+        req.sender, req.address, req.fingerprint, req.nonce
+    )
 }
 
 #[cfg(test)]
@@ -150,8 +157,14 @@ mod tests {
     #[test]
     fn urls_by_both_methods() {
         let u = wkd_urls("Joe.Doe@Example.ORG").unwrap();
-        assert_eq!(u.advanced, "https://openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q?l=Joe.Doe");
-        assert_eq!(u.direct, "https://example.org/.well-known/openpgpkey/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q?l=Joe.Doe");
+        assert_eq!(
+            u.advanced,
+            "https://openpgpkey.example.org/.well-known/openpgpkey/example.org/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q?l=Joe.Doe"
+        );
+        assert_eq!(
+            u.direct,
+            "https://example.org/.well-known/openpgpkey/hu/iy9q119eutrkn8s1mk4r39qejnbu3n5q?l=Joe.Doe"
+        );
         let odd = wkd_urls("a+b c@x.se");
         assert!(odd.is_none(), "a space is no address");
         assert!(wkd_urls("a+b@x.se").unwrap().direct.ends_with("?l=a%2Bb"));
@@ -162,9 +175,18 @@ mod tests {
 
     #[test]
     fn submission_addresses() {
-        assert_eq!(submission_address_urls("Example.org")[0], "https://openpgpkey.example.org/.well-known/openpgpkey/example.org/submission-address");
-        assert_eq!(submission_address_urls("example.org")[1], "https://example.org/.well-known/openpgpkey/submission-address");
-        assert_eq!(read_submission_address("\n key-submission@Example.org\n").as_deref(), Some("key-submission@example.org"));
+        assert_eq!(
+            submission_address_urls("Example.org")[0],
+            "https://openpgpkey.example.org/.well-known/openpgpkey/example.org/submission-address"
+        );
+        assert_eq!(
+            submission_address_urls("example.org")[1],
+            "https://example.org/.well-known/openpgpkey/submission-address"
+        );
+        assert_eq!(
+            read_submission_address("\n key-submission@Example.org\n").as_deref(),
+            Some("key-submission@example.org")
+        );
         assert_eq!(read_submission_address("<html>"), None);
         assert!(reserved_domain("example.com") && reserved_domain("mail.test") && reserved_domain("sub.example.org"));
         assert!(!reserved_domain("posteo.de"));

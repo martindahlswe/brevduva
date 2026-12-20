@@ -54,5 +54,11 @@ async fn play(tcp: tokio::net::TcpStream, greeting: &'static str, script: Vec<(&
 
 /// The server to connect to a test server on `port` with: no encryption (127.0.0.1 may be given a password plainly).
 pub fn server(port: u16) -> Server {
-    Server { host: "127.0.0.1".into(), port, security: crate::Security::None, username: "u".into(), password: "p".into() }
+    Server {
+        host: "127.0.0.1".into(),
+        port,
+        security: crate::Security::None,
+        username: "u".into(),
+        password: "p".into(),
+    }
 }

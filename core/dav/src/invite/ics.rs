@@ -118,9 +118,11 @@ impl Line {
     /// A plain property line: no group, a name of letters, digits and dashes only, and a value. Anything else is read
     /// differently by different calendar servers, so an invitation keeps none of it.
     pub(crate) fn clean(&self) -> bool {
-        !self.grouped && self.has_value && !self.name.is_empty() && self.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        !self.grouped
+            && self.has_value
+            && !self.name.is_empty()
+            && self.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     }
-
 
     pub(crate) fn param(&self, k: &str) -> Option<&str> {
         // later ones win, as in an object
@@ -306,7 +308,13 @@ pub fn to_calendar_object(text: &str, mine: &[String], cancel: bool, keep: Optio
     to_calendar_object_at(text, mine, cancel, keep, &stamp_now())
 }
 
-pub(crate) fn to_calendar_object_at(text: &str, mine: &[String], cancel: bool, keep: Option<&Keep>, stamp: &str) -> String {
+pub(crate) fn to_calendar_object_at(
+    text: &str,
+    mine: &[String],
+    cancel: bool,
+    keep: Option<&Keep>,
+    stamp: &str,
+) -> String {
     let mine: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
     let mut out: Vec<String> = Vec::new();
     // the components open (as kept), and how deep inside one being left out
@@ -329,7 +337,9 @@ pub(crate) fn to_calendar_object_at(text: &str, mine: &[String], cancel: bool, k
         if p.name == "BEGIN" {
             let known = matches!(
                 (open.last().map(String::as_str), comp.as_str()),
-                (None, "VCALENDAR") | (Some("VCALENDAR"), "VEVENT" | "VTIMEZONE") | (Some("VTIMEZONE"), "STANDARD" | "DAYLIGHT")
+                (None, "VCALENDAR")
+                    | (Some("VCALENDAR"), "VEVENT" | "VTIMEZONE")
+                    | (Some("VTIMEZONE"), "STANDARD" | "DAYLIGHT")
             );
             if !known {
                 dropping = 1;
@@ -380,7 +390,8 @@ pub(crate) fn to_calendar_object_at(text: &str, mine: &[String], cancel: bool, k
                     let by_mail = v.len() > 7 && v.is_char_boundary(7) && v[..7].eq_ignore_ascii_case("mailto:");
                     let me = mine.contains(&strip_mailto(v).trim().to_lowercase());
                     if me || !by_mail {
-                        let ps = if me { keep.and_then(|k| k.partstat.clone()) } else { None }.unwrap_or_else(|| "NEEDS-ACTION".into());
+                        let ps = if me { keep.and_then(|k| k.partstat.clone()) } else { None }
+                            .unwrap_or_else(|| "NEEDS-ACTION".into());
                         let head = slice(&l, 0, Some(index_of(&l, &p.value) - 1));
                         out.push(format!("{}:{}", with_partstat(&head, &ps), p.value));
                         continue;
@@ -416,14 +427,20 @@ pub fn my_answer(text: &str, mine: &[String]) -> (Keep, i64) {
 /// else from the series, else from the first event.
 pub fn my_answer_for(text: &str, mine: &[String], recurrence_id: &str) -> (Keep, i64) {
     let parsed = parse_ics(text);
-    let e = parsed.events.iter().find(|e| e.recurrence_id == recurrence_id).or_else(|| parsed.events.iter().find(|e| e.recurrence_id.is_empty())).or(parsed.events.first());
+    let e = parsed
+        .events
+        .iter()
+        .find(|e| e.recurrence_id == recurrence_id)
+        .or_else(|| parsed.events.iter().find(|e| e.recurrence_id.is_empty()))
+        .or(parsed.events.first());
     answer_in(e, mine)
 }
 
 fn answer_in(e: Option<&IcsEvent>, mine: &[String]) -> (Keep, i64) {
     let set: HashSet<String> = mine.iter().map(|m| m.to_lowercase()).collect();
     let Some(e) = e else { return (Keep::default(), -1) };
-    let partstat = e.attendees.iter().find(|a| set.contains(&a.email)).map(|a| a.partstat.clone()).filter(|p| p != "NEEDS-ACTION");
+    let partstat =
+        e.attendees.iter().find(|a| set.contains(&a.email)).map(|a| a.partstat.clone()).filter(|p| p != "NEEDS-ACTION");
     let status = partstat.as_deref().filter(|p| !p.is_empty()).map(|p| {
         if e.status == "CANCELLED" {
             "CANCELLED".to_string()
@@ -472,19 +489,29 @@ mod tests {
     fn moments_of_an_invitation() {
         let ev = |props: &str| format!("BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\n{props}END:VCALENDAR\r\n");
         let winter = 1_797_498_000_000;
-        let iana = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20261217T100000\r\nDTEND;TZID=Europe/Stockholm:20261217T103000\r\nEND:VEVENT\r\n");
+        let iana = ev(
+            "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20261217T100000\r\nDTEND;TZID=Europe/Stockholm:20261217T103000\r\nEND:VEVENT\r\n",
+        );
         assert_eq!(moments(&iana), (Some(winter), Some(winter + 1_800_000)));
-        let summer = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20260617T100000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n");
+        let summer = ev(
+            "BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=Europe/Stockholm:20260617T100000\r\nDURATION:PT1H\r\nEND:VEVENT\r\n",
+        );
         assert_eq!(moments(&summer), (Some(1_781_683_200_000), Some(1_781_683_200_000 + 3_600_000)));
-        let exchange = ev("BEGIN:VTIMEZONE\r\nTZID:W. Europe Standard Time\r\nBEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
+        let exchange = ev(
+            "BEGIN:VTIMEZONE\r\nTZID:W. Europe Standard Time\r\nBEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\n\
             RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\n\
             RRULE:FREQ=YEARLY;INTERVAL=1;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=W. Europe Standard Time:20261217T100000\r\n\
-            DTEND;TZID=W. Europe Standard Time:20261217T103000\r\nEND:VEVENT\r\n");
+            DTEND;TZID=W. Europe Standard Time:20261217T103000\r\nEND:VEVENT\r\n",
+        );
         assert_eq!(moments(&exchange).0, Some(winter));
-        let windows_name = ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=W. Europe Standard Time:20261217T100000\r\nEND:VEVENT\r\n");
+        let windows_name =
+            ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;TZID=W. Europe Standard Time:20261217T100000\r\nEND:VEVENT\r\n");
         assert_eq!(moments(&windows_name), (Some(winter), None));
         assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261217T090000Z\r\nEND:VEVENT\r\n")).0, Some(winter));
-        assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;VALUE=DATE:20261217\r\nEND:VEVENT\r\n")), (None, None));
+        assert_eq!(
+            moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART;VALUE=DATE:20261217\r\nEND:VEVENT\r\n")),
+            (None, None)
+        );
         assert_eq!(moments(&ev("BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261217T100000\r\nEND:VEVENT\r\n")), (None, None));
     }
 
@@ -493,7 +520,10 @@ mod tests {
         let ics = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:q\r\nDTSTART:20261201T100000Z\r\n\
             ATTENDEE;CN=\"Ek; Ann\";PARTSTAT=ACCEPTED:mailto:ann@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let a = &parse_ics(ics).events[0].attendees[0];
-        assert_eq!((a.name.as_str(), a.partstat.as_str(), a.email.as_str()), ("Ek; Ann", "ACCEPTED", "ann@example.org"));
+        assert_eq!(
+            (a.name.as_str(), a.partstat.as_str(), a.email.as_str()),
+            ("Ek; Ann", "ACCEPTED", "ann@example.org")
+        );
         let long = format!("SUMMARY:{}", "å".repeat(100));
         assert!(fold(&long).split("\r\n").all(|l| l.len() <= 75), "{}", fold(&long));
         assert_eq!(fold(&long).replace("\r\n ", ""), long);
@@ -504,7 +534,10 @@ mod tests {
         let p = parse_ics(INVITE);
         assert_eq!(p.method, "REQUEST");
         let e = &p.events[0];
-        assert_eq!((e.uid.as_str(), e.sequence, e.summary.as_str(), e.start.as_str(), e.end.as_str()), ("abc", 2, "Möte, viktigt", "2026-12-01T10:00:00 Europe/Stockholm", "2026-12-01T11:00:00Z"));
+        assert_eq!(
+            (e.uid.as_str(), e.sequence, e.summary.as_str(), e.start.as_str(), e.end.as_str()),
+            ("abc", 2, "Möte, viktigt", "2026-12-01T10:00:00 Europe/Stockholm", "2026-12-01T11:00:00Z")
+        );
         assert_eq!(e.organizer.as_ref().unwrap().email, "bo@example.org");
         assert_eq!(e.attendees[0].name, "Me, Myself");
         let o = to_calendar_object_at(INVITE, &["ME@x.org".into()], false, None, "20260101T000000Z");
@@ -514,7 +547,10 @@ mod tests {
              ORGANIZER;CN=Bo:mailto:Bo@Example.org\r\nATTENDEE;CN=\"Me, Myself\";PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:me@x.org\r\nLAST-MODIFIED:20260101T000000Z\r\n\
              STATUS:TENTATIVE\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         );
-        assert_eq!(my_answer(INVITE, &["me@x.org".into()]), (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 2));
+        assert_eq!(
+            my_answer(INVITE, &["me@x.org".into()]),
+            (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 2)
+        );
     }
 
     /// What a server could read as an alarm, an attachment, a status or your own answer never gets through as some
@@ -534,7 +570,18 @@ mod tests {
             ATTENDEE;PARTSTAT=ACCEPTED:mailto:me@x.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let o = to_calendar_object_at(invite, &["me@x.org".into()], false, None, "20260101T000000Z");
         let up = o.to_uppercase();
-        for bad in ["VALARM", "ATTACH", "X.STATUS", "X-THING", "EVIL", "PARTSTAT=ACCEPTED", "STATUS:CONFIRMED", "TRIGGER", "ACTION:DISPLAY", "ACTION:EMAIL"] {
+        for bad in [
+            "VALARM",
+            "ATTACH",
+            "X.STATUS",
+            "X-THING",
+            "EVIL",
+            "PARTSTAT=ACCEPTED",
+            "STATUS:CONFIRMED",
+            "TRIGGER",
+            "ACTION:DISPLAY",
+            "ACTION:EMAIL",
+        ] {
             assert!(!up.contains(bad), "{bad} got through:\n{o}");
         }
         // no carriage return but those ending lines
@@ -568,7 +615,13 @@ mod tests {
         let p = parse_ics(stored);
         assert_eq!(p.events[1].recurrence_id, "20261208T090000Z");
         // that occurrence's own answer; another one has the series'
-        assert_eq!(my_answer_for(stored, &mine, "20261208T090000Z"), (Keep { partstat: Some("DECLINED".into()), status: Some("TENTATIVE".into()) }, 2));
-        assert_eq!(my_answer_for(stored, &mine, "20261215T090000Z"), (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 1));
+        assert_eq!(
+            my_answer_for(stored, &mine, "20261208T090000Z"),
+            (Keep { partstat: Some("DECLINED".into()), status: Some("TENTATIVE".into()) }, 2)
+        );
+        assert_eq!(
+            my_answer_for(stored, &mine, "20261215T090000Z"),
+            (Keep { partstat: Some("ACCEPTED".into()), status: Some("CONFIRMED".into()) }, 1)
+        );
     }
 }

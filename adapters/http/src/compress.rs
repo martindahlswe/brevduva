@@ -23,7 +23,8 @@ fn etag(body: &[u8]) -> String {
 /// Worth compressing: text, JSON, JavaScript, XML, SVG (as `@fastify/compress` judges by type).
 fn compressible(content_type: &str) -> bool {
     let t = content_type.to_ascii_lowercase();
-    !t.starts_with("text/event-stream") && (t.starts_with("text/") || t.contains("json") || t.contains("javascript") || t.contains("xml"))
+    !t.starts_with("text/event-stream")
+        && (t.starts_with("text/") || t.contains("json") || t.contains("javascript") || t.contains("xml"))
 }
 
 /// The encoding the window takes that we'd use: brotli first, then gzip (q=0 means no).
@@ -59,21 +60,34 @@ fn encode(enc: &str, body: &[u8]) -> Option<Vec<u8>> {
 
 /// The routes' answers, compressed and tagged (see the top).
 pub(crate) async fn compress(req: Request, next: Next) -> Response {
-    if !crate::web::is_api(req.uri().path()) || !matches!(*req.method(), Method::GET | Method::HEAD | Method::POST | Method::PUT | Method::PATCH | Method::DELETE) {
+    if !crate::web::is_api(req.uri().path())
+        || !matches!(
+            *req.method(),
+            Method::GET | Method::HEAD | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        )
+    {
         return next.run(req).await;
     }
     let accept = req.headers().get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let none_match = req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
     let r = next.run(req).await;
     let ctype = r.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    if r.status() != StatusCode::OK || r.headers().contains_key(header::CONTENT_ENCODING) || ctype.to_ascii_lowercase().starts_with("text/event-stream") {
+    if r.status() != StatusCode::OK
+        || r.headers().contains_key(header::CONTENT_ENCODING)
+        || ctype.to_ascii_lowercase().starts_with("text/event-stream")
+    {
         return r;
     }
     let (mut parts, body) = r.into_parts();
     let Ok(bytes) = to_bytes(body, usize::MAX).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let tag = parts.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_string).unwrap_or_else(|| etag(&bytes));
+    let tag = parts
+        .headers
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| etag(&bytes));
     if let Ok(v) = HeaderValue::from_str(&tag) {
         parts.headers.insert(header::ETAG, v);
     }
@@ -113,7 +127,11 @@ mod tests {
         assert_eq!(chosen("gzip"), Some("gzip"));
         assert_eq!(chosen("br;q=0, gzip"), Some("gzip"));
         assert_eq!(chosen("identity"), None);
-        assert!(compressible("application/json; charset=utf-8") && !compressible("text/event-stream") && !compressible("image/png"));
+        assert!(
+            compressible("application/json; charset=utf-8")
+                && !compressible("text/event-stream")
+                && !compressible("image/png")
+        );
     }
 
     #[tokio::test]

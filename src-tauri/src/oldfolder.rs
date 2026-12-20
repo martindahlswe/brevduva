@@ -55,9 +55,18 @@ impl File {
 pub const RELEASE: Release = Release {
     version: "1.2.9",
     page: "https://github.com/martindahlswe/brevduva/releases/tag/v1.2.9",
-    mac_arm64: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-arm64-mac.dmg", bytes: 79_539_703 },
-    windows_x64: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-x64-setup.exe", bytes: 39_451_827 },
-    linux_appimage: File { url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-x86_64.AppImage", bytes: 118_278_648 },
+    mac_arm64: File {
+        url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-arm64-mac.dmg",
+        bytes: 79_539_703,
+    },
+    windows_x64: File {
+        url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-x64-setup.exe",
+        bytes: 39_451_827,
+    },
+    linux_appimage: File {
+        url: "https://github.com/martindahlswe/brevduva/releases/download/v1.2.9/Brevduva-1.2.9-x86_64.AppImage",
+        bytes: 118_278_648,
+    },
 };
 
 /// What the data folder is, as far as 0.x's database goes.
@@ -143,7 +152,10 @@ fn installed_with_nix() -> bool {
 
 /// Puts the screen in the main window, in place of the splash page (whose folder it shares).
 pub fn show(app: &AppHandle) {
-    log(&format!("the data folder has Brevduva 0.x's database ({OLD}/) and no store: showing how to move it with {}", RELEASE.version));
+    log(&format!(
+        "the data folder has Brevduva 0.x's database ({OLD}/) and no store: showing how to move it with {}",
+        RELEASE.version
+    ));
     if let Some(w) = app.get_webview_window(MAIN) {
         let _ = w.eval("location.replace('old-data.html')");
     }
@@ -177,8 +189,14 @@ pub async fn old_folder_start_fresh(app: AppHandle, webview: tauri::WebviewWindo
     let data = data_dir(&app);
     let d = data.clone();
     tauri::async_runtime::spawn_blocking(move || start_fresh(&d)).await.map_err(|e| e.to_string())??;
-    log(&format!("started fresh: a new store beside Brevduva 0.x's database, which stays as it was ({})", data.join(OLD).display()));
-    let _ = webview.eval(format!("location.replace('index.html'); document.title = {}", serde_json::to_string(crate::APP_NAME).unwrap_or_default()));
+    log(&format!(
+        "started fresh: a new store beside Brevduva 0.x's database, which stays as it was ({})",
+        data.join(OLD).display()
+    ));
+    let _ = webview.eval(format!(
+        "location.replace('index.html'); document.title = {}",
+        serde_json::to_string(crate::APP_NAME).unwrap_or_default()
+    ));
     tauri::async_runtime::spawn(crate::start(app));
     Ok(())
 }
@@ -190,7 +208,11 @@ mod tests {
     use std::path::PathBuf;
 
     fn folder(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("brevduva-oldfolder-{name}-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let d = std::env::temp_dir().join(format!(
+            "brevduva-oldfolder-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -278,7 +300,11 @@ mod tests {
         assert_eq!(look(&d), Folder::Moved);
         finish_move(&d).unwrap();
         assert!(!d.join(OLD).exists());
-        assert_eq!(snapshot(&d.join(format!("{}-2", leftovers::KEPT))), before, "renamed as it was, beside the one kept before");
+        assert_eq!(
+            snapshot(&d.join(format!("{}-2", leftovers::KEPT))),
+            before,
+            "renamed as it was, beside the one kept before"
+        );
         assert_eq!(look(&d), Folder::Usual);
         let _ = std::fs::remove_dir_all(d);
     }
@@ -289,8 +315,14 @@ mod tests {
             let o = offer(os, arch, nix);
             (o.kind, o.download(), o.file.map(|f| (f.name(), f.size())))
         };
-        assert_eq!(pick("macos", "aarch64", false), ("mac", RELEASE.mac_arm64.url, Some(("Brevduva-1.2.9-arm64-mac.dmg", "75 MB".to_string()))));
-        assert_eq!(pick("windows", "x86_64", false), ("windows", RELEASE.windows_x64.url, Some(("Brevduva-1.2.9-x64-setup.exe", "37 MB".to_string()))));
+        assert_eq!(
+            pick("macos", "aarch64", false),
+            ("mac", RELEASE.mac_arm64.url, Some(("Brevduva-1.2.9-arm64-mac.dmg", "75 MB".to_string())))
+        );
+        assert_eq!(
+            pick("windows", "x86_64", false),
+            ("windows", RELEASE.windows_x64.url, Some(("Brevduva-1.2.9-x64-setup.exe", "37 MB".to_string())))
+        );
         assert_eq!(pick("windows", "aarch64", false).1, RELEASE.windows_x64.url);
         let appimage = Some(("Brevduva-1.2.9-x86_64.AppImage", "112 MB".to_string()));
         assert_eq!(pick("linux", "x86_64", false), ("linux", RELEASE.linux_appimage.url, appimage.clone()));
@@ -317,7 +349,10 @@ mod tests {
         assert!(RELEASE.linux_appimage.url.ends_with("-x86_64.AppImage"));
         let page = tauri::Url::parse(RELEASE.page).unwrap();
         assert_eq!(page.scheme(), "https");
-        assert_eq!(RELEASE.page, format!("https://github.com/martindahlswe/brevduva/releases/tag/v{}", RELEASE.version));
+        assert_eq!(
+            RELEASE.page,
+            format!("https://github.com/martindahlswe/brevduva/releases/tag/v{}", RELEASE.version)
+        );
         assert_eq!(RELEASE.version, "1.2.9");
     }
 }

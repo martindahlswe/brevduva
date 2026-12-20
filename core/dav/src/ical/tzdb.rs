@@ -200,12 +200,29 @@ pub fn known_zone(tzid: &str) -> Option<String> {
     }
     // a prefix in front: the last two (or three, America/Argentina/...) parts
     let parts: Vec<&str> = id.split('/').filter(|p| !p.is_empty()).collect();
-    [3, 2].into_iter().filter(|n| parts.len() >= *n).map(|n| parts[parts.len() - n..].join("/")).find(|tail| zone(tail).is_some())
+    [3, 2]
+        .into_iter()
+        .filter(|n| parts.len() >= *n)
+        .map(|n| parts[parts.len() - n..].join("/"))
+        .find(|tail| zone(tail).is_some())
 }
 
 /// UTC under one of its names: written with Z, no VTIMEZONE needed.
 pub fn is_utc(tzid: &str) -> bool {
-    matches!(tzid.to_ascii_uppercase().as_str(), "UTC" | "Z" | "GMT" | "ETC/UTC" | "ETC/GMT" | "ETC/UCT" | "UCT" | "ETC/ZULU" | "ZULU" | "ETC/UNIVERSAL" | "UNIVERSAL")
+    matches!(
+        tzid.to_ascii_uppercase().as_str(),
+        "UTC"
+            | "Z"
+            | "GMT"
+            | "ETC/UTC"
+            | "ETC/GMT"
+            | "ETC/UCT"
+            | "UCT"
+            | "ETC/ZULU"
+            | "ZULU"
+            | "ETC/UNIVERSAL"
+            | "UNIVERSAL"
+    )
 }
 
 fn year_start(year: i16) -> Option<Timestamp> {
@@ -230,7 +247,11 @@ fn changes(tz: &TimeZone, from: i16, to: i16) -> Vec<Change> {
 fn offset_text(o: Offset) -> String {
     let s = o.seconds();
     let (sign, a) = (if s < 0 { '-' } else { '+' }, s.unsigned_abs());
-    if a % 60 == 0 { format!("{sign}{:02}{:02}", a / 3600, a / 60 % 60) } else { format!("{sign}{:02}{:02}{:02}", a / 3600, a / 60 % 60, a % 60) }
+    if a % 60 == 0 {
+        format!("{sign}{:02}{:02}", a / 3600, a / 60 % 60)
+    } else {
+        format!("{sign}{:02}{:02}{:02}", a / 3600, a / 60 % 60, a % 60)
+    }
 }
 
 const DAYS: [&str; 7] = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
@@ -265,7 +286,9 @@ struct Rule {
 impl Rule {
     fn matches(&self, c: &Change) -> bool {
         let t = c.before.to_datetime(c.at);
-        t.month() == self.month && t.day() == nth_day(t.year(), self.month, self.nth, self.weekday) && (t.hour(), t.minute(), t.second()) == (self.hour, self.minute, self.second)
+        t.month() == self.month
+            && t.day() == nth_day(t.year(), self.month, self.nth, self.weekday)
+            && (t.hour(), t.minute(), t.second()) == (self.hour, self.minute, self.second)
     }
 }
 
@@ -282,9 +305,10 @@ fn rule_for(list: &[Change], k: usize) -> Option<Rule> {
         tries.push((day - 1) / 7 + 1);
     }
     let weekday = t.weekday().to_sunday_zero_offset();
-    tries.into_iter().map(|nth| Rule { month: t.month(), nth, weekday, hour: t.hour(), minute: t.minute(), second: t.second() }).find(|r| {
-        list.iter().skip(k).step_by(2).all(|x| r.matches(x) && x.before == c.before && x.after == c.after)
-    })
+    tries
+        .into_iter()
+        .map(|nth| Rule { month: t.month(), nth, weekday, hour: t.hour(), minute: t.minute(), second: t.second() })
+        .find(|r| list.iter().skip(k).step_by(2).all(|x| r.matches(x) && x.before == c.before && x.after == c.after))
 }
 
 /// DTSTART of a STANDARD or DAYLIGHT part: a floating local time.
@@ -324,8 +348,17 @@ pub fn vtimezone(tzid: &str, year: i64) -> Option<Comp> {
         && let (Some(a), Some(b)) = (rule_for(&list, 0), rule_for(&list, 1))
     {
         for (r, c) in [(a, &list[0]), (b, &list[1])] {
-            let mut p = part(c.after.seconds() > c.before.seconds(), c.before, c.after, &c.name, local(1970, r.month, nth_day(1970, r.month, r.nth, r.weekday), r.hour, r.minute, r.second));
-            p.props.push(Prop::new("rrule", format!("FREQ=YEARLY;BYMONTH={};BYDAY={}{}", r.month, r.nth, DAYS[r.weekday as usize])));
+            let mut p = part(
+                c.after.seconds() > c.before.seconds(),
+                c.before,
+                c.after,
+                &c.name,
+                local(1970, r.month, nth_day(1970, r.month, r.nth, r.weekday), r.hour, r.minute, r.second),
+            );
+            p.props.push(Prop::new(
+                "rrule",
+                format!("FREQ=YEARLY;BYMONTH={};BYDAY={}{}", r.month, r.nth, DAYS[r.weekday as usize]),
+            ));
             out.comps.push(p);
         }
         return Some(out);
@@ -336,7 +369,13 @@ pub fn vtimezone(tzid: &str, year: i64) -> Option<Comp> {
     out.comps.push(part(false, first.before, first.before, "", local(1970, 1, 1, 0, 0, 0)));
     for c in &list {
         let t = c.before.to_datetime(c.at);
-        out.comps.push(part(c.after.seconds() > c.before.seconds(), c.before, c.after, &c.name, local(t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second())));
+        out.comps.push(part(
+            c.after.seconds() > c.before.seconds(),
+            c.before,
+            c.after,
+            &c.name,
+            local(t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second()),
+        ));
     }
     Some(out)
 }
@@ -361,7 +400,10 @@ pub fn history(tzid: &str, year: i64) -> Option<Comp> {
         match rules {
             Some((a, b)) => {
                 list.len() == 2
-                    && list.iter().zip([(a, &last[0]), (b, &last[1])]).all(|(c, (r, l))| r.matches(c) && c.before == l.before && c.after == l.after)
+                    && list
+                        .iter()
+                        .zip([(a, &last[0]), (b, &last[1])])
+                        .all(|(c, (r, l))| r.matches(c) && c.before == l.before && c.after == l.after)
             }
             None => last.is_empty() && list.is_empty(),
         }
@@ -383,13 +425,28 @@ pub fn history(tzid: &str, year: i64) -> Option<Comp> {
     out.comps.push(part(false, first, first, "", local(1970, 1, 1, 0, 0, 0)));
     for c in &list {
         let t = c.before.to_datetime(c.at);
-        out.comps.push(part(c.after.seconds() > c.before.seconds(), c.before, c.after, &c.name, local(t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second())));
+        out.comps.push(part(
+            c.after.seconds() > c.before.seconds(),
+            c.before,
+            c.after,
+            &c.name,
+            local(t.year(), t.month(), t.day(), t.hour(), t.minute(), t.second()),
+        ));
     }
     // then today's rules, from the year they took over
     if let Some((a, b)) = rules {
         for (r, c) in [(a, &last[0]), (b, &last[1])] {
-            let mut p = part(c.after.seconds() > c.before.seconds(), c.before, c.after, &c.name, local(start, r.month, nth_day(start, r.month, r.nth, r.weekday), r.hour, r.minute, r.second));
-            p.props.push(Prop::new("rrule", format!("FREQ=YEARLY;BYMONTH={};BYDAY={}{}", r.month, r.nth, DAYS[r.weekday as usize])));
+            let mut p = part(
+                c.after.seconds() > c.before.seconds(),
+                c.before,
+                c.after,
+                &c.name,
+                local(start, r.month, nth_day(start, r.month, r.nth, r.weekday), r.hour, r.minute, r.second),
+            );
+            p.props.push(Prop::new(
+                "rrule",
+                format!("FREQ=YEARLY;BYMONTH={};BYDAY={}{}", r.month, r.nth, DAYS[r.weekday as usize]),
+            ));
             out.comps.push(p);
         }
     }
@@ -415,9 +472,19 @@ mod tests {
         assert!(c.contains("BEGIN:DAYLIGHT\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nTZNAME:CEST\r\nDTSTART:19700329T020000\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU\r\n"), "{c}");
         assert!(c.contains("TZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nTZNAME:CET\r\nDTSTART:19701025T030000\r\nRRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU\r\n"), "{c}");
         let ny = vtimezone("America/New_York", 2026).unwrap().to_ics();
-        assert!(ny.contains("RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU") && ny.contains("RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU"), "{ny}");
+        assert!(
+            ny.contains("RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU")
+                && ny.contains("RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU"),
+            "{ny}"
+        );
         // offsets as the database has them, read back the way events are
-        for (tzid, y, m, d, h, want) in [("Europe/Stockholm", 2027, 3, 28, 1, 3600), ("Europe/Stockholm", 2027, 3, 28, 4, 7200), ("America/New_York", 2026, 7, 1, 12, -14400), ("Australia/Sydney", 2026, 1, 10, 12, 39600), ("Australia/Sydney", 2026, 7, 10, 12, 36000)] {
+        for (tzid, y, m, d, h, want) in [
+            ("Europe/Stockholm", 2027, 3, 28, 1, 3600),
+            ("Europe/Stockholm", 2027, 3, 28, 4, 7200),
+            ("America/New_York", 2026, 7, 1, 12, -14400),
+            ("Australia/Sydney", 2026, 1, 10, 12, 39600),
+            ("Australia/Sydney", 2026, 7, 10, 12, 36000),
+        ] {
             let tz = read(tzid, 2026);
             assert_eq!(Time::new(y, m, d, h, 0, 0, false, Zone::Tz(tz)).utc_offset(), want, "{tzid} {y}-{m}-{d} {h}h");
         }
@@ -430,7 +497,10 @@ mod tests {
             assert!(known_zone(w).is_some(), "{w}");
         }
         assert_eq!(known_zone("W. Europe Standard Time").as_deref(), Some("Europe/Berlin"));
-        assert_eq!(known_zone("/citadel.org/20190914_1/America/Argentina/Buenos_Aires").as_deref(), Some("America/Argentina/Buenos_Aires"));
+        assert_eq!(
+            known_zone("/citadel.org/20190914_1/America/Argentina/Buenos_Aires").as_deref(),
+            Some("America/Argentina/Buenos_Aires")
+        );
         assert_eq!(known_zone("UTC"), None);
         assert_eq!(known_zone("(UTC+01:00) Amsterdam, Berlin"), None);
     }
@@ -443,13 +513,27 @@ mod tests {
         assert_eq!(Time::new(2030, 5, 1, 9, 0, 0, false, Zone::Tz(read("Asia/Tokyo", 2026))).utc_offset(), 32400);
         assert!(vtimezone("UTC", 2026).is_none() && vtimezone("Not/AZone", 2026).is_none());
         // whatever the zone, what is read back is what the database says, for years on
-        for tzid in ["Europe/Dublin", "America/Santiago", "Asia/Tehran", "Africa/Casablanca", "Asia/Jerusalem", "Pacific/Auckland", "America/Sao_Paulo"] {
+        for tzid in [
+            "Europe/Dublin",
+            "America/Santiago",
+            "Asia/Tehran",
+            "Africa/Casablanca",
+            "Asia/Jerusalem",
+            "Pacific/Auckland",
+            "America/Sao_Paulo",
+        ] {
             let Some(tz) = zone(tzid) else { continue };
             let ours = read(tzid, 2026);
             for (m, d) in [(1, 15), (4, 15), (7, 15), (10, 15), (12, 31)] {
                 for y in [2026, 2028] {
-                    let want = Date::new(y, m, d).unwrap().at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap().offset().seconds() as i64;
-                    assert_eq!(Time::new(y as i64, m as i64, d as i64, 12, 0, 0, false, Zone::Tz(ours.clone())).utc_offset(), want, "{tzid} {y}-{m}-{d}");
+                    let want =
+                        Date::new(y, m, d).unwrap().at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap().offset().seconds()
+                            as i64;
+                    assert_eq!(
+                        Time::new(y as i64, m as i64, d as i64, 12, 0, 0, false, Zone::Tz(ours.clone())).utc_offset(),
+                        want,
+                        "{tzid} {y}-{m}-{d}"
+                    );
                 }
             }
         }
@@ -472,16 +556,30 @@ mod tests {
         assert_eq!(at("America/New_York", 2005, 2026, 11, 3), -18000);
         assert_eq!(at("America/New_York", 2005, 2026, 10, 30), -14400);
         // a zone in the database whose DST ended (Turkey, 2016), and one whose rules have held since 1996
-        for (tzid, from) in [("Europe/Istanbul", 2010), ("America/Sao_Paulo", 2015), ("Europe/Stockholm", 2005), ("America/New_York", 2026)] {
+        for (tzid, from) in [
+            ("Europe/Istanbul", 2010),
+            ("America/Sao_Paulo", 2015),
+            ("Europe/Stockholm", 2005),
+            ("America/New_York", 2026),
+        ] {
             let Some(tz) = zone(tzid) else { continue };
             for y in [from, from + 3, from + 10, 2030] {
                 for (m, d) in [(1, 15), (3, 20), (4, 15), (7, 15), (10, 30), (11, 3)] {
-                    let want = Date::new(y as i16, m, d).unwrap().at(12, 0, 0, 0).to_zoned(tz.clone()).unwrap().offset().seconds() as i64;
+                    let want = Date::new(y as i16, m, d)
+                        .unwrap()
+                        .at(12, 0, 0, 0)
+                        .to_zoned(tz.clone())
+                        .unwrap()
+                        .offset()
+                        .seconds() as i64;
                     assert_eq!(at(tzid, from, y, m as i64, d as i64), want, "{tzid} from {from}: {y}-{m}-{d}");
                 }
             }
         }
         // the zone of a year whose rules are today's is written as it always was
-        assert_eq!(history("Europe/Stockholm", 2026).unwrap().to_ics(), vtimezone("Europe/Stockholm", 2026).unwrap().to_ics());
+        assert_eq!(
+            history("Europe/Stockholm", 2026).unwrap().to_ics(),
+            vtimezone("Europe/Stockholm", 2026).unwrap().to_ics()
+        );
     }
 }

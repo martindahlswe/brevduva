@@ -386,15 +386,16 @@ impl Core {
         .await?
         .map_err(store::StoreError::from)?;
         let Some((i, s)) = row else { return Err(refused(Refusal::NotFound, "Account not found")) };
-        let server = |(host, port, security, username, enc): (String, i64, String, String, String)| -> Result<Server, Error> {
-            Ok(Server {
-                host,
-                port: port as u16,
-                security: Security::parse(&security).unwrap_or(Security::Tls),
-                username,
-                password: self.secrets.open(&enc)?,
-            })
-        };
+        let server =
+            |(host, port, security, username, enc): (String, i64, String, String, String)| -> Result<Server, Error> {
+                Ok(Server {
+                    host,
+                    port: port as u16,
+                    security: Security::parse(&security).unwrap_or(Security::Tls),
+                    username,
+                    password: self.secrets.open(&enc)?,
+                })
+            };
         Ok((server(i)?, server(s)?))
     }
 
@@ -418,7 +419,9 @@ impl Core {
         if a.smtp.password.is_empty() && !same_server(&a.smtp, &cur_smtp) {
             return Err(refused(Refusal::BadInput, "Enter the password for the new outgoing mail server."));
         }
-        let seal = |s: &ServerInput, cur: &Server| self.secrets.seal(if s.password.is_empty() { &cur.password } else { &s.password });
+        let seal = |s: &ServerInput, cur: &Server| {
+            self.secrets.seal(if s.password.is_empty() { &cur.password } else { &s.password })
+        };
         let (imap_pw, smtp_pw) = (seal(&a.imap, &cur_imap)?, seal(&a.smtp, &cur_smtp)?);
         let resynced = !a.imap.host.eq_ignore_ascii_case(&cur_imap.host)
             || a.imap.username.to_lowercase() != cur_imap.username.to_lowercase();
@@ -510,7 +513,12 @@ impl Core {
         blocking(move || {
             store.with(|c| {
                 c.execute("delete from settings where key = ?1", [crate::sync::prefix_key(&id)])?;
-                for key in [crate::filters_nc::route_key(&id), crate::filters_nc::nc_account_key(&id), format!("sieve-via:{id}"), crate::reading::offline_key(&id)] {
+                for key in [
+                    crate::filters_nc::route_key(&id),
+                    crate::filters_nc::nc_account_key(&id),
+                    format!("sieve-via:{id}"),
+                    crate::reading::offline_key(&id),
+                ] {
                     c.execute("delete from settings where key = ?1", [key])?;
                 }
                 c.execute("delete from accounts where id = ?1", [&id])
@@ -564,7 +572,12 @@ impl Core {
         let mut issues = Vec::new();
         check_identity(&b, false, &mut issues);
         done(issues)?;
-        let html = b.signature_html.as_deref().filter(|s| !s.is_empty()).map(crate::mail::signature::clean).unwrap_or_default();
+        let html = b
+            .signature_html
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(crate::mail::signature::clean)
+            .unwrap_or_default();
         let (store, account_id) = (self.store.clone(), account_id.to_string());
         blocking(move || {
             store.with(|c| -> Result<Identity, Error> {
@@ -601,7 +614,12 @@ impl Core {
     }
 
     /// Changes what's sent of a sender address; `is_default: true` makes it the default.
-    pub async fn update_identity(&self, account_id: &str, identity_id: &str, b: IdentityInput) -> Result<Identity, Error> {
+    pub async fn update_identity(
+        &self,
+        account_id: &str,
+        identity_id: &str,
+        b: IdentityInput,
+    ) -> Result<Identity, Error> {
         let mut issues = Vec::new();
         check_identity(&b, true, &mut issues);
         done(issues)?;
@@ -611,19 +629,27 @@ impl Core {
             store.with(|c| -> Result<Identity, Error> {
                 let tx = c.transaction().map_err(store::StoreError::from)?;
                 let cur: Option<bool> = tx
-                    .query_row("select is_default from identities where id = ?1 and account_id = ?2", [&identity_id, &account_id], |r| r.get(0))
+                    .query_row(
+                        "select is_default from identities where id = ?1 and account_id = ?2",
+                        [&identity_id, &account_id],
+                        |r| r.get(0),
+                    )
                     .optional()
                     .map_err(store::StoreError::from)?;
                 let Some(cur_default) = cur else { return Err(refused(Refusal::NotFound, "Identity not found")) };
                 if let Some(p) = &b.sent_folder {
                     crate::shared_senders::check_sent_folder(&tx, &account_id, p)?;
-                    crate::shared_senders::set_sent_folder(&tx, &identity_id, Some(p)).map_err(store::StoreError::from)?;
+                    crate::shared_senders::set_sent_folder(&tx, &identity_id, Some(p))
+                        .map_err(store::StoreError::from)?;
                 }
                 match b.is_default {
                     Some(true) => {
-                        tx.execute("update identities set is_default = 0 where account_id = ?1", [&account_id]).map_err(store::StoreError::from)?;
+                        tx.execute("update identities set is_default = 0 where account_id = ?1", [&account_id])
+                            .map_err(store::StoreError::from)?;
                     }
-                    Some(false) if cur_default => return Err(refused(Refusal::BadInput, "Pick another identity as default instead")),
+                    Some(false) if cur_default => {
+                        return Err(refused(Refusal::BadInput, "Pick another identity as default instead"));
+                    }
                     _ => {}
                 }
                 let r = tx.execute(
@@ -632,7 +658,17 @@ impl Core {
                        signature_html = coalesce(?6, signature_html), signature_text = coalesce(?7, signature_text),
                        reply_to = coalesce(?8, reply_to), signature_is_html = coalesce(?9, signature_is_html)
                      where id = ?1 and account_id = ?2",
-                    params![identity_id, account_id, b.name, b.email, b.is_default, html, b.signature_text, b.reply_to, b.signature_is_html],
+                    params![
+                        identity_id,
+                        account_id,
+                        b.name,
+                        b.email,
+                        b.is_default,
+                        html,
+                        b.signature_text,
+                        b.reply_to,
+                        b.signature_is_html
+                    ],
                 );
                 match r {
                     Err(e) if unique_violation(&e) => return Err(refused(Refusal::Conflict, SAME_ADDRESS)),
@@ -654,7 +690,9 @@ impl Core {
                 let tx = c.transaction().map_err(store::StoreError::from)?;
                 let all: Vec<(String, bool)> = {
                     let mut q = tx
-                        .prepare("select id, is_default from identities where account_id = ?1 order by created_at, rowid")
+                        .prepare(
+                            "select id, is_default from identities where account_id = ?1 order by created_at, rowid",
+                        )
                         .map_err(store::StoreError::from)?;
                     q.query_map([&account_id], |r| Ok((r.get(0)?, r.get(1)?)))
                         .and_then(Iterator::collect)
@@ -670,7 +708,8 @@ impl Core {
                 crate::shared_senders::set_sent_folder(&tx, &identity_id, None).map_err(store::StoreError::from)?;
                 if *was_default {
                     let next = all.iter().find(|(id, _)| *id != identity_id).expect("another one");
-                    tx.execute("update identities set is_default = 1 where id = ?1", [&next.0]).map_err(store::StoreError::from)?;
+                    tx.execute("update identities set is_default = 1 where id = ?1", [&next.0])
+                        .map_err(store::StoreError::from)?;
                 }
                 tx.commit().map_err(store::StoreError::from)?;
                 Ok(())
@@ -685,7 +724,13 @@ mod tests {
     use super::*;
 
     fn server(host: &str) -> ServerInput {
-        ServerInput { host: host.into(), port: 993, security: "tls".into(), username: "me".into(), password: "pw".into() }
+        ServerInput {
+            host: host.into(),
+            port: 993,
+            security: "tls".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        }
     }
 
     fn input(email: &str) -> AccountInput {
@@ -707,19 +752,34 @@ mod tests {
         assert_eq!(a.identities.len(), 1);
         assert!(a.identities[0].is_default && a.identities[0].name == "Me Myself");
         assert_eq!(core.account_servers(&a.id).await.unwrap().0.password, "pw");
-        assert!(matches!(core.add_account(AccountInput { email: "nope".into(), ..input("") }).await, Err(Error::Invalid(_))));
+        assert!(matches!(
+            core.add_account(AccountInput { email: "nope".into(), ..input("") }).await,
+            Err(Error::Invalid(_))
+        ));
 
         let second = core
-            .add_identity(&a.id, IdentityInput { name: Some("Alias".into()), email: Some("alias@example.com".into()), ..Default::default() })
+            .add_identity(
+                &a.id,
+                IdentityInput {
+                    name: Some("Alias".into()),
+                    email: Some("alias@example.com".into()),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         assert!(!second.is_default);
-        let dup = IdentityInput { name: Some("X".into()), email: Some("ALIAS@example.com".into()), ..Default::default() };
+        let dup =
+            IdentityInput { name: Some("X".into()), email: Some("ALIAS@example.com".into()), ..Default::default() };
         assert!(matches!(core.add_identity(&a.id, dup).await, Err(Error::Refused(Refusal::Conflict, _))));
         let first = a.identities[0].id.clone();
         let no = IdentityInput { is_default: Some(false), ..Default::default() };
         assert!(matches!(core.update_identity(&a.id, &first, no).await, Err(Error::Refused(Refusal::BadInput, _))));
-        let html = IdentityInput { is_default: Some(true), signature_html: Some("<b onclick=x>Hi</b>".into()), ..Default::default() };
+        let html = IdentityInput {
+            is_default: Some(true),
+            signature_html: Some("<b onclick=x>Hi</b>".into()),
+            ..Default::default()
+        };
         let s = core.update_identity(&a.id, &second.id, html).await.unwrap();
         assert!(s.is_default && s.signature_html == "<b>Hi</b>");
         assert_eq!(core.identities(&a.id).await.unwrap()[0].id, second.id);
@@ -728,7 +788,12 @@ mod tests {
         assert!(matches!(core.update_identity(&a.id, &first, taken).await, Err(Error::Refused(Refusal::Conflict, _))));
 
         // the login address changes: its identity follows; a blank password stays for the same server only
-        let mut up = AccountUpdate { name: "Work".into(), email: "new@example.com".into(), imap: server("imap.example.com"), smtp: server("smtp.example.com") };
+        let mut up = AccountUpdate {
+            name: "Work".into(),
+            email: "new@example.com".into(),
+            imap: server("imap.example.com"),
+            smtp: server("smtp.example.com"),
+        };
         up.imap.password.clear();
         let u = core.update_account(&a.id, up.clone()).await.unwrap();
         assert!(!u.resynced && u.account.identities.iter().any(|i| i.email == "new@example.com"));
@@ -748,7 +813,17 @@ mod tests {
     #[test]
     fn an_identity_name_is_one_line() {
         let with = |n: &str| {
-            let b = IdentityInput { name: Some(n.into()), email: Some("a@b.co".into()), signature_html: None, signature_text: None, signature_is_html: None, reply_to: None, is_default: None, sent_folder: None, shared_root: None };
+            let b = IdentityInput {
+                name: Some(n.into()),
+                email: Some("a@b.co".into()),
+                signature_html: None,
+                signature_text: None,
+                signature_is_html: None,
+                reply_to: None,
+                is_default: None,
+                sent_folder: None,
+                shared_root: None,
+            };
             let mut issues = Vec::new();
             check_identity(&b, false, &mut issues);
             issues.len()
@@ -774,12 +849,27 @@ mod tests {
     /// sync, IDLE) fails at once, without the network.
     async fn nowhere() -> ServerInput {
         let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-        ServerInput { host: "127.0.0.1".into(), port: port.into(), security: "none".into(), username: "me".into(), password: "pw".into() }
+        ServerInput {
+            host: "127.0.0.1".into(),
+            port: port.into(),
+            security: "none".into(),
+            username: "me".into(),
+            password: "pw".into(),
+        }
     }
 
     async fn local_account(core: &Core, email: &str) -> Account {
         let s = nowhere().await;
-        core.add_account_now(AccountInput { name: "Work".into(), sender_name: None, email: email.into(), imap: s.clone(), smtp: s, sync_months: Some(6) }).await.unwrap()
+        core.add_account_now(AccountInput {
+            name: "Work".into(),
+            sender_name: None,
+            email: email.into(),
+            imap: s.clone(),
+            smtp: s,
+            sync_months: Some(6),
+        })
+        .await
+        .unwrap()
     }
 
     fn issue_paths(r: Result<impl std::fmt::Debug, Error>) -> Vec<String> {
@@ -797,13 +887,40 @@ mod tests {
     async fn an_account_is_checked_before_it_is_added_and_twenty_is_the_most() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let bad = ServerInput { host: String::new(), port: 0, security: "ssl".into(), username: String::new(), password: String::new() };
-        let r = core.add_account_now(AccountInput { name: String::new(), sender_name: Some(String::new()), email: "me".into(), imap: bad.clone(), smtp: bad, sync_months: Some(601) }).await;
+        let bad = ServerInput {
+            host: String::new(),
+            port: 0,
+            security: "ssl".into(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let r = core
+            .add_account_now(AccountInput {
+                name: String::new(),
+                sender_name: Some(String::new()),
+                email: "me".into(),
+                imap: bad.clone(),
+                smtp: bad,
+                sync_months: Some(601),
+            })
+            .await;
         assert_eq!(
             issue_paths(r),
             [
-                "name", "senderName", "email", "imap.host", "imap.port", "imap.security", "imap.username", "imap.password", "smtp.host", "smtp.port",
-                "smtp.security", "smtp.username", "smtp.password", "syncMonths"
+                "name",
+                "senderName",
+                "email",
+                "imap.host",
+                "imap.port",
+                "imap.security",
+                "imap.username",
+                "imap.password",
+                "smtp.host",
+                "smtp.port",
+                "smtp.security",
+                "smtp.username",
+                "smtp.password",
+                "syncMonths"
             ]
         );
         let first = local_account(&core, "me0@example.test").await;
@@ -813,7 +930,16 @@ mod tests {
             local_account(&core, &format!("me{n}@example.test")).await;
         }
         let s = nowhere().await;
-        let r = core.add_account_now(AccountInput { name: "One more".into(), sender_name: None, email: "more@example.test".into(), imap: s.clone(), smtp: s, sync_months: None }).await;
+        let r = core
+            .add_account_now(AccountInput {
+                name: "One more".into(),
+                sender_name: None,
+                email: "more@example.test".into(),
+                imap: s.clone(),
+                smtp: s,
+                sync_months: None,
+            })
+            .await;
         assert!(matches!(r, Err(Error::Refused(Refusal::Conflict, _))));
         assert_eq!(core.accounts().await.unwrap().len(), MAX_ACCOUNTS as usize);
     }
@@ -826,23 +952,61 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         let a = local_account(&core, "me@example.test").await;
         let (imap, smtp) = (a.imap.clone(), a.smtp.clone());
-        let same = |s: &ServerSummary| ServerInput { host: s.host.clone(), port: s.port, security: s.security.clone(), username: s.username.clone(), password: String::new() };
-        let update = |email: &str| AccountUpdate { name: "Work".into(), email: email.into(), imap: same(&imap), smtp: same(&smtp) };
-        core.add_identity(&a.id, IdentityInput { name: Some("Alias".into()), email: Some("alias@example.test".into()), ..Default::default() }).await.unwrap();
+        let same = |s: &ServerSummary| ServerInput {
+            host: s.host.clone(),
+            port: s.port,
+            security: s.security.clone(),
+            username: s.username.clone(),
+            password: String::new(),
+        };
+        let update = |email: &str| AccountUpdate {
+            name: "Work".into(),
+            email: email.into(),
+            imap: same(&imap),
+            smtp: same(&smtp),
+        };
+        core.add_identity(
+            &a.id,
+            IdentityInput {
+                name: Some("Alias".into()),
+                email: Some("alias@example.test".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
 
         // to an address that is a sender address already: the old one goes, and the other becomes the default
         let u = core.update_account(&a.id, update("ALIAS@example.test")).await.unwrap();
         assert_eq!(emails(&u.account.identities), [("alias@example.test".into(), true)]);
         // from an address that is no sender address (any more) to a new one: added, not the default
         let alias = u.account.identities[0].id.clone();
-        core.update_identity(&a.id, &alias, IdentityInput { email: Some("other@example.test".into()), ..Default::default() }).await.unwrap();
+        core.update_identity(
+            &a.id,
+            &alias,
+            IdentityInput { email: Some("other@example.test".into()), ..Default::default() },
+        )
+        .await
+        .unwrap();
         let u = core.update_account(&a.id, update("new@example.test")).await.unwrap();
-        assert_eq!(emails(&u.account.identities), [("other@example.test".into(), true), ("new@example.test".into(), false)]);
+        assert_eq!(
+            emails(&u.account.identities),
+            [("other@example.test".into(), true), ("new@example.test".into(), false)]
+        );
         // from such an address to one that is a sender address: nothing to do
         let new = u.account.identities[1].id.clone();
-        core.update_identity(&a.id, &new, IdentityInput { email: Some("third@example.test".into()), ..Default::default() }).await.unwrap();
+        core.update_identity(
+            &a.id,
+            &new,
+            IdentityInput { email: Some("third@example.test".into()), ..Default::default() },
+        )
+        .await
+        .unwrap();
         let u = core.update_account(&a.id, update("other@example.test")).await.unwrap();
-        assert_eq!(emails(&u.account.identities), [("other@example.test".into(), true), ("third@example.test".into(), false)]);
+        assert_eq!(
+            emails(&u.account.identities),
+            [("other@example.test".into(), true), ("third@example.test".into(), false)]
+        );
         assert!(!u.resynced);
 
         // a new outgoing server needs its password; an account that isn't there, or a form that isn't right, is refused
@@ -850,8 +1014,14 @@ mod tests {
         moved.smtp.host = "localhost".into();
         let r = core.update_account(&a.id, moved).await;
         assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("outgoing")), "{r:?}");
-        assert!(matches!(core.update_account("00000000-0000-4000-8000-000000000000", update("x@example.test")).await, Err(Error::Refused(Refusal::NotFound, _))));
-        assert_eq!(issue_paths(core.update_account(&a.id, AccountUpdate { name: String::new(), ..update("nope") }).await), ["name", "email"]);
+        assert!(matches!(
+            core.update_account("00000000-0000-4000-8000-000000000000", update("x@example.test")).await,
+            Err(Error::Refused(Refusal::NotFound, _))
+        ));
+        assert_eq!(
+            issue_paths(core.update_account(&a.id, AccountUpdate { name: String::new(), ..update("nope") }).await),
+            ["name", "email"]
+        );
     }
 
     /// Another IMAP server or login is another mailbox: the mirror of the old one goes (and is synced again). A filter
@@ -868,17 +1038,50 @@ mod tests {
         })
         .await
         .unwrap();
-        let server = |host: &str, user: &str, pw: &str| ServerInput { host: host.into(), port: a.imap.port, security: "none".into(), username: user.into(), password: pw.into() };
+        let server = |host: &str, user: &str, pw: &str| ServerInput {
+            host: host.into(),
+            port: a.imap.port,
+            security: "none".into(),
+            username: user.into(),
+            password: pw.into(),
+        };
         let smtp = server("127.0.0.1", "me", "");
         // the same server in other letters, with a new password: the same mailbox
-        let u = core.update_account(&a.id, AccountUpdate { name: "Work".into(), email: "me@example.test".into(), imap: server("127.0.0.1", "ME", "new"), smtp: smtp.clone() }).await.unwrap();
+        let u = core
+            .update_account(
+                &a.id,
+                AccountUpdate {
+                    name: "Work".into(),
+                    email: "me@example.test".into(),
+                    imap: server("127.0.0.1", "ME", "new"),
+                    smtp: smtp.clone(),
+                },
+            )
+            .await
+            .unwrap();
         assert!(!u.resynced);
         assert_eq!(core.account_servers(&a.id).await.unwrap().0.password, "new");
-        let u = core.update_account(&a.id, AccountUpdate { name: "Work".into(), email: "me@example.test".into(), imap: server("localhost", "me", "pw2"), smtp }).await.unwrap();
+        let u = core
+            .update_account(
+                &a.id,
+                AccountUpdate {
+                    name: "Work".into(),
+                    email: "me@example.test".into(),
+                    imap: server("localhost", "me", "pw2"),
+                    smtp,
+                },
+            )
+            .await
+            .unwrap();
         assert!(u.resynced);
         let id = a.id.clone();
         let (host, kept): (String, i64) = core
-            .read(move |c| Ok((c.query_row("select host from sieve_settings where account_id = ?1", [&id], |r| r.get(0))?, c.query_row("select count(*) from folders where account_id = ?1", [&id], |r| r.get(0))?)))
+            .read(move |c| {
+                Ok((
+                    c.query_row("select host from sieve_settings where account_id = ?1", [&id], |r| r.get(0))?,
+                    c.query_row("select count(*) from folders where account_id = ?1", [&id], |r| r.get(0))?,
+                ))
+            })
             .await
             .unwrap();
         assert_eq!((host.as_str(), kept), ("127.0.0.1", 0));
@@ -891,7 +1094,13 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         let (a, b) = (local_account(&core, "a@example.test").await, local_account(&core, "b@example.test").await);
         let keys = |id: &str| {
-            [crate::sync::prefix_key(id), crate::filters_nc::route_key(id), crate::filters_nc::nc_account_key(id), format!("sieve-via:{id}"), crate::reading::offline_key(id)]
+            [
+                crate::sync::prefix_key(id),
+                crate::filters_nc::route_key(id),
+                crate::filters_nc::nc_account_key(id),
+                format!("sieve-via:{id}"),
+                crate::reading::offline_key(id),
+            ]
         };
         let all: Vec<String> = keys(&a.id).into_iter().chain(keys(&b.id)).collect();
         core.read(move |c| {
@@ -905,12 +1114,18 @@ mod tests {
         core.remove_account(&a.id).await.unwrap();
         // already gone: nothing to do
         core.remove_account(&a.id).await.unwrap();
-        let left: Vec<String> = core.read(|c| c.prepare("select key from settings order by key")?.query_map([], |r| r.get(0))?.collect()).await.unwrap();
+        let left: Vec<String> = core
+            .read(|c| c.prepare("select key from settings order by key")?.query_map([], |r| r.get(0))?.collect())
+            .await
+            .unwrap();
         let mut want = keys(&b.id).to_vec();
         want.sort();
         let left: Vec<String> = left.into_iter().filter(|k| want.contains(k) || k.contains(&a.id)).collect();
         assert_eq!(left, want);
-        assert_eq!(core.accounts().await.unwrap().iter().map(|x| x.email.as_str()).collect::<Vec<_>>(), ["b@example.test"]);
+        assert_eq!(
+            core.accounts().await.unwrap().iter().map(|x| x.email.as_str()).collect::<Vec<_>>(),
+            ["b@example.test"]
+        );
     }
 
     /// Testing servers when editing: a blank password is the stored one, but only for the server and login it was
@@ -920,12 +1135,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         let a = local_account(&core, "me@example.test").await;
-        let blank = |s: &ServerSummary| ServerInput { host: s.host.clone(), port: s.port, security: s.security.clone(), username: s.username.clone(), password: String::new() };
-        let t = |account_id: Option<&str>, imap: ServerInput| TestInput { account_id: account_id.map(String::from), imap, smtp: blank(&a.smtp) };
+        let blank = |s: &ServerSummary| ServerInput {
+            host: s.host.clone(),
+            port: s.port,
+            security: s.security.clone(),
+            username: s.username.clone(),
+            password: String::new(),
+        };
+        let t = |account_id: Option<&str>, imap: ServerInput| TestInput {
+            account_id: account_id.map(String::from),
+            imap,
+            smtp: blank(&a.smtp),
+        };
         assert_eq!(issue_paths(core.test_servers(t(Some("nope"), blank(&a.imap))).await), ["accountId"]);
         assert!(matches!(core.test_servers(t(None, blank(&a.imap))).await, Err(Error::Refused(Refusal::BadInput, _))));
         let elsewhere = ServerInput { host: "localhost".into(), ..blank(&a.imap) };
-        assert!(matches!(core.test_servers(t(Some(&a.id), elsewhere)).await, Err(Error::Refused(Refusal::BadInput, _))));
+        assert!(matches!(
+            core.test_servers(t(Some(&a.id), elsewhere)).await,
+            Err(Error::Refused(Refusal::BadInput, _))
+        ));
         // the stored ones: tried (here nothing answers, which is what the result says)
         let r = core.test_servers(t(Some(&a.id), blank(&a.imap))).await.unwrap();
         assert!(serde_json::to_string(&r).unwrap().contains("false"));
@@ -938,7 +1166,11 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         let a = local_account(&core, "me@example.test").await;
         let id = a.id.clone();
-        core.read(move |c| c.execute("insert into folders (account_id, path, name) values (?1, 'Shared/team/Sent', 'Sent')", [&id])).await.unwrap();
+        core.read(move |c| {
+            c.execute("insert into folders (account_id, path, name) values (?1, 'Shared/team/Sent', 'Sent')", [&id])
+        })
+        .await
+        .unwrap();
         assert_eq!(issue_paths(core.add_identity(&a.id, IdentityInput::default()).await), ["name", "email"]);
         let long = IdentityInput {
             name: Some("A".into()),
@@ -949,18 +1181,47 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(issue_paths(core.add_identity(&a.id, long).await), ["signatureHtml", "signatureText", "replyTo"]);
-        let team = |sent: &str| IdentityInput { name: Some("Team".into()), email: Some("team@example.test".into()), sent_folder: Some(sent.into()), shared_root: Some("Shared/team".into()), ..Default::default() };
-        assert!(matches!(core.add_identity("00000000-0000-4000-8000-000000000000", team("")).await, Err(Error::Refused(Refusal::NotFound, _))));
+        let team = |sent: &str| IdentityInput {
+            name: Some("Team".into()),
+            email: Some("team@example.test".into()),
+            sent_folder: Some(sent.into()),
+            shared_root: Some("Shared/team".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            core.add_identity("00000000-0000-4000-8000-000000000000", team("")).await,
+            Err(Error::Refused(Refusal::NotFound, _))
+        ));
         assert!(matches!(core.add_identity(&a.id, team("Nowhere")).await, Err(Error::Refused(Refusal::BadInput, _))));
         let t = core.add_identity(&a.id, team("Shared/team/Sent")).await.unwrap();
         assert_eq!((t.sent_folder.as_deref(), t.is_default), (Some("Shared/team/Sent"), false));
         // back to your own Sent
-        let t = core.update_identity(&a.id, &t.id, IdentityInput { sent_folder: Some(String::new()), reply_to: Some("desk@example.test".into()), ..Default::default() }).await.unwrap();
+        let t = core
+            .update_identity(
+                &a.id,
+                &t.id,
+                IdentityInput {
+                    sent_folder: Some(String::new()),
+                    reply_to: Some("desk@example.test".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         assert_eq!((t.sent_folder, t.reply_to.as_str()), (None, "desk@example.test"));
         let taken = IdentityInput { email: Some("ME@example.test".into()), ..Default::default() };
         assert!(matches!(core.update_identity(&a.id, &t.id, taken).await, Err(Error::Refused(Refusal::Conflict, _))));
-        assert!(matches!(core.update_identity(&a.id, "nope", IdentityInput::default()).await, Err(Error::Refused(Refusal::NotFound, _))));
-        assert_eq!(issue_paths(core.update_identity(&a.id, &t.id, IdentityInput { name: Some(String::new()), ..Default::default() }).await), ["name"]);
+        assert!(matches!(
+            core.update_identity(&a.id, "nope", IdentityInput::default()).await,
+            Err(Error::Refused(Refusal::NotFound, _))
+        ));
+        assert_eq!(
+            issue_paths(
+                core.update_identity(&a.id, &t.id, IdentityInput { name: Some(String::new()), ..Default::default() })
+                    .await
+            ),
+            ["name"]
+        );
 
         // the default removed: the next oldest takes its place
         core.remove_identity(&a.id, &a.identities[0].id).await.unwrap();

@@ -91,7 +91,9 @@ fn file_in(root: &Path, path: &str) -> Option<PathBuf> {
     let mut out = root.to_path_buf();
     for c in Path::new(rel.trim_start_matches('/')).components() {
         match c {
-            Component::Normal(s) if !s.to_string_lossy().starts_with('.') && !s.to_string_lossy().contains('\\') => out.push(s),
+            Component::Normal(s) if !s.to_string_lossy().starts_with('.') && !s.to_string_lossy().contains('\\') => {
+                out.push(s)
+            }
             Component::CurDir => {}
             _ => return None,
         }
@@ -101,7 +103,8 @@ fn file_in(root: &Path, path: &str) -> Option<PathBuf> {
 
 /// One file, its pre-compressed copy when the window takes it.
 async fn send(file: &Path, rel: &str, req_headers: &HeaderMap, head: bool) -> Response {
-    let accepts = req_headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    let accepts =
+        req_headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
     let mut chosen = (file.to_path_buf(), None);
     for (enc, ext) in [("br", "br"), ("gzip", "gz")] {
         let copy = PathBuf::from(format!("{}.{ext}", file.display()));
@@ -113,7 +116,10 @@ async fn send(file: &Path, rel: &str, req_headers: &HeaderMap, head: bool) -> Re
     let path = chosen.0.clone();
     let bytes = match tokio::task::spawn_blocking(move || std::fs::read(path)).await {
         Ok(Ok(b)) => b,
-        _ => return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Not found").into_response(),
+        _ => {
+            return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Not found")
+                .into_response();
+        }
     };
     let cache = if rel.contains("/assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
     let mut r = Response::builder()
@@ -124,7 +130,8 @@ async fn send(file: &Path, rel: &str, req_headers: &HeaderMap, head: bool) -> Re
     if let Some(enc) = chosen.1 {
         r = r.header(header::CONTENT_ENCODING, enc);
     }
-    r.body(if head { Body::empty() } else { Body::from(bytes) }).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    r.body(if head { Body::empty() } else { Body::from(bytes) })
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 /// What isn't a route: the page's files, or the page.
@@ -135,7 +142,8 @@ pub(crate) async fn page(root: PathBuf, req: Request) -> Response {
     }
     let head = req.method() == Method::HEAD;
     if req.method() != Method::GET && !head {
-        return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Not found").into_response();
+        return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Not found")
+            .into_response();
     }
     let rel = if path == "/" { "/index.html".to_string() } else { path.clone() };
     if let Some(f) = file_in(&root, &rel) {
@@ -144,7 +152,8 @@ pub(crate) async fn page(root: PathBuf, req: Request) -> Response {
     // a missing file is a 404, not the page
     let last = path.rsplit('/').next().unwrap_or("");
     if last.rsplit_once('.').is_some_and(|(_, e)| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric())) {
-        return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Not found").into_response();
+        return (StatusCode::NOT_FOUND, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], "Not found")
+            .into_response();
     }
     send(&root.join("index.html"), "/index.html", req.headers(), head).await
 }

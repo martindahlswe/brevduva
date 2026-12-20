@@ -31,7 +31,10 @@ fn enabled() -> bool {
 
 /// "Brevduva", or "Brevduva (development)": the data folder's name.
 fn service(data: &Path) -> String {
-    format!("{} Data Key", data.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Brevduva".into()))
+    format!(
+        "{} Data Key",
+        data.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Brevduva".into())
+    )
 }
 
 /// Where a key can be kept: the system's keychain ([`System`]), or a test's stand-in, so no test ever reaches the
@@ -104,7 +107,9 @@ mod sys {
 mod sys {
     use windows::{
         core::{HSTRING, PCWSTR, PWSTR},
-        Win32::Security::Credentials::{CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC},
+        Win32::Security::Credentials::{
+            CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+        },
     };
 
     fn target(service: &str, account: &str) -> HSTRING {
@@ -151,7 +156,11 @@ mod sys {
     const APPLICATION: &str = "brevduva-data-key";
 
     pub fn get(_service: &str, account: &str) -> Option<String> {
-        let out = Command::new("secret-tool").args(["lookup", "application", APPLICATION, "folder", account]).stderr(Stdio::null()).output().ok()?;
+        let out = Command::new("secret-tool")
+            .args(["lookup", "application", APPLICATION, "folder", account])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
         let key = String::from_utf8(out.stdout).ok()?;
         (out.status.success() && !key.trim().is_empty()).then(|| key.trim().to_string())
     }
@@ -167,7 +176,11 @@ mod sys {
             .map_err(|e| format!("secret-tool: {e}"))?;
         child.stdin.take().ok_or("no stdin")?.write_all(key.as_bytes()).map_err(|e| e.to_string())?;
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
     }
 }
 

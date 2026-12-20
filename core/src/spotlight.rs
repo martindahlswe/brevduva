@@ -95,7 +95,8 @@ impl Core {
         if batch.is_empty() {
             return Ok(false);
         }
-        let (wipe, added, removed) = (batch.wipe, batch.add.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), batch.remove.clone());
+        let (wipe, added, removed) =
+            (batch.wipe, batch.add.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), batch.remove.clone());
         if !added.is_empty() {
             self.spotlight_done(false, added.clone(), vec![]).await.map_err(|e| e.to_string())?;
         }
@@ -157,10 +158,12 @@ impl Core {
         Ok(blocking(move || {
             store.with(|c| -> rusqlite::Result<SpotlightBatch> {
                 let setting = |k: &str| -> rusqlite::Result<bool> {
-                    c.query_row("select value from settings where key = ?1", [k], |r| r.get::<_, String>(0)).map(|v| v == "1").or_else(|e| match e {
-                        rusqlite::Error::QueryReturnedNoRows => Ok(false),
-                        e => Err(e),
-                    })
+                    c.query_row("select value from settings where key = ?1", [k], |r| r.get::<_, String>(0))
+                        .map(|v| v == "1")
+                        .or_else(|e| match e {
+                            rusqlite::Error::QueryReturnedNoRows => Ok(false),
+                            e => Err(e),
+                        })
                 };
                 let wipe = setting(WIPE)?;
                 if !setting(ON)? {
@@ -171,7 +174,9 @@ impl Core {
                      left join folders f on f.id = m.folder_id
                      where m.id is null or f.special_use in {LEFT_OUT} limit ?1"
                 ))?;
-                let remove = q.query_map([limit as i64 * 4], |r| Ok(r.get::<_, i64>(0)?.to_string()))?.collect::<Result<Vec<_>, _>>()?;
+                let remove = q
+                    .query_map([limit as i64 * 4], |r| Ok(r.get::<_, i64>(0)?.to_string()))?
+                    .collect::<Result<Vec<_>, _>>()?;
                 let mut q = c.prepare(&format!(
                     "select m.id, f.account_id, m.subject, m.from_name, m.from_addr, m.date,
                        (select substr(t.text, 1, 2000) from message_text t where t.rowid = m.id)
@@ -189,7 +194,10 @@ impl Core {
                             from_name: r.get(3)?,
                             from_addr: r.get(4)?,
                             date: r.get(5)?,
-                            snippet: r.get::<_, Option<String>>(6)?.map(|t| crate::messages::preview_of(&t)).unwrap_or_default(),
+                            snippet: r
+                                .get::<_, Option<String>>(6)?
+                                .map(|t| crate::messages::preview_of(&t))
+                                .unwrap_or_default(),
                         })
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
@@ -210,7 +218,9 @@ impl Core {
                     tx.execute("delete from settings where key = ?1", [WIPE])?;
                 }
                 // still on? (turned off meanwhile: the wipe takes them back)
-                let on = tx.query_row("select count(*) from settings where key = ?1 and value = '1'", [ON], |r| r.get::<_, i64>(0))? > 0;
+                let on = tx.query_row("select count(*) from settings where key = ?1 and value = '1'", [ON], |r| {
+                    r.get::<_, i64>(0)
+                })? > 0;
                 for id in removed.iter().filter_map(|i| i.parse::<i64>().ok()) {
                     tx.execute("delete from spotlight where message_id = ?1", params![id])?;
                 }
@@ -261,10 +271,12 @@ mod tests {
 
         // the add times out, the take-back works: nothing recorded, handed over again next time
         let seen = calls.clone();
-        let r = core.spotlight_step(2, move |b| {
-            seen.lock().unwrap().push((b.add.len(), b.remove.len()));
-            if b.add.is_empty() { Ok(()) } else { Err("Spotlight did not answer".into()) }
-        }).await;
+        let r = core
+            .spotlight_step(2, move |b| {
+                seen.lock().unwrap().push((b.add.len(), b.remove.len()));
+                if b.add.is_empty() { Ok(()) } else { Err("Spotlight did not answer".into()) }
+            })
+            .await;
         assert_eq!(r, Err("Spotlight did not answer".into()));
         assert_eq!(*calls.lock().unwrap(), [(2, 0), (0, 2)], "the add, then the same ids taken back");
         assert!(recorded(&core).is_empty());
@@ -322,10 +334,18 @@ mod tests {
         let b = core.spotlight_batch(2).await.unwrap();
         assert!(!b.wipe && b.remove.is_empty());
         assert_eq!(ids(&b.add), ["5", "2"]);
-        assert_eq!(b.add[1], SpotlightItem {
-            id: "2".into(), account_id: "a1".into(), subject: "Budget".into(), from_name: "Bo".into(), from_addr: "bo@example.com".into(),
-            snippet: "The numbers for 2027 are attached.".into(), date: 2000,
-        });
+        assert_eq!(
+            b.add[1],
+            SpotlightItem {
+                id: "2".into(),
+                account_id: "a1".into(),
+                subject: "Budget".into(),
+                from_name: "Bo".into(),
+                from_addr: "bo@example.com".into(),
+                snippet: "The numbers for 2027 are attached.".into(),
+                date: 2000,
+            }
+        );
         core.spotlight_done(false, vec!["5".into(), "2".into()], vec![]).await.unwrap();
         let b = core.spotlight_batch(2).await.unwrap();
         assert_eq!(ids(&b.add), ["1"]);
@@ -333,7 +353,10 @@ mod tests {
         assert!(core.spotlight_batch(BATCH).await.unwrap().is_empty(), "each message once");
 
         // moved to Trash, deleted, its account removed: taken back
-        core.store.with(|c| c.execute_batch("update messages set folder_id = 12 where id = 1; delete from messages where id = 2;").unwrap());
+        core.store.with(|c| {
+            c.execute_batch("update messages set folder_id = 12 where id = 1; delete from messages where id = 2;")
+                .unwrap()
+        });
         core.remove_account("a2").await.unwrap();
         let mut b = core.spotlight_batch(BATCH).await.unwrap();
         b.remove.sort();
@@ -351,7 +374,10 @@ mod tests {
         // a batch done while it was being turned off adds nothing
         core.spotlight_done(true, vec!["6".into()], vec![]).await.unwrap();
         assert!(core.spotlight_batch(BATCH).await.unwrap().is_empty());
-        assert_eq!(core.store.with(|c| c.query_row("select count(*) from spotlight", [], |r| r.get::<_, i64>(0)).unwrap()), 0);
+        assert_eq!(
+            core.store.with(|c| c.query_row("select count(*) from spotlight", [], |r| r.get::<_, i64>(0)).unwrap()),
+            0
+        );
         // and on again: everything handed over again
         core.set_spotlight(SpotlightPatch { enabled: true }).await.unwrap();
         assert_eq!(ids(&core.spotlight_batch(BATCH).await.unwrap().add), ["6"]);

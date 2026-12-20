@@ -75,7 +75,9 @@ pub(crate) fn status_of(s: &Value) -> Value {
         v @ ("online" | "away" | "dnd" | "busy") => v,
         _ => "offline",
     };
-    let words = |v: &Value| v.as_str().map(str::trim).filter(|m| !m.is_empty()).map(|m| m.chars().take(200).collect::<String>());
+    let words = |v: &Value| {
+        v.as_str().map(str::trim).filter(|m| !m.is_empty()).map(|m| m.chars().take(200).collect::<String>())
+    };
     json!({
         "status": status,
         "message": words(&s["message"]),
@@ -86,7 +88,9 @@ pub(crate) fn status_of(s: &Value) -> Value {
 
 /// A one-to-one conversation with `user` among Talk's rooms (type 1, named by the other person's user id).
 pub(crate) fn direct_room<'a>(rooms: &'a [Value], user: &str) -> Option<&'a Value> {
-    rooms.iter().find(|r| r["type"] == json!(1) && r["name"].as_str() == Some(user) && r["token"].is_string() && r["readOnly"] != json!(1))
+    rooms.iter().find(|r| {
+        r["type"] == json!(1) && r["name"].as_str() == Some(user) && r["token"].is_string() && r["readOnly"] != json!(1)
+    })
 }
 
 fn keep<V>(m: &mut HashMap<String, (Instant, V)>, k: String, v: V) {
@@ -110,7 +114,10 @@ impl Core {
         {
             return Ok(u.clone());
         }
-        let path = format!("/ocs/v2.php/core/autocomplete/get?search={}&itemType=call&itemId=new&shareTypes%5B%5D=0&limit=10", text::enc(&email));
+        let path = format!(
+            "/ocs/v2.php/core/autocomplete/get?search={}&itemType=call&itemId=new&shareTypes%5B%5D=0&limit=10",
+            text::enc(&email)
+        );
         let found = match ocs::ocs(l, "GET", &path, None).await {
             Ok(v) => v,
             Err(e) if [400, 403, 404].contains(&e.status) => Value::Null,
@@ -129,7 +136,14 @@ impl Core {
         {
             return s.clone();
         }
-        let s = match ocs::ocs(l, "GET", &format!("/ocs/v2.php/apps/user_status/api/v1/statuses/{}", text::enc(user)), None).await {
+        let s = match ocs::ocs(
+            l,
+            "GET",
+            &format!("/ocs/v2.php/apps/user_status/api/v1/statuses/{}", text::enc(user)),
+            None,
+        )
+        .await
+        {
             Ok(v) => status_of(&v),
             Err(e) if [403, 404].contains(&e.status) => status_of(&Value::Null),
             Err(e) => {
@@ -145,7 +159,8 @@ impl Core {
     /// the Nextcloud, their name there and, with `status`, their status. Addresses with none are left out, as are ones
     /// Nextcloud couldn't be asked about.
     pub async fn nextcloud_people(&self, emails: Option<&str>, status: bool, nc: Option<&str>) -> Result<Value, Error> {
-        let mut asked: Vec<String> = emails.unwrap_or_default().split(',').map(|e| e.trim().to_lowercase()).filter(|e| plausible(e)).collect();
+        let mut asked: Vec<String> =
+            emails.unwrap_or_default().split(',').map(|e| e.trim().to_lowercase()).filter(|e| plausible(e)).collect();
         asked.sort();
         asked.dedup();
         if asked.len() > MAX_ASKED {
@@ -171,7 +186,8 @@ impl Core {
 
     /// The one-to-one Talk conversation with `user`: Talk gives the one there is, or starts it.
     pub(crate) async fn talk_direct_token(&self, l: &Link, user: &User) -> Result<String, Error> {
-        let room = self.ocs(l, "POST", &format!("{TALK}/room"), Some(json!({ "roomType": 1, "invite": user.id }))).await?;
+        let room =
+            self.ocs(l, "POST", &format!("{TALK}/room"), Some(json!({ "roomType": 1, "invite": user.id }))).await?;
         match room["token"].as_str() {
             Some(t) if super::room_token(t).is_ok() => Ok(t.to_string()),
             _ => Err(refuse(Refusal::Unavailable, "Nextcloud Talk did not start the conversation.")),
@@ -209,7 +225,10 @@ mod tests {
             { "id": "annab", "label": "Anna B", "source": "users", "shareWithDisplayNameUnique": "anna.b@example.com" },
             { "id": "group1", "label": "Anna's group", "source": "groups", "shareWithDisplayNameUnique": "anna.lindqvist@example.com" },
         ]);
-        assert_eq!(user_in(&found, "anna.lindqvist@example.com", "me"), Some(User { id: "anna".into(), name: "Anna Lindqvist".into() }));
+        assert_eq!(
+            user_in(&found, "anna.lindqvist@example.com", "me"),
+            Some(User { id: "anna".into(), name: "Anna Lindqvist".into() })
+        );
         assert_eq!(user_in(&found, "anna@example.com", "me"), None);
         // never oneself, and no guess between two accounts with the same address
         assert_eq!(user_in(&found, "anna.lindqvist@example.com", "anna"), None);
@@ -219,17 +238,29 @@ mod tests {
         ]);
         assert_eq!(user_in(&twice, "a@example.com", "me"), None);
         // a Nextcloud that shows user ids instead of addresses gives no match
-        assert_eq!(user_in(&json!([{ "id": "anna", "label": "Anna", "source": "users", "shareWithDisplayNameUnique": "anna" }]), "anna@example.com", "me"), None);
+        assert_eq!(
+            user_in(
+                &json!([{ "id": "anna", "label": "Anna", "source": "users", "shareWithDisplayNameUnique": "anna" }]),
+                "anna@example.com",
+                "me"
+            ),
+            None
+        );
         assert_eq!(user_in(&Value::Null, "a@example.com", "me"), None);
     }
 
     #[test]
     fn statuses_are_one_of_five() {
-        assert_eq!(status_of(&json!({ "status": "dnd", "message": " In a meeting ", "icon": "📅", "clearAt": 1766062800 })),
-            json!({ "status": "dnd", "message": "In a meeting", "icon": "📅", "clearAt": 1766062800 }));
+        assert_eq!(
+            status_of(&json!({ "status": "dnd", "message": " In a meeting ", "icon": "📅", "clearAt": 1766062800 })),
+            json!({ "status": "dnd", "message": "In a meeting", "icon": "📅", "clearAt": 1766062800 })
+        );
         assert_eq!(status_of(&json!({ "status": "invisible", "message": "" }))["status"], "offline");
         assert_eq!(status_of(&json!({ "status": "something-new" }))["status"], "offline");
-        assert_eq!(status_of(&Value::Null), json!({ "status": "offline", "message": null, "icon": null, "clearAt": null }));
+        assert_eq!(
+            status_of(&Value::Null),
+            json!({ "status": "offline", "message": null, "icon": null, "clearAt": null })
+        );
     }
 
     #[test]
@@ -270,7 +301,12 @@ mod tests {
                         }
                     };
                     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
-                    let len: usize = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length:").map(str::to_string)).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                    let len: usize = head
+                        .to_lowercase()
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:").map(str::to_string))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
                     while buf.len() < head_end + len {
                         let n = tcp.read(&mut chunk).await.unwrap_or(0);
                         if n == 0 {
@@ -280,18 +316,34 @@ mod tests {
                     }
                     let body: Value = serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
                     let mut first = head.lines().next().unwrap_or_default().split(' ');
-                    let (method, target) = (first.next().unwrap_or_default().to_string(), first.next().unwrap_or_default().to_string());
+                    let (method, target) =
+                        (first.next().unwrap_or_default().to_string(), first.next().unwrap_or_default().to_string());
                     let path = target.split('?').next().unwrap_or_default().to_string();
                     log.lock().unwrap().push(format!("{method} {path}"));
-                    let users = [("anna", "Anna Lindqvist", "anna.lindqvist@example.test"), ("johan", "Johan Berg", "johan.berg@example.test")];
+                    let users = [
+                        ("anna", "Anna Lindqvist", "anna.lindqvist@example.test"),
+                        ("johan", "Johan Berg", "johan.berg@example.test"),
+                    ];
                     let (status, data) = match (method.as_str(), path.as_str()) {
                         ("GET", "/ocs/v2.php/core/autocomplete/get") => {
-                            let search = target.split("search=").nth(1).unwrap_or_default().split('&').next().unwrap_or_default().replace("%40", "@");
+                            let search = target
+                                .split("search=")
+                                .nth(1)
+                                .unwrap_or_default()
+                                .split('&')
+                                .next()
+                                .unwrap_or_default()
+                                .replace("%40", "@");
                             let hits: Vec<Value> = users.iter().filter(|u| u.2.contains(&search)).map(|u| json!({ "id": u.0, "label": u.1, "source": "users", "shareWithDisplayNameUnique": u.2 })).collect();
                             (200, json!(hits))
                         }
-                        ("GET", "/ocs/v2.php/apps/user_status/api/v1/statuses/anna") => (200, json!({ "userId": "anna", "status": "dnd", "message": "In a meeting", "icon": "📅", "clearAt": null })),
-                        ("GET", p) if p.starts_with("/ocs/v2.php/apps/user_status/") => (404, json!({ "message": "No status for the requested userId" })),
+                        ("GET", "/ocs/v2.php/apps/user_status/api/v1/statuses/anna") => (
+                            200,
+                            json!({ "userId": "anna", "status": "dnd", "message": "In a meeting", "icon": "📅", "clearAt": null }),
+                        ),
+                        ("GET", p) if p.starts_with("/ocs/v2.php/apps/user_status/") => {
+                            (404, json!({ "message": "No status for the requested userId" }))
+                        }
                         ("GET", "/ocs/v2.php/apps/spreed/api/v4/room") => (200, json!(*rooms.lock().unwrap())),
                         ("POST", "/ocs/v2.php/apps/spreed/api/v4/room") => {
                             let mut rs = rooms.lock().unwrap();
@@ -305,12 +357,17 @@ mod tests {
                                 }
                             }
                         }
-                        ("POST", p) if p.starts_with("/ocs/v2.php/apps/spreed/api/v1/chat/") => (201, json!({ "id": 77 })),
+                        ("POST", p) if p.starts_with("/ocs/v2.php/apps/spreed/api/v1/chat/") => {
+                            (201, json!({ "id": 77 }))
+                        }
                         _ => (404, Value::Null),
                     };
                     let out = json!({ "ocs": { "meta": { "status": if status < 300 { "ok" } else { "failure" }, "statuscode": status }, "data": data } }).to_string();
                     let reason = if status < 300 { "OK" } else { "Not Found" };
-                    let answer = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+                    let answer = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                        out.len()
+                    );
                     let _ = tcp.write_all(answer.as_bytes()).await;
                 });
             }
@@ -324,7 +381,14 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         core.set_setting(crate::settings::NEXTCLOUD_URL, Some(base)).await.unwrap();
         let (b, enc) = (base.to_string(), core.secrets.seal("app-pw").unwrap());
-        core.read(move |c| c.execute("insert into nextcloud_links (id, base_url, username, password_enc) values (?1, ?1, 'me', ?2)", params![b, enc])).await.unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into nextcloud_links (id, base_url, username, password_enc) values (?1, ?1, 'me', ?2)",
+                params![b, enc],
+            )
+        })
+        .await
+        .unwrap();
         (dir, core)
     }
 
@@ -332,8 +396,18 @@ mod tests {
     async fn people_their_status_and_their_talk_conversation() {
         let (base, asked) = nextcloud().await;
         let (_dir, core) = core_linked_to(&base).await;
-        let r = core.nextcloud_people(Some("Anna.Lindqvist@example.test, johan.berg@example.test,nobody@example.test,x"), true, None).await.unwrap();
-        assert_eq!(r["people"]["anna.lindqvist@example.test"], json!({ "user": "anna", "name": "Anna Lindqvist", "status": { "status": "dnd", "message": "In a meeting", "icon": "📅", "clearAt": null } }));
+        let r = core
+            .nextcloud_people(
+                Some("Anna.Lindqvist@example.test, johan.berg@example.test,nobody@example.test,x"),
+                true,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            r["people"]["anna.lindqvist@example.test"],
+            json!({ "user": "anna", "name": "Anna Lindqvist", "status": { "status": "dnd", "message": "In a meeting", "icon": "📅", "clearAt": null } })
+        );
         assert_eq!(r["people"]["johan.berg@example.test"]["status"]["status"], "offline");
         assert!(r["people"].get("nobody@example.test").is_none());
         // asked again within the hour (and the minute): from memory
@@ -343,18 +417,25 @@ mod tests {
 
         // Share to Talk: the sender's own conversation first, then the rest latest first
         let rooms = core.talk_rooms(None, Some("anna.lindqvist@example.test")).await.unwrap();
-        assert_eq!(rooms, json!([{ "token": "anna1234", "name": "Anna Lindqvist", "direct": true }, { "token": "grp12345", "name": "General" }]));
+        assert_eq!(
+            rooms,
+            json!([{ "token": "anna1234", "name": "Anna Lindqvist", "direct": true }, { "token": "grp12345", "name": "General" }])
+        );
         // none with Johan yet: an entry without a token stands for it
         let rooms = core.talk_rooms(None, Some("johan.berg@example.test")).await.unwrap();
         assert_eq!(rooms[0], json!({ "token": "", "name": "Johan Berg", "direct": true }));
         // someone with no account there, or no sender: as before
-        let plain = json!([{ "token": "grp12345", "name": "General" }, { "token": "anna1234", "name": "Anna Lindqvist" }]);
+        let plain =
+            json!([{ "token": "grp12345", "name": "General" }, { "token": "anna1234", "name": "Anna Lindqvist" }]);
         assert_eq!(core.talk_rooms(None, Some("nobody@example.test")).await.unwrap(), plain);
         assert_eq!(core.talk_rooms(None, None).await.unwrap(), plain);
 
         // Message in Talk: the conversation there is, or a new one
         let d = core.talk_direct(json!({ "email": "anna.lindqvist@example.test" })).await.unwrap();
-        assert_eq!(d, json!({ "token": "anna1234", "url": format!("{base}/index.php/call/anna1234"), "name": "Anna Lindqvist" }));
+        assert_eq!(
+            d,
+            json!({ "token": "anna1234", "url": format!("{base}/index.php/call/anna1234"), "name": "Anna Lindqvist" })
+        );
         let d = core.talk_direct(json!({ "email": "johan.berg@example.test" })).await.unwrap();
         assert_eq!(d["token"], "johan9999");
         assert!(core.talk_direct(json!({ "email": "nobody@example.test" })).await.is_err());

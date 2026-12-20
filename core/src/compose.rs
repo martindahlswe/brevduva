@@ -13,8 +13,8 @@ use serde_json::{Map, Value, json};
 use crate::mail::compose::{self, Attachment, Outgoing, Recipient};
 use crate::mail::imap::ImapError;
 use crate::mail::{body, mdn, sanitize, smtp};
-use crate::store::rusqlite::{OptionalExtension, params};
 use crate::shared_senders::Fallback;
+use crate::store::rusqlite::{OptionalExtension, params};
 use crate::uploads::{MAX_ATTACHMENTS, max_message_bytes};
 use crate::{Core, Error, Issue, Refusal, store};
 
@@ -23,7 +23,10 @@ fn bad(m: &str) -> Error {
 }
 
 fn too_big() -> Error {
-    Error::Refused(Refusal::TooLarge, format!("Attachments can be at most {} MB per message", max_message_bytes() / 1024 / 1024))
+    Error::Refused(
+        Refusal::TooLarge,
+        format!("Attachments can be at most {} MB per message", max_message_bytes() / 1024 / 1024),
+    )
 }
 
 /// Reads a JSON body field by field, collecting what's wrong as zod would (the page shows only the first sentence).
@@ -93,7 +96,10 @@ impl<'a> In<'a> {
                 for (i, v) in a.iter().enumerate() {
                     match v {
                         Value::String(s) => out.push(s.clone()),
-                        v => self.issue(&[k, &i.to_string()], &format!("Expected string, received {}", crate::reading::js_type(v))),
+                        v => self.issue(
+                            &[k, &i.to_string()],
+                            &format!("Expected string, received {}", crate::reading::js_type(v)),
+                        ),
                     }
                 }
                 out
@@ -147,11 +153,23 @@ fn attachments_in(i: &mut In) -> Vec<AttachmentIn> {
         let s = |k: &str| a.get(k).and_then(Value::as_str).map(str::to_string);
         let ok = |k: &str| a.get(k).is_none_or(Value::is_string);
         let got = match (s("uploadId"), s("messageId"), s("contentBase64")) {
-            (Some(id), _, _) if store::is_id(&id) && ok("filename") => Some(AttachmentIn::Upload { id, filename: s("filename") }),
-            (_, Some(id), _) if !id.is_empty() && id.len() <= 18 && id.bytes().all(|b| b.is_ascii_digit()) && s("filename").is_none_or(|f| f.chars().count() <= 255) && ok("filename") => {
+            (Some(id), _, _) if store::is_id(&id) && ok("filename") => {
+                Some(AttachmentIn::Upload { id, filename: s("filename") })
+            }
+            (_, Some(id), _)
+                if !id.is_empty()
+                    && id.len() <= 18
+                    && id.bytes().all(|b| b.is_ascii_digit())
+                    && s("filename").is_none_or(|f| f.chars().count() <= 255)
+                    && ok("filename") =>
+            {
                 Some(AttachmentIn::Message { id, filename: s("filename") })
             }
-            (_, _, Some(b)) if s("filename").is_some() && ok("contentType") => Some(AttachmentIn::Content { filename: s("filename").unwrap_or_default(), content_type: s("contentType"), base64: b }),
+            (_, _, Some(b)) if s("filename").is_some() && ok("contentType") => Some(AttachmentIn::Content {
+                filename: s("filename").unwrap_or_default(),
+                content_type: s("contentType"),
+                base64: b,
+            }),
             _ => None,
         };
         match got {
@@ -242,7 +260,10 @@ fn recipients(i: &mut In, k: &str) -> Vec<Recipient> {
         } else {
             match compose::parse_recipient(&s) {
                 Some(r) => out.push(r),
-                None => i.issue(&[k, &n.to_string()], &format!("\"{}\" is not a single email address", s.chars().take(80).collect::<String>())),
+                None => i.issue(
+                    &[k, &n.to_string()],
+                    &format!("\"{}\" is not a single email address", s.chars().take(80).collect::<String>()),
+                ),
             }
         }
     }
@@ -335,7 +356,15 @@ impl Core {
                 "select name, email, signature_html, signature_text, reply_to from identities
                  where account_id = ?1 and (?2 is null or id = ?2) order by is_default desc limit 1",
                 params![a, i],
-                |r| Ok(Sender { name: r.get(0)?, email: r.get(1)?, signature_html: r.get(2)?, signature_text: r.get(3)?, reply_to: r.get(4)? }),
+                |r| {
+                    Ok(Sender {
+                        name: r.get(0)?,
+                        email: r.get(1)?,
+                        signature_html: r.get(2)?,
+                        signature_text: r.get(3)?,
+                        reply_to: r.get(4)?,
+                    })
+                },
             )
             .optional()
         })
@@ -366,21 +395,39 @@ impl Core {
                     if total > max_message_bytes() {
                         return Err(too_big());
                     }
-                    let filename = filename.as_deref().map(|f| f.replace(['\r', '\n'], " ")).filter(|f| !f.is_empty()).unwrap_or_else(|| eml_name(&m.subject));
+                    let filename = filename
+                        .as_deref()
+                        .map(|f| f.replace(['\r', '\n'], " "))
+                        .filter(|f| !f.is_empty())
+                        .unwrap_or_else(|| eml_name(&m.subject));
                     out.push(Attachment { filename, content_type: "message/rfc822".into(), content: raw, cid: None });
                 }
                 AttachmentIn::Upload { id, filename } => {
                     if !seen.insert(id.clone()) {
                         return Err(bad("The same attachment was added twice."));
                     }
-                    let (info, content) = self.upload(id).await?.ok_or_else(|| bad("An attachment is no longer available. Please add it again."))?;
+                    let (info, content) = self
+                        .upload(id)
+                        .await?
+                        .ok_or_else(|| bad("An attachment is no longer available. Please add it again."))?;
                     total += content.len();
-                    out.push(Attachment { filename: filename.clone().unwrap_or(info.filename), content_type: info.content_type, content, cid: None });
+                    out.push(Attachment {
+                        filename: filename.clone().unwrap_or(info.filename),
+                        content_type: info.content_type,
+                        content,
+                        cid: None,
+                    });
                 }
                 AttachmentIn::Content { filename, content_type, base64 } => {
-                    let content = STANDARD.decode(base64.trim()).map_err(|_| bad("An attachment could not be read."))?;
+                    let content =
+                        STANDARD.decode(base64.trim()).map_err(|_| bad("An attachment could not be read."))?;
                     total += content.len();
-                    out.push(Attachment { filename: filename.clone(), content_type: content_type.clone().unwrap_or_default(), content, cid: None });
+                    out.push(Attachment {
+                        filename: filename.clone(),
+                        content_type: content_type.clone().unwrap_or_default(),
+                        content,
+                        cid: None,
+                    });
                 }
             }
         }
@@ -391,8 +438,19 @@ impl Core {
     }
 
     /// The message's source. Drafts keep Bcc; sent mail must not show it.
-    pub(crate) async fn build_raw(&self, from: &Sender, m: &Mail, keep_bcc: bool, message_id: Option<String>) -> Result<Vec<u8>, Error> {
-        let domain = from.email.rsplit_once('@').map(|(_, d)| d.to_string()).filter(|d| !d.is_empty()).unwrap_or_else(|| "brevduva.local".into());
+    pub(crate) async fn build_raw(
+        &self,
+        from: &Sender,
+        m: &Mail,
+        keep_bcc: bool,
+        message_id: Option<String>,
+    ) -> Result<Vec<u8>, Error> {
+        let domain = from
+            .email
+            .rsplit_once('@')
+            .map(|(_, d)| d.to_string())
+            .filter(|d| !d.is_empty())
+            .unwrap_or_else(|| "brevduva.local".into());
         let (html, mut images) = match &m.html {
             Some(h) => {
                 let (h, imgs) = compose::extract_inline_images(h, &domain);
@@ -408,7 +466,8 @@ impl Core {
             None => m.text.clone(),
         };
         images.extend(files);
-        let reply_to = (!from.reply_to.is_empty() && !from.reply_to.eq_ignore_ascii_case(&from.email)).then(|| from.reply_to.clone());
+        let reply_to = (!from.reply_to.is_empty() && !from.reply_to.eq_ignore_ascii_case(&from.email))
+            .then(|| from.reply_to.clone());
         let built = compose::build(&Outgoing {
             from_name: from.name.clone(),
             from_email: from.email.clone(),
@@ -434,12 +493,19 @@ impl Core {
         })
     }
 
-    pub(crate) async fn prepare(&self, from: &Sender, m: &Mail, security: Option<crate::protect::SecurityRequest>) -> Result<Prepared, Error> {
+    pub(crate) async fn prepare(
+        &self,
+        from: &Sender,
+        m: &Mail,
+        security: Option<crate::protect::SecurityRequest>,
+    ) -> Result<Prepared, Error> {
         let message_id = compose::new_message_id(&from.email);
         let raw = self.build_raw(from, m, false, Some(message_id.clone())).await?;
         let addrs = |v: &[Recipient]| v.iter().map(|r| r.address.clone()).collect::<Vec<_>>();
         let all: Vec<String> = [addrs(&m.to), addrs(&m.cc), addrs(&m.bcc)].concat();
-        let Some(sec) = security.filter(|s| s.sign || s.encrypt) else { return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new(), message_id }) };
+        let Some(sec) = security.filter(|s| s.sign || s.encrypt) else {
+            return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new(), message_id });
+        };
         if !sec.encrypt || m.bcc.is_empty() {
             let raw = self.protect_message(&raw, &from.email, &all, sec).await?;
             return Ok(Prepared { raw, from: from.email.clone(), to: all, copies: Vec::new(), message_id });
@@ -463,7 +529,12 @@ impl Core {
     /// SMTP delivery, then a copy in Sent (unless the provider files one itself). `delivered` runs as soon as the server
     /// has taken the message, before the copy is saved. A copy that could not be saved doesn't make it fail (the
     /// message went): the user is told in a note.
-    pub(crate) async fn deliver(&self, account_id: &str, p: &Prepared, delivered: impl AsyncFnOnce() -> Result<(), Error>) -> Result<(), Error> {
+    pub(crate) async fn deliver(
+        &self,
+        account_id: &str,
+        p: &Prepared,
+        delivered: impl AsyncFnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if let Some(u) = self.deliver_parts(account_id, p, false, |_| std::future::ready(()), delivered).await? {
             self.tell_copy_not_saved(account_id, u, false);
         }
@@ -503,7 +574,12 @@ impl Core {
 
     /// The copy of a message that went, in the sender address's own Sent folder or else in yours. Never fails: what
     /// couldn't be saved is returned (the message itself went, so the send is not a failure).
-    async fn save_sent_copy(&self, account_id: &str, imap: &crate::mail::Server, p: &Prepared) -> Result<Option<Unsaved>, Error> {
+    async fn save_sent_copy(
+        &self,
+        account_id: &str,
+        imap: &crate::mail::Server,
+        p: &Prepared,
+    ) -> Result<Option<Unsaved>, Error> {
         // the sender address's own place for sent mail (a shared mailbox's Sent), if it has one and may be used
         let wanted = self.sent_folder_for(account_id, &p.from).await?;
         let mut moved: Option<(String, Fallback)> = None;
@@ -514,8 +590,16 @@ impl Core {
                     match saved {
                         Ok(_) => {
                             let (a, fp) = (account_id.to_string(), path.clone());
-                            let fid: Option<i64> =
-                                self.read(move |c| c.query_row("select id from folders where account_id = ?1 and path = ?2", [&a, &fp], |r| r.get(0)).optional()).await?;
+                            let fid: Option<i64> = self
+                                .read(move |c| {
+                                    c.query_row(
+                                        "select id from folders where account_id = ?1 and path = ?2",
+                                        [&a, &fp],
+                                        |r| r.get(0),
+                                    )
+                                    .optional()
+                                })
+                                .await?;
                             if let Some(fid) = fid {
                                 self.sync_soon(fid);
                             }
@@ -532,7 +616,14 @@ impl Core {
         }
         let a = account_id.to_string();
         let sent: Option<(i64, String)> = self
-            .read(move |c| c.query_row("select id, path from folders where account_id = ?1 and special_use = '\\Sent'", [&a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+            .read(move |c| {
+                c.query_row(
+                    "select id, path from folders where account_id = ?1 and special_use = '\\Sent'",
+                    [&a],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
             .await?;
         let Some((sent_id, path)) = sent else {
             // no Sent of your own to fall back on
@@ -559,7 +650,13 @@ impl Core {
 
     /// Saves a message in `path` (APPEND) on a connection checked first, once more on a new one when it broke before
     /// the message was sent ([`Core::imap_append`]).
-    pub(crate) async fn append_now(&self, imap: &crate::mail::Server, path: &str, flags: &[&str], raw: &[u8]) -> Result<Option<u32>, ImapError> {
+    pub(crate) async fn append_now(
+        &self,
+        imap: &crate::mail::Server,
+        path: &str,
+        flags: &[&str],
+        raw: &[u8],
+    ) -> Result<Option<u32>, ImapError> {
         let mut s = self.imap_session_to_save(imap).await?;
         let r = self.imap_append(imap, &mut s, path, flags, raw).await;
         self.imap_done(imap, s).await;
@@ -582,16 +679,27 @@ impl Core {
         let mut m = mail_in(&mut i, false);
         let delay = i.int("delaySeconds").unwrap_or(0);
         if !(0..=60).contains(&delay) {
-            i.issue(&["delaySeconds"], if delay < 0 { "Number must be greater than or equal to 0" } else { "Number must be less than or equal to 60" });
+            i.issue(
+                &["delaySeconds"],
+                if delay < 0 {
+                    "Number must be greater than or equal to 0"
+                } else {
+                    "Number must be less than or equal to 60"
+                },
+            );
         }
         let send_at = i.string("sendAt");
-        let at = send_at.as_deref().map(|s| chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis()));
+        let at = send_at.as_deref().map(|s| {
+            chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis())
+        });
         if let Some(None) = at {
             i.issue(&["sendAt"], "Invalid datetime");
         }
         let security = security_in(&mut i, true);
         let follow_up = i.string("followUpAt");
-        let follow_up = follow_up.as_deref().map(|s| chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis()));
+        let follow_up = follow_up.as_deref().map(|s| {
+            chrono::DateTime::parse_from_rfc3339(s).ok().filter(|_| s.ends_with('Z')).map(|d| d.timestamp_millis())
+        });
         if let Some(None) = follow_up {
             i.issue(&["followUpAt"], "Invalid datetime");
         }
@@ -608,10 +716,14 @@ impl Core {
                 return Err(bad("Send later can be at most a year ahead"));
             }
             let q = self.queue_outbox(account_id, &prepared, &m.subject, at.max(now), draft_uid, follow_up).await?;
-            return Ok(json!({ "ok": true, "queued": true, "outboxId": q.0, "sendAt": q.1, "scheduled": at > now + 120_000 }));
+            return Ok(
+                json!({ "ok": true, "queued": true, "outboxId": q.0, "sendAt": q.1, "scheduled": at > now + 120_000 }),
+            );
         }
         if delay > 0 {
-            let q = self.queue_outbox(account_id, &prepared, &m.subject, store::now_ms() + delay * 1000, draft_uid, follow_up).await?;
+            let q = self
+                .queue_outbox(account_id, &prepared, &m.subject, store::now_ms() + delay * 1000, draft_uid, follow_up)
+                .await?;
             return Ok(json!({ "ok": true, "queued": true, "outboxId": q.0, "sendAt": q.1 }));
         }
         let went = std::sync::atomic::AtomicBool::new(false);
@@ -626,7 +738,15 @@ impl Core {
                 },
                 async || {
                     if let Some(due) = follow_up {
-                        self.remember_follow_up(account_id, &prepared.message_id, &m.subject, &prepared.to, store::now_ms(), due).await;
+                        self.remember_follow_up(
+                            account_id,
+                            &prepared.message_id,
+                            &m.subject,
+                            &prepared.to,
+                            store::now_ms(),
+                            due,
+                        )
+                        .await;
                     }
                     Ok(())
                 },
@@ -649,14 +769,22 @@ impl Core {
 
     async fn drafts_folder(&self, account_id: &str) -> Result<(i64, String), Error> {
         let a = account_id.to_string();
-        self.read(move |c| c.query_row("select id, path from folders where account_id = ?1 and special_use = '\\Drafts'", [&a], |r| Ok((r.get(0)?, r.get(1)?))).optional())
-            .await?
-            .ok_or_else(|| bad("This account has no Drafts folder on the server"))
+        self.read(move |c| {
+            c.query_row("select id, path from folders where account_id = ?1 and special_use = '\\Drafts'", [&a], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+        })
+        .await?
+        .ok_or_else(|| bad("This account has no Drafts folder on the server"))
     }
 
     /// A folder's UIDVALIDITY as the mirror has it (None before its first sync).
     async fn kept_uidvalidity(&self, fid: i64) -> Result<Option<u32>, Error> {
-        let v: Option<i64> = self.read(move |c| c.query_row("select uidvalidity from folders where id = ?1", [fid], |r| r.get(0)).optional()).await?.flatten();
+        let v: Option<i64> = self
+            .read(move |c| c.query_row("select uidvalidity from folders where id = ?1", [fid], |r| r.get(0)).optional())
+            .await?
+            .flatten();
         Ok(crate::sync::kept_uidvalidity(v))
     }
 
@@ -675,7 +803,8 @@ impl Core {
         self.imap_done(&imap, s).await;
         self.resync_if_renumbered(&r, fid);
         r.map_err(crate::sync::refused)?;
-        self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, uid])).await?;
+        self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, uid]))
+            .await?;
         self.sync_soon(fid);
         Ok(())
     }
@@ -683,7 +812,9 @@ impl Core {
     /// `DELETE /api/accounts/:id/drafts/:uid`.
     pub async fn remove_draft(&self, account_id: &str, uid: &str) -> Result<(), Error> {
         // as NCMail's Number(): what isn't a number removes nothing
-        let Ok(uid) = uid.trim().parse::<u32>() else { return Err(Error::Refused(Refusal::Unavailable, "The mail server refused the request".into())) };
+        let Ok(uid) = uid.trim().parse::<u32>() else {
+            return Err(Error::Refused(Refusal::Unavailable, "The mail server refused the request".into()));
+        };
         self.delete_draft(account_id, uid).await
     }
 
@@ -737,7 +868,8 @@ impl Core {
         self.imap_done(&imap, s).await;
         let (uid, replaced) = r.map_err(crate::sync::refused)?;
         if let Some(old) = replaces.filter(|_| replaced) {
-            self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, old])).await?;
+            self.read(move |c| c.execute("delete from messages where folder_id = ?1 and uid = ?2", params![fid, old]))
+                .await?;
         }
         let uid = match uid {
             Some(u) => Some(u as i64),
@@ -761,13 +893,28 @@ impl Core {
             return Err(bad("Not a draft"));
         }
         let uid = m.uid;
-        let raw = self.in_folder(&m, false, async |s| s.fetch_raw(uid).await).await?.ok_or_else(|| Error::Refused(Refusal::NotFound, "The message is no longer on the mail server".into()))?;
+        let raw = self
+            .in_folder(&m, false, async |s| s.fetch_raw(uid).await)
+            .await?
+            .ok_or_else(|| Error::Refused(Refusal::NotFound, "The message is no longer on the mail server".into()))?;
         let (raw, encrypted) = self.open_draft(raw).await?;
         let r2 = raw.clone();
-        let (f, b, files) = crate::blocking(move || (compose::draft_fields(&r2), body::parse(&r2), body::attachments(&r2, None).unwrap_or_default())).await?;
+        let (f, b, files) = crate::blocking(move || {
+            (compose::draft_fields(&r2), body::parse(&r2), body::attachments(&r2, None).unwrap_or_default())
+        })
+        .await?;
         let a = m.account_id.clone();
         let from = f.from.clone();
-        let identity: Option<String> = self.read(move |c| c.query_row("select id from identities where account_id = ?1 and lower(email) = ?2", params![a, from], |r| r.get(0)).optional()).await?;
+        let identity: Option<String> = self
+            .read(move |c| {
+                c.query_row(
+                    "select id from identities where account_id = ?1 and lower(email) = ?2",
+                    params![a, from],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await?;
         let mut staged = Vec::new();
         // staged here, so reopening a draft never sends big files through the page; pictures in the text stay in the html
         for a in files {
@@ -804,13 +951,22 @@ impl Core {
         let h = &b.body.headers;
         let a = m.account_id.clone();
         let own: Vec<(String, String)> = self
-            .read(move |c| c.prepare("select id, lower(email) from identities where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .read(move |c| {
+                c.prepare("select id, lower(email) from identities where account_id = ?1")?
+                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
             .await?;
         let from_mine = own.iter().any(|(_, e)| *e == m.from_addr.to_lowercase());
         let to = mdn::receipt_offer(h.receipt.as_ref(), &m.flags, m.folder_special.as_deref(), from_mine)
             .ok_or_else(|| bad("This message does not ask for a read receipt, or it was already answered."))?;
         if send {
-            let never: bool = self.read(|c| c.query_row("select read_receipts = 'never' from prefs where id = 1", [], |r| r.get(0)).optional()).await?.unwrap_or(false);
+            let never: bool = self
+                .read(|c| {
+                    c.query_row("select read_receipts = 'never' from prefs where id = 1", [], |r| r.get(0)).optional()
+                })
+                .await?
+                .unwrap_or(false);
             if never {
                 return Err(bad("Read receipts are switched off in your settings."));
             }
@@ -855,7 +1011,12 @@ impl Core {
 
     /// Unsubscribes by mail: one address, the subject the list asks for (else "unsubscribe") and our own fixed words
     /// (the link's body and other recipients aren't used), from the address the list writes to when that is one of yours.
-    pub(crate) async fn unsubscribe_by_mail(&self, m: &crate::reading::Msg, to: &str, subject: Option<String>) -> Result<(), Error> {
+    pub(crate) async fn unsubscribe_by_mail(
+        &self,
+        m: &crate::reading::Msg,
+        to: &str,
+        subject: Option<String>,
+    ) -> Result<(), Error> {
         let rcpts: Vec<String> = [&m.to, &m.cc]
             .iter()
             .filter_map(|v| v.as_array())
@@ -865,7 +1026,11 @@ impl Core {
             .collect();
         let a = m.account_id.clone();
         let own: Vec<(String, String)> = self
-            .read(move |c| c.prepare("select id, lower(email) from identities where account_id = ?1")?.query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .read(move |c| {
+                c.prepare("select id, lower(email) from identities where account_id = ?1")?
+                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
             .await?;
         let mine = own.iter().find(|(_, e)| rcpts.contains(e)).map(|(id, _)| id.clone());
         let from = self.sender(&m.account_id, mine.as_deref()).await?;
@@ -923,7 +1088,12 @@ const TEMPLATE_COLS: &str = "id, name, subject, html";
 
 impl Core {
     pub async fn templates(&self) -> Result<Vec<Template>, Error> {
-        self.read(|c| c.prepare(&format!("select {TEMPLATE_COLS} from templates order by name collate text, created_at"))?.query_map([], template)?.collect()).await
+        self.read(|c| {
+            c.prepare(&format!("select {TEMPLATE_COLS} from templates order by name collate text, created_at"))?
+                .query_map([], template)?
+                .collect()
+        })
+        .await
     }
 
     pub async fn add_template(&self, input: Value) -> Result<Template, Error> {
@@ -986,7 +1156,8 @@ pub(crate) enum Part {
 /// Said after a send that failed before anything went.
 pub(crate) const NOT_SENT: &str = "The message was not sent.";
 /// Said after a send that failed once some recipients had it (a Bcc copy of its own failed).
-pub(crate) const PARTLY_SENT: &str = "It went to some of the recipients, but not all: check Sent before sending it again.";
+pub(crate) const PARTLY_SENT: &str =
+    "It went to some of the recipients, but not all: check Sent before sending it again.";
 
 /// A failed send in words that say whether the message went: nothing went (`went` false, and the outgoing server
 /// didn't leave it in doubt), or only part.
@@ -1079,7 +1250,12 @@ mod tests {
     }
 
     fn me() -> Sender {
-        Sender { name: "Anna".into(), email: "anna@example.test".into(), signature_text: "Anna".into(), ..Default::default() }
+        Sender {
+            name: "Anna".into(),
+            email: "anna@example.test".into(),
+            signature_text: "Anna".into(),
+            ..Default::default()
+        }
     }
 
     /// A message written as plain text (no `html`) is sent as one text/plain part, its lines as typed.
@@ -1140,7 +1316,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_outgoing_server_not_found_with_the_network_there_is_not_waited_for_forever() {
-        let not_found = || smtp::SmtpError("The outgoing mail server address \"smtp.exmaple.test\" could not be found.".into(), smtp::Failure::Offline);
+        let not_found = || {
+            smtp::SmtpError(
+                "The outgoing mail server address \"smtp.exmaple.test\" could not be found.".into(),
+                smtp::Failure::Offline,
+            )
+        };
         // the incoming server's name can be looked up: the network is there, the outgoing server's name may be wrong
         let e = offline_or_not(not_found(), "localhost").await;
         assert_eq!(e.1, smtp::Failure::Temporary);
@@ -1148,6 +1329,9 @@ mod tests {
         // neither can: no network, wait for it
         assert_eq!(offline_or_not(not_found(), "imap.nowhere.invalid").await.1, smtp::Failure::Offline);
         // anything else is left as it is
-        assert_eq!(offline_or_not(smtp::SmtpError("x".into(), smtp::Failure::Permanent), "localhost").await.1, smtp::Failure::Permanent);
+        assert_eq!(
+            offline_or_not(smtp::SmtpError("x".into(), smtp::Failure::Permanent), "localhost").await.1,
+            smtp::Failure::Permanent
+        );
     }
 }

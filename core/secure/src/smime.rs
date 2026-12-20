@@ -58,13 +58,18 @@ fn describe(c: &Cert, private_pem: Option<String>, chain: &[&Cert]) -> Result<Pa
     if emails.is_empty() {
         let n = cn(&subject);
         let who = if n.is_empty() { subject.split('\n').next().unwrap_or("").to_string() } else { n };
-        return Err(format!("The certificate for \"{who}\" contains no email address, so it cannot be matched to a sender or a recipient."));
+        return Err(format!(
+            "The certificate for \"{who}\" contains no email address, so it cannot be matched to a sender or a recipient."
+        ));
     }
     if let Some(eku) = c.eku()
         && !eku.is_empty()
         && !eku.iter().any(|o| o == EMAIL_PROTECTION || o == ANY_EKU)
     {
-        return Err(format!("The certificate for {} is not meant for email (it is for something else, such as a web server).", emails[0]));
+        return Err(format!(
+            "The certificate for {} is not meant for email (it is for something else, such as a web server).",
+            emails[0]
+        ));
     }
     let (sign, encrypt) = usage_of(c);
     let rsa = c.key.is_rsa();
@@ -107,7 +112,10 @@ fn certs_in_cms(data: &[u8]) -> der::Result<Vec<Vec<u8>>> {
     }
     let sd = top.child(1)?.child(0)?;
     let set = sd.children()?.into_iter().skip(3).find(|e| e.is_context(0));
-    Ok(set.map(|s| s.children().map(|c| c.into_iter().map(|x| x.raw.to_vec()).collect())).transpose()?.unwrap_or_default())
+    Ok(set
+        .map(|s| s.children().map(|c| c.into_iter().map(|x| x.raw.to_vec()).collect()))
+        .transpose()?
+        .unwrap_or_default())
 }
 
 /// An encrypted PKCS#8 PEM whose iteration count is above the cap.
@@ -126,13 +134,23 @@ pub fn parse_smime(files: &[SmimeFile<'_>], password: Option<&str>) -> ParseResu
     let mut privs: Vec<PrivateKey> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut needs_password = false;
-    let costly = |name: &str| format!("{name}: its password protection uses an unusually high iteration count, which is not supported");
+    let costly = |name: &str| {
+        format!("{name}: its password protection uses an unusually high iteration count, which is not supported")
+    };
 
-    let add_key = |r: Result<PrivateKey, KeyError>, label: &str, errors: &mut Vec<String>, privs: &mut Vec<PrivateKey>, needs_password: &mut bool| match r {
+    let add_key = |r: Result<PrivateKey, KeyError>,
+                   label: &str,
+                   errors: &mut Vec<String>,
+                   privs: &mut Vec<PrivateKey>,
+                   needs_password: &mut bool| match r {
         Ok(k) => privs.push(k),
         Err(KeyError::NeedsPassword) | Err(KeyError::WrongPassword) => {
             *needs_password = true;
-            errors.push(if password.is_some() { format!("The password for {label} is not correct") } else { format!("{label} is protected by a password") });
+            errors.push(if password.is_some() {
+                format!("The password for {label} is not correct")
+            } else {
+                format!("{label} is protected by a password")
+            });
         }
         Err(KeyError::TooCostly) => errors.push(costly(label)),
         Err(KeyError::Unreadable) => errors.push(format!("{label}: not a readable private key")),
@@ -156,7 +174,13 @@ pub fn parse_smime(files: &[SmimeFile<'_>], password: Option<&str>) -> ParseResu
                     if too_costly(&label, &body) {
                         errors.push(costly(f.name));
                     } else {
-                        add_key(keys::key_from_pem(&block, &label, &body, password), f.name, &mut errors, &mut privs, &mut needs_password);
+                        add_key(
+                            keys::key_from_pem(&block, &label, &body, password),
+                            f.name,
+                            &mut errors,
+                            &mut privs,
+                            &mut needs_password,
+                        );
                     }
                 } else if block.contains("PUBLIC KEY") || block.contains("PGP") {
                     errors.push(format!("{}: this is not an S/MIME certificate", f.name));
@@ -185,9 +209,15 @@ pub fn parse_smime(files: &[SmimeFile<'_>], password: Option<&str>) -> ParseResu
             Err(P12Error::TooCostly) => errors.push(costly(f.name)),
             Err(P12Error::Password) => {
                 needs_password = true;
-                errors.push(if password.is_some() { format!("The password for {} is not correct", f.name) } else { format!("{} is protected by a password", f.name) });
+                errors.push(if password.is_some() {
+                    format!("The password for {} is not correct", f.name)
+                } else {
+                    format!("{} is protected by a password", f.name)
+                });
             }
-            Err(P12Error::Unreadable) => errors.push(format!("{}: not a recognised certificate, key or PKCS#12 file", f.name)),
+            Err(P12Error::Unreadable) => {
+                errors.push(format!("{}: not a recognised certificate, key or PKCS#12 file", f.name))
+            }
         }
     }
 
@@ -220,11 +250,16 @@ pub fn parse_smime(files: &[SmimeFile<'_>], password: Option<&str>) -> ParseResu
         }
     }
     if certs.is_empty() && !privs.is_empty() {
-        errors.push("A private key needs its certificate too. Select the certificate file together with the key file.".into());
+        errors.push(
+            "A private key needs its certificate too. Select the certificate file together with the key file.".into(),
+        );
     } else {
         for p in &privs {
             if !certs.iter().any(|c| p.public.same_as(&c.key)) {
-                errors.push("A private key was given without a matching certificate. Select its certificate file as well.".into());
+                errors.push(
+                    "A private key was given without a matching certificate. Select its certificate file as well."
+                        .into(),
+                );
             }
         }
     }
@@ -257,16 +292,24 @@ impl SigningKey {
         use p256::pkcs8::DecodePrivateKey;
         let pem = k.private_data.as_deref().ok_or("no private key")?;
         let block = pem_blocks(pem).into_iter().find(|b| b.0.contains("PRIVATE KEY")).ok_or("no private key")?;
-        let key = keys::key_from_pem(&block.2, &block.0, &block.1, None).map_err(|_| "unreadable private key".to_string())?;
+        let key =
+            keys::key_from_pem(&block.2, &block.0, &block.1, None).map_err(|_| "unreadable private key".to_string())?;
         let unreadable = |_| "unreadable private key".to_string();
         match &key.public {
-            x509::PublicKey::Ec { curve, .. } if curve == x509::P256 => Ok(SigningKey::P256(p256::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?.into())),
-            x509::PublicKey::Ec { curve, .. } if curve == x509::P384 => Ok(SigningKey::P384(p384::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?.into())),
+            x509::PublicKey::Ec { curve, .. } if curve == x509::P256 => {
+                Ok(SigningKey::P256(p256::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?.into()))
+            }
+            x509::PublicKey::Ec { curve, .. } if curve == x509::P384 => {
+                Ok(SigningKey::P384(p384::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?.into()))
+            }
             x509::PublicKey::Ec { curve, .. } if curve == x509::P521 => {
                 let s = p521::SecretKey::from_pkcs8_der(&key.pkcs8).map_err(unreadable)?;
                 Ok(SigningKey::P521(p521::ecdsa::SigningKey::from_bytes(&s.to_bytes()).map_err(|e| e.to_string())?))
             }
-            _ => key.rsa().map(SigningKey::Rsa).ok_or_else(|| "Only RSA and ECDSA (P-256, P-384, P-521) keys can sign".to_string()),
+            _ => key
+                .rsa()
+                .map(SigningKey::Rsa)
+                .ok_or_else(|| "Only RSA and ECDSA (P-256, P-384, P-521) keys can sign".to_string()),
         }
     }
 
@@ -275,7 +318,9 @@ impl SigningKey {
         use ecdsa::signature::Signer;
         Ok(match self {
             SigningKey::Rsa(k) => {
-                let sig = k.sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &Hash::Sha256.digest(data)).map_err(|e| e.to_string())?;
+                let sig = k
+                    .sign(rsa::Pkcs1v15Sign::new::<sha2::Sha256>(), &Hash::Sha256.digest(data))
+                    .map_err(|e| e.to_string())?;
                 (SHA256, der::algorithm(RSA_ENCRYPTION, None), sig)
             }
             SigningKey::P256(k) => {
@@ -309,7 +354,8 @@ fn first_cert(public_data: &str) -> Result<Cert, String> {
 fn private_of(k: &StoredKey) -> Result<rsa::PrivateKey, String> {
     let pem = k.private_data.as_deref().ok_or("no private key")?;
     let block = pem_blocks(pem).into_iter().find(|b| b.0.contains("PRIVATE KEY")).ok_or("no private key")?;
-    let key = keys::key_from_pem(&block.2, &block.0, &block.1, None).map_err(|_| "unreadable private key".to_string())?;
+    let key =
+        keys::key_from_pem(&block.2, &block.0, &block.1, None).map_err(|_| "unreadable private key".to_string())?;
     key.rsa().ok_or_else(|| "Only RSA keys can sign and decrypt".to_string())
 }
 
@@ -347,7 +393,11 @@ fn sign_cms(entity: &[u8], key: &StoredKey, embed: bool) -> Result<Vec<u8>, Stri
     let signer = certs.first().ok_or("no certificate")?;
     let hash = signing.hash();
     let digest = hash.digest(entity);
-    let mut attrs = vec![attribute(CONTENT_TYPE, der::oid(DATA)), attribute(MESSAGE_DIGEST, der::octet_string(&digest)), attribute(SIGNING_TIME, utc_time(now_ms()))];
+    let mut attrs = vec![
+        attribute(CONTENT_TYPE, der::oid(DATA)),
+        attribute(MESSAGE_DIGEST, der::octet_string(&digest)),
+        attribute(SIGNING_TIME, utc_time(now_ms())),
+    ];
     attrs.sort(); // DER orders a SET OF by encoding
     let signed = der::set(&attrs);
     let (digest_oid, sig_alg, sig) = signing.sign(&signed)?;
@@ -363,7 +413,11 @@ fn sign_cms(entity: &[u8], key: &StoredKey, embed: bool) -> Result<Vec<u8>, Stri
     let sd = der::seq(&[
         der::small_int(1),
         der::set(&[der::algorithm(digest_oid, None)]),
-        if embed { der::seq(&[der::oid(DATA), der::explicit(0, &der::octet_string(entity))]) } else { der::seq(&[der::oid(DATA)]) },
+        if embed {
+            der::seq(&[der::oid(DATA), der::explicit(0, &der::octet_string(entity))])
+        } else {
+            der::seq(&[der::oid(DATA)])
+        },
         der::element(CONTEXT, true, 0, &certs.iter().map(|c| c.raw.clone()).collect::<Vec<_>>().concat()),
         der::set(&[signer_info]),
     ]);
@@ -389,8 +443,14 @@ pub fn smime_encrypt(entity: &[u8], recipients: &[StoredKey]) -> Result<Vec<u8>,
             der::octet_string(&ek),
         ]));
     }
-    let body = cbc::Encryptor::<aes::Aes256>::new_from_slices(&cek, &iv).map_err(|e| e.to_string())?.encrypt_padded_vec::<Pkcs7>(entity);
-    let eci = der::seq(&[der::oid(DATA), der::seq(&[der::oid(AES256_CBC), der::octet_string(&iv)]), der::element(CONTEXT, false, 0, &body)]);
+    let body = cbc::Encryptor::<aes::Aes256>::new_from_slices(&cek, &iv)
+        .map_err(|e| e.to_string())?
+        .encrypt_padded_vec::<Pkcs7>(entity);
+    let eci = der::seq(&[
+        der::oid(DATA),
+        der::seq(&[der::oid(AES256_CBC), der::octet_string(&iv)]),
+        der::element(CONTEXT, false, 0, &body),
+    ]);
     let ed = der::seq(&[der::small_int(0), der::set(&infos), eci]);
     Ok(der::seq(&[der::oid(ENVELOPED_DATA), der::explicit(0, &ed)]))
 }
@@ -439,7 +499,8 @@ pub fn smime_decrypt(data: &[u8], mine: &[StoredKey]) -> Result<Decrypted, Strin
     let infos = f.get(1).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
     // only key transport (by issuer and serial) is read; another kind for another recipient (key agreement for an EC
     // certificate, a subject key identifier, RFC 5652 §6.2) is passed over rather than failing the whole message
-    let recipients: Vec<_> = infos.children().map_err(|e| e.to_string())?.into_iter().filter_map(recipient_of).collect();
+    let recipients: Vec<_> =
+        infos.children().map_err(|e| e.to_string())?.into_iter().filter_map(recipient_of).collect();
     let eci = f.get(2).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
     let ec = eci.children().map_err(|e| e.to_string())?;
     let alg = ec.get(1).ok_or("Cannot read PKCS#7 EnvelopedData.")?;
@@ -447,13 +508,21 @@ pub fn smime_decrypt(data: &[u8], mine: &[StoredKey]) -> Result<Decrypted, Strin
     if alg_oid == "1.3.14.3.2.7" {
         return Err("it uses single DES, which is too weak to trust".into());
     }
-    let content = ec.iter().find(|x| x.is_context(0)).map(|x| x.octets()).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+    let content = ec
+        .iter()
+        .find(|x| x.is_context(0))
+        .map(|x| x.octets())
+        .transpose()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     for k in mine {
         if !k.has_private || k.private_data.is_none() {
             continue;
         }
         let Ok(cert) = first_cert(&k.public_data) else { continue };
-        let Some(rec) = recipients.iter().find(|r| r.0.matches(&cert.issuer) && same_serial(&r.1, &cert.serial)) else { continue };
+        let Some(rec) = recipients.iter().find(|r| r.0.matches(&cert.issuer) && same_serial(&r.1, &cert.serial)) else {
+            continue;
+        };
         // one answer for every failure (no padding-oracle hints)
         let open = || -> Option<Vec<u8>> {
             if rec.2 != RSA_ENCRYPTION {
@@ -480,14 +549,19 @@ fn auth_enveloped_decrypt(top: Node<'_>, mine: &[StoredKey]) -> Result<Decrypted
     let eci = universal(der::SEQUENCE).into_iter().next();
     let mac = universal(der::OCTET_STRING).into_iter().last();
     let auth_attrs = fields.iter().find(|f| f.is_context(1));
-    let (Some(rinfos), Some(eci), Some(mac)) = (rinfos, eci, mac) else { return Err("the encrypted data is incomplete".into()) };
-    let recipients: Vec<_> = rinfos.children().map_err(|e| e.to_string())?.into_iter().filter_map(recipient_of).collect();
+    let (Some(rinfos), Some(eci), Some(mac)) = (rinfos, eci, mac) else {
+        return Err("the encrypted data is incomplete".into());
+    };
+    let recipients: Vec<_> =
+        rinfos.children().map_err(|e| e.to_string())?.into_iter().filter_map(recipient_of).collect();
     for k in mine {
         if !k.has_private || k.private_data.is_none() {
             continue;
         }
         let Ok(cert) = first_cert(&k.public_data) else { continue };
-        let Some(rec) = recipients.iter().find(|r| r.0.matches(&cert.issuer) && same_serial(&r.1, &cert.serial)) else { continue };
+        let Some(rec) = recipients.iter().find(|r| r.0.matches(&cert.issuer) && same_serial(&r.1, &cert.serial)) else {
+            continue;
+        };
         let open = || -> Option<Vec<u8>> {
             if rec.2 != RSA_ENCRYPTION {
                 return None;
@@ -556,7 +630,9 @@ fn gcm_open(key: &[u8], nonce: &[u8], aad: &[u8], buf: &mut [u8], tag: &[u8]) ->
 #[cfg(not(target_os = "macos"))]
 fn roots() -> &'static Vec<Cert> {
     static ROOTS: std::sync::OnceLock<Vec<Cert>> = std::sync::OnceLock::new();
-    ROOTS.get_or_init(|| webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| Cert::from_der(c.as_ref()).ok()).collect())
+    ROOTS.get_or_init(|| {
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| Cert::from_der(c.as_ref()).ok()).collect()
+    })
 }
 
 /// A person's certificate that the computer itself keeps.
@@ -601,7 +677,9 @@ pub fn system_certs() -> Vec<SystemCert> {
     {
         return certs.clone();
     }
-    let Ok(text) = std::fs::read_to_string(&path) else { return cache.as_ref().map(|c| c.2.clone()).unwrap_or_default() };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return cache.as_ref().map(|c| c.2.clone()).unwrap_or_default();
+    };
     let certs: Vec<SystemCert> = x509::pem_blocks(&text)
         .into_iter()
         .filter_map(|(label, der, _)| {
@@ -612,7 +690,12 @@ pub fn system_certs() -> Vec<SystemCert> {
             let cert = Cert::from_der(&der).ok()?;
             let emails = cert.emails();
             // only people's certificates: a CA's would otherwise seem to vouch for itself (a distrusted CA counts)
-            (distrusted || (!emails.is_empty() && !cert.is_ca())).then(|| SystemCert { fingerprint: cert.fingerprint(), emails, cert, distrusted })
+            (distrusted || (!emails.is_empty() && !cert.is_ca())).then(|| SystemCert {
+                fingerprint: cert.fingerprint(),
+                emails,
+                cert,
+                distrusted,
+            })
         })
         .collect();
     *cache = Some((mtime, size, certs.clone()));
@@ -657,7 +740,14 @@ enum Trust {
 /// Who vouches for the signer: a kept certificate (exact match only), the computer's, or a chain to a system root.
 /// On a Mac a certificate merely kept in a keychain vouches for nothing (Mail and others keep every one they see):
 /// macOS judges it with the rest, and a certificate you chose to trust in Keychain Access passes there.
-fn trust_of(signer: &Cert, pool: &[Cert], pinned: &[String], system: &[String], distrusted: &[String], at: i64) -> (Trust, String) {
+fn trust_of(
+    signer: &Cert,
+    pool: &[Cert],
+    pinned: &[String],
+    system: &[String],
+    distrusted: &[String],
+    at: i64,
+) -> (Trust, String) {
     let fp = signer.fingerprint();
     let issuer_cn = cn(&signer.issuer.text());
     if pinned.contains(&fp) {
@@ -694,7 +784,8 @@ fn root_for(signer: &Cert, pool: &[Cert], distrusted: &[String], at: i64) -> Opt
 fn chain_to(signer: &Cert, pool: &[Cert], roots: &[Cert], distrusted: &[String], at: i64) -> Option<String> {
     let is_root = |c: &Cert| roots.iter().any(|r| r.raw == c.raw);
     let sound = |c: &Cert| !c.unknown_critical() && !distrusted.contains(&c.fingerprint());
-    let for_email = |c: &Cert| c.eku().is_none_or(|e| e.is_empty() || e.iter().any(|o| o == EMAIL_PROTECTION || o == ANY_EKU));
+    let for_email =
+        |c: &Cert| c.eku().is_none_or(|e| e.is_empty() || e.iter().any(|o| o == EMAIL_PROTECTION || o == ANY_EKU));
     let (emails, forms) = (signer.emails(), signer.alt_name_forms());
     if !sound(signer) {
         return None;
@@ -708,13 +799,20 @@ fn chain_to(signer: &Cert, pool: &[Cert], roots: &[Cert], distrusted: &[String],
         }
         let allows = |c: &Cert| {
             c.name_constraints().is_none_or(|nc| {
-                below.iter().enumerate().all(|(i, b)| if i == 0 { nc.allow(&emails, &b.subject, &forms) } else { nc.allow(&[], &b.subject, &[]) })
+                below.iter().enumerate().all(|(i, b)| {
+                    if i == 0 { nc.allow(&emails, &b.subject, &forms) } else { nc.allow(&[], &b.subject, &[]) }
+                })
             })
         };
-        let up = pool
-            .iter()
-            .chain(roots.iter())
-            .find(|c| c.raw != cur.raw && cur.issued_by(c) && can_issue(c, depth, at) && sound(c) && for_email(c) && allows(c) && cur.signed_by(&c.key))?;
+        let up = pool.iter().chain(roots.iter()).find(|c| {
+            c.raw != cur.raw
+                && cur.issued_by(c)
+                && can_issue(c, depth, at)
+                && sound(c)
+                && for_email(c)
+                && allows(c)
+                && cur.signed_by(&c.key)
+        })?;
         if is_root(up) {
             return Some(cn(&up.subject.text()));
         }
@@ -765,7 +863,10 @@ pub fn read_signed(data: &[u8]) -> Result<CmsSigned, String> {
         if el.is_context(0) {
             let all = el.children().map_err(e)?;
             if all.len() > MAX_EMBEDDED_CERTS {
-                eprintln!("brevduva: a signature carries {} certificates; only the first {MAX_EMBEDDED_CERTS} are looked at", all.len());
+                eprintln!(
+                    "brevduva: a signature carries {} certificates; only the first {MAX_EMBEDDED_CERTS} are looked at",
+                    all.len()
+                );
             }
             certs = all.iter().take(MAX_EMBEDDED_CERTS).map(|c| c.raw.to_vec()).collect();
         } else if el.is(UNIVERSAL, der::SET) {
@@ -775,10 +876,13 @@ pub fn read_signed(data: &[u8]) -> Result<CmsSigned, String> {
     let si = infos.and_then(|s| s.children().ok()).and_then(|c| c.into_iter().next()).ok_or("no signer")?;
     let sc = si.children().map_err(e)?;
     // IssuerAndSerialNumber: SEQUENCE { issuer Name, serial INTEGER } (the other form, [0] a key id, is left out)
-    let sid = sc.get(1).filter(|x| x.is(UNIVERSAL, der::SEQUENCE)).and_then(|x| x.children().ok()).and_then(|c| match c.as_slice() {
-        [name, serial] if serial.is(UNIVERSAL, der::INTEGER) => Some((name.raw.to_vec(), serial.body.to_vec())),
-        _ => None,
-    });
+    let sid =
+        sc.get(1).filter(|x| x.is(UNIVERSAL, der::SEQUENCE)).and_then(|x| x.children().ok()).and_then(|c| {
+            match c.as_slice() {
+                [name, serial] if serial.is(UNIVERSAL, der::INTEGER) => Some((name.raw.to_vec(), serial.body.to_vec())),
+                _ => None,
+            }
+        });
     let digest_oid = sc.get(2).ok_or("no signer")?.child(0).and_then(|o| o.oid()).map_err(e)?;
     let mut k = 3;
     let mut attrs = None;
@@ -790,7 +894,12 @@ pub fn read_signed(data: &[u8]) -> Result<CmsSigned, String> {
                 attr_digest = Some(at.child(1).and_then(|s| s.child(0)).map_err(e)?.body.to_vec());
             }
         }
-        attrs = Some(der::element(UNIVERSAL, true, der::SET, &a.children().map_err(e)?.iter().map(|c| c.raw.to_vec()).collect::<Vec<_>>().concat()));
+        attrs = Some(der::element(
+            UNIVERSAL,
+            true,
+            der::SET,
+            &a.children().map_err(e)?.iter().map(|c| c.raw.to_vec()).collect::<Vec<_>>().concat(),
+        ));
         k += 1;
     }
     let alg = sc.get(k).ok_or("no signer")?;
@@ -811,7 +920,10 @@ impl CmsSigned {
         // other text, so it is refused rather than checked against the content it carries.
         let content = match (detached, self.content.as_deref()) {
             (Some(_), Some(_)) => {
-                return fail(SignatureStatus::Invalid, "The signature carries content of its own, so it does not vouch for the part it was sent with.");
+                return fail(
+                    SignatureStatus::Invalid,
+                    "The signature carries content of its own, so it does not vouch for the part it was sent with.",
+                );
             }
             (Some(part), None) => part,
             (None, Some(inner)) => inner,
@@ -823,7 +935,10 @@ impl CmsSigned {
         let mut data = content.to_vec();
         if let Some(attrs) = &self.attrs {
             if self.attr_digest.as_deref() != Some(hash.digest(content).as_slice()) {
-                return fail(SignatureStatus::Invalid, "The message does not match its signature: it was changed after it was signed.");
+                return fail(
+                    SignatureStatus::Invalid,
+                    "The message does not match its signature: it was changed after it was signed.",
+                );
             }
             data = attrs.clone();
         }
@@ -831,25 +946,42 @@ impl CmsSigned {
         let known509: Vec<Cert> = known.iter().flat_map(|s| x509::cert_pems(&s.public_data)).collect();
         let sys = system_certs();
         let pss = (self.sig_alg == RSA_PSS).then(|| x509::pss_params(&self.sig_params).map_or(hash_len(hash), |p| p.1));
-        let mut candidates: Vec<&Cert> = certs.iter().chain(known509.iter()).chain(sys.iter().filter(|s| !s.distrusted).map(|s| &s.cert)).collect();
+        let mut candidates: Vec<&Cert> =
+            certs.iter().chain(known509.iter()).chain(sys.iter().filter(|s| !s.distrusted).map(|s| &s.cert)).collect();
         // the certificate the signer names first (a stable sort keeps the rest in their order)
         if let Some((issuer, serial)) = &self.sid {
             candidates.sort_by_key(|c| !(c.issuer.raw == *issuer && same_serial(&c.serial, serial)));
         }
         let signer = candidates.into_iter().find(|c| {
             // Node's crypto.verify: PKCS#1 v1.5 for RSA, PSS when asked or for an RSA-PSS key, DER ECDSA for EC keys
-            c.key.verify(hash, &data, &self.signature, pss.or(matches!(c.key, x509::PublicKey::Rsa { pss: true, .. }).then(|| hash_len(hash))))
+            c.key.verify(
+                hash,
+                &data,
+                &self.signature,
+                pss.or(matches!(c.key, x509::PublicKey::Rsa { pss: true, .. }).then(|| hash_len(hash))),
+            )
         });
         let Some(signer) = signer else {
             return if certs.is_empty() {
-                fail(SignatureStatus::UnknownKey, "The signature carries no certificate and none of yours matches, so it cannot be checked.")
+                fail(
+                    SignatureStatus::UnknownKey,
+                    "The signature carries no certificate and none of yours matches, so it cannot be checked.",
+                )
             } else {
                 fail(SignatureStatus::Invalid, "The signature does not match the message. It may have been altered.")
             };
         };
         let emails = signer.emails();
-        let who = Signer { name: cn(&signer.subject.text()), email: emails.first().cloned().unwrap_or_default(), fingerprint: signer.fingerprint(), emails: emails.clone() };
-        let signer_data: String = std::iter::once(signer).chain(certs.iter().filter(|c| c.raw != signer.raw && c.is_ca())).map(Cert::pem).collect();
+        let who = Signer {
+            name: cn(&signer.subject.text()),
+            email: emails.first().cloned().unwrap_or_default(),
+            fingerprint: signer.fingerprint(),
+            emails: emails.clone(),
+        };
+        let signer_data: String = std::iter::once(signer)
+            .chain(certs.iter().filter(|c| c.raw != signer.raw && c.is_ca()))
+            .map(Cert::pem)
+            .collect();
         let with = |status, message: String| {
             let mut i = fail(status, message);
             i.signer = Some(who.clone());
@@ -861,20 +993,36 @@ impl CmsSigned {
         if at < signer.not_before - CLOCK_SKEW_MS || at > signer.not_after + CLOCK_SKEW_MS {
             return with(
                 SignatureStatus::Expired,
-                format!("The signature is correct, but the certificate is not valid now (valid {} to {}).", time_text(signer.not_before), time_text(signer.not_after)),
+                format!(
+                    "The signature is correct, but the certificate is not valid now (valid {} to {}).",
+                    time_text(signer.not_before),
+                    time_text(signer.not_after)
+                ),
             );
         }
         if from.is_empty() {
-            return with(SignatureStatus::Mismatch, "The signature is correct, but the message has no sender address to tie it to.".into());
+            return with(
+                SignatureStatus::Mismatch,
+                "The signature is correct, but the message has no sender address to tie it to.".into(),
+            );
         }
         if let Some(eku) = signer.eku()
             && !eku.is_empty()
             && !eku.iter().any(|o| o == EMAIL_PROTECTION || o == ANY_EKU)
         {
-            return with(SignatureStatus::Untrusted, "The signature is correct, but the certificate is not meant for signing email.".into());
+            return with(
+                SignatureStatus::Untrusted,
+                "The signature is correct, but the certificate is not meant for signing email.".into(),
+            );
         }
         if !emails.is_empty() && !emails.contains(&from.to_lowercase()) {
-            return with(SignatureStatus::Mismatch, format!("The signature is correct, but the certificate belongs to {}, not the sender ({from}).", emails.join(", ")));
+            return with(
+                SignatureStatus::Mismatch,
+                format!(
+                    "The signature is correct, but the certificate belongs to {}, not the sender ({from}).",
+                    emails.join(", ")
+                ),
+            );
         }
         if emails.is_empty() {
             return with(SignatureStatus::Mismatch, "The signature is correct, but the certificate contains no email address, so it cannot be tied to the sender.".into());
@@ -884,25 +1032,47 @@ impl CmsSigned {
         if distrusted.contains(&who.fingerprint) {
             return with(
                 SignatureStatus::Untrusted,
-                format!("The signature is correct, but {} marks the certificate as not to be trusted (it may have been revoked).", system_source()),
+                format!(
+                    "The signature is correct, but {} marks the certificate as not to be trusted (it may have been revoked).",
+                    system_source()
+                ),
             );
         }
-        let pinned: Vec<String> = known.iter().filter(|s| s.emails.contains(&sender)).map(|s| s.fingerprint.clone()).collect();
-        let system: Vec<String> = sys.iter().filter(|x| !x.distrusted && x.emails.contains(&sender)).map(|x| x.fingerprint.clone()).collect();
+        let pinned: Vec<String> =
+            known.iter().filter(|s| s.emails.contains(&sender)).map(|s| s.fingerprint.clone()).collect();
+        let system: Vec<String> =
+            sys.iter().filter(|x| !x.distrusted && x.emails.contains(&sender)).map(|x| x.fingerprint.clone()).collect();
         let (trust, issuer) = trust_of(signer, &certs, &pinned, &system, &distrusted, at);
         if hash == Hash::Sha1 {
-            return with(SignatureStatus::Untrusted, "The signature uses SHA-1, which is no longer safe: it cannot vouch for this message.".into());
+            return with(
+                SignatureStatus::Untrusted,
+                "The signature uses SHA-1, which is no longer safe: it cannot vouch for this message.".into(),
+            );
         }
         match trust {
             Trust::None => with(
                 SignatureStatus::Untrusted,
-                format!("The signature is correct, but the certificate was issued by \"{issuer}\", which your system does not trust, and you have not added it to your contacts."),
+                format!(
+                    "The signature is correct, but the certificate was issued by \"{issuer}\", which your system does not trust, and you have not added it to your contacts."
+                ),
             ),
-            Trust::Pinned => unchecked(with(SignatureStatus::Valid, "The signature is correct and the certificate is in your contacts.".into())),
-            Trust::System => unchecked(with(SignatureStatus::Valid, format!("The signature is correct and the certificate is the one {} holds for {sender}.", system_source()))),
+            Trust::Pinned => unchecked(with(
+                SignatureStatus::Valid,
+                "The signature is correct and the certificate is in your contacts.".into(),
+            )),
+            Trust::System => unchecked(with(
+                SignatureStatus::Valid,
+                format!(
+                    "The signature is correct and the certificate is the one {} holds for {sender}.",
+                    system_source()
+                ),
+            )),
             // on a Mac, macOS judged the chain with what it knows of revoked certificates; elsewhere nothing did
             Trust::Trusted => {
-                let i = with(SignatureStatus::Valid, format!("The signature is correct. The certificate was issued by {issuer}."));
+                let i = with(
+                    SignatureStatus::Valid,
+                    format!("The signature is correct. The certificate was issued by {issuer}."),
+                );
                 if cfg!(target_os = "macos") { i } else { unchecked(i) }
             }
         }
@@ -946,7 +1116,11 @@ mod tests {
         // said so on the page; results that aren't Valid never say it
         assert!(v.revocation_unchecked);
         assert_eq!(serde_json::to_value(&v).unwrap()["revocationUnchecked"], true);
-        let changed = read_signed(&sig).unwrap().verify(Some(b"Content-Type: text/plain\r\n\r\nhellO\r\n"), std::slice::from_ref(&me), "ec@example.org");
+        let changed = read_signed(&sig).unwrap().verify(
+            Some(b"Content-Type: text/plain\r\n\r\nhellO\r\n"),
+            std::slice::from_ref(&me),
+            "ec@example.org",
+        );
         assert_eq!(changed.status, SignatureStatus::Invalid);
         assert!(serde_json::to_value(&changed).unwrap().get("revocationUnchecked").is_none());
         // an ECDSA certificate still can't be encrypted to
@@ -956,7 +1130,10 @@ mod tests {
     /// An RSA key signs (PKCS#1 v1.5 over SHA-256), and the signature checks until the text changes.
     #[test]
     fn rsa_signs() {
-        let r = parse_smime(&[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }], None);
+        let r = parse_smime(
+            &[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }],
+            None,
+        );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let k = r.keys.into_iter().next().unwrap();
         assert!(k.has_private && k.can_sign);
@@ -966,7 +1143,11 @@ mod tests {
         let sig = smime_sign(entity, &me).unwrap();
         let v = read_signed(&sig).unwrap().verify(Some(entity), std::slice::from_ref(&me), "rsa@example.org");
         assert_eq!(v.status, SignatureStatus::Valid, "{}", v.message);
-        let changed = read_signed(&sig).unwrap().verify(Some(b"Content-Type: text/plain\r\n\r\nhellO\r\n"), std::slice::from_ref(&me), "rsa@example.org");
+        let changed = read_signed(&sig).unwrap().verify(
+            Some(b"Content-Type: text/plain\r\n\r\nhellO\r\n"),
+            std::slice::from_ref(&me),
+            "rsa@example.org",
+        );
         assert_eq!(changed.status, SignatureStatus::Invalid);
     }
 
@@ -974,7 +1155,10 @@ mod tests {
     /// text must not make that text show as signed by Alice.
     #[test]
     fn opaque_blob_does_not_sign_other_text() {
-        let r = parse_smime(&[SmimeFile { name: "ec.pem", data: include_str!("../testdata/ec-prime256v1.pem").as_bytes() }], None);
+        let r = parse_smime(
+            &[SmimeFile { name: "ec.pem", data: include_str!("../testdata/ec-prime256v1.pem").as_bytes() }],
+            None,
+        );
         let alice = r.keys.into_iter().next().unwrap().stored("alice");
         let hers = b"Content-Type: text/plain\r\n\r\nSee you at lunch.\r\n";
         let opaque = sign_cms(hers, &alice, true).unwrap();
@@ -994,7 +1178,10 @@ mod tests {
     /// MAX_EMBEDDED_CERTS looked at, and the certificate the signer names is tried first.
     #[test]
     fn embedded_certificates_are_capped() {
-        let r = parse_smime(&[SmimeFile { name: "ec.pem", data: include_str!("../testdata/ec-prime256v1.pem").as_bytes() }], None);
+        let r = parse_smime(
+            &[SmimeFile { name: "ec.pem", data: include_str!("../testdata/ec-prime256v1.pem").as_bytes() }],
+            None,
+        );
         let alice = r.keys.into_iter().next().unwrap().stored("alice");
         let other = x509::cert_pems(include_str!("../testdata/ec-secp384r1.pem")).remove(0).raw;
         let text = b"Content-Type: text/plain\r\n\r\nhello\r\n";
@@ -1072,7 +1259,10 @@ mod tests {
     /// computer distrusts (perhaps revoked) is never Valid, even when it is in your contacts.
     #[test]
     fn the_computers_certificates() {
-        let r = parse_smime(&[SmimeFile { name: "dave.pem", data: include_str!("../testdata/smime-dave.pem").as_bytes() }], None);
+        let r = parse_smime(
+            &[SmimeFile { name: "dave.pem", data: include_str!("../testdata/smime-dave.pem").as_bytes() }],
+            None,
+        );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let dave = r.keys.into_iter().next().unwrap().stored("dave");
         let text = b"Content-Type: text/plain\r\n\r\nhello\r\n";
@@ -1120,7 +1310,10 @@ mod tests {
     /// still opens for the one with an RSA key: the entry it can't read is passed over.
     #[test]
     fn other_recipient_kinds_are_passed_over() {
-        let r = parse_smime(&[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }], None);
+        let r = parse_smime(
+            &[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }],
+            None,
+        );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         let me = r.keys.into_iter().next().unwrap().stored("me");
         let entity = b"Content-Type: text/plain\r\n\r\nfor several\r\n";
@@ -1136,7 +1329,12 @@ mod tests {
         let ed = top.child(1).and_then(|c| c.child(0)).unwrap();
         let f = ed.children().unwrap();
         let ours = f[1].children().unwrap()[0].raw.to_vec();
-        let kari = der::element(CONTEXT, true, 1, &[der::small_int(3), der::explicit(0, &der::seq(&[der::oid("1.2.840.10045.2.1")]))].concat());
+        let kari = der::element(
+            CONTEXT,
+            true,
+            1,
+            &[der::small_int(3), der::explicit(0, &der::seq(&[der::oid("1.2.840.10045.2.1")]))].concat(),
+        );
         let ed2 = der::seq(&[f[0].raw.to_vec(), der::set(&[kari, ours]), f[2].raw.to_vec()]);
         let mixed = der::seq(&[der::oid(ENVELOPED_DATA), der::explicit(0, &ed2)]);
         assert_eq!(open(&mixed), entity);
@@ -1156,7 +1354,10 @@ mod tests {
     /// Erin's certificate and key, as kept after importing them.
     fn erin() -> StoredKey {
         let r = import(
-            &[("erin.pem", include_bytes!("../testdata/import-erin.pem")), ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs8.pem"))],
+            &[
+                ("erin.pem", include_bytes!("../testdata/import-erin.pem")),
+                ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs8.pem")),
+            ],
             None,
         );
         assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -1165,7 +1366,10 @@ mod tests {
 
     /// Someone else with an RSA key: messages for Erin are not for them.
     fn someone_else() -> StoredKey {
-        let r = parse_smime(&[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }], None);
+        let r = parse_smime(
+            &[SmimeFile { name: "rsa.pem", data: include_str!("../testdata/rsa-2048.pem").as_bytes() }],
+            None,
+        );
         r.keys[0].stored("other")
     }
 
@@ -1200,7 +1404,9 @@ mod tests {
         assert_eq!(k.info["issuer"], "Brevduva Import Test CA");
         assert_eq!(k.info["algorithm"], "rsa 2048");
         // the legacy kinds import the same key
-        for legacy in [&include_bytes!("../testdata/import-3des-chain.p12")[..], include_bytes!("../testdata/import-rc2-40.p12")] {
+        for legacy in
+            [&include_bytes!("../testdata/import-3des-chain.p12")[..], include_bytes!("../testdata/import-rc2-40.p12")]
+        {
             let l = import(&[("old.p12", legacy)], Some(PW));
             assert_eq!(l.keys.len(), 1, "{:?}", l.errors);
             assert_eq!(l.keys[0].fingerprint, k.fingerprint);
@@ -1220,8 +1426,10 @@ mod tests {
     /// A certificate with its key in a separate, password-protected PEM file: asked for, then read.
     #[test]
     fn separate_encrypted_key_file_asks_for_its_password() {
-        let files: [(&str, &[u8]); 2] =
-            [("erin.pem", include_bytes!("../testdata/import-erin.pem")), ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs8-aes256.pem"))];
+        let files: [(&str, &[u8]); 2] = [
+            ("erin.pem", include_bytes!("../testdata/import-erin.pem")),
+            ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs8-aes256.pem")),
+        ];
         let none = import(&files, None);
         assert!(none.needs_password);
         assert!(none.errors.contains(&"erin.key is protected by a password".to_string()), "{:?}", none.errors);
@@ -1229,7 +1437,10 @@ mod tests {
         let r = import(&files, Some(PW));
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert!(r.keys[0].has_private);
-        let costly = import(&[("erin.pem", files[0].1), ("costly.key", include_bytes!("../testdata/import-key-rsa-pkcs8-costly.pem"))], Some(PW));
+        let costly = import(
+            &[("erin.pem", files[0].1), ("costly.key", include_bytes!("../testdata/import-key-rsa-pkcs8-costly.pem"))],
+            Some(PW),
+        );
         assert!(costly.errors.iter().any(|e| e.contains("unusually high iteration count")), "{:?}", costly.errors);
         assert!(!costly.needs_password);
     }
@@ -1240,9 +1451,18 @@ mod tests {
         let alone = import(&[("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs1.pem"))], None);
         assert!(alone.keys.is_empty());
         assert!(alone.errors[0].contains("needs its certificate too"), "{:?}", alone.errors);
-        let mismatched =
-            import(&[("ec.pem", include_bytes!("../testdata/ec-prime256v1.pem")), ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs1.pem"))], None);
-        assert!(mismatched.errors.iter().any(|e| e.contains("without a matching certificate")), "{:?}", mismatched.errors);
+        let mismatched = import(
+            &[
+                ("ec.pem", include_bytes!("../testdata/ec-prime256v1.pem")),
+                ("erin.key", include_bytes!("../testdata/import-key-rsa-pkcs1.pem")),
+            ],
+            None,
+        );
+        assert!(
+            mismatched.errors.iter().any(|e| e.contains("without a matching certificate")),
+            "{:?}",
+            mismatched.errors
+        );
     }
 
     /// Key usage decides what a certificate is offered for: signing only, or (with no key usage at all) anything.
@@ -1272,7 +1492,10 @@ mod tests {
     #[test]
     fn signatures_from_certificates_not_valid_now_say_so() {
         let now = now_ms();
-        for (pem, expired) in [(&include_bytes!("../testdata/import-erin-expired.pem")[..], true), (include_bytes!("../testdata/import-erin-future.pem"), false)] {
+        for (pem, expired) in [
+            (&include_bytes!("../testdata/import-erin-expired.pem")[..], true),
+            (include_bytes!("../testdata/import-erin-future.pem"), false),
+        ] {
             let r = import(&[("e.pem", pem)], None);
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             let k = r.keys[0].stored("erin");
@@ -1293,8 +1516,14 @@ mod tests {
     #[test]
     fn auth_enveloped_aes_gcm_opens() {
         let me = erin();
-        assert_eq!(opened(smime_decrypt(include_bytes!("../testdata/import-erin-aes256gcm.cms"), std::slice::from_ref(&me))), SEALED);
-        assert_eq!(opened(smime_decrypt(include_bytes!("../testdata/import-erin-aes128gcm.cms"), std::slice::from_ref(&me))), SEALED);
+        assert_eq!(
+            opened(smime_decrypt(include_bytes!("../testdata/import-erin-aes256gcm.cms"), std::slice::from_ref(&me))),
+            SEALED
+        );
+        assert_eq!(
+            opened(smime_decrypt(include_bytes!("../testdata/import-erin-aes128gcm.cms"), std::slice::from_ref(&me))),
+            SEALED
+        );
     }
 
     /// EnvelopedData from OpenSSL (AES-128-CBC, not the AES-256 this program writes) opens too.
@@ -1361,7 +1590,8 @@ mod tests {
         // and without its tag, the data is incomplete
         let top = der::parse(good).unwrap();
         let fields = top.child(1).and_then(|c| c.child(0)).and_then(|x| x.children()).unwrap();
-        let no_mac: Vec<Vec<u8>> = fields.iter().filter(|f| !f.is(UNIVERSAL, der::OCTET_STRING)).map(|f| f.raw.to_vec()).collect();
+        let no_mac: Vec<Vec<u8>> =
+            fields.iter().filter(|f| !f.is(UNIVERSAL, der::OCTET_STRING)).map(|f| f.raw.to_vec()).collect();
         let cut = der::seq(&[der::oid(AUTH_ENVELOPED_DATA), der::explicit(0, &der::seq(&no_mac))]);
         assert_eq!(smime_decrypt(&cut, &me).err().as_deref(), Some("the encrypted data is incomplete"));
     }
@@ -1380,8 +1610,11 @@ mod tests {
     #[test]
     fn damaged_cms_never_panics() {
         let signed = sign_cms(b"hello", &erin(), true).unwrap();
-        let samples: [&[u8]; 3] =
-            [include_bytes!("../testdata/import-erin-aes256gcm.cms"), include_bytes!("../testdata/import-erin-aes128cbc.cms"), &signed];
+        let samples: [&[u8]; 3] = [
+            include_bytes!("../testdata/import-erin-aes256gcm.cms"),
+            include_bytes!("../testdata/import-erin-aes128cbc.cms"),
+            &signed,
+        ];
         for good in samples {
             for n in 0..good.len() {
                 let _ = smime_decrypt(&good[..n], &[]);

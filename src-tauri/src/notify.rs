@@ -67,7 +67,9 @@ pub struct Note<'a> {
 pub fn buttons(kind: Kind) -> Vec<(&'static str, &'static str)> {
     match kind {
         Kind::Plain => vec![],
-        Kind::Mail { archive: true } => vec![("reply", tr("Reply")), ("archive", tr("Archive")), ("read", tr("Mark as Read"))],
+        Kind::Mail { archive: true } => {
+            vec![("reply", tr("Reply")), ("archive", tr("Archive")), ("read", tr("Mark as Read"))]
+        }
         Kind::Mail { archive: false } => vec![("reply", tr("Reply")), ("read", tr("Mark as Read"))],
         Kind::Reminder { join: true } => vec![("join", tr("Join")), ("snooze", tr("Snooze 5 min"))],
         Kind::Reminder { join: false } => vec![("snooze", tr("Snooze 5 min"))],
@@ -97,7 +99,14 @@ pub async fn check(app: &AppHandle, service: &crate::tray::Service) {
     }
     withdraw(&news.done);
     for m in &news.shown {
-        show_note(&Note { id: &m.id, title: &m.title, subtitle: &m.subtitle, body: &m.body, kind: m.kind, quiet: m.quiet });
+        show_note(&Note {
+            id: &m.id,
+            title: &m.title,
+            subtitle: &m.subtitle,
+            body: &m.body,
+            kind: m.kind,
+            quiet: m.quiet,
+        });
     }
     if let Some((body, quiet)) = &news.more {
         let id = format!("more-{}", chrono::Utc::now().timestamp_millis());
@@ -133,8 +142,10 @@ struct News {
 /// /api/desktop/notifications' answer → what to show and withdraw.
 fn news(n: &Value) -> News {
     let text = |v: &Value| v.as_str().unwrap_or("").to_string();
-    let fresh: Vec<&Value> = n["new"].as_array().map(|a| a.iter().filter(|m| m["id"].is_string()).collect()).unwrap_or_default();
-    let done: Vec<String> = n["done"].as_array().map(|a| a.iter().map(text).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
+    let fresh: Vec<&Value> =
+        n["new"].as_array().map(|a| a.iter().filter(|m| m["id"].is_string()).collect()).unwrap_or_default();
+    let done: Vec<String> =
+        n["done"].as_array().map(|a| a.iter().map(text).filter(|s| !s.is_empty()).collect()).unwrap_or_default();
     let shown = fresh
         .iter()
         .take(AT_MOST)
@@ -229,7 +240,9 @@ const REMINDERS_KEPT: u64 = 100;
 
 /// Forgets the reminders shown before the last REMINDERS_KEPT (`newest`: the number of the one just shown).
 fn keep_recent(reminders: &mut HashMap<String, Value>, newest: u64) {
-    reminders.retain(|id, _| id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n + REMINDERS_KEPT > newest));
+    reminders.retain(|id, _| {
+        id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).is_some_and(|n| n + REMINDERS_KEPT > newest)
+    });
 }
 
 /// A click on a notification: its message opens (a summary just brings the window up), or its event.
@@ -263,7 +276,10 @@ pub(crate) fn acted(app: &AppHandle, id: &str, action: &str) {
                 withdraw(&[id.to_string()]);
                 let (app, id, action) = (app.clone(), id.to_string(), action.to_string());
                 tauri::async_runtime::spawn(async move {
-                    if send(&app, "/api/desktop/notifications/act", json!({ "id": id, "action": action })).await.is_none() {
+                    if send(&app, "/api/desktop/notifications/act", json!({ "id": id, "action": action }))
+                        .await
+                        .is_none()
+                    {
                         eprintln!("[spike] notification {action} of {id} failed");
                     }
                 });
@@ -329,8 +345,14 @@ fn reminder_acted(app: &AppHandle, id: &str, action: &str) {
 
 /// What the page opens for a reminder: its event (that occurrence), and with `join` its online meeting.
 fn reminder_event(r: &Value, join: bool) -> Value {
-    let start = chrono::DateTime::from_timestamp_millis(r["start"].as_i64().unwrap_or(0)).map(|d| d.to_rfc3339()).unwrap_or_default();
-    if join { json!({ "event": r["eventId"], "start": start, "join": true }) } else { json!({ "event": r["eventId"], "start": start }) }
+    let start = chrono::DateTime::from_timestamp_millis(r["start"].as_i64().unwrap_or(0))
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_default();
+    if join {
+        json!({ "event": r["eventId"], "start": start, "join": true })
+    } else {
+        json!({ "event": r["eventId"], "start": start })
+    }
 }
 
 /// The data folder, for the key that proves a notification's links are the app's own (set at start).
@@ -354,7 +376,8 @@ fn parse_key(text: &str) -> Option<[u8; 32]> {
     let t = text.trim();
     // hex digits only: from_str_radix takes a sign too, and slicing elsewhere could cut a character in two
     let hex = t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit());
-    let b: Option<Vec<u8>> = hex.then(|| (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()).flatten();
+    let b: Option<Vec<u8>> =
+        hex.then(|| (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()).flatten();
     b.and_then(|b| <[u8; 32]>::try_from(b).ok())
 }
 
@@ -376,7 +399,12 @@ fn kept_key(file: Option<std::path::PathBuf>) -> [u8; 32] {
         }
         use std::io::Write;
         let hex: String = k.iter().map(|b| format!("{b:02x}")).collect();
-        if let Err(e) = f.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| o.open(&f)).and_then(|mut w| w.write_all(hex.as_bytes())) {
+        if let Err(e) = f
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| o.open(&f))
+            .and_then(|mut w| w.write_all(hex.as_bytes()))
+        {
             eprintln!("[spike] could not keep the notification link key: {e}");
         }
     }
@@ -403,8 +431,21 @@ const BACKGROUND: [&str; 3] = ["archive", "read", "snooze"];
 /// A brevduva: link with the id in it (percent-encoded), and for a background button the proof that the app made it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn link(key: &[u8; 32], what: &str, id: &str) -> String {
-    let enc: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    if BACKGROUND.contains(&what) { format!("brevduva:{what}/{enc}?k={}", proof(key, what, id)) } else { format!("brevduva:{what}/{enc}") }
+    let enc: String = id
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    if BACKGROUND.contains(&what) {
+        format!("brevduva:{what}/{enc}?k={}", proof(key, what, id))
+    } else {
+        format!("brevduva:{what}/{enc}")
+    }
 }
 
 /// What a brevduva: link asks for.
@@ -432,8 +473,13 @@ pub(crate) fn asked(key: &[u8; 32], path: &str, query: Option<&str>) -> Asked {
             let action = BACKGROUND.into_iter().find(|a| *a == what).unwrap_or("read");
             let given = query.unwrap_or("").split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("");
             let want = proof(key, action, &id);
-            let same = given.len() == want.len() && given.bytes().zip(want.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
-            if same { Asked::Background(action, id) } else { Asked::Click(id) }
+            let same =
+                given.len() == want.len() && given.bytes().zip(want.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0;
+            if same {
+                Asked::Background(action, id)
+            } else {
+                Asked::Click(id)
+            }
         }
         "reply" => Asked::Open("reply", id),
         "join" => Asked::Open("join", id),
@@ -480,10 +526,10 @@ async fn send(app: &AppHandle, path: &str, body: Value) -> Option<Value> {
     None
 }
 
-#[cfg(target_os = "macos")]
-pub use mac::{delivered, setup, show_note, withdraw};
 #[cfg(target_os = "linux")]
 pub use linux::{delivered, setup, show_note, withdraw};
+#[cfg(target_os = "macos")]
+pub use mac::{delivered, setup, show_note, withdraw};
 #[cfg(windows)]
 pub use win::{delivered, setup, show_note, withdraw};
 
@@ -493,7 +539,11 @@ pub use win::{delivered, setup, show_note, withdraw};
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn linux_body(body: &str, subtitle: &str) -> String {
     let text = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    if subtitle.is_empty() { text(body) } else { format!("{}\n{}", text(body), text(subtitle)) }
+    if subtitle.is_empty() {
+        text(body)
+    } else {
+        format!("{}\n{}", text(body), text(subtitle))
+    }
 }
 
 /// macOS: the category of a kind of notification (its buttons), or None for none.
@@ -534,8 +584,16 @@ const TOAST_FIELD: &str = "reply";
 fn toast_xml(n: &Note, key: &[u8; 32]) -> String {
     let (id, title, subtitle, body) = (n.id, n.title, n.subtitle, n.body);
     // a click: the message, the event; a summary just brings the window up
-    let click = if id.starts_with("more-") || id.starts_with("missed-") { "brevduva:show".to_string() } else { link(key, "message", id) };
-    let account = if subtitle.is_empty() { String::new() } else { format!(r#"<text placement="attribution">{}</text>"#, xml(subtitle)) };
+    let click = if id.starts_with("more-") || id.starts_with("missed-") {
+        "brevduva:show".to_string()
+    } else {
+        link(key, "message", id)
+    };
+    let account = if subtitle.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<text placement="attribution">{}</text>"#, xml(subtitle))
+    };
     // new mail: a text field to reply in, with Send (handled by the run that shows it), above the buttons
     let field = if matches!(n.kind, Kind::Mail { .. }) {
         format!(
@@ -549,14 +607,26 @@ fn toast_xml(n: &Note, key: &[u8; 32]) -> String {
     };
     let actions: String = buttons(n.kind)
         .into_iter()
-        .map(|(action, label)| format!(r#"<action content="{}" activationType="protocol" arguments="{}"/>"#, xml(label), xml(&link(key, action, id))))
+        .map(|(action, label)| {
+            format!(
+                r#"<action content="{}" activationType="protocol" arguments="{}"/>"#,
+                xml(label),
+                xml(&link(key, action, id))
+            )
+        })
         .collect();
-    let actions = if actions.is_empty() && field.is_empty() { String::new() } else { format!("<actions>{field}{actions}</actions>") };
+    let actions = if actions.is_empty() && field.is_empty() {
+        String::new()
+    } else {
+        format!("<actions>{field}{actions}</actions>")
+    };
     // quiet hours: no sound, and (SuppressPopup) no banner
     let audio = if n.quiet { r#"<audio silent="true"/>"# } else { "" };
     format!(
         r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text>{}</text><text>{}</text>{account}</binding></visual>{actions}{audio}</toast>"#,
-        xml(&click), xml(title), xml(body)
+        xml(&click),
+        xml(title),
+        xml(body)
     )
 }
 
@@ -571,12 +641,18 @@ mod mac {
     use std::{ptr::NonNull, sync::OnceLock};
 
     use block2::RcBlock;
-    use objc2::{define_class, msg_send, rc::Retained, runtime::{Bool, ProtocolObject}, sel, AllocAnyThread, DefinedClass};
+    use objc2::{
+        define_class, msg_send,
+        rc::Retained,
+        runtime::{Bool, ProtocolObject},
+        sel, AllocAnyThread, DefinedClass,
+    };
     use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSSet, NSString};
     use objc2_user_notifications::{
-        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction, UNNotificationActionOptions,
-        UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier,
-        UNNotificationInterruptionLevel, UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
+        UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
+        UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier, UNNotificationInterruptionLevel,
+        UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
         UNNotificationSound, UNTextInputNotificationAction, UNTextInputNotificationResponse, UNUserNotificationCenter,
         UNUserNotificationCenterDelegate,
     };
@@ -587,7 +663,12 @@ mod mac {
     /// The categories, each with its buttons: Join brings the app forward, the others work in the background. Reply takes
     /// the answer in the notification (a text field with Send).
     fn categories() -> Retained<NSSet<UNNotificationCategory>> {
-        let kinds = [Kind::Mail { archive: true }, Kind::Mail { archive: false }, Kind::Reminder { join: true }, Kind::Reminder { join: false }];
+        let kinds = [
+            Kind::Mail { archive: true },
+            Kind::Mail { archive: false },
+            Kind::Reminder { join: true },
+            Kind::Reminder { join: false },
+        ];
         let list: Vec<Retained<UNNotificationCategory>> = kinds
             .iter()
             .filter_map(|&k| {
@@ -631,11 +712,17 @@ mod mac {
         unsafe impl UNUserNotificationCenterDelegate for Delegate {
             /// A click on a notification (its default action), or one of its buttons.
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
-            fn did_receive(&self, _center: &UNUserNotificationCenter, response: &UNNotificationResponse, handler: &block2::DynBlock<dyn Fn()>) {
+            fn did_receive(
+                &self,
+                _center: &UNUserNotificationCenter,
+                response: &UNNotificationResponse,
+                handler: &block2::DynBlock<dyn Fn()>,
+            ) {
                 let id = response.notification().request().identifier().to_string();
                 let action = response.actionIdentifier();
                 // SAFETY: the framework's constant strings, there for as long as the framework is loaded.
-                let (default, dismiss) = unsafe { (UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier) };
+                let (default, dismiss) =
+                    unsafe { (UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier) };
                 if *action == *dismiss {
                     // (only sent for categories that ask for it: none do)
                 } else if *action == *default {
@@ -657,11 +744,14 @@ mod mac {
                 handler: &block2::DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
             ) {
                 // (one in quiet hours: only listed)
-                let quiet = passive_known() && notification.request().content().interruptionLevel() == UNNotificationInterruptionLevel::Passive;
+                let quiet = passive_known()
+                    && notification.request().content().interruptionLevel() == UNNotificationInterruptionLevel::Passive;
                 handler.call((if quiet {
                     UNNotificationPresentationOptions::List
                 } else {
-                    UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List | UNNotificationPresentationOptions::Sound
+                    UNNotificationPresentationOptions::Banner
+                        | UNNotificationPresentationOptions::List
+                        | UNNotificationPresentationOptions::Sound
                 },));
             }
         }
@@ -709,10 +799,18 @@ mod mac {
         let _ = DELEGATE.set(Retained::into_raw(delegate) as usize); // kept for good
         let done = RcBlock::new(|granted: Bool, err: *mut NSError| {
             // SAFETY: the framework passes null or a valid error for the duration of the call.
-            let why = unsafe { err.as_ref() }.map(|e| format!(" ({} {}: {})", e.domain(), e.code(), e.localizedDescription())).unwrap_or_default();
-            eprintln!("[spike] notifications: {}{why}", if granted.as_bool() { "allowed" } else { "not allowed (System Settings > Notifications)" });
+            let why = unsafe { err.as_ref() }
+                .map(|e| format!(" ({} {}: {})", e.domain(), e.code(), e.localizedDescription()))
+                .unwrap_or_default();
+            eprintln!(
+                "[spike] notifications: {}{why}",
+                if granted.as_bool() { "allowed" } else { "not allowed (System Settings > Notifications)" }
+            );
         });
-        center.requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &done);
+        center.requestAuthorizationWithOptions_completionHandler(
+            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+            &done,
+        );
         if cfg!(debug_assertions) {
             // what macOS has for the app: status 0 not asked, 1 denied, 2 allowed, 3 provisional; style 0 none, 1 banners, 2 alerts
             let seen = RcBlock::new(|s: NonNull<UNNotificationSettings>| {
@@ -720,7 +818,10 @@ mod mac {
                 let s = unsafe { s.as_ref() };
                 eprintln!(
                     "[spike] notification settings: status {}, style {}, alerts {}, centre {}, bundle {:?}",
-                    s.authorizationStatus().0, s.alertStyle().0, s.alertSetting().0, s.notificationCenterSetting().0,
+                    s.authorizationStatus().0,
+                    s.alertStyle().0,
+                    s.alertSetting().0,
+                    s.notificationCenterSetting().0,
                     NSBundle::mainBundle().bundleIdentifier().map(|b| b.to_string())
                 );
             });
@@ -747,7 +848,8 @@ mod mac {
         if let Some(c) = category(n.kind) {
             content.setCategoryIdentifier(&NSString::from_str(c));
         }
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(n.id), &content, None);
+        let request =
+            UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str(n.id), &content, None);
         let id = n.id.to_string();
         let done = RcBlock::new(move |err: *mut NSError| {
             if !err.is_null() {
@@ -822,7 +924,9 @@ mod linux {
                 .hint(notify_rust::Hint::DesktopEntry("Brevduva".into()))
                 .action("default", tr("Open"));
             match kind {
-                Kind::Reminder { .. } => note.icon("appointment-soon").hint(notify_rust::Hint::Category("x-brevduva.reminder".into())),
+                Kind::Reminder { .. } => {
+                    note.icon("appointment-soon").hint(notify_rust::Hint::Category("x-brevduva.reminder".into()))
+                }
                 _ => note.icon("mail-unread").hint(notify_rust::Hint::Category("email.arrived".into())),
             };
             for (action, label) in buttons(kind) {
@@ -903,7 +1007,11 @@ mod win {
     }
 
     fn app_id(app: &AppHandle) -> String {
-        if crate::bundled(app).is_some() { app.config().identifier.clone() } else { POWERSHELL.to_string() }
+        if crate::bundled(app).is_some() {
+            app.config().identifier.clone()
+        } else {
+            POWERSHELL.to_string()
+        }
     }
 
     pub fn show_note(n: &Note) {
@@ -1039,7 +1147,8 @@ mod tests {
     fn new_mail_is_announced_five_at_a_time() {
         let mail = |i: usize, quiet: bool| json!({ "id": format!("m{i}"), "from": format!("Sender {i}"), "subject": format!("Subject {i}"), "account": "Work", "quiet": quiet });
         let mut fresh: Vec<Value> = (0..7).map(|i| mail(i, i >= 5)).collect();
-        fresh[0] = json!({ "id": "m0", "from": "", "subject": "", "account": "Work", "folder": "Shared", "canArchive": true });
+        fresh[0] =
+            json!({ "id": "m0", "from": "", "subject": "", "account": "Work", "folder": "Shared", "canArchive": true });
         fresh.push(json!({ "from": "no id: left out" }));
         let n = news(&json!({ "new": fresh, "done": ["m9", "", 3] }));
         assert_eq!(n.announced, 7);
@@ -1047,9 +1156,19 @@ mod tests {
         assert_eq!(n.shown.len(), 5);
         assert_eq!(
             n.shown[0],
-            Shown { id: "m0".into(), title: "New mail".into(), subtitle: "Work \u{2013} Shared".into(), body: "(no subject)".into(), kind: Kind::Mail { archive: true }, quiet: false }
+            Shown {
+                id: "m0".into(),
+                title: "New mail".into(),
+                subtitle: "Work \u{2013} Shared".into(),
+                body: "(no subject)".into(),
+                kind: Kind::Mail { archive: true },
+                quiet: false
+            }
         );
-        assert_eq!((n.shown[4].title.as_str(), n.shown[4].body.as_str(), n.shown[4].kind), ("Sender 4", "Subject 4", Kind::Mail { archive: false }));
+        assert_eq!(
+            (n.shown[4].title.as_str(), n.shown[4].body.as_str(), n.shown[4].kind),
+            ("Sender 4", "Subject 4", Kind::Mail { archive: false })
+        );
         assert_eq!(n.more, Some(("2 more new messages".into(), true)));
         // one of the rest outside quiet hours: the summary makes itself heard
         let mut loud: Vec<Value> = (0..7).map(|i| mail(i, true)).collect();
@@ -1102,7 +1221,10 @@ mod tests {
     fn a_reminder_opens_its_event() {
         let r = json!({ "eventId": "ev1", "start": 1_700_000_000_000i64 });
         assert_eq!(reminder_event(&r, false), json!({ "event": "ev1", "start": "2023-11-14T22:13:20+00:00" }));
-        assert_eq!(reminder_event(&r, true), json!({ "event": "ev1", "start": "2023-11-14T22:13:20+00:00", "join": true }));
+        assert_eq!(
+            reminder_event(&r, true),
+            json!({ "event": "ev1", "start": "2023-11-14T22:13:20+00:00", "join": true })
+        );
     }
 
     /// The link key is read back from the data folder, so a toast from before a restart keeps working; a file that
@@ -1160,12 +1282,25 @@ mod tests {
     #[test]
     fn a_toast_for_new_mail() {
         let key = [3u8; 32];
-        let note = Note { id: "a&b", title: "Ann <ann@example.org>", subtitle: "Work", body: "\"Hi\" & 'bye'", kind: Kind::Mail { archive: true }, quiet: false };
+        let note = Note {
+            id: "a&b",
+            title: "Ann <ann@example.org>",
+            subtitle: "Work",
+            body: "\"Hi\" & 'bye'",
+            kind: Kind::Mail { archive: true },
+            quiet: false,
+        };
         let t = toast_xml(&note, &key);
         assert!(t.starts_with(r#"<toast activationType="protocol" launch="brevduva:message/a%26b">"#), "{t}");
-        assert!(t.contains("<text>Ann &lt;ann@example.org&gt;</text><text>&quot;Hi&quot; &amp; &apos;bye&apos;</text>"), "{t}");
+        assert!(
+            t.contains("<text>Ann &lt;ann@example.org&gt;</text><text>&quot;Hi&quot; &amp; &apos;bye&apos;</text>"),
+            "{t}"
+        );
         assert!(t.contains(r#"<text placement="attribution">Work</text>"#), "{t}");
-        assert!(t.contains(r#"<input id="reply" type="text""#) && t.contains(r#"arguments="brevduva:send/a%26b""#), "{t}");
+        assert!(
+            t.contains(r#"<input id="reply" type="text""#) && t.contains(r#"arguments="brevduva:send/a%26b""#),
+            "{t}"
+        );
         assert!(t.contains(&format!(r#"arguments="{}""#, xml(&link(&key, "archive", "a&b")))), "{t}");
         assert!(t.contains("?k="), "{t}");
         assert!(!t.contains("<audio"), "{t}");
@@ -1174,14 +1309,31 @@ mod tests {
     /// Windows: a summary opens only the window; quiet hours make no sound; no buttons, no actions.
     #[test]
     fn a_toast_for_a_summary_in_quiet_hours() {
-        let note = Note { id: "more-1", title: "New mail", subtitle: "", body: "3 more new messages", kind: Kind::Plain, quiet: true };
+        let note = Note {
+            id: "more-1",
+            title: "New mail",
+            subtitle: "",
+            body: "3 more new messages",
+            kind: Kind::Plain,
+            quiet: true,
+        };
         let t = toast_xml(&note, &[0u8; 32]);
         assert!(t.contains(r#"launch="brevduva:show""#), "{t}");
         assert!(!t.contains("<actions>") && !t.contains("attribution"), "{t}");
         assert!(t.ends_with(r#"<audio silent="true"/></toast>"#), "{t}");
-        let reminder = Note { id: "r-1-1", title: "Standup", subtitle: "", body: "in 5 min", kind: Kind::Reminder { join: false }, quiet: false };
+        let reminder = Note {
+            id: "r-1-1",
+            title: "Standup",
+            subtitle: "",
+            body: "in 5 min",
+            kind: Kind::Reminder { join: false },
+            quiet: false,
+        };
         let t = toast_xml(&reminder, &[0u8; 32]);
-        assert!(t.contains("<actions><action") && t.contains("brevduva:snooze/r-1-1?k=") && !t.contains("<input"), "{t}");
+        assert!(
+            t.contains("<actions><action") && t.contains("brevduva:snooze/r-1-1?k=") && !t.contains("<input"),
+            "{t}"
+        );
     }
 
     /// Windows: a toast's tag is at most 64 characters.
@@ -1196,7 +1348,10 @@ mod tests {
 
     #[test]
     fn a_linux_body_is_text_not_markup() {
-        assert_eq!(linux_body("<a href=\"https://x\">Pay</a> & <b>now</b>", ""), "&lt;a href=\"https://x\"&gt;Pay&lt;/a&gt; &amp; &lt;b&gt;now&lt;/b&gt;");
+        assert_eq!(
+            linux_body("<a href=\"https://x\">Pay</a> & <b>now</b>", ""),
+            "&lt;a href=\"https://x\"&gt;Pay&lt;/a&gt; &amp; &lt;b&gt;now&lt;/b&gt;"
+        );
         assert_eq!(linux_body("Hi", "Work <me>"), "Hi\nWork &lt;me&gt;");
     }
 }

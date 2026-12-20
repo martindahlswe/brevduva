@@ -33,8 +33,14 @@ impl Category {
 }
 
 /// The header fields the kind is told from (fetched with the rest of [`crate::headers::FIELDS`]).
-pub const FIELDS: &[&str] =
-    &["LIST-ID", "LIST-UNSUBSCRIBE", "PRECEDENCE", "AUTO-SUBMITTED", "RESENT-FROM", "X-MS-EXCHANGE-GENERATED-MESSAGE-SOURCE"];
+pub const FIELDS: &[&str] = &[
+    "LIST-ID",
+    "LIST-UNSUBSCRIBE",
+    "PRECEDENCE",
+    "AUTO-SUBMITTED",
+    "RESENT-FROM",
+    "X-MS-EXCHANGE-GENERATED-MESSAGE-SOURCE",
+];
 
 /// What the headers say, raw (unfolded) values or None when the header isn't there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -85,17 +91,24 @@ pub fn is_no_reply(addr: &str) -> bool {
     let Some((local, _)) = addr.trim().rsplit_once('@') else { return false };
     let local = local.to_ascii_lowercase();
     let base = local.split('+').next().unwrap_or("");
-    NO_REPLY.contains(&base) || base.starts_with("noreply") || base.starts_with("no-reply") || base.starts_with("donotreply") || base.starts_with("do-not-reply")
+    NO_REPLY.contains(&base)
+        || base.starts_with("noreply")
+        || base.starts_with("no-reply")
+        || base.starts_with("donotreply")
+        || base.starts_with("do-not-reply")
 }
 
 /// The kind of a message from its sender's address and its headers.
 pub fn classify(from_addr: &str, s: &Signals) -> Category {
     let present = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
     // a mailbox rule's forward: Exchange marks it auto-generated, though a person wrote it
-    let rule_forward = present(&s.resent_from) && s.exchange_source.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("mailbox rules agent"));
+    let rule_forward = present(&s.resent_from)
+        && s.exchange_source.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case("mailbox rules agent"));
     let auto = s.auto_submitted.as_deref().filter(|_| !rule_forward).map(|v| v.trim().to_ascii_lowercase());
     // "no" (or a value that starts with it, as "no; comment") means sent by a person
-    if auto.as_deref().is_some_and(|v| !v.is_empty() && v.split([';', ' ']).next() != Some("no")) || is_no_reply(from_addr) {
+    if auto.as_deref().is_some_and(|v| !v.is_empty() && v.split([';', ' ']).next() != Some("no"))
+        || is_no_reply(from_addr)
+    {
         return Category::Notification;
     }
     let precedence = s.precedence.as_deref().map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
@@ -121,7 +134,10 @@ mod tests {
         // Auto-Submitted: no is a person, as is a header left empty
         assert_eq!(classify("anna@example.test", &with(|s| s.auto_submitted = Some("no".into()))), Category::People);
         assert_eq!(classify("anna@example.test", &with(|s| s.list_id = Some("  ".into()))), Category::People);
-        assert_eq!(classify("anna@example.test", &with(|s| s.precedence = Some("first-class".into()))), Category::People);
+        assert_eq!(
+            classify("anna@example.test", &with(|s| s.precedence = Some("first-class".into()))),
+            Category::People
+        );
         // a name that only starts like a no-reply word is a person
         assert_eq!(classify("notifyme.anna@example.test", &Signals::default()), Category::People);
     }
@@ -129,23 +145,49 @@ mod tests {
     #[test]
     fn machines_are_notifications() {
         for auto in ["auto-generated", "auto-replied", "Auto-Notified; owner-email=\"x@y\""] {
-            assert_eq!(classify("anna@example.test", &with(|s| s.auto_submitted = Some(auto.into()))), Category::Notification, "{auto}");
+            assert_eq!(
+                classify("anna@example.test", &with(|s| s.auto_submitted = Some(auto.into()))),
+                Category::Notification,
+                "{auto}"
+            );
         }
-        for addr in ["noreply@shop.test", "no-reply@github.test", "DoNotReply@bank.test", "do-not-reply@x.test", "notifications@github.test",
-            "notification@x.test", "MAILER-DAEMON@mx.test", "postmaster@x.test", "noreply+abc@x.test", "noreply-billing@x.test"]
-        {
+        for addr in [
+            "noreply@shop.test",
+            "no-reply@github.test",
+            "DoNotReply@bank.test",
+            "do-not-reply@x.test",
+            "notifications@github.test",
+            "notification@x.test",
+            "MAILER-DAEMON@mx.test",
+            "postmaster@x.test",
+            "noreply+abc@x.test",
+            "noreply-billing@x.test",
+        ] {
             assert_eq!(classify(addr, &Signals::default()), Category::Notification, "{addr}");
         }
         // a notification wins over the list headers it often carries too
-        assert_eq!(classify("noreply@shop.test", &with(|s| s.list_unsubscribe = Some("<https://x.test/u>".into()))), Category::Notification);
+        assert_eq!(
+            classify("noreply@shop.test", &with(|s| s.list_unsubscribe = Some("<https://x.test/u>".into()))),
+            Category::Notification
+        );
     }
 
     #[test]
     fn lists_and_bulk_mail_are_newsletters() {
-        assert_eq!(classify("news@shop.test", &with(|s| s.list_unsubscribe = Some("<mailto:u@shop.test>".into()))), Category::Newsletter);
-        assert_eq!(classify("anna@example.test", &with(|s| s.list_id = Some("Rust users <users.rust.test>".into()))), Category::Newsletter);
+        assert_eq!(
+            classify("news@shop.test", &with(|s| s.list_unsubscribe = Some("<mailto:u@shop.test>".into()))),
+            Category::Newsletter
+        );
+        assert_eq!(
+            classify("anna@example.test", &with(|s| s.list_id = Some("Rust users <users.rust.test>".into()))),
+            Category::Newsletter
+        );
         for p in ["bulk", "List", " junk "] {
-            assert_eq!(classify("news@shop.test", &with(|s| s.precedence = Some(p.into()))), Category::Newsletter, "{p}");
+            assert_eq!(
+                classify("news@shop.test", &with(|s| s.precedence = Some(p.into()))),
+                Category::Newsletter,
+                "{p}"
+            );
         }
     }
 
@@ -160,11 +202,17 @@ mod tests {
             })
         };
         assert_eq!(classify("erik@other.example", &forwarded(&|_| {})), Category::People);
-        assert_eq!(classify("news@shop.test", &forwarded(&|s| s.list_id = Some("News <news.shop.test>".into()))), Category::Newsletter);
+        assert_eq!(
+            classify("news@shop.test", &forwarded(&|s| s.list_id = Some("News <news.shop.test>".into()))),
+            Category::Newsletter
+        );
         assert_eq!(classify("noreply@shop.test", &forwarded(&|_| {})), Category::Notification);
         // Exchange's own messages (no Resent-From), or another agent, stay notifications
         assert_eq!(classify("erik@other.example", &forwarded(&|s| s.resent_from = None)), Category::Notification);
-        assert_eq!(classify("erik@other.example", &forwarded(&|s| s.exchange_source = Some("Out of Office Agent".into()))), Category::Notification);
+        assert_eq!(
+            classify("erik@other.example", &forwarded(&|s| s.exchange_source = Some("Out of Office Agent".into()))),
+            Category::Notification
+        );
     }
 
     #[test]

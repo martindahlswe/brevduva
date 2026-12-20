@@ -28,7 +28,9 @@ pub(crate) fn mail(from: &str, subject: &str) -> Vec<u8> {
 /// folders are not known to the core yet (a first [`Core::sync_account`] lists them).
 pub(crate) async fn kit_with(caps: &[&str]) -> Kit {
     let imap = FakeImap::with_capabilities(caps).await;
-    for (path, role, uv) in [("Sent", "\\Sent", 2), ("Drafts", "\\Drafts", 3), ("Trash", "\\Trash", 4), ("Junk", "\\Junk", 5)] {
+    for (path, role, uv) in
+        [("Sent", "\\Sent", 2), ("Drafts", "\\Drafts", 3), ("Trash", "\\Trash", 4), ("Junk", "\\Junk", 5)]
+    {
         imap.add_folder(path, Some(role), uv);
     }
     let smtp = FakeSmtp::start().await;
@@ -59,7 +61,12 @@ impl Kit {
     /// The id of the mirrored folder at `path`.
     pub async fn folder(&self, path: &str) -> i64 {
         let path = path.to_string();
-        self.core.read(move |c| c.query_row("select id from folders where account_id = 'a' and path = ?1", [&path], |r| r.get(0))).await.unwrap()
+        self.core
+            .read(move |c| {
+                c.query_row("select id from folders where account_id = 'a' and path = ?1", [&path], |r| r.get(0))
+            })
+            .await
+            .unwrap()
     }
 
     /// The mirror of a folder: each message's UID, subject and flags, by UID.
@@ -68,7 +75,9 @@ impl Kit {
         self.core
             .read(move |c| {
                 c.prepare("select uid, coalesce(subject, ''), flags from messages where folder_id = ?1 order by uid")?
-                    .query_map([fid], |r| Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default())))?
+                    .query_map([fid], |r| {
+                        Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default()))
+                    })?
                     .collect()
             })
             .await
@@ -93,7 +102,10 @@ impl Kit {
     }
 
     /// Runs a closure on the database.
-    pub async fn with<R: Send + 'static>(&self, f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static) -> R {
+    pub async fn with<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<R> + Send + 'static,
+    ) -> R {
         self.core.read(f).await.unwrap()
     }
 }

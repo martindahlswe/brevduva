@@ -69,7 +69,11 @@ pub fn parse_headers(head: &str) -> Vec<Header> {
         if let Some(i) = line.find(':')
             && i > 0
         {
-            out.push(Header { name: js_trim(&line[..i]).to_string(), value: js_trim(&line[i + 1..]).to_string(), raw: line.to_string() });
+            out.push(Header {
+                name: js_trim(&line[..i]).to_string(),
+                value: js_trim(&line[i + 1..]).to_string(),
+                raw: line.to_string(),
+            });
         }
     }
     out
@@ -148,7 +152,8 @@ pub fn split_multipart(body: &[u8], boundary: &str) -> Vec<Vec<u8>> {
     let m = marker.as_bytes();
     let mut parts = Vec::new();
     let mut start: Option<usize> = None;
-    let next_line = |from: usize| text.get(from..).and_then(|t| t.iter().position(|&b| b == b'\n')).map(|i| from + i + 1);
+    let next_line =
+        |from: usize| text.get(from..).and_then(|t| t.iter().position(|&b| b == b'\n')).map(|i| from + i + 1);
     let mut line = Some(0);
     while let Some(pos) = line {
         // a delimiter: at the start of the body or after a line break, then optional "--", spaces or tabs, then a
@@ -171,7 +176,13 @@ pub fn split_multipart(body: &[u8], boundary: &str) -> Vec<Vec<u8>> {
             continue;
         }
         // the match includes the line break before it
-        let match_start = if pos == 0 { 0 } else if pos >= 2 && text[pos - 2] == b'\r' { pos - 2 } else { pos - 1 };
+        let match_start = if pos == 0 {
+            0
+        } else if pos >= 2 && text[pos - 2] == b'\r' {
+            pos - 2
+        } else {
+            pos - 1
+        };
         if let Some(s) = start
             && match_start >= s
         {
@@ -180,7 +191,13 @@ pub fn split_multipart(body: &[u8], boundary: &str) -> Vec<Vec<u8>> {
         if close {
             break;
         }
-        start = Some(if text.get(e..e + 2) == Some(b"\r\n") { e + 2 } else if text.get(e) == Some(&b'\n') { e + 1 } else { e });
+        start = Some(if text.get(e..e + 2) == Some(b"\r\n") {
+            e + 2
+        } else if text.get(e) == Some(&b'\n') {
+            e + 1
+        } else {
+            e
+        });
         line = next_line(e);
     }
     parts
@@ -252,7 +269,9 @@ pub fn assemble_signed(outer: &[Header], entity: &[u8], o: SignedPart<'_>) -> Ve
         o.protocol,
         o.micalg
     ));
-    out.extend(latin1_bytes(&format!("This is a cryptographically signed message in MIME format.{CRLF}{CRLF}--{b}{CRLF}")));
+    out.extend(latin1_bytes(&format!(
+        "This is a cryptographically signed message in MIME format.{CRLF}{CRLF}--{b}{CRLF}"
+    )));
     out.extend_from_slice(signed);
     out.extend(latin1_bytes(&format!(
         "{CRLF}--{b}{CRLF}Content-Type: {}; name=\"{}\"{CRLF}Content-Disposition: attachment; filename=\"{}\"{CRLF}{}{CRLF}{sig_part}{CRLF}--{b}--{CRLF}",
@@ -294,7 +313,8 @@ pub fn part_body(part: &[u8]) -> (Vec<Header>, Vec<u8>) {
     let headers = parse_headers(&head);
     let enc = header_value(&headers, "content-transfer-encoding").unwrap_or("7bit").to_lowercase();
     if enc == "base64" {
-        let clean: Vec<u8> = body.iter().copied().filter(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')).collect();
+        let clean: Vec<u8> =
+            body.iter().copied().filter(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')).collect();
         return (headers, node_base64(&clean));
     }
     if enc == "quoted-printable" {
@@ -331,7 +351,9 @@ pub fn node_base64(s: &[u8]) -> Vec<u8> {
     let end = s.iter().position(|c| *c == b'=').unwrap_or(s.len());
     let lenient = base64::engine::GeneralPurpose::new(
         &base64::alphabet::STANDARD,
-        base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true).with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
     );
     let mut t = s[..end].to_vec();
     // a lone character left over is dropped (6 bits make no byte)
@@ -374,7 +396,18 @@ mod tests {
         let (outer, entity) = entity_of(raw);
         assert_eq!(outer.len(), 2);
         assert_eq!(entity, b"Content-Type: text/plain\r\n\r\nHello\r\nWorld\r\n");
-        let signed = assemble_signed(&outer, &entity, SignedPart { protocol: "application/pgp-signature", micalg: "pgp-sha256", sig_type: "application/pgp-signature", sig_name: "signature.asc", signature: b"SIG\n", base64: false });
+        let signed = assemble_signed(
+            &outer,
+            &entity,
+            SignedPart {
+                protocol: "application/pgp-signature",
+                micalg: "pgp-sha256",
+                sig_type: "application/pgp-signature",
+                sig_name: "signature.asc",
+                signature: b"SIG\n",
+                base64: false,
+            },
+        );
         let (head, body) = split_message(&signed);
         let hs = parse_headers(&head);
         assert_eq!(secure_kind_of(header_value(&hs, "content-type")), Some("pgp-signed"));

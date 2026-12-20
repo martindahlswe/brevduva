@@ -31,7 +31,8 @@ pub fn booking_pages(base: &str, body: &[u8]) -> Option<Vec<Value>> {
             .as_array()?
             .iter()
             .filter_map(|c| {
-                let token = c["token"].as_str().filter(|t| !t.is_empty() && t.chars().all(|ch| ch.is_ascii_alphanumeric()))?;
+                let token =
+                    c["token"].as_str().filter(|t| !t.is_empty() && t.chars().all(|ch| ch.is_ascii_alphanumeric()))?;
                 Some(json!({
                     "name": c["name"].as_str().unwrap_or_default(),
                     "description": c["description"].as_str().unwrap_or_default(),
@@ -61,7 +62,8 @@ impl Core {
         let s = sharing::sharing(&c, &col.url).await.map_err(dav_refused)?;
         // what the server says now is kept, so the menu offers what it allows
         let (cid, bits) = (col.id.clone(), i64::from(s.can_share) | (i64::from(s.can_publish) << 1));
-        self.read(move |db| db.execute("update dav_collections set sharing = ?2 where id = ?1", params![cid, bits])).await?;
+        self.read(move |db| db.execute("update dav_collections set sharing = ?2 where id = ?1", params![cid, bits]))
+            .await?;
         let pages = s.public_url.as_deref().and_then(public_pages);
         Ok(json!({
             "canShare": s.can_share, "canPublish": s.can_publish, "sharees": s.sharees,
@@ -78,7 +80,9 @@ impl Core {
             return Err(refuse(Refusal::BadInput, "Choose someone to share with."));
         }
         let (col, c) = self.calendar_to_share(id).await?;
-        sharing::share(&c, &col.url, &href, body["write"] == true, body["remove"] == true).await.map_err(dav_refused)?;
+        sharing::share(&c, &col.url, &href, body["write"] == true, body["remove"] == true)
+            .await
+            .map_err(dav_refused)?;
         self.calendar_sharing(id).await
     }
 
@@ -109,7 +113,10 @@ impl Core {
         for conn in self.nc_conns().await? {
             let base = conn.link.base.trim_end_matches('/').to_string();
             let ask = Ask::new("GET").header("OCS-APIRequest", "true").header("accept", "application/json");
-            let Ok(a) = fetch(&conn.link, &format!("{base}/index.php/apps/calendar/v1/appointment_configs"), ask).await else { continue };
+            let Ok(a) = fetch(&conn.link, &format!("{base}/index.php/apps/calendar/v1/appointment_configs"), ask).await
+            else {
+                continue;
+            };
             if a.status != 200 {
                 continue;
             }

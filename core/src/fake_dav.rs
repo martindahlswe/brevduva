@@ -105,8 +105,10 @@ async fn serve(mut tcp: tokio::net::TcpStream, st: Arc<Mutex<DavState>>) {
     let head = String::from_utf8_lossy(&buf[..head_end]).into_owned();
     let mut lines = head.lines();
     let first: Vec<&str> = lines.next().unwrap_or_default().split(' ').collect();
-    let (method, path) = (first.first().copied().unwrap_or_default().to_string(), first.get(1).copied().unwrap_or_default().to_string());
-    let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string())).collect();
+    let (method, path) =
+        (first.first().copied().unwrap_or_default().to_string(), first.get(1).copied().unwrap_or_default().to_string());
+    let headers: Vec<(String, String)> =
+        lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string())).collect();
     let header = |k: &str| headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.clone());
     let len: usize = header("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     while buf.len() < head_end + len {
@@ -117,10 +119,14 @@ async fn serve(mut tcp: tokio::net::TcpStream, st: Arc<Mutex<DavState>>) {
         buf.extend_from_slice(&chunk[..n]);
     }
     let body = String::from_utf8_lossy(&buf[head_end..]).into_owned();
-    let (status, etag, out) = answer(&mut st.lock().unwrap(), &method, &path, header("if-match"), header("if-none-match"), &body);
+    let (status, etag, out) =
+        answer(&mut st.lock().unwrap(), &method, &path, header("if-match"), header("if-none-match"), &body);
     let etag = etag.map(|e| format!("ETag: {e}\r\n")).unwrap_or_default();
     let ctype = if status == 207 { "application/xml; charset=utf-8" } else { "text/vcard; charset=utf-8" };
-    let reply = format!("HTTP/1.1 {status} X\r\n{etag}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+    let reply = format!(
+        "HTTP/1.1 {status} X\r\n{etag}Content-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+        out.len()
+    );
     let _ = tcp.write_all(reply.as_bytes()).await;
 }
 
@@ -129,7 +135,10 @@ fn esc(s: &str) -> String {
 }
 
 fn response(href: &str, props: &str) -> String {
-    format!("<d:response><d:href>{}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>", esc(href))
+    format!(
+        "<d:response><d:href>{}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>",
+        esc(href)
+    )
 }
 
 fn multistatus(responses: &str) -> String {
@@ -142,7 +151,14 @@ fn card_data(path: &str, etag: &str, text: &str) -> String {
     response(path, &format!("<d:getetag>{}</d:getetag><card:address-data>{}</card:address-data>", esc(etag), esc(text)))
 }
 
-fn answer(s: &mut DavState, method: &str, path: &str, if_match: Option<String>, if_none: Option<String>, body: &str) -> (u16, Option<String>, String) {
+fn answer(
+    s: &mut DavState,
+    method: &str,
+    path: &str,
+    if_match: Option<String>,
+    if_none: Option<String>,
+    body: &str,
+) -> (u16, Option<String>, String) {
     let mut line = format!("{method} {path}");
     if let Some(e) = &if_match {
         line.push_str(&format!(" if-match={e}"));
@@ -155,7 +171,11 @@ fn answer(s: &mut DavState, method: &str, path: &str, if_match: Option<String>, 
         return (s.fail.remove(i).1, None, String::new());
     }
     let in_book = |s: &DavState, book: &str| -> Vec<(String, String, String)> {
-        s.cards.iter().filter(|(p, _)| p.starts_with(book) && p.len() > book.len()).map(|(p, (e, t))| (p.clone(), e.clone(), t.clone())).collect()
+        s.cards
+            .iter()
+            .filter(|(p, _)| p.starts_with(book) && p.len() > book.len())
+            .map(|(p, (e, t))| (p.clone(), e.clone(), t.clone()))
+            .collect()
     };
     let is_book = s.books.iter().any(|(b, _, _)| b == path);
     match method {
@@ -167,13 +187,22 @@ fn answer(s: &mut DavState, method: &str, path: &str, if_match: Option<String>, 
                 "<card:addressbook-home-set><d:href>/books/</d:href></card:addressbook-home-set><c:calendar-home-set><d:href>/cals/</d:href></c:calendar-home-set>",
             )),
         ),
-        "PROPFIND" if body.contains("current-user-principal") && !body.contains("resourcetype") => {
-            (207, None, multistatus(&response(path, "<d:current-user-principal><d:href>/principals/me/</d:href></d:current-user-principal>")))
-        }
+        "PROPFIND" if body.contains("current-user-principal") && !body.contains("resourcetype") => (
+            207,
+            None,
+            multistatus(&response(
+                path,
+                "<d:current-user-principal><d:href>/principals/me/</d:href></d:current-user-principal>",
+            )),
+        ),
         "PROPFIND" if path == "/books/" && body.contains("displayname") => {
             let mut all = response(path, "<d:resourcetype><d:collection/></d:resourcetype>");
             for (b, name, read_only) in &s.books {
-                let privileges = if *read_only { "<d:privilege><d:read/></d:privilege>" } else { "<d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege>" };
+                let privileges = if *read_only {
+                    "<d:privilege><d:read/></d:privilege>"
+                } else {
+                    "<d:privilege><d:read/></d:privilege><d:privilege><d:write/></d:privilege>"
+                };
                 all.push_str(&response(
                     b,
                     &format!("<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype><d:displayname>{}</d:displayname><d:current-user-privilege-set>{privileges}</d:current-user-privilege-set>", esc(name)),
@@ -181,8 +210,12 @@ fn answer(s: &mut DavState, method: &str, path: &str, if_match: Option<String>, 
             }
             (207, None, multistatus(&all))
         }
-        "PROPFIND" if body.contains("displayname") => (207, None, multistatus(&response(path, "<d:resourcetype><d:collection/></d:resourcetype>"))),
-        "PROPFIND" if is_book && body.contains("getctag") => (207, None, multistatus(&response(path, &format!("<cs:getctag>{}</cs:getctag>", s.version)))),
+        "PROPFIND" if body.contains("displayname") => {
+            (207, None, multistatus(&response(path, "<d:resourcetype><d:collection/></d:resourcetype>")))
+        }
+        "PROPFIND" if is_book && body.contains("getctag") => {
+            (207, None, multistatus(&response(path, &format!("<cs:getctag>{}</cs:getctag>", s.version))))
+        }
         "PROPFIND" if is_book && body.contains("getetag") => {
             let mut all = response(path, "<d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>");
             for (p, e, _) in in_book(s, path) {
@@ -195,21 +228,30 @@ fn answer(s: &mut DavState, method: &str, path: &str, if_match: Option<String>, 
                 return (501, None, String::new());
             }
             let mut all = String::new();
-            for href in body.split("<d:href>").skip(1).filter_map(|x| x.split_once("</d:href>")).map(|(h, _)| h.replace("&amp;", "&")) {
+            for href in body
+                .split("<d:href>")
+                .skip(1)
+                .filter_map(|x| x.split_once("</d:href>"))
+                .map(|(h, _)| h.replace("&amp;", "&"))
+            {
                 if let Some((e, t)) = s.cards.get(&href) {
                     all.push_str(&card_data(&href, e, t));
                 }
             }
             (207, None, multistatus(&all))
         }
-        "REPORT" if is_book => (207, None, multistatus(&in_book(s, path).iter().map(|(p, e, t)| card_data(p, e, t)).collect::<String>())),
+        "REPORT" if is_book => {
+            (207, None, multistatus(&in_book(s, path).iter().map(|(p, e, t)| card_data(p, e, t)).collect::<String>()))
+        }
         "GET" => match s.cards.get(path) {
             Some((e, t)) => (200, Some(e.clone()), t.clone()),
             None => (404, None, String::new()),
         },
         "PUT" => {
             let there = s.cards.get(path).map(|c| c.0.clone());
-            if (if_none.as_deref() == Some("*") && there.is_some()) || if_match.as_ref().is_some_and(|e| there.as_ref() != Some(e)) {
+            if (if_none.as_deref() == Some("*") && there.is_some())
+                || if_match.as_ref().is_some_and(|e| there.as_ref() != Some(e))
+            {
                 return (412, None, String::new());
             }
             s.version += 1;
@@ -240,8 +282,13 @@ pub(crate) async fn core_with_books(dav: &Dav) -> (tempfile::TempDir, Core, Vec<
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(dir.path(), [7; 32]).await.unwrap();
     let pw = core.secrets.seal("pw").unwrap();
-    let books: Vec<(String, String, String, bool)> =
-        dav.with(|s| s.books.iter().enumerate().map(|(i, (p, n, r))| (format!("00000000-0000-4000-8000-{:012}", i + 1), dav.url(p), n.clone(), *r)).collect());
+    let books: Vec<(String, String, String, bool)> = dav.with(|s| {
+        s.books
+            .iter()
+            .enumerate()
+            .map(|(i, (p, n, r))| (format!("00000000-0000-4000-8000-{:012}", i + 1), dav.url(p), n.clone(), *r))
+            .collect()
+    });
     let (base, ids, now) = (dav.base(), books.iter().map(|b| b.0.clone()).collect(), crate::store::now_ms());
     core.read(move |c| {
         c.execute(

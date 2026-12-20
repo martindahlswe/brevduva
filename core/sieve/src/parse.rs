@@ -118,7 +118,12 @@ fn tokens(s: &str) -> Option<Vec<Tok>> {
                         if line == "." {
                             break;
                         }
-                        lines.push(line.strip_prefix('.').filter(|_| line.starts_with("..")).map(str::to_string).unwrap_or(line));
+                        lines.push(
+                            line.strip_prefix('.')
+                                .filter(|_| line.starts_with(".."))
+                                .map(str::to_string)
+                                .unwrap_or(line),
+                        );
                     }
                     out.push(Tok::Str(lines.join("\n")));
                 } else {
@@ -362,14 +367,24 @@ fn condition(t: &Test) -> Option<Condition> {
         return Some(Condition { op: "not-contains".into(), ..inner });
     }
     if t.name == "size" {
-        let op = if tag(&t.args, "under") { "under" } else if tag(&t.args, "over") { "over" } else { return None };
+        let op = if tag(&t.args, "under") {
+            "under"
+        } else if tag(&t.args, "over") {
+            "over"
+        } else {
+            return None;
+        };
         let Some(Arg::Num(n, u)) = t.args.iter().find(|a| matches!(a, Arg::Num(..))) else { return None };
         let value = if *u == 'K' || *u == 'G' { format!("{n}{u}") } else { n.to_string() };
         return Some(Condition::new("size", op, &value));
     }
     let field = |h: &str| -> Condition {
         let l = h.to_ascii_lowercase();
-        if KNOWN.contains(&l.as_str()) { Condition::new(&l, "", "") } else { Condition { field: "header".into(), header: h.to_string(), ..Default::default() } }
+        if KNOWN.contains(&l.as_str()) {
+            Condition::new(&l, "", "")
+        } else {
+            Condition { field: "header".into(), header: h.to_string(), ..Default::default() }
+        }
     };
     // the message text is present: written as `true` (script.rs), the one test that is
     if t.name == "true" && t.args.is_empty() && t.tests.is_empty() {
@@ -491,7 +506,12 @@ pub fn parse_script(text: &str) -> Option<Config> {
         match (c.name.as_str(), &c.test, &c.block) {
             ("require", _, _) => {}
             ("vacation", _, _) => vacation(c, &mut cfg.vacation)?,
-            ("if", Some(t), Some(block)) if block.len() == 1 && block[0].name == "vacation" && t.name == "allof" && t.tests.iter().all(|x| x.name == "currentdate") => {
+            ("if", Some(t), Some(block))
+                if block.len() == 1
+                    && block[0].name == "vacation"
+                    && t.name == "allof"
+                    && t.tests.iter().all(|x| x.name == "currentdate") =>
+            {
                 vacation(&block[0], &mut cfg.vacation)?;
                 for d in &t.tests {
                     let s = strings(&d.args, &["zone", "comparator", "value"]);

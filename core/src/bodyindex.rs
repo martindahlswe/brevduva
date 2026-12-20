@@ -56,7 +56,8 @@ pub struct IndexStatus {
 impl Core {
     pub(crate) fn forget_index_counts(&self, account_id: &str) {
         self.index.counted.lock().unwrap_or_else(|p| p.into_inner()).remove(account_id);
-        *self.index.generation.lock().unwrap_or_else(|p| p.into_inner()).entry(account_id.to_string()).or_default() += 1;
+        *self.index.generation.lock().unwrap_or_else(|p| p.into_inner()).entry(account_id.to_string()).or_default() +=
+            1;
     }
 
     /// How much of an account is indexed: (total, indexed).
@@ -82,14 +83,21 @@ impl Core {
             })
             .await?;
         if self.index.generation.lock().unwrap_or_else(|p| p.into_inner()).get(account_id).copied() == generation {
-            self.index.counted.lock().unwrap_or_else(|p| p.into_inner()).insert(account_id.to_string(), (Instant::now(), total, indexed));
+            self.index
+                .counted
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(account_id.to_string(), (Instant::now(), total, indexed));
         }
         Ok((total, indexed))
     }
 
     async fn index_enabled(&self, account_id: &str) -> Result<Option<bool>, Error> {
         let id = account_id.to_string();
-        self.read(move |c| c.query_row("select index_bodies from accounts where id = ?1", [&id], |r| r.get::<_, bool>(0)).optional()).await
+        self.read(move |c| {
+            c.query_row("select index_bodies from accounts where id = ?1", [&id], |r| r.get::<_, bool>(0)).optional()
+        })
+        .await
     }
 
     /// The index part of a search answer.
@@ -126,7 +134,9 @@ impl Core {
             }
         };
         let id = account_id.to_string();
-        let changed = self.read(move |c| c.execute("update accounts set index_bodies = ?2 where id = ?1", params![id, enabled])).await?;
+        let changed = self
+            .read(move |c| c.execute("update accounts set index_bodies = ?2 where id = ?1", params![id, enabled]))
+            .await?;
         if changed == 0 {
             return Err(Error::Refused(Refusal::NotFound, "Account not found".into()));
         }
@@ -234,8 +244,10 @@ impl Core {
                                    and not exists (select 1 from message_text t where t.rowid = m.id)
                                  order by m.date desc, m.id desc limit ?4",
                             )?;
-                            q.query_map(params![fid, cursor.map(|c| c.0), cursor.map(|c| c.1), BATCH], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                                .collect()
+                            q.query_map(params![fid, cursor.map(|c| c.0), cursor.map(|c| c.1), BATCH], |r| {
+                                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                            })?
+                            .collect()
                         })
                         .await?;
                     let Some(last) = rows.last() else { break };
@@ -255,11 +267,14 @@ impl Core {
                         };
                         for part in fetch_groups(&small) {
                             let uids: Vec<u32> = part.iter().map(|r| r.1).collect();
-                            let mut got: HashMap<u32, Vec<u8>> = s.fetch_raws(&uids).await.map_err(crate::sync::refused)?.into_iter().collect();
+                            let mut got: HashMap<u32, Vec<u8>> =
+                                s.fetch_raws(&uids).await.map_err(crate::sync::refused)?.into_iter().collect();
                             for r in part {
                                 // gone from the server since the last sync, too big after all, or unreadable: done, with nothing
                                 let text = match got.remove(&r.1) {
-                                    Some(raw) if raw.len() as i64 <= MAX_FETCH_BYTES => crate::blocking(move || text_of(&raw)).await?,
+                                    Some(raw) if raw.len() as i64 <= MAX_FETCH_BYTES => {
+                                        crate::blocking(move || text_of(&raw)).await?
+                                    }
                                     _ => String::new(),
                                 };
                                 self.put_text(r.0, text).await?;
@@ -303,7 +318,8 @@ fn fetch_groups<'a>(rows: &[&'a (i64, u32, i64, i64)]) -> Vec<Vec<&'a (i64, u32,
 fn text_of(raw: &[u8]) -> String {
     let b = body::parse(raw);
     let text = b.text.trim();
-    let text = if text.is_empty() { b.html.as_deref().map(body::html_to_text).unwrap_or_default() } else { text.to_string() };
+    let text =
+        if text.is_empty() { b.html.as_deref().map(body::html_to_text).unwrap_or_default() } else { text.to_string() };
     let names: Vec<&str> = b
         .attachments
         .iter()
@@ -328,7 +344,14 @@ mod tests {
         assert!(groups.iter().all(|g| g.iter().map(|r| r.2).sum::<i64>() <= MAX_FETCH_BATCH_BYTES || g.len() == 1));
         assert_eq!(groups.concat().iter().map(|r| r.0).collect::<Vec<_>>(), (0..50).collect::<Vec<_>>());
         // small ones go together; one bigger than the limit still goes, on its own
-        let rows = [(1, 1, 10 * MB, 0), (2, 2, 10 * MB, 0), (3, 3, 10 * MB, 0), (4, 4, 40 * MB, 0), (5, 5, 1000, 0), (6, 6, -1, 0)];
+        let rows = [
+            (1, 1, 10 * MB, 0),
+            (2, 2, 10 * MB, 0),
+            (3, 3, 10 * MB, 0),
+            (4, 4, 40 * MB, 0),
+            (5, 5, 1000, 0),
+            (6, 6, -1, 0),
+        ];
         let refs: Vec<&(i64, u32, i64, i64)> = rows.iter().collect();
         let ids: Vec<Vec<i64>> = fetch_groups(&refs).iter().map(|g| g.iter().map(|r| r.0).collect()).collect();
         assert_eq!(ids, vec![vec![1, 2], vec![3], vec![4], vec![5, 6]]);

@@ -13,7 +13,8 @@ use crate::{Core, Error, Refusal, store};
 
 pub(crate) use crate::messages::LABEL_PREFIX;
 
-const COLORS: [&str; 9] = ["#e11d48", "#ea580c", "#ca8a04", "#16a34a", "#0d9488", "#2563eb", "#7c3aed", "#c026d3", "#64748b"];
+const COLORS: [&str; 9] =
+    ["#e11d48", "#ea580c", "#ca8a04", "#16a34a", "#0d9488", "#2563eb", "#7c3aed", "#c026d3", "#64748b"];
 
 fn label_json(r: &rusqlite::Row) -> rusqlite::Result<Value> {
     Ok(json!({ "slug": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "color": r.get::<_, String>(2)? }))
@@ -44,8 +45,13 @@ fn label_input(input: &Value, name_required: bool) -> Result<(Option<String>, Op
 impl Core {
     pub async fn labels(&self, account_id: &str) -> Result<Value, Error> {
         let a = account_id.to_string();
-        let rows: Vec<Value> =
-            self.read(move |c| c.prepare("select slug, name, color from labels where account_id = ?1 order by name collate text")?.query_map([a], label_json)?.collect()).await?;
+        let rows: Vec<Value> = self
+            .read(move |c| {
+                c.prepare("select slug, name, color from labels where account_id = ?1 order by name collate text")?
+                    .query_map([a], label_json)?
+                    .collect()
+            })
+            .await?;
         Ok(Value::Array(rows))
     }
 
@@ -111,9 +117,13 @@ impl Core {
         let text = |i: &mut In, k: &str, max: usize| {
             let v = i.string(k).map(|v| v.trim().to_string());
             match &v {
-                None if i.issues.iter().all(|x| x.path.first().map(String::as_str) != Some(k)) => i.issue(&[k], "Required"),
+                None if i.issues.iter().all(|x| x.path.first().map(String::as_str) != Some(k)) => {
+                    i.issue(&[k], "Required")
+                }
                 Some(v) if v.is_empty() => i.issue(&[k], "String must contain at least 1 character(s)"),
-                Some(v) if v.chars().count() > max => i.issue(&[k], &format!("String must contain at most {max} character(s)")),
+                Some(v) if v.chars().count() > max => {
+                    i.issue(&[k], &format!("String must contain at most {max} character(s)"))
+                }
                 _ => {}
             }
             v.unwrap_or_default()
@@ -139,13 +149,15 @@ impl Core {
             return Err(Error::Refused(Refusal::NotFound, "Not found".into()));
         }
         let (a, id) = (account_id.to_string(), id.parse::<i64>().unwrap_or(-1));
-        self.read(move |c| c.execute("delete from saved_searches where account_id = ?1 and id = ?2", params![a, id])).await?;
+        self.read(move |c| c.execute("delete from saved_searches where account_id = ?1 and id = ?2", params![a, id]))
+            .await?;
         Ok(())
     }
 
     async fn account_known(&self, id: &str) -> Result<(), Error> {
         let a = id.to_string();
-        let n: i64 = self.read(move |c| c.query_row("select count(*) from accounts where id = ?1", [a], |r| r.get(0))).await?;
+        let n: i64 =
+            self.read(move |c| c.query_row("select count(*) from accounts where id = ?1", [a], |r| r.get(0))).await?;
         if n == 0 {
             return Err(Error::Refused(Refusal::NotFound, "Account not found".into()));
         }
@@ -154,14 +166,28 @@ impl Core {
 
     /// `GET /api/unified/messages`: the Inbox of every account in one list, newest first (or oldest, `sort=date_asc`).
     /// `category` keeps one of the split inbox's tabs (screener.rs).
-    pub async fn unified(&self, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>, category: Option<&str>) -> Result<Value, Error> {
+    pub async fn unified(
+        &self,
+        limit: Option<&str>,
+        cursor: Option<&str>,
+        filter: Option<&str>,
+        sort: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<Value, Error> {
         self.listing("f.special_use = '\\Inbox'", limit, cursor, filter, sort, category).await
     }
 
     /// `GET /api/unified/messages?scope=starred|unread`: the smart folders, every account's starred (or unread) mail
     /// in one list, newest first. Trash and Junk are left out, and for unread also Sent and Drafts; only your own
     /// folders (not those shared with you).
-    pub async fn smart_folder(&self, scope: &str, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>) -> Result<Value, Error> {
+    pub async fn smart_folder(
+        &self,
+        scope: &str,
+        limit: Option<&str>,
+        cursor: Option<&str>,
+        filter: Option<&str>,
+        sort: Option<&str>,
+    ) -> Result<Value, Error> {
         let Some(sql) = smart_sql(scope) else { return Err(Error::Refused(Refusal::NotFound, "No such list".into())) };
         self.listing(sql, limit, cursor, filter, sort, None).await
     }
@@ -171,7 +197,14 @@ impl Core {
         let (starred, unread) = self
             .read(|c| {
                 let n = |scope: &str| -> rusqlite::Result<i64> {
-                    c.query_row(&format!("select count(*) from messages m join folders f on f.id = m.folder_id where {}", smart_sql(scope).unwrap_or("0")), [], |r| r.get(0))
+                    c.query_row(
+                        &format!(
+                            "select count(*) from messages m join folders f on f.id = m.folder_id where {}",
+                            smart_sql(scope).unwrap_or("0")
+                        ),
+                        [],
+                        |r| r.get(0),
+                    )
                 };
                 Ok((n("starred")?, n("unread")?))
             })
@@ -180,7 +213,15 @@ impl Core {
     }
 
     /// One list from the messages of several folders (`place`, on `m` and `f`), newest first.
-    async fn listing(&self, place: &str, limit: Option<&str>, cursor: Option<&str>, filter: Option<&str>, sort: Option<&str>, category: Option<&str>) -> Result<Value, Error> {
+    async fn listing(
+        &self,
+        place: &str,
+        limit: Option<&str>,
+        cursor: Option<&str>,
+        filter: Option<&str>,
+        sort: Option<&str>,
+        category: Option<&str>,
+    ) -> Result<Value, Error> {
         let place = place.to_string();
         let limit = limit.and_then(|l| l.parse::<f64>().ok()).map_or(50, |l| l as i64).min(300);
         let asc = sort == Some("date_asc");
@@ -197,7 +238,11 @@ impl Core {
         // a cursor that can't be read starts from the top
         let cur: Option<(i64, i64)> = cursor.and_then(|c| serde_json::from_str::<Value>(c).ok()).and_then(|j| {
             let v = chrono::DateTime::parse_from_rfc3339(j.get("v")?.as_str()?).ok()?.timestamp_millis();
-            let id = j.get("id").and_then(|i| i.as_str().map(str::to_string).or_else(|| i.as_i64().map(|n| n.to_string())))?.parse().ok()?;
+            let id = j
+                .get("id")
+                .and_then(|i| i.as_str().map(str::to_string).or_else(|| i.as_i64().map(|n| n.to_string())))?
+                .parse()
+                .ok()?;
             Some((v, id))
         });
         let (dir, op) = if asc { ("asc", ">") } else { ("desc", "<") };
@@ -251,7 +296,9 @@ impl Core {
 /// mail already in another folder, so they are left out, as for VIPs.
 fn smart_sql(scope: &str) -> Option<&'static str> {
     Some(match scope {
-        "starred" => "m.flagged and coalesce(f.namespace, 'personal') = 'personal' and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\All', '\\Flagged')",
+        "starred" => {
+            "m.flagged and coalesce(f.namespace, 'personal') = 'personal' and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\All', '\\Flagged')"
+        }
         "unread" => {
             "not m.seen and coalesce(f.namespace, 'personal') = 'personal'
                and coalesce(f.special_use, '') not in ('\\Trash', '\\Junk', '\\Sent', '\\Drafts', '\\All', '\\Flagged')"
@@ -283,7 +330,12 @@ mod tests {
             (muted, other)
         });
         let list = core.unified(None, None, None, None, None).await.unwrap();
-        let flags: Vec<(String, bool)> = list["items"].as_array().unwrap().iter().map(|i| (i["id"].as_str().unwrap().to_string(), i["muted"].as_bool().unwrap_or(false))).collect();
+        let flags: Vec<(String, bool)> = list["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| (i["id"].as_str().unwrap().to_string(), i["muted"].as_bool().unwrap_or(false)))
+            .collect();
         assert_eq!(flags, vec![(other.to_string(), false), (muted.to_string(), true)]);
     }
 
@@ -316,17 +368,30 @@ mod tests {
             c.execute("update messages set seen = 0 where folder_id in (5, 6)", []).unwrap();
             [read_starred, unread, unread_starred]
         });
-        let ids_of = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap().parse::<i64>().unwrap()).collect::<Vec<_>>();
+        let ids_of = |v: &Value| {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"].as_str().unwrap().parse::<i64>().unwrap())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(ids_of(&core.smart_folder("starred", None, None, None, None).await.unwrap()), vec![ids[2], ids[0]]);
         assert_eq!(ids_of(&core.smart_folder("unread", None, None, None, None).await.unwrap()), vec![ids[2], ids[1]]);
         // with the list's own filters, and a page at a time
-        assert_eq!(ids_of(&core.smart_folder("starred", None, None, Some("unread"), None).await.unwrap()), vec![ids[2]]);
+        assert_eq!(
+            ids_of(&core.smart_folder("starred", None, None, Some("unread"), None).await.unwrap()),
+            vec![ids[2]]
+        );
         let first = core.smart_folder("unread", Some("1"), None, None, None).await.unwrap();
         assert_eq!(ids_of(&first), vec![ids[2]]);
         let next = core.smart_folder("unread", Some("1"), Some(&first["next"].to_string()), None, None).await.unwrap();
         assert_eq!(ids_of(&next), vec![ids[1]]);
         assert_eq!(core.smart_counts().await.unwrap(), json!({ "starred": 2, "unread": 2 }));
         assert!(core.smart_folder("drafts", None, None, None, None).await.is_err());
-        assert_eq!(core.smart_folder("starred", None, None, None, None).await.unwrap()["items"][0]["accountName"], "Work");
+        assert_eq!(
+            core.smart_folder("starred", None, None, None, None).await.unwrap()["items"][0]["accountName"],
+            "Work"
+        );
     }
 }

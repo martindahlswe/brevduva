@@ -65,7 +65,11 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
 
 /// The trusted certificates in `text`, then the ones written there with the distrusted label.
 fn found_in(text: &str) -> Vec<Found> {
-    pems(text).into_iter().map(|p| (p, false)).chain(labelled(text, DISTRUSTED).into_iter().map(|p| (p, true))).collect()
+    pems(text)
+        .into_iter()
+        .map(|p| (p, false))
+        .chain(labelled(text, DISTRUSTED).into_iter().map(|p| (p, true)))
+        .collect()
 }
 
 #[cfg(target_os = "macos")]
@@ -129,7 +133,14 @@ fn read() -> Option<Vec<Found>> {
     }
     let arg = format!("sql:{}", db.display());
     // certutil comes with libnss3-tools, which many desktops don't install: then the database itself, as 0.12 did
-    if Command::new("certutil").arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+    if Command::new("certutil")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
         return Some(nss_direct(&db.join("cert9.db")));
     }
     let list = run("certutil", &["-L", "-d", &arg])?;
@@ -167,7 +178,9 @@ fn nss_direct(file: &Path) -> Vec<Found> {
     let mut trust: std::collections::HashMap<Vec<u8>, bool> = std::collections::HashMap::new();
     let sql = format!("select a0, {CKA_CERT_SHA1_HASH}, {CKA_TRUST_EMAIL_PROTECTION} from nssPublic");
     let Ok(mut q) = db.prepare(&sql) else { return Vec::new() };
-    let rows = q.query_map([], |r| Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?)));
+    let rows = q.query_map([], |r| {
+        Ok((r.get::<_, Option<Vec<u8>>>(0)?, r.get::<_, Option<Vec<u8>>>(1)?, r.get::<_, Option<Vec<u8>>>(2)?))
+    });
     let Ok(rows) = rows else { return Vec::new() };
     for (class, sha1, email) in rows.flatten() {
         let (Some(class), Some(sha1), Some(email)) = (class, sha1, email) else { continue };
@@ -215,7 +228,12 @@ fn sync_from(file: &Path, read: impl FnOnce() -> Option<Vec<Found>>) -> Option<u
     for (c, distrusted) in found {
         let c = c.trim();
         // a certificate distrusted anywhere is written as such, whatever else says
-        let c = if distrusted { c.replace("BEGIN CERTIFICATE", &format!("BEGIN {DISTRUSTED}")).replace("END CERTIFICATE", &format!("END {DISTRUSTED}")) } else { c.to_string() };
+        let c = if distrusted {
+            c.replace("BEGIN CERTIFICATE", &format!("BEGIN {DISTRUSTED}"))
+                .replace("END CERTIFICATE", &format!("END {DISTRUSTED}"))
+        } else {
+            c.to_string()
+        };
         if !certs.contains(&c) {
             certs.push(c);
         }
@@ -245,7 +263,13 @@ mod tests {
     #[test]
     fn finds_each_certificate() {
         let t = "junk\n-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----\nx\n-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----";
-        assert_eq!(pems(t), vec!["-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----", "-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----"]);
+        assert_eq!(
+            pems(t),
+            vec![
+                "-----BEGIN CERTIFICATE-----\nAAA\n-----END CERTIFICATE-----",
+                "-----BEGIN CERTIFICATE-----\nBBB\n-----END CERTIFICATE-----"
+            ]
+        );
         assert!(pems("-----BEGIN CERTIFICATE-----\nno end").is_empty());
     }
 
@@ -302,7 +326,13 @@ mod tests {
         // object; a key (class 3); and a certificate row whose value isn't DER
         let cert = |n: u8| -> Vec<u8> { std::iter::once(0x30).chain((1..100u8).map(|i| i.wrapping_mul(n))).collect() };
         let (trusted, distrusted, kept) = (cert(7), cert(11), cert(13));
-        for (class, value) in [(vec![0u8, 0, 0, 1], trusted.clone()), (vec![0, 0, 0, 1], distrusted.clone()), (vec![0, 0, 0, 1], kept.clone()), (vec![0, 0, 0, 3], trusted.clone()), (vec![0, 0, 0, 1], vec![1, 2, 3])] {
+        for (class, value) in [
+            (vec![0u8, 0, 0, 1], trusted.clone()),
+            (vec![0, 0, 0, 1], distrusted.clone()),
+            (vec![0, 0, 0, 1], kept.clone()),
+            (vec![0, 0, 0, 3], trusted.clone()),
+            (vec![0, 0, 0, 1], vec![1, 2, 3]),
+        ] {
             db.execute("insert into nssPublic (a0, a11) values (?1, ?2)", (class, value)).unwrap();
         }
         let sha1 = |d: &[u8]| brevduva_core::secure::x509::Hash::Sha1.digest(d);

@@ -145,7 +145,8 @@ impl<S: AsyncRead + Unpin> AsyncRead for Deflate<S> {
             if me.used < me.input.len() || me.more {
                 let room = buf.initialize_unfilled();
                 let (before_in, before_out) = (me.decompress.total_in(), me.decompress.total_out());
-                let status = me.decompress.decompress(&me.input[me.used..], room, FlushDecompress::None).map_err(corrupt)?;
+                let status =
+                    me.decompress.decompress(&me.input[me.used..], room, FlushDecompress::None).map_err(corrupt)?;
                 let taken = (me.decompress.total_in() - before_in) as usize;
                 let given = (me.decompress.total_out() - before_out) as usize;
                 me.more = given == room.len();
@@ -255,7 +256,14 @@ pub struct Wire {
 
 impl Wire {
     pub fn new(conn: Conn) -> Wire {
-        Wire { conn: Some(conn), waiting: Vec::new(), unflushed: false, chunk: vec![0; CHUNK], held: Vec::new(), line_by_line: false }
+        Wire {
+            conn: Some(conn),
+            waiting: Vec::new(),
+            unflushed: false,
+            chunk: vec![0; CHUNK],
+            held: Vec::new(),
+            line_by_line: false,
+        }
     }
 
     fn conn(&mut self) -> &mut Conn {
@@ -391,7 +399,10 @@ mod tests {
             a.write_all(line.as_bytes()).await.unwrap();
             let mut got = vec![0; line.len()];
             // no flush called: the write alone must have made it readable
-            tokio::time::timeout(std::time::Duration::from_secs(2), b.read_exact(&mut got)).await.expect("not stalled").unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), b.read_exact(&mut got))
+                .await
+                .expect("not stalled")
+                .unwrap();
             assert_eq!(got, line.as_bytes());
         }
         // a large message (over 1 MB, both well and badly compressible) arrives whole, read in small pieces
@@ -439,8 +450,15 @@ mod tests {
             let Ok(at) = std::env::var(var) else { continue };
             ran += 1;
             let mut parts = at.splitn(3, ':');
-            let (host, port, user) = (parts.next().unwrap(), parts.next().unwrap().parse().unwrap(), parts.next().unwrap());
-            let server = Server { host: host.into(), port, security: Security::None, username: user.into(), password: "test".into() };
+            let (host, port, user) =
+                (parts.next().unwrap(), parts.next().unwrap().parse().unwrap(), parts.next().unwrap());
+            let server = Server {
+                host: host.into(),
+                port,
+                security: Security::None,
+                username: user.into(),
+                password: "test".into(),
+            };
 
             let mut s = crate::imap::Session::open(&server).await.expect("signed in");
             assert_eq!(s.compressed(), compressed, "{var}: {:?}", s.capabilities);
@@ -489,12 +507,18 @@ mod tests {
             let mut n = Notifier::open(&server).await.unwrap().expect("NOTIFY");
             let stop = tokio::sync::Notify::new();
             // a quiet wait: IDLE, nothing, DONE, the OK (no stall in either direction)
-            let w = tokio::time::timeout(Duration::from_secs(10), n.wait(Duration::from_millis(700), &stop)).await.expect("not stalled").unwrap();
+            let w = tokio::time::timeout(Duration::from_secs(10), n.wait(Duration::from_millis(700), &stop))
+                .await
+                .expect("not stalled")
+                .unwrap();
             assert!(matches!(w, Waited::Quiet), "{var}: {w:?}");
             // a change heard while waiting
             let add = async {
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                s.append("INBOX", &[], b"From: a@example.test\r\nSubject: notify check\r\n\r\nhello\r\n").await.unwrap().expect("UIDPLUS")
+                s.append("INBOX", &[], b"From: a@example.test\r\nSubject: notify check\r\n\r\nhello\r\n")
+                    .await
+                    .unwrap()
+                    .expect("UIDPLUS")
             };
             let (w, small) = tokio::join!(n.wait(Duration::from_secs(10), &stop), add);
             let w = w.unwrap();
@@ -506,7 +530,10 @@ mod tests {
             let add = async {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 sent.set(Some(std::time::Instant::now()));
-                s.append("INBOX", &[], b"From: a@example.test\r\nSubject: notify again\r\n\r\nhello\r\n").await.unwrap().expect("UIDPLUS")
+                s.append("INBOX", &[], b"From: a@example.test\r\nSubject: notify again\r\n\r\nhello\r\n")
+                    .await
+                    .unwrap()
+                    .expect("UIDPLUS")
             };
             let (w, again) = tokio::join!(n.wait(Duration::from_secs(10), &stop), add);
             let took = sent.get().expect("sent").elapsed();

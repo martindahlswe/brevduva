@@ -82,9 +82,18 @@ pub async fn list(l: &Link, path: &str) -> Result<Vec<FileItem>, NcError> {
 
 /// Writes a file into a folder without replacing anything: "report.pdf" becomes "report (1).pdf" if it exists. Returns
 /// where it went.
-pub async fn put(l: &Link, folder: &str, filename: &str, content: &[u8], content_type: &str) -> Result<String, NcError> {
+pub async fn put(
+    l: &Link,
+    folder: &str,
+    filename: &str,
+    content: &[u8],
+    content_type: &str,
+) -> Result<String, NcError> {
     let segs = clean_path(folder)?;
-    let safe: String = filename.chars().map(|c| if c == '\\' || c == '/' || ('\u{0}'..='\u{1f}').contains(&c) { '_' } else { c }).collect();
+    let safe: String = filename
+        .chars()
+        .map(|c| if c == '\\' || c == '/' || ('\u{0}'..='\u{1f}').contains(&c) { '_' } else { c })
+        .collect();
     let safe = trim_js(&safe);
     let safe = if safe.is_empty() { "attachment".to_string() } else { safe };
     let (stem, ext) = match safe.rfind('.') {
@@ -96,7 +105,8 @@ pub async fn put(l: &Link, folder: &str, filename: &str, content: &[u8], content
         let name = if n == 0 { safe.clone() } else { format!("{stem} ({n}){ext}") };
         let mut at = segs.clone();
         at.push(name);
-        let ask = Ask::new("PUT").header("content-type", content_type).header("if-none-match", "*").body(content.to_vec());
+        let ask =
+            Ask::new("PUT").header("content-type", content_type).header("if-none-match", "*").body(content.to_vec());
         let r = fetch(l, &url_for(l, &at), ask).await?;
         if r.status == 412 {
             continue; // taken: try the next name

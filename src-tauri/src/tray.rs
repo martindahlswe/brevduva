@@ -60,7 +60,9 @@ impl Service {
     /// A route's JSON (GET, or POST with no body).
     pub async fn json(&self, post: bool, path: &str) -> Option<Value> {
         match self {
-            Service::Core(a) => a.json(if post { tauri::http::Method::POST } else { tauri::http::Method::GET }, path).await,
+            Service::Core(a) => {
+                a.json(if post { tauri::http::Method::POST } else { tauri::http::Method::GET }, path).await
+            }
         }
     }
 
@@ -207,7 +209,11 @@ fn icon_file(unread: u64, mac: bool, linux: bool) -> String {
     }
     // Linux trays take the picture at its size: the sharper one, which they scale to the panel
     let name = menubar::count_name(unread).map(|n| format!("tray-{n}")).unwrap_or_else(|| "tray".into());
-    if linux { format!("{name}@2x.png") } else { format!("{name}.png") }
+    if linux {
+        format!("{name}@2x.png")
+    } else {
+        format!("{name}.png")
+    }
 }
 
 /// Windows: the taskbar overlay's picture for `unread` (None: no overlay).
@@ -218,7 +224,11 @@ fn overlay_file(unread: u64) -> Option<String> {
 
 /// What a Mac shows next to the icon: the title after a space, or nothing.
 fn mac_title(title: &str) -> String {
-    if title.is_empty() { String::new() } else { format!(" {title}") }
+    if title.is_empty() {
+        String::new()
+    } else {
+        format!(" {title}")
+    }
 }
 
 /// How long until the view is drawn again for a change at `at` (ms): a little after it, and at least every six hours.
@@ -253,7 +263,12 @@ pub fn draw(app: &AppHandle) {
                     let built = builder
                         .on_tray_icon_event(|icon, event| {
                             // Windows and Linux: a click opens the window, the menu is on the right button
-                            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                            if let TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } = event
+                            {
                                 if !cfg!(target_os = "macos") {
                                     crate::show(icon.app_handle());
                                 }
@@ -274,12 +289,24 @@ pub fn draw(app: &AppHandle) {
                 let _ = icon.set_icon(image(v.unread));
             }
             if cfg!(debug_assertions) {
-                let lines: Vec<String> = v.lines.iter().map(|l| match l {
-                    Line::Separator => "---".into(),
-                    Line::Item { label, .. } => label.clone(),
-                }).collect();
-                eprintln!("[spike] tray: title {:?}, tooltip {:?}, at {:?}", v.title, v.tooltip, icon.rect().ok().flatten());
-                eprintln!("[spike] tray menu: {}", if from_page_state(&state) { lines.join(" | ") } else { "(the app's own items only)".into() });
+                let lines: Vec<String> = v
+                    .lines
+                    .iter()
+                    .map(|l| match l {
+                        Line::Separator => "---".into(),
+                        Line::Item { label, .. } => label.clone(),
+                    })
+                    .collect();
+                eprintln!(
+                    "[spike] tray: title {:?}, tooltip {:?}, at {:?}",
+                    v.title,
+                    v.tooltip,
+                    icon.rect().ok().flatten()
+                );
+                eprintln!(
+                    "[spike] tray menu: {}",
+                    if from_page_state(&state) { lines.join(" | ") } else { "(the app's own items only)".into() }
+                );
             }
         }
         Err(e) => eprintln!("[spike] could not make the tray menu: {e}"),
@@ -306,7 +333,10 @@ fn from_page_state(state: &Option<menubar::State>) -> bool {
 enum Entry {
     Separator,
     /// One of the page's lines: with an id ("mb:<index>") when it does something, else a heading (shown dimmed).
-    Line { id: Option<String>, label: String },
+    Line {
+        id: Option<String>,
+        label: String,
+    },
     Open,
     Quit,
 }
@@ -342,8 +372,12 @@ fn build_menu(app: &AppHandle, v: &menubar::View, from_page: bool) -> tauri::Res
             Entry::Separator => Box::new(PredefinedMenuItem::separator(app)?),
             Entry::Line { id: Some(id), label } => Box::new(MenuItem::with_id(app, id, label, true, None::<&str>)?),
             Entry::Line { id: None, label } => Box::new(MenuItem::new(app, label, false, None::<&str>)?),
-            Entry::Open => Box::new(MenuItem::with_id(app, OPEN, crate::lang::tr("Open Brevduva"), true, None::<&str>)?),
-            Entry::Quit => Box::new(MenuItem::with_id(app, QUIT, crate::lang::tr("Quit Brevduva"), true, None::<&str>)?),
+            Entry::Open => {
+                Box::new(MenuItem::with_id(app, OPEN, crate::lang::tr("Open Brevduva"), true, None::<&str>)?)
+            }
+            Entry::Quit => {
+                Box::new(MenuItem::with_id(app, QUIT, crate::lang::tr("Quit Brevduva"), true, None::<&str>)?)
+            }
         });
     }
     *tray(app).actions.lock().unwrap() = actions;
@@ -514,7 +548,14 @@ mod tests {
                 Entry::Quit,
             ]
         );
-        assert_eq!(actions, [Action::Inbox { account_id: "a1".into() }, Action::Event { id: "e1".into() }, Action::Join { id: "e1".into() }]);
+        assert_eq!(
+            actions,
+            [
+                Action::Inbox { account_id: "a1".into() },
+                Action::Event { id: "e1".into() },
+                Action::Join { id: "e1".into() }
+            ]
+        );
         // each id leads back to its action
         for (i, a) in actions.iter().enumerate() {
             assert_eq!(actions.get(line_index(&format!("mb:{i}")).unwrap()), Some(a));

@@ -22,7 +22,8 @@ use crate::store::rusqlite::{self, Connection, params, params_from_iter};
 const MAX_KEY_BYTES: usize = 500;
 const WINDOW_MS: i64 = 60 * 86_400_000;
 /// Which folders a person may read (shared folders by their rights).
-pub(crate) const READABLE: &str = "((f.rights is null and (f.namespace = 'personal' or f.selectable)) or instr(f.rights, 'r') > 0)";
+pub(crate) const READABLE: &str =
+    "((f.rights is null and (f.namespace = 'personal' or f.selectable)) or instr(f.rights, 'r') > 0)";
 
 /// Reply and forward prefixes in common languages ("Re:", "AW:", "SV:", "Fwd:", "Re[2]:"...), repeated or not.
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
@@ -33,9 +34,40 @@ static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("a v
 
 /// Subjects too short or too common to say that two messages belong together.
 const GENERIC: &[&str] = &[
-    "hello", "hi", "hej", "hallo", "hey", "question", "questions", "invoice", "meeting", "update", "test", "info", "information",
-    "request", "thanks", "thank you", "report", "document", "documents", "file", "files", "photo", "photos", "fyi", "no subject",
-    "(no subject)", "(kein betreff)", "(inget ämne)", "status", "reminder", "news", "newsletter", "agenda", "minutes",
+    "hello",
+    "hi",
+    "hej",
+    "hallo",
+    "hey",
+    "question",
+    "questions",
+    "invoice",
+    "meeting",
+    "update",
+    "test",
+    "info",
+    "information",
+    "request",
+    "thanks",
+    "thank you",
+    "report",
+    "document",
+    "documents",
+    "file",
+    "files",
+    "photo",
+    "photos",
+    "fyi",
+    "no subject",
+    "(no subject)",
+    "(kein betreff)",
+    "(inget ämne)",
+    "status",
+    "reminder",
+    "news",
+    "newsletter",
+    "agenda",
+    "minutes",
 ];
 
 pub fn has_reply_prefix(s: &str) -> bool {
@@ -204,7 +236,9 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
                     }
                 }
                 let mut parents: Vec<String> = Vec::new();
-                for k in std::iter::once(&irt).chain(refs.iter().rev()).chain(std::iter::once(&mid)).filter_map(|k| norm(k)) {
+                for k in
+                    std::iter::once(&irt).chain(refs.iter().rev()).chain(std::iter::once(&mid)).filter_map(|k| norm(k))
+                {
                     if !parents.contains(&k) {
                         parents.push(k);
                     }
@@ -378,9 +412,14 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
         .filter(|m| !m.meta.referenced && usable_subject(&bases[&m.id]))
         .collect();
     // a reply may join any earlier message with its subject; a first message only an earlier reply
-    let any_for: HashSet<&str> = looking.iter().filter(|m| has_reply_prefix(&m.meta.subject)).map(|m| bases[&m.id].as_str()).collect();
-    let replies_for: HashSet<&str> =
-        looking.iter().filter(|m| !has_reply_prefix(&m.meta.subject)).map(|m| bases[&m.id].as_str()).filter(|b| !any_for.contains(b)).collect();
+    let any_for: HashSet<&str> =
+        looking.iter().filter(|m| has_reply_prefix(&m.meta.subject)).map(|m| bases[&m.id].as_str()).collect();
+    let replies_for: HashSet<&str> = looking
+        .iter()
+        .filter(|m| !has_reply_prefix(&m.meta.subject))
+        .map(|m| bases[&m.id].as_str())
+        .filter(|b| !any_for.contains(b))
+        .collect();
     if !any_for.is_empty() || !replies_for.is_empty() {
         let lo = msgs.iter().map(|m| m.meta.date).min().unwrap_or(0) - WINDOW_MS;
         let hi = msgs.iter().map(|m| m.meta.date).max().unwrap_or(0) + WINDOW_MS;
@@ -463,7 +502,10 @@ pub(crate) fn assign(c: &Connection, account_id: &str, ids: &[i64]) -> rusqlite:
             let mut args: Vec<rusqlite::types::Value> = vec![canon.into(), account_id.to_string().into()];
             args.extend(others.iter().map(|o| (*o).into()));
             c.execute(
-                &format!("update thread_keys set thread_id = ?1 where account_id = ?2 and thread_id in ({})", vec!["?"; others.len()].join(",")),
+                &format!(
+                    "update thread_keys set thread_id = ?1 where account_id = ?2 and thread_id in ({})",
+                    vec!["?"; others.len()].join(",")
+                ),
                 params_from_iter(args),
             )?;
         }
@@ -510,7 +552,13 @@ mod tests {
     use super::*;
 
     fn meta(subject: &str, days: i64, people: &[&str], referenced: bool) -> Meta {
-        Meta { subject: subject.into(), date: days * 86_400_000, people: people.iter().map(|p| p.to_string()).collect(), referenced, thread: None }
+        Meta {
+            subject: subject.into(),
+            date: days * 86_400_000,
+            people: people.iter().map(|p| p.to_string()).collect(),
+            referenced,
+            thread: None,
+        }
     }
 
     /// Joining 100,000 new keys one by one to the same message used to make a chain of
@@ -544,12 +592,16 @@ mod tests {
         c.query_row("select thread_id from messages where id = ?1", [id], |r| r.get(0)).unwrap()
     }
     fn key_thread(c: &Connection, key: &str) -> i64 {
-        c.query_row("select thread_id from thread_keys where account_id = 'a' and msgid = ?1", [key], |r| r.get(0)).unwrap()
+        c.query_row("select thread_id from thread_keys where account_id = 'a' and msgid = ?1", [key], |r| r.get(0))
+            .unwrap()
     }
 
     /// Two conversations already here: Ann's (<a1@y.test>) and Eva's (<e1@y.test>), and their message ids.
     fn two(c: &Connection) -> (i64, i64) {
-        (add(c, 1, 1, "<a1@y.test>", "", &[], "ann@y.test", 1_000), add(c, 1, 2, "<e1@y.test>", "", &[], "eva@y.test", 1_000))
+        (
+            add(c, 1, 1, "<a1@y.test>", "", &[], "ann@y.test", 1_000),
+            add(c, 1, 2, "<e1@y.test>", "", &[], "eva@y.test", 1_000),
+        )
     }
 
     #[test]
@@ -638,7 +690,12 @@ mod tests {
         assert_eq!(base_subject("Re: AW:  Fwd[2]: Offert   till Bo"), "offert till bo");
         assert_eq!(base_subject("SV: Re[3]: Möte"), "möte");
         assert!(has_reply_prefix(" re : x") && !has_reply_prefix("Rebus"));
-        assert!(!usable_subject("hej") && !usable_subject("meeting") && !usable_subject("123456") && usable_subject("offert till bo"));
+        assert!(
+            !usable_subject("hej")
+                && !usable_subject("meeting")
+                && !usable_subject("123456")
+                && usable_subject("offert till bo")
+        );
         let own: HashSet<String> = ["me@x.test".to_string()].into();
         let first = meta("Offert till Bo", 0, &["me@x.test", "bo@y.test"], false);
         let reply = meta("Re: Offert till Bo", 3, &["bo@y.test", "me@x.test"], false);

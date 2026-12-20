@@ -21,7 +21,12 @@ fn is_address(a: &str) -> bool {
     let bad = |c: char| c.is_whitespace() || "@<>()\",;:\\".contains(c);
     let Some((local, domain)) = a.split_once('@') else { return false };
     let Some((host, tld)) = domain.rsplit_once('.') else { return false };
-    !local.is_empty() && !local.contains(bad) && !host.is_empty() && !host.contains(bad) && !tld.is_empty() && !tld.contains(bad)
+    !local.is_empty()
+        && !local.contains(bad)
+        && !host.is_empty()
+        && !host.contains(bad)
+        && !tld.is_empty()
+        && !tld.contains(bad)
 }
 
 /// The first address in a header value: inside <...>, else the first bare one.
@@ -45,7 +50,9 @@ fn first_address(value: &str) -> Option<String> {
         let t = rest[..j].trim();
         (!t.is_empty() && !t.contains(char::is_whitespace) && !t.contains('<')).then(|| t.to_string())
     });
-    let a = bracketed.or_else(|| plain.split(|c: char| c.is_whitespace() || c == ',' || c == ';').find(|t| t.contains('@')).map(str::to_string))?;
+    let a = bracketed.or_else(|| {
+        plain.split(|c: char| c.is_whitespace() || c == ',' || c == ';').find(|t| t.contains('@')).map(str::to_string)
+    })?;
     (a.len() <= 320 && is_address(&a) && a.bytes().all(|b| (0x21..=0x7e).contains(&b))).then_some(a)
 }
 
@@ -70,7 +77,12 @@ fn domain_of(a: &str) -> String {
 
 /// Where a receipt may be sent, or None: no request, answered already, mail in Junk, Sent or Drafts, your own mail, or a
 /// receipt address in another domain than the envelope sender's.
-pub fn receipt_offer(r: Option<&ReceiptRequest>, flags: &[String], folder_special: Option<&str>, from_mine: bool) -> Option<String> {
+pub fn receipt_offer(
+    r: Option<&ReceiptRequest>,
+    flags: &[String],
+    folder_special: Option<&str>,
+    from_mine: bool,
+) -> Option<String> {
     let r = r?;
     let rp = r.return_path.as_deref().filter(|p| !p.is_empty())?;
     if flags.iter().any(|f| f == MDN_SENT) || from_mine {
@@ -88,10 +100,13 @@ mod tests {
 
     #[test]
     fn offers_only_to_the_envelope_senders_domain() {
-        let l: Vec<(String, String)> = [("return-path", "Return-Path: <bounce@a.test>"), ("disposition-notification-to", "Disposition-Notification-To: Anna (x) <anna@a.test>")]
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
+        let l: Vec<(String, String)> = [
+            ("return-path", "Return-Path: <bounce@a.test>"),
+            ("disposition-notification-to", "Disposition-Notification-To: Anna (x) <anna@a.test>"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
         let r = parse_receipt_request(&l).unwrap();
         assert_eq!(r, ReceiptRequest { to: "anna@a.test".into(), return_path: Some("bounce@a.test".into()) });
         assert_eq!(receipt_offer(Some(&r), &[], None, false), Some("anna@a.test".into()));

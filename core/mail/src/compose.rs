@@ -24,11 +24,19 @@ pub struct Recipient {
 fn email_ok(a: &str) -> bool {
     let bad = |c: char| c.is_whitespace() || "@<>\",;".contains(c);
     let Some((local, domain)) = a.split_once('@') else { return false };
-    !local.is_empty() && !local.chars().any(bad) && domain.split_once('.').is_some_and(|(d, tld)| !d.is_empty() && !tld.is_empty() && !d.chars().any(bad) && !tld.chars().any(bad))
+    !local.is_empty()
+        && !local.chars().any(bad)
+        && domain
+            .split_once('.')
+            .is_some_and(|(d, tld)| !d.is_empty() && !tld.is_empty() && !d.chars().any(bad) && !tld.chars().any(bad))
 }
 
 fn looks_like_address(s: &str) -> bool {
-    s.split_whitespace().any(|w| w.split_once('@').is_some_and(|(l, d)| !l.is_empty() && d.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())))
+    s.split_whitespace().any(|w| {
+        w.split_once('@').is_some_and(|(l, d)| {
+            !l.is_empty() && d.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+        })
+    })
 }
 
 /// The one address in `s`: "anna@example.org", "Anna <anna@example.org>" or "\"Anna, A.\" <anna@example.org>". None
@@ -206,7 +214,10 @@ fn text_header(name: &str, text: &str) -> String {
             chunk.push(ch);
         }
         words.push(chunk);
-        return format!("{name}: {}", words.iter().map(|w| format!("=?UTF-8?B?{}?=", STANDARD.encode(w))).collect::<Vec<_>>().join("\r\n "));
+        return format!(
+            "{name}: {}",
+            words.iter().map(|w| format!("=?UTF-8?B?{}?=", STANDARD.encode(w))).collect::<Vec<_>>().join("\r\n ")
+        );
     }
     out
 }
@@ -227,7 +238,9 @@ pub fn msg_id(id: &str) -> Option<String> {
         Some(rest) => rest.strip_suffix('>')?,
         None => id,
     };
-    let ok = !inner.is_empty() && inner.len() <= 900 && !inner.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>');
+    let ok = !inner.is_empty()
+        && inner.len() <= 900
+        && !inner.chars().any(|c| c.is_whitespace() || c.is_control() || c == '<' || c == '>');
     ok.then(|| format!("<{inner}>"))
 }
 
@@ -277,7 +290,8 @@ fn short_filename(name: &str) -> String {
     if name.chars().count() <= MAX_FILENAME {
         return name;
     }
-    let ext = name.rsplit_once('.').map(|(_, e)| e).filter(|e| !e.is_empty() && e.chars().count() <= 16 && !e.contains(' '));
+    let ext =
+        name.rsplit_once('.').map(|(_, e)| e).filter(|e| !e.is_empty() && e.chars().count() <= 16 && !e.contains(' '));
     let keep = MAX_FILENAME - ext.map(|e| e.chars().count() + 1).unwrap_or(0);
     let stem: String = name.chars().take(keep).collect();
     match ext {
@@ -310,7 +324,13 @@ fn filename_param(name: &str) -> String {
     }
     let enc: Vec<String> = name
         .bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect();
     let whole = format!("utf-8''{}", enc.concat());
     // the parameter and the ";" after it on one line
@@ -379,7 +399,13 @@ fn multipart(kind: &str, params: &str, parts: Vec<Part>) -> Part {
 
 fn text_part(subtype: &str, s: &str) -> Part {
     let (cte, body) = text_body(s);
-    Part { headers: vec![format!("Content-Type: text/{subtype}; charset=utf-8"), format!("Content-Transfer-Encoding: {cte}")], body: body.into_bytes() }
+    Part {
+        headers: vec![
+            format!("Content-Type: text/{subtype}; charset=utf-8"),
+            format!("Content-Transfer-Encoding: {cte}"),
+        ],
+        body: body.into_bytes(),
+    }
 }
 
 /// Bytes with every line break made CRLF (a lone CR or LF too), nothing else changed.
@@ -479,7 +505,11 @@ pub fn date_line(ms: i64) -> String {
 /// A finished message with its top-level Date set to `ms` (the time it is actually sent): the Date line replaced, or
 /// added when there is none. Nothing else changes, and a signature or encryption never covers the top-level headers.
 pub fn with_date(raw: &[u8], ms: i64) -> Vec<u8> {
-    let end = if raw.starts_with(b"\r\n") { 0 } else { raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 2).unwrap_or(raw.len()) };
+    let end = if raw.starts_with(b"\r\n") {
+        0
+    } else {
+        raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 2).unwrap_or(raw.len())
+    };
     let (head, rest) = raw.split_at(end);
     let mut out = Vec::with_capacity(raw.len() + 40);
     let mut replaced = false;
@@ -552,7 +582,11 @@ pub fn build(m: &Outgoing) -> Vec<u8> {
             let mut rich = text_part("html", html);
             if !inline.is_empty() {
                 // the type parameter names the part shown first (RFC 2387 §3.1)
-                rich = multipart("related", ";\r\n type=\"text/html\"", std::iter::once(rich).chain(inline.iter().map(|a| file_part(a))).collect());
+                rich = multipart(
+                    "related",
+                    ";\r\n type=\"text/html\"",
+                    std::iter::once(rich).chain(inline.iter().map(|a| file_part(a))).collect(),
+                );
             }
             multipart("alternative", "", vec![text_part("plain", &m.text), rich])
         }
@@ -577,7 +611,11 @@ pub fn extract_inline_images(html: &str, domain: &str) -> (String, Vec<Attachmen
         let tag = &html[start..=end];
         out.push_str(&html[at..start]);
         let next = lower.as_bytes().get(start + 4).copied();
-        out.push_str(&if next.is_some_and(|c| c.is_ascii_whitespace() || c == b'/' || c == b'>') { inline_one(tag, domain, &mut images) } else { tag.to_string() });
+        out.push_str(&if next.is_some_and(|c| c.is_ascii_whitespace() || c == b'/' || c == b'>') {
+            inline_one(tag, domain, &mut images)
+        } else {
+            tag.to_string()
+        });
         at = end + 1;
     }
     out.push_str(&html[at..]);
@@ -597,7 +635,9 @@ fn inline_one(tag: &str, domain: &str, images: &mut Vec<(String, Attachment)>) -
         let v_start = i + 5;
         let Some(v_end) = tag[v_start..].find(q).map(|e| e + v_start) else { continue };
         let value = &tag[v_start..v_end];
-        let Some(rest) = value.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &value[5..]) else { continue };
+        let Some(rest) = value.get(..5).filter(|p| p.eq_ignore_ascii_case("data:")).map(|_| &value[5..]) else {
+            continue;
+        };
         let Some((mime, b64)) = rest.split_once(";base64,") else { continue };
         let mime = mime.to_ascii_lowercase();
         let ext = match mime.as_str() {
@@ -634,7 +674,9 @@ fn find_signature(html: &str) -> Option<(usize, usize, &str, bool)> {
         .min_by_key(|((i, _), _)| *i)?;
     let (start, inner_start) = open;
     let (mut depth, mut at) = (1, inner_start);
-    while let Some(i) = lower[at..].find("<div").map(|i| i + at).into_iter().chain(lower[at..].find("</div").map(|i| i + at)).min() {
+    while let Some(i) =
+        lower[at..].find("<div").map(|i| i + at).into_iter().chain(lower[at..].find("</div").map(|i| i + at)).min()
+    {
         let closing = lower[i..].starts_with("</div");
         let gt = lower[i..].find('>').map(|g| g + i)?;
         if closing {
@@ -695,7 +737,13 @@ pub fn text_to_html(t: &str) -> String {
 pub fn plain_text(html: &str, signature_html: &str, signature_text: &str) -> String {
     const MARK: &str = "@@NCSIG@@";
     let Some((start, end, inner, as_html)) = find_signature(html) else { return html_to_text(html) };
-    let configured = if !signature_html.is_empty() { signature_html.to_string() } else if !signature_text.is_empty() { text_to_html(signature_text) } else { String::new() };
+    let configured = if !signature_html.is_empty() {
+        signature_html.to_string()
+    } else if !signature_text.is_empty() {
+        text_to_html(signature_text)
+    } else {
+        String::new()
+    };
     let untouched = !signature_text.is_empty() && (as_html || norm(inner) == norm(&configured));
     let sig = if untouched { signature_text.trim().to_string() } else { html_to_text(inner).trim().to_string() };
     let body = html_to_text(&format!("{}<p>{MARK}</p>{}", &html[..start], &html[end..]));
@@ -719,7 +767,9 @@ pub fn build_mdn(o: &Mdn) -> Vec<u8> {
     let boundary = format!("----=_mdn_{}", random_hex(12));
     let utc = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).unwrap_or_default();
     let subject = if o.subject.trim().is_empty() { "(no subject)".to_string() } else { o.subject.trim().to_string() };
-    let field = |s: &str| s.replace(['\r', '\n'], " ").chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect::<String>();
+    let field = |s: &str| {
+        s.replace(['\r', '\n'], " ").chars().map(|c| if (' '..='~').contains(&c) { c } else { '?' }).collect::<String>()
+    };
     let human = [
         format!(
             "This is a read receipt for the message you sent to {} on {} with the subject \"{subject}\".",
@@ -731,7 +781,8 @@ pub fn build_mdn(o: &Mdn) -> Vec<u8> {
         String::new(),
     ]
     .join("\r\n");
-    let mut report = vec![format!("Reporting-UA: {domain}; Brevduva"), format!("Final-Recipient: rfc822; {}", field(o.from_email))];
+    let mut report =
+        vec![format!("Reporting-UA: {domain}; Brevduva"), format!("Final-Recipient: rfc822; {}", field(o.from_email))];
     if let Some(id) = o.original_message_id {
         report.push(format!("Original-Message-ID: {}", field(id)));
     }
@@ -821,8 +872,18 @@ mod tests {
         m.keep_bcc = true;
         m.html = Some("<p>Hej <img src=\"cid:c1@example.test\"></p>".into());
         m.attachments = vec![
-            Attachment { filename: "a.png".into(), content_type: "image/png".into(), content: vec![1, 2], cid: Some("c1@example.test".into()) },
-            Attachment { filename: "räkning.pdf".into(), content_type: "application/pdf".into(), content: b"%PDF".to_vec(), cid: None },
+            Attachment {
+                filename: "a.png".into(),
+                content_type: "image/png".into(),
+                content: vec![1, 2],
+                cid: Some("c1@example.test".into()),
+            },
+            Attachment {
+                filename: "räkning.pdf".into(),
+                content_type: "application/pdf".into(),
+                content: b"%PDF".to_vec(),
+                cid: None,
+            },
         ];
         let raw = build(&m);
         let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
@@ -843,7 +904,17 @@ mod tests {
     fn message_ids_are_one_clean_id_or_nothing() {
         assert_eq!(msg_id(" a@x.test ").as_deref(), Some("<a@x.test>"));
         assert_eq!(msg_id("<a@x.test>").as_deref(), Some("<a@x.test>"));
-        for bad in ["", "<>", "<a\rX-Added: 1>", "<a\n@x.test>", "<a b@x.test>", "<a@x.test> <b@x.test>", "<a@x.test", "<a\u{0}@x.test>", "<a\u{85}@x.test>"] {
+        for bad in [
+            "",
+            "<>",
+            "<a\rX-Added: 1>",
+            "<a\n@x.test>",
+            "<a b@x.test>",
+            "<a@x.test> <b@x.test>",
+            "<a@x.test",
+            "<a\u{0}@x.test>",
+            "<a\u{85}@x.test>",
+        ] {
             assert_eq!(msg_id(bad), None, "{bad:?}");
         }
     }
@@ -855,18 +926,30 @@ mod tests {
             to: vec![parse_recipient("bo@example.test").unwrap()],
             message_id: "<x@example.test>".into(),
             in_reply_to: Some("<a@x.test\rX-Added: 1>".into()),
-            references: vec!["<ok@x.test>".into(), "<b@x.test\nBcc: evil@x.test>".into(), "<c d@x.test>".into(), "<e@x.test> <f@x.test>".into()],
+            references: vec![
+                "<ok@x.test>".into(),
+                "<b@x.test\nBcc: evil@x.test>".into(),
+                "<c d@x.test>".into(),
+                "<e@x.test> <f@x.test>".into(),
+            ],
             date_ms: 1_765_000_000_000,
             ..Default::default()
         };
         let raw = build(&m);
         let lines = header_lines(&raw);
-        assert!(!lines.iter().any(|l| l.starts_with("X-Added") || l.starts_with("Bcc") || l.starts_with("In-Reply-To")), "{lines:?}");
+        assert!(
+            !lines.iter().any(|l| l.starts_with("X-Added") || l.starts_with("Bcc") || l.starts_with("In-Reply-To")),
+            "{lines:?}"
+        );
         assert!(lines.contains(&"References: <ok@x.test>".to_string()), "{lines:?}");
         // a bad Message-ID of its own is made anew
         let raw = build(&Outgoing { message_id: "<x\r\nX-Evil: 1>".into(), ..m });
         let lines = header_lines(&raw);
-        assert!(lines.iter().any(|l| l.starts_with("Message-ID: <") && l.ends_with("@example.test>")) && !lines.iter().any(|l| l.starts_with("X-Evil")), "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("Message-ID: <") && l.ends_with("@example.test>"))
+                && !lines.iter().any(|l| l.starts_with("X-Evil")),
+            "{lines:?}"
+        );
     }
 
     #[test]
@@ -875,14 +958,24 @@ mod tests {
             from_name: "Anna\r\nX-Evil: 1".into(),
             from_email: "anna@x.test\rX-Evil: 2".into(),
             reply_to: Some("r@x.test\nX-Evil: 3".into()),
-            to: vec![Recipient { name: "Bo\rX-Evil: 4".into(), address: "bo@x.test" .into() }],
+            to: vec![Recipient { name: "Bo\rX-Evil: 4".into(), address: "bo@x.test".into() }],
             cc: vec![Recipient { name: String::new(), address: "cc@x.test\r\nX-Evil: 5".into() }],
             subject: "Hi\rX-Evil: 6".into(),
             message_id: "<x@x.test>".into(),
             read_receipt: true,
             attachments: vec![
-                Attachment { filename: "a\r\nX-Evil: 7.txt".into(), content_type: "text/plain\r\nX-Evil: 8".into(), content: b"hi".to_vec(), cid: None },
-                Attachment { filename: "p.png".into(), content_type: "image/png".into(), content: vec![1], cid: Some("c@x.test>\r\nX-Evil: 9".into()) },
+                Attachment {
+                    filename: "a\r\nX-Evil: 7.txt".into(),
+                    content_type: "text/plain\r\nX-Evil: 8".into(),
+                    content: b"hi".to_vec(),
+                    cid: None,
+                },
+                Attachment {
+                    filename: "p.png".into(),
+                    content_type: "image/png".into(),
+                    content: vec![1],
+                    cid: Some("c@x.test>\r\nX-Evil: 9".into()),
+                },
             ],
             html: Some("<p>Hi</p>".into()),
             date_ms: 1_765_000_000_000,
@@ -954,8 +1047,22 @@ mod tests {
 
     #[test]
     fn a_long_file_name_is_split_over_lines_and_reads_back_whole() {
-        for name in ["日本語のファイル名".repeat(15) + ".pdf", "Årsredovisning för föreningen Västra Göteborgs båtklubb, räkenskapsåret 2026 (slutlig version).pdf".into(), "plain name.txt".into(), "with \"quotes\".txt".into(), "Minutes of the annual general meeting of the sailing club, final version for the members.eml".into()] {
-            let m = Outgoing { attachments: vec![Attachment { filename: name.clone(), content_type: "application/pdf".into(), content: b"%PDF".to_vec(), cid: None }], ..base() };
+        for name in [
+            "日本語のファイル名".repeat(15) + ".pdf",
+            "Årsredovisning för föreningen Västra Göteborgs båtklubb, räkenskapsåret 2026 (slutlig version).pdf".into(),
+            "plain name.txt".into(),
+            "with \"quotes\".txt".into(),
+            "Minutes of the annual general meeting of the sailing club, final version for the members.eml".into(),
+        ] {
+            let m = Outgoing {
+                attachments: vec![Attachment {
+                    filename: name.clone(),
+                    content_type: "application/pdf".into(),
+                    content: b"%PDF".to_vec(),
+                    cid: None,
+                }],
+                ..base()
+            };
             let raw = build(&m);
             for l in all_header_lines(&raw) {
                 assert!(l.len() <= 78, "{} characters: {l}", l.len());
@@ -973,7 +1080,15 @@ mod tests {
             }
         }
         // a name longer than 255 characters is shortened, its extension kept
-        let m = Outgoing { attachments: vec![Attachment { filename: format!("{}.pdf", "a".repeat(400)), content_type: "application/pdf".into(), content: vec![1], cid: None }], ..base() };
+        let m = Outgoing {
+            attachments: vec![Attachment {
+                filename: format!("{}.pdf", "a".repeat(400)),
+                content_type: "application/pdf".into(),
+                content: vec![1],
+                cid: None,
+            }],
+            ..base()
+        };
         let raw = build(&m);
         let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
         let name = p.attachments().next().unwrap().attachment_name().unwrap().to_string();
@@ -984,16 +1099,39 @@ mod tests {
     fn a_forwarded_message_keeps_its_bytes() {
         // an original in ISO-8859-1 (not UTF-8), with bare LF line ends
         let original = b"From: a@x.test\nSubject: caf\xe9\nContent-Type: text/plain; charset=iso-8859-1\nContent-Transfer-Encoding: 8bit\n\nV\xe4lkommen\n".to_vec();
-        let m = Outgoing { attachments: vec![Attachment { filename: "fwd.eml".into(), content_type: "message/rfc822".into(), content: original.clone(), cid: None }], ..base() };
+        let m = Outgoing {
+            attachments: vec![Attachment {
+                filename: "fwd.eml".into(),
+                content_type: "message/rfc822".into(),
+                content: original.clone(),
+                cid: None,
+            }],
+            ..base()
+        };
         let raw = build(&m);
         let crlf = String::from_utf8_lossy(&original).replace('\n', "\r\n");
-        let want: Vec<u8> = original.iter().flat_map(|b| if *b == b'\n' { vec![b'\r', b'\n'] } else { vec![*b] }).collect();
-        assert!(raw.windows(want.len()).any(|w| w == want.as_slice()), "the original's bytes, line ends made CRLF: {crlf:?}");
-        assert!(String::from_utf8_lossy(&raw).contains("Content-Type: message/rfc822;\r\n name=\"fwd.eml\"\r\nContent-Transfer-Encoding: 8bit"));
+        let want: Vec<u8> =
+            original.iter().flat_map(|b| if *b == b'\n' { vec![b'\r', b'\n'] } else { vec![*b] }).collect();
+        assert!(
+            raw.windows(want.len()).any(|w| w == want.as_slice()),
+            "the original's bytes, line ends made CRLF: {crlf:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&raw)
+                .contains("Content-Type: message/rfc822;\r\n name=\"fwd.eml\"\r\nContent-Transfer-Encoding: 8bit")
+        );
         assert!(!raw.windows(3).any(|w| w == "\u{FFFD}".as_bytes()));
         // one that can't go as text (a NUL) is attached as a file, its bytes base64-encoded
         let odd = b"From: a@x.test\r\n\r\nx\x00y\r\n".to_vec();
-        let m = Outgoing { attachments: vec![Attachment { filename: "odd".into(), content_type: "message/rfc822".into(), content: odd.clone(), cid: None }], ..base() };
+        let m = Outgoing {
+            attachments: vec![Attachment {
+                filename: "odd".into(),
+                content_type: "message/rfc822".into(),
+                content: odd.clone(),
+                cid: None,
+            }],
+            ..base()
+        };
         let raw = build(&m);
         let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
         let a = p.attachments().next().unwrap();
@@ -1008,8 +1146,14 @@ mod tests {
         let m = Outgoing {
             from_name: long.into(),
             to: vec![
-                Recipient { name: "Börje Östlund-Åkesson".into(), address: "borje.ostlund-akesson@example.test".into() },
-                Recipient { name: long.into(), address: "a.very.long.address.for.testing@subdomain.example.test".into() },
+                Recipient {
+                    name: "Börje Östlund-Åkesson".into(),
+                    address: "borje.ostlund-akesson@example.test".into(),
+                },
+                Recipient {
+                    name: long.into(),
+                    address: "a.very.long.address.for.testing@subdomain.example.test".into(),
+                },
                 Recipient { name: "Ö".into(), address: "o@example.test".into() },
             ],
             subject: long.into(),
@@ -1022,7 +1166,12 @@ mod tests {
         let p = mail_parser::MessageParser::default().parse(&raw).unwrap();
         assert_eq!(p.subject(), Some(long));
         assert_eq!(p.from().and_then(|f| f.first()).and_then(|a| a.name()), Some(long));
-        let to: Vec<(String, String)> = p.to().unwrap().mailboxes().map(|a| (a.name().unwrap_or("").to_string(), a.address().unwrap_or("").to_string())).collect();
+        let to: Vec<(String, String)> = p
+            .to()
+            .unwrap()
+            .mailboxes()
+            .map(|a| (a.name().unwrap_or("").to_string(), a.address().unwrap_or("").to_string()))
+            .collect();
         assert_eq!(to.len(), 3);
         assert_eq!(to[1], (long.to_string(), "a.very.long.address.for.testing@subdomain.example.test".to_string()));
     }
@@ -1038,7 +1187,11 @@ mod tests {
             assert!(l.len() <= 78 && !l.trim().is_empty(), "{l:?}");
         }
         // unfolding (taking the line breaks away) gives the text back exactly, its spaces included
-        let unfolded = lines[i..].iter().take_while(|l| l.starts_with("Subject:") || l.starts_with(' ')).cloned().collect::<String>();
+        let unfolded = lines[i..]
+            .iter()
+            .take_while(|l| l.starts_with("Subject:") || l.starts_with(' '))
+            .cloned()
+            .collect::<String>();
         assert_eq!(unfolded, format!("Subject: {subject}"));
         let subject = subject.replace("  ", " ");
         let raw = build(&Outgoing { subject: subject.clone(), ..base() });
@@ -1056,7 +1209,12 @@ mod tests {
     fn pictures_in_the_text_name_the_part_shown_first() {
         let m = Outgoing {
             html: Some("<p><img src=\"cid:c1@example.test\"></p>".into()),
-            attachments: vec![Attachment { filename: "a.png".into(), content_type: "image/png".into(), content: vec![1, 2], cid: Some("c1@example.test".into()) }],
+            attachments: vec![Attachment {
+                filename: "a.png".into(),
+                content_type: "image/png".into(),
+                content: vec![1, 2],
+                cid: Some("c1@example.test".into()),
+            }],
             ..base()
         };
         let s = String::from_utf8(build(&m)).unwrap();
@@ -1114,14 +1272,22 @@ mod tests {
     #[test]
     fn pictures_and_signatures() {
         let png = STANDARD.encode([137u8, 80, 78, 71]);
-        let html = format!("<p><img src=\"data:image/png;base64,{png}\"> and <img alt=x src='data:image/png;base64,{png}'></p>");
+        let html = format!(
+            "<p><img src=\"data:image/png;base64,{png}\"> and <img alt=x src='data:image/png;base64,{png}'></p>"
+        );
         let (out, imgs) = extract_inline_images(&html, "example.test");
         assert_eq!(imgs.len(), 1);
         assert_eq!(out.matches("cid:").count(), 2);
         assert!(!out.contains("data:"));
         let sig = "<div data-signature=\"true\"><p>Åsa</p></div>";
-        assert_eq!(plain_text(&format!("<p>Hej</p>{sig}"), "<p>Åsa</p>", "Åsa\nBrevduva").trim(), "Hej\n-- \nÅsa\nBrevduva");
-        assert!(plain_text(&format!("<p>Hej</p>{}", sig.replace("Åsa", "Bo")), "<p>Åsa</p>", "Åsa\nBrevduva").contains("-- \nBo"));
+        assert_eq!(
+            plain_text(&format!("<p>Hej</p>{sig}"), "<p>Åsa</p>", "Åsa\nBrevduva").trim(),
+            "Hej\n-- \nÅsa\nBrevduva"
+        );
+        assert!(
+            plain_text(&format!("<p>Hej</p>{}", sig.replace("Åsa", "Bo")), "<p>Åsa</p>", "Åsa\nBrevduva")
+                .contains("-- \nBo")
+        );
         assert_eq!(text_to_html("a\nb\n\nc"), "<p>a<br>b</p><p>c</p>");
     }
 }
@@ -1143,8 +1309,15 @@ pub struct DraftFields {
 pub fn draft_fields(raw: &[u8]) -> DraftFields {
     let Some(m) = mail_parser::MessageParser::default().parse_headers(raw) else { return DraftFields::default() };
     let list = |l: Option<mail_parser::AddressList<'_>>| -> Vec<Recipient> {
-        l.map(|l| l.mailboxes().map(|x| Recipient { name: x.name().unwrap_or("").to_string(), address: x.address().unwrap_or("").to_string() }).collect())
-            .unwrap_or_default()
+        l.map(|l| {
+            l.mailboxes()
+                .map(|x| Recipient {
+                    name: x.name().unwrap_or("").to_string(),
+                    address: x.address().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     };
     let lines = crate::body::header_lines(raw);
     let line = |k: &str| lines.iter().find(|(key, _)| key == k).map(|(_, l)| l.as_str());

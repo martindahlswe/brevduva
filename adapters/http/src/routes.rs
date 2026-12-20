@@ -132,7 +132,11 @@ pub(crate) async fn add_account(State(app): Shared, Body(a): Body<AccountInput>)
     created(app.core.add_account(a).await)
 }
 
-pub(crate) async fn update_account(State(app): Shared, Path(id): Path<String>, Body(a): Body<AccountUpdate>) -> Response {
+pub(crate) async fn update_account(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(a): Body<AccountUpdate>,
+) -> Response {
     answer(app.core.update_account(&id, a).await)
 }
 
@@ -168,7 +172,11 @@ pub(crate) async fn shared_senders(State(app): Shared, Path(id): Path<String>) -
     answer(app.core.shared_sender_suggestions(&id).await)
 }
 
-pub(crate) async fn decline_shared_sender(State(app): Shared, Path(id): Path<String>, Body(a): Body<Answer>) -> Response {
+pub(crate) async fn decline_shared_sender(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(a): Body<Answer>,
+) -> Response {
     gone(app.core.decline_shared_sender(&id, a).await)
 }
 
@@ -324,7 +332,11 @@ pub(crate) async fn index_status(State(app): Shared, Path(id): Path<String>) -> 
     answer(app.core.index_status(&id).await)
 }
 
-pub(crate) async fn set_index(State(app): Shared, Path(id): Path<String>, Body(input): Body<serde_json::Value>) -> Response {
+pub(crate) async fn set_index(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(input): Body<serde_json::Value>,
+) -> Response {
     answer(app.core.set_index(&id, input).await)
 }
 
@@ -333,7 +345,11 @@ pub(crate) async fn offline(State(app): Shared, Path(id): Path<String>) -> Respo
     answer(app.core.offline(&id).await)
 }
 
-pub(crate) async fn set_offline(State(app): Shared, Path(id): Path<String>, Body(input): Body<brevduva_core::reading::Offline>) -> Response {
+pub(crate) async fn set_offline(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(input): Body<brevduva_core::reading::Offline>,
+) -> Response {
     answer(app.core.set_offline(&id, input).await)
 }
 
@@ -342,7 +358,11 @@ pub(crate) async fn authserv(State(app): Shared, Path(id): Path<String>) -> Resp
     answer(app.core.authserv(&id).await)
 }
 
-pub(crate) async fn set_authserv(State(app): Shared, Path(id): Path<String>, Body(input): Body<serde_json::Value>) -> Response {
+pub(crate) async fn set_authserv(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(input): Body<serde_json::Value>,
+) -> Response {
     answer(app.core.set_authserv(&id, input).await)
 }
 
@@ -376,7 +396,13 @@ pub(crate) struct Older {
 pub(crate) async fn sync_older(State(app): Shared, Path(id): Path<String>, Body(o): Body<Older>) -> Response {
     let count = match &o.count {
         Some(serde_json::Value::String(s)) if s == "all" => None,
-        Some(v) => Some(v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).filter(|n| *n != 0.0 && n.is_finite()).unwrap_or(5000.0).clamp(100.0, 50000.0) as usize),
+        Some(v) => Some(
+            v.as_f64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                .filter(|n| *n != 0.0 && n.is_finite())
+                .unwrap_or(5000.0)
+                .clamp(100.0, 50000.0) as usize,
+        ),
         None => Some(5000),
     };
     match app.core.load_older(&id, count).await {
@@ -410,7 +436,8 @@ fn content_disposition(kind: &str, filename: &str) -> String {
     let name: String = filename.replace(['\r', '\n'], " ");
     let name = name.trim();
     let name = if name.is_empty() { "attachment" } else { name };
-    let ascii: String = name.chars().map(|c| if (' '..='~').contains(&c) && c != '"' && c != '\\' { c } else { '_' }).collect();
+    let ascii: String =
+        name.chars().map(|c| if (' '..='~').contains(&c) && c != '"' && c != '\\' { c } else { '_' }).collect();
     let mut encoded = String::new();
     for b in name.bytes() {
         match b {
@@ -431,7 +458,11 @@ fn file(status: StatusCode, headers: Vec<(&'static str, String)>, body: Vec<u8>)
     r
 }
 
-pub(crate) async fn message_source(State(app): Shared, Path(id): Path<String>, Query(q): Query<SourceQuery>) -> Response {
+pub(crate) async fn message_source(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Query(q): Query<SourceQuery>,
+) -> Response {
     if q.download.as_deref().is_some_and(|d| !d.is_empty()) {
         return match app.core.message_eml(&id).await {
             Ok((name, raw)) => file(
@@ -459,13 +490,33 @@ fn previewable(content_type: &str) -> bool {
     let t = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     matches!(
         t.as_str(),
-        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/bmp" | "image/avif" | "application/pdf" | "text/plain"
-            | "text/csv" | "text/markdown" | "audio/mpeg" | "audio/mp4" | "audio/ogg" | "audio/wav" | "audio/webm" | "video/mp4"
-            | "video/webm" | "video/ogg"
+        "image/png"
+            | "image/jpeg"
+            | "image/jpg"
+            | "image/gif"
+            | "image/webp"
+            | "image/bmp"
+            | "image/avif"
+            | "application/pdf"
+            | "text/plain"
+            | "text/csv"
+            | "text/markdown"
+            | "audio/mpeg"
+            | "audio/mp4"
+            | "audio/ogg"
+            | "audio/wav"
+            | "audio/webm"
+            | "video/mp4"
+            | "video/webm"
+            | "video/ogg"
     )
 }
 
-pub(crate) async fn message_attachment(State(app): Shared, Path((id, idx)): Path<(String, String)>, Query(q): Query<AttachmentQuery>) -> Response {
+pub(crate) async fn message_attachment(
+    State(app): Shared,
+    Path((id, idx)): Path<(String, String)>,
+    Query(q): Query<AttachmentQuery>,
+) -> Response {
     let Ok(idx) = idx.parse::<usize>() else { return error(StatusCode::NOT_FOUND, "No such attachment", None) };
     let a = match app.core.message_attachments(&id, Some(idx)).await {
         Ok(mut files) if !files.is_empty() => files.remove(0),
@@ -473,7 +524,11 @@ pub(crate) async fn message_attachment(State(app): Shared, Path((id, idx)): Path
         Err(e) => return fail(e),
     };
     if q.inline.as_deref() == Some("1") && previewable(&a.content_type) {
-        let kind = if a.content_type.to_ascii_lowercase().starts_with("text/") { "text/plain; charset=utf-8".to_string() } else { a.content_type.clone() };
+        let kind = if a.content_type.to_ascii_lowercase().starts_with("text/") {
+            "text/plain; charset=utf-8".to_string()
+        } else {
+            a.content_type.clone()
+        };
         return file(
             StatusCode::OK,
             vec![
@@ -500,7 +555,11 @@ pub(crate) async fn message_attachment(State(app): Shared, Path((id, idx)): Path
     )
 }
 
-pub(crate) async fn set_flags(State(app): Shared, Path(id): Path<String>, Body(f): Body<brevduva_core::reading::FlagsInput>) -> Response {
+pub(crate) async fn set_flags(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(f): Body<brevduva_core::reading::FlagsInput>,
+) -> Response {
     answer(app.core.set_flags(&id, f).await)
 }
 
@@ -631,7 +690,11 @@ pub(crate) async fn add_label(State(app): Shared, Path(id): Path<String>, Body(i
     created(app.core.add_label(&id, input).await)
 }
 
-pub(crate) async fn update_label(State(app): Shared, Path((id, slug)): Path<(String, String)>, Body(input): JsonBody) -> Response {
+pub(crate) async fn update_label(
+    State(app): Shared,
+    Path((id, slug)): Path<(String, String)>,
+    Body(input): JsonBody,
+) -> Response {
     answer(app.core.update_label(&id, &slug, input).await)
 }
 
@@ -664,8 +727,22 @@ pub(crate) struct UnifiedQuery {
 
 pub(crate) async fn unified(State(app): Shared, Query(q): Query<UnifiedQuery>) -> Response {
     match q.scope.as_deref().filter(|s| *s != "inbox") {
-        Some(scope) => answer(app.core.smart_folder(scope, q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref()).await),
-        None => answer(app.core.unified(q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref(), q.category.as_deref()).await),
+        Some(scope) => answer(
+            app.core
+                .smart_folder(scope, q.limit.as_deref(), q.cursor.as_deref(), q.filter.as_deref(), q.sort.as_deref())
+                .await,
+        ),
+        None => answer(
+            app.core
+                .unified(
+                    q.limit.as_deref(),
+                    q.cursor.as_deref(),
+                    q.filter.as_deref(),
+                    q.sort.as_deref(),
+                    q.category.as_deref(),
+                )
+                .await,
+        ),
     }
 }
 
@@ -803,7 +880,11 @@ pub(crate) async fn card_photo(State(app): Shared, Query(q): Query<IdQuery>) -> 
         // asked for with the photo's fingerprint in the address (v=), so a changed photo has another address
         Ok((mime, bytes)) => file(
             StatusCode::OK,
-            vec![("content-type", mime), ("cache-control", "private, max-age=31536000, immutable".into()), ("x-content-type-options", "nosniff".into())],
+            vec![
+                ("content-type", mime),
+                ("cache-control", "private, max-age=31536000, immutable".into()),
+                ("x-content-type-options", "nosniff".into()),
+            ],
             bytes,
         ),
         Err(e) => fail(e),
@@ -837,7 +918,11 @@ pub(crate) async fn export_cards(State(app): Shared, Query(q): Query<ExportQuery
     match app.core.export_cards(q.book.as_deref(), q.ids.as_deref()).await {
         Ok((name, text)) => file(
             StatusCode::OK,
-            vec![("content-type", "text/vcard; charset=utf-8".into()), ("content-disposition", content_disposition("attachment", &name)), ("x-content-type-options", "nosniff".into())],
+            vec![
+                ("content-type", "text/vcard; charset=utf-8".into()),
+                ("content-disposition", content_disposition("attachment", &name)),
+                ("x-content-type-options", "nosniff".into()),
+            ],
             text.into_bytes(),
         ),
         Err(e) => fail(e),
@@ -890,7 +975,15 @@ pub(crate) async fn calendars(State(app): Shared) -> Response {
 }
 
 pub(crate) async fn calendar_events(State(app): Shared, Query(q): Query<EventsQuery>) -> Response {
-    answer(app.core.calendar_events(q.from.as_deref().unwrap_or_default(), q.to.as_deref().unwrap_or_default(), q.refresh.as_deref() == Some("1")).await)
+    answer(
+        app.core
+            .calendar_events(
+                q.from.as_deref().unwrap_or_default(),
+                q.to.as_deref().unwrap_or_default(),
+                q.refresh.as_deref() == Some("1"),
+            )
+            .await,
+    )
 }
 
 pub(crate) async fn add_event(State(app): Shared, Body(input): JsonBody) -> Response {
@@ -980,11 +1073,19 @@ pub(crate) async fn stop_invite_import(State(app): Shared, Path(id): Path<String
     gone(app.core.stop_invite_import(&id).await)
 }
 
-pub(crate) async fn set_invite_collection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+pub(crate) async fn set_invite_collection(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(input): JsonBody,
+) -> Response {
     answer(app.core.set_invite_collection(&id, input).await)
 }
 
-pub(crate) async fn discover_invite_calendars(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+pub(crate) async fn discover_invite_calendars(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(input): JsonBody,
+) -> Response {
     answer(app.core.discover_invite_calendars(&id, input).await)
 }
 
@@ -1012,7 +1113,9 @@ fn multipart_file(content_type: &str, body: &[u8]) -> Option<(String, String, Ve
         .find_map(|p| p.strip_prefix("boundary=").or_else(|| p.strip_prefix("BOUNDARY=")))?
         .trim_matches('"');
     let delim = format!("--{boundary}");
-    let find = |hay: &[u8], needle: &[u8], from: usize| hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from);
+    let find = |hay: &[u8], needle: &[u8], from: usize| {
+        hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|i| i + from)
+    };
     let mut at = find(body, delim.as_bytes(), 0)? + delim.len();
     loop {
         if body.get(at..at + 2) == Some(b"--") {
@@ -1028,7 +1131,11 @@ fn multipart_file(content_type: &str, body: &[u8]) -> Option<(String, String, Ve
         for line in head.split("\r\n") {
             let (k, v) = line.split_once(':')?;
             if k.trim().eq_ignore_ascii_case("content-disposition") {
-                filename = v.split(';').map(str::trim).find_map(|p| p.strip_prefix("filename=")).map(|f| f.trim_matches('"').replace("\\\"", "\""));
+                filename = v
+                    .split(';')
+                    .map(str::trim)
+                    .find_map(|p| p.strip_prefix("filename="))
+                    .map(|f| f.trim_matches('"').replace("\\\"", "\""));
             } else if k.trim().eq_ignore_ascii_case("content-type") {
                 ctype = v.trim().to_string();
             }
@@ -1043,12 +1150,15 @@ fn multipart_file(content_type: &str, body: &[u8]) -> Option<(String, String, Ve
 pub(crate) async fn upload(State(app): Shared, req: Request) -> Response {
     let ct = req.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let max = brevduva_core::uploads::MAX_FILE_BYTES;
-    let too_big = || error(StatusCode::PAYLOAD_TOO_LARGE, &format!("Files can be at most {} MB", max / 1024 / 1024), None);
+    let too_big =
+        || error(StatusCode::PAYLOAD_TOO_LARGE, &format!("Files can be at most {} MB", max / 1024 / 1024), None);
     let Ok(body) = axum::body::to_bytes(req.into_body(), max + 64 * 1024).await else { return too_big() };
     if !ct.to_ascii_lowercase().starts_with("multipart/") {
         return error(StatusCode::NOT_ACCEPTABLE, "the request is not multipart", None);
     }
-    let Some((name, ctype, content)) = multipart_file(&ct, &body) else { return error(StatusCode::BAD_REQUEST, "No file", None) };
+    let Some((name, ctype, content)) = multipart_file(&ct, &body) else {
+        return error(StatusCode::BAD_REQUEST, "No file", None);
+    };
     if content.len() > max {
         return too_big();
     }
@@ -1129,7 +1239,11 @@ pub(crate) async fn disable_sieve(State(app): Shared, Path(id): Path<String>) ->
     answer(app.core.disable_sieve(&id).await)
 }
 
-pub(crate) async fn set_sieve_connection(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+pub(crate) async fn set_sieve_connection(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(input): JsonBody,
+) -> Response {
     answer(app.core.set_sieve_connection(&id, input).await)
 }
 
@@ -1251,7 +1365,11 @@ pub(crate) async fn nextcloud_change(State(app): Shared, Path(id): Path<String>,
     answer(app.core.nextcloud_change(&id, input).await)
 }
 
-pub(crate) async fn set_account_nextcloud(State(app): Shared, Path(id): Path<String>, Body(input): JsonBody) -> Response {
+pub(crate) async fn set_account_nextcloud(
+    State(app): Shared,
+    Path(id): Path<String>,
+    Body(input): JsonBody,
+) -> Response {
     answer(app.core.set_account_nextcloud(&id, input).await)
 }
 
@@ -1269,7 +1387,11 @@ pub(crate) async fn nextcloud_attach(State(app): Shared, Body(input): JsonBody) 
     answer(app.core.nextcloud_attach(input).await)
 }
 
-pub(crate) async fn save_to_nextcloud(State(app): Shared, Path((id, idx)): Path<(String, String)>, Body(input): JsonBody) -> Response {
+pub(crate) async fn save_to_nextcloud(
+    State(app): Shared,
+    Path((id, idx)): Path<(String, String)>,
+    Body(input): JsonBody,
+) -> Response {
     answer(app.core.save_to_nextcloud(&id, &idx, input).await)
 }
 
@@ -1319,15 +1441,28 @@ pub(crate) async fn talk_meeting(State(app): Shared, Body(input): JsonBody) -> R
     answer(app.core.talk_meeting(input).await)
 }
 
-pub(crate) async fn talk_meeting_get(State(app): Shared, Path(token): Path<String>, Query(q): Query<NcQuery>) -> Response {
+pub(crate) async fn talk_meeting_get(
+    State(app): Shared,
+    Path(token): Path<String>,
+    Query(q): Query<NcQuery>,
+) -> Response {
     answer(app.core.talk_meeting_get(&token, q.nc()).await)
 }
 
-pub(crate) async fn talk_meeting_change(State(app): Shared, Path(token): Path<String>, Query(q): Query<NcQuery>, Body(input): JsonBody) -> Response {
+pub(crate) async fn talk_meeting_change(
+    State(app): Shared,
+    Path(token): Path<String>,
+    Query(q): Query<NcQuery>,
+    Body(input): JsonBody,
+) -> Response {
     answer(app.core.talk_meeting_change(&token, input, q.nc()).await)
 }
 
-pub(crate) async fn talk_meeting_delete(State(app): Shared, Path(token): Path<String>, Query(q): Query<NcQuery>) -> Response {
+pub(crate) async fn talk_meeting_delete(
+    State(app): Shared,
+    Path(token): Path<String>,
+    Query(q): Query<NcQuery>,
+) -> Response {
     answer(app.core.talk_meeting_delete(&token, q.nc()).await)
 }
 
@@ -1395,7 +1530,10 @@ pub(crate) async fn spotlight(State(app): Shared) -> Response {
     answer(app.core.spotlight().await)
 }
 
-pub(crate) async fn set_spotlight(State(app): Shared, Body(input): Body<brevduva_core::spotlight::SpotlightPatch>) -> Response {
+pub(crate) async fn set_spotlight(
+    State(app): Shared,
+    Body(input): Body<brevduva_core::spotlight::SpotlightPatch>,
+) -> Response {
     answer(app.core.set_spotlight(input).await)
 }
 

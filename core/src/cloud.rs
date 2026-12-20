@@ -9,8 +9,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use brevduva_dav::client::{self, Creds};
-use store::rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
+use store::rusqlite::{OptionalExtension, params};
 
 use crate::compose::In;
 use crate::contacts::{DavAccount, MAX_ACCOUNTS, dav_refused, refuse};
@@ -73,7 +73,8 @@ pub(crate) struct Conn {
 /// What a mail account's Nextcloud is set to when it uses none (`accounts.nextcloud_id`; null is the main one).
 pub(crate) const NO_NEXTCLOUD_FOR_ACCOUNT: &str = "none";
 const NOT_THERE: &str = "That Nextcloud is no longer connected. Choose another one.";
-const ACCOUNT_HAS_NONE: &str = "This mail account uses no Nextcloud. Choose one under Settings > the account > Account and servers.";
+const ACCOUNT_HAS_NONE: &str =
+    "This mail account uses no Nextcloud. Choose one under Settings > the account > Account and servers.";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -157,7 +158,11 @@ fn is_datetime(s: &str) -> bool {
     }
     let digits = |r: std::ops::Range<usize>| b.get(r).is_some_and(|x| x.iter().all(u8::is_ascii_digit));
     let two = |at: usize| (b[at] - b'0') * 10 + (b[at + 1] - b'0');
-    if !(digits(11..13) && b[13] == b':' && digits(14..16) && b[16] == b':' && digits(17..19)) || two(11) > 23 || two(14) > 59 || two(17) > 59 {
+    if !(digits(11..13) && b[13] == b':' && digits(14..16) && b[16] == b':' && digits(17..19))
+        || two(11) > 23
+        || two(14) > 59
+        || two(17) > 59
+    {
         return false;
     }
     let mut at = 19;
@@ -173,14 +178,23 @@ fn is_datetime(s: &str) -> bool {
     }
     match &b[at..] {
         [b'Z'] => true,
-        [b'+' | b'-', ..] if b.len() == at + 6 => digits(at + 1..at + 3) && b[at + 3] == b':' && digits(at + 4..at + 6) && two(at + 1) <= 23 && two(at + 4) <= 59,
+        [b'+' | b'-', ..] if b.len() == at + 6 => {
+            digits(at + 1..at + 3)
+                && b[at + 3] == b':'
+                && digits(at + 4..at + 6)
+                && two(at + 1) <= 23
+                && two(at + 4) <= 59
+        }
         _ => false,
     }
 }
 
 /// `YYYY-MM-DD`, a real day.
 fn is_date(s: &str) -> bool {
-    s.len() == 10 && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok() && s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-'
+    s.len() == 10
+        && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
+        && s.as_bytes()[4] == b'-'
+        && s.as_bytes()[7] == b'-'
 }
 
 /// The shape zod's date regex checks (`\d{4}-\d{2}-\d{2}`), not whether the day exists.
@@ -197,7 +211,10 @@ fn stamp(d: chrono::DateTime<chrono::Utc>) -> String {
 /// A date or date-time as JavaScript's `new Date(s)` reads the two forms checked above.
 fn js_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     if date_shaped(s) {
-        return chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0)).map(|d| d.and_utc());
+        return chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .map(|d| d.and_utc());
     }
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&chrono::Utc))
 }
@@ -268,7 +285,11 @@ pub(crate) fn under_link(url: &str, base: &str) -> bool {
 /// A sign-in that went through: the user, and for another Nextcloud than the main one its connection's id (the page
 /// goes on to name it and choose its mail accounts; the main one's answer stays as it always was).
 fn connected(user: &str, conn: &str, main: bool) -> Value {
-    if main { json!({ "connected": true, "user": user }) } else { json!({ "connected": true, "user": user, "id": conn }) }
+    if main {
+        json!({ "connected": true, "user": user })
+    } else {
+        json!({ "connected": true, "user": user, "id": conn })
+    }
 }
 
 impl Core {
@@ -286,7 +307,12 @@ impl Core {
         let mut out = Vec::new();
         for (id, base, username, enc, label) in rows {
             let is_main = !main.is_empty() && base.trim_end_matches('/') == main;
-            out.push(Conn { id, label, main: is_main, link: Link { base, username, password: self.secrets.open(&enc)? } });
+            out.push(Conn {
+                id,
+                label,
+                main: is_main,
+                link: Link { base, username, password: self.secrets.open(&enc)? },
+            });
         }
         out.sort_by_key(|c| !c.main);
         Ok(out)
@@ -301,15 +327,27 @@ impl Core {
     async fn need_link(&self, nc: Option<&str>) -> Result<Link, Error> {
         let conns = self.nc_conns().await?;
         match nc {
-            Some(id) => conns.into_iter().find(|c| c.id == id).map(|c| c.link).ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE)),
-            None => conns.into_iter().find(|c| c.main).map(|c| c.link).ok_or_else(|| refuse(Refusal::BadInput, NO_LINK)),
+            Some(id) => conns
+                .into_iter()
+                .find(|c| c.id == id)
+                .map(|c| c.link)
+                .ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE)),
+            None => {
+                conns.into_iter().find(|c| c.main).map(|c| c.link).ok_or_else(|| refuse(Refusal::BadInput, NO_LINK))
+            }
         }
     }
 
     /// What a mail account's Nextcloud is set to: None for the main one, `none`, or a connection's id.
     pub(crate) async fn account_nc(&self, account_id: &str) -> Result<Option<String>, Error> {
         let a = account_id.to_string();
-        Ok(self.read(move |c| c.query_row("select nextcloud_id from accounts where id = ?1", [a], |r| r.get::<_, Option<String>>(0)).optional()).await?.flatten())
+        Ok(self
+            .read(move |c| {
+                c.query_row("select nextcloud_id from accounts where id = ?1", [a], |r| r.get::<_, Option<String>>(0))
+                    .optional()
+            })
+            .await?
+            .flatten())
     }
 
     /// The Nextcloud a mail account uses: the one it is set to, or the main one (also when the one it was set to is gone);
@@ -336,7 +374,9 @@ impl Core {
         }
         match self.link_for_account(account_id).await? {
             Some(l) => Ok(l),
-            None if self.account_nc(account_id).await?.as_deref() == Some(NO_NEXTCLOUD_FOR_ACCOUNT) => Err(refuse(Refusal::BadInput, ACCOUNT_HAS_NONE)),
+            None if self.account_nc(account_id).await?.as_deref() == Some(NO_NEXTCLOUD_FOR_ACCOUNT) => {
+                Err(refuse(Refusal::BadInput, ACCOUNT_HAS_NONE))
+            }
             None => Err(refuse(Refusal::BadInput, NO_LINK)),
         }
     }
@@ -351,7 +391,10 @@ impl Core {
         if e.revoked {
             let mut c = lock(&self.cloud.checked);
             let email = c.get(&l.base).map(|c| c.email.clone()).unwrap_or_default();
-            c.insert(l.base.clone(), Checked { at: Instant::now(), password: l.password.clone(), valid: Some(false), email });
+            c.insert(
+                l.base.clone(),
+                Checked { at: Instant::now(), password: l.password.clone(), valid: Some(false), email },
+            );
         }
         nc_refused(e)
     }
@@ -369,7 +412,10 @@ impl Core {
         };
         let (valid, email) = link::check(l).await;
         let email = email.unwrap_or(before);
-        lock(&self.cloud.checked).insert(l.base.clone(), Checked { at: Instant::now(), password: l.password.clone(), valid, email: email.clone() });
+        lock(&self.cloud.checked).insert(
+            l.base.clone(),
+            Checked { at: Instant::now(), password: l.password.clone(), valid, email: email.clone() },
+        );
         (valid, email)
     }
 
@@ -402,9 +448,14 @@ impl Core {
         let main = conns.iter().zip(&checks).find(|(c, _)| c.main);
         let valid = main.map_or(Value::Null, |(_, (v, _))| json!(v));
         let accounts: Vec<(String, String)> = self
-            .read(|c| c.prepare("select id, nextcloud_id from accounts where nextcloud_id is not null")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .read(|c| {
+                c.prepare("select id, nextcloud_id from accounts where nextcloud_id is not null")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
             .await?;
-        let accounts: serde_json::Map<String, Value> = accounts.into_iter().map(|(a, n)| (a, Value::String(n))).collect();
+        let accounts: serde_json::Map<String, Value> =
+            accounts.into_iter().map(|(a, n)| (a, Value::String(n))).collect();
         Ok(json!({
             "available": !base.is_empty(), "connected": main.is_some(), "valid": valid, "user": main.map(|(c, _)| c.link.username.clone()).unwrap_or_default(),
             "baseUrl": base, "connections": list, "accounts": accounts,
@@ -432,7 +483,12 @@ impl Core {
         i.done()?;
         let main = self.nc_base().await?;
         if let Some(id) = id {
-            let c = self.nc_conns().await?.into_iter().find(|c| c.id == id).ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE))?;
+            let c = self
+                .nc_conns()
+                .await?
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE))?;
             return Ok((c.link.base.trim_end_matches('/').to_string(), c.main, String::new()));
         }
         let Some(url) = url else {
@@ -463,7 +519,10 @@ impl Core {
         }
         i.done()?;
         let id = id.unwrap_or_default();
-        let Some((base, main, label, token, endpoint)) = lock(&self.cloud.pending).get(&id).map(|p| (p.base.clone(), p.main, p.label.clone(), p.token.clone(), p.endpoint.clone())) else {
+        let Some((base, main, label, token, endpoint)) = lock(&self.cloud.pending)
+            .get(&id)
+            .map(|p| (p.base.clone(), p.main, p.label.clone(), p.token.clone(), p.endpoint.clone()))
+        else {
             return Err(refuse(Refusal::NotFound, "That sign-in has expired. Start again."));
         };
         // the main Nextcloud's address changed since: what this sign-in hands over is not for the one under Settings now
@@ -517,8 +576,16 @@ impl Core {
     /// another one only while it isn't (checked as it is written, so a change of address at the same moment can't pair it
     /// with another Nextcloud); None when that no longer holds. Connecting again to one already there keeps its id, name
     /// and the mail accounts set to it.
-    async fn save_link(&self, base: &str, username: &str, password: &str, main: bool, label: &str) -> Result<Option<String>, Error> {
-        let (b, u, enc, l, now) = (base.to_string(), username.to_string(), self.secrets.seal(password)?, label.to_string(), store::now_ms());
+    async fn save_link(
+        &self,
+        base: &str,
+        username: &str,
+        password: &str,
+        main: bool,
+        label: &str,
+    ) -> Result<Option<String>, Error> {
+        let (b, u, enc, l, now) =
+            (base.to_string(), username.to_string(), self.secrets.seal(password)?, label.to_string(), store::now_ms());
         let id = store::new_id();
         let saved = self
             .read(move |c| {
@@ -555,7 +622,9 @@ impl Core {
     pub async fn nextcloud_disconnect(&self, nc: Option<&str>) -> Result<(), Error> {
         let conns = self.nc_conns().await?;
         let gone = match nc {
-            Some(id) => Some(conns.iter().find(|c| c.id == id).cloned().ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE))?),
+            Some(id) => {
+                Some(conns.iter().find(|c| c.id == id).cloned().ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE))?)
+            }
             None => conns.iter().find(|c| c.main).cloned(),
         };
         let Some(gone) = gone else {
@@ -590,17 +659,27 @@ impl Core {
         // a sign-in still waiting for approval would hand over a connection that was just forgotten
         lock(&self.cloud.pending).retain(|_, p| p.base.trim_end_matches('/') != base.trim_end_matches('/'));
         let dav: Vec<String> = self
-            .read(|c| c.prepare("select id, base_url from dav_accounts where use_nextcloud = 1")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>())
+            .read(|c| {
+                c.prepare("select id, base_url from dav_accounts where use_nextcloud = 1")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<(String, String)>, _>>()
+            })
             .await?
             .into_iter()
             .filter(|(_, url)| under_link(url, &base))
             .map(|(id, _)| id)
             .collect();
         let invites: Vec<String> = self
-            .read(|c| c.prepare("select account_id, calendar_href from calendar_links where use_connection = 1")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>())
+            .read(|c| {
+                c.prepare("select account_id, calendar_href from calendar_links where use_connection = 1")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<(String, String)>, _>>()
+            })
             .await?
             .into_iter()
-            .filter(|(_, href)| href.is_empty() || under_link(href, &base) || !others.iter().any(|c| under_link(href, &c.link.base)))
+            .filter(|(_, href)| {
+                href.is_empty() || under_link(href, &base) || !others.iter().any(|c| under_link(href, &c.link.base))
+            })
             .map(|(a, _)| a)
             .collect();
         let (id, dav, invites) = (gone.id.clone(), json!(dav).to_string(), json!(invites).to_string());
@@ -625,12 +704,24 @@ impl Core {
         let label = string_in(&mut i, "label", true, 0, 100, false);
         let main = i.bool("main");
         i.done()?;
-        let c = self.nc_conns().await?.into_iter().find(|c| c.id == id).ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE))?;
+        let c = self
+            .nc_conns()
+            .await?
+            .into_iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| refuse(Refusal::NotFound, NOT_THERE))?;
         if let Some(label) = label {
-            let (id, dav, name) = (c.id.clone(), dav_base(&c.link.base), if label.is_empty() { "Nextcloud".to_string() } else { label.clone() });
+            let (id, dav, name) = (
+                c.id.clone(),
+                dav_base(&c.link.base),
+                if label.is_empty() { "Nextcloud".to_string() } else { label.clone() },
+            );
             self.read(move |db| {
                 db.execute("update nextcloud_links set label = ?2 where id = ?1", params![id, label])?;
-                db.execute("update dav_accounts set name = ?2 where use_nextcloud = 1 and base_url = ?1", params![dav, name])
+                db.execute(
+                    "update dav_accounts set name = ?2 where use_nextcloud = 1 and base_url = ?1",
+                    params![dav, name],
+                )
             })
             .await?;
         }
@@ -678,7 +769,11 @@ impl Core {
         let l = conn.link.clone();
         // one left from a Nextcloud connected before is of no use (it is never given a connection's password)
         let stale: Vec<String> = self
-            .read(|c| c.prepare("select id, base_url from dav_accounts where use_nextcloud = 1")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<Vec<(String, String)>, _>>())
+            .read(|c| {
+                c.prepare("select id, base_url from dav_accounts where use_nextcloud = 1")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<(String, String)>, _>>()
+            })
             .await?
             .into_iter()
             .filter(|(_, url)| !conns.iter().any(|c| under_link(url, &c.link.base)))
@@ -689,7 +784,15 @@ impl Core {
         }
         let base = dav_base(&l.base);
         let b2 = base.clone();
-        let there: bool = self.read(move |c| c.query_row("select exists (select 1 from dav_accounts where use_nextcloud = 1 and base_url = ?1)", [b2], |r| r.get(0))).await?;
+        let there: bool = self
+            .read(move |c| {
+                c.query_row(
+                    "select exists (select 1 from dav_accounts where use_nextcloud = 1 and base_url = ?1)",
+                    [b2],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
         if there {
             return Ok(None);
         }
@@ -759,7 +862,9 @@ impl Core {
         let nc = nc_in(&mut i);
         match i.get("paths") {
             None if i.issues.is_empty() => i.issue(&["paths"], "Required"),
-            Some(Value::Array(_)) if paths.is_empty() => i.issue(&["paths"], "Array must contain at least 1 element(s)"),
+            Some(Value::Array(_)) if paths.is_empty() => {
+                i.issue(&["paths"], "Array must contain at least 1 element(s)")
+            }
             Some(Value::Array(a)) if a.len() > 20 => i.issue(&["paths"], "Array must contain at most 20 element(s)"),
             _ => {}
         }
@@ -768,7 +873,9 @@ impl Core {
         let mut out = Vec::new();
         for p in paths {
             let f = files::get(&l, &p).await.map_err(|e| self.nc(&l, e))?;
-            out.push(serde_json::to_value(self.stage_upload(&f.name, &f.content_type, f.content).await?).unwrap_or_default());
+            out.push(
+                serde_json::to_value(self.stage_upload(&f.name, &f.content_type, f.content).await?).unwrap_or_default(),
+            );
         }
         Ok(Value::Array(out))
     }
@@ -797,7 +904,9 @@ impl Core {
         }
         let mut saved = Vec::new();
         for a in found {
-            saved.push(files::put(&l, &folder, &a.filename, &a.content, &a.content_type).await.map_err(|e| self.nc(&l, e))?);
+            saved.push(
+                files::put(&l, &folder, &a.filename, &a.content, &a.content_type).await.map_err(|e| self.nc(&l, e))?,
+            );
         }
         Ok(json!({ "saved": saved }))
     }
@@ -819,10 +928,16 @@ impl Core {
             None => self.nc_link().await?,
         };
         let Some(l) = l else {
-            return Ok(json!({ "connected": false, "tasks": false, "calendar": false, "talk": false, "talkOptions": null }));
+            return Ok(
+                json!({ "connected": false, "tasks": false, "calendar": false, "talk": false, "talkOptions": null }),
+            );
         };
         let c = Self::creds(&l);
-        let (caps, events, tasks) = tokio::join!(ocs::capabilities(&l), discover_calendars(&l.base, &c, "VEVENT"), discover_calendars(&l.base, &c, "VTODO"));
+        let (caps, events, tasks) = tokio::join!(
+            ocs::capabilities(&l),
+            discover_calendars(&l.base, &c, "VEVENT"),
+            discover_calendars(&l.base, &c, "VTODO")
+        );
         let talk = caps.as_ref().is_some_and(|c| truthy(&c["capabilities"]["spreed"]));
         Ok(json!({
             "connected": true,
@@ -855,7 +970,12 @@ impl Core {
     /// (sharing to it starts it: `message_talk` with `email`).
     pub async fn talk_rooms(&self, nc: Option<&str>, email: Option<&str>) -> Result<Value, Error> {
         let l = self.need_link(nc).await?;
-        let mut rooms: Vec<Value> = self.rooms(&l).await?.into_iter().filter(|r| !truthy(&r["readOnly"]) && r["type"] != json!(4) && truthy(&r["token"])).collect();
+        let mut rooms: Vec<Value> = self
+            .rooms(&l)
+            .await?
+            .into_iter()
+            .filter(|r| !truthy(&r["readOnly"]) && r["type"] != json!(4) && truthy(&r["token"]))
+            .collect();
         let last = |r: &Value| if r["lastActivity"].is_null() { 0.0 } else { js_number(&r["lastActivity"]) };
         rooms.sort_by(|a, b| last(b).partial_cmp(&last(a)).unwrap_or(std::cmp::Ordering::Equal));
         let entry = |r: &Value| json!({ "token": js_string(&r["token"]), "name": js_string(first(&[&r["displayName"], &r["name"], &r["token"]])) });
@@ -896,7 +1016,10 @@ impl Core {
         let o = talk_options(ocs::capabilities(&l).await.as_ref());
         let password = if public { password } else { String::new() };
         if o["forcePasswords"] == json!(true) && public && password.is_empty() {
-            return Err(refuse(Refusal::BadInput, "This Nextcloud needs a password on conversations anyone with the link can join."));
+            return Err(refuse(
+                Refusal::BadInput,
+                "This Nextcloud needs a password on conversations anyone with the link can join.",
+            ));
         }
         if lobby && start.is_none() {
             return Err(refuse(Refusal::BadInput, "The lobby needs the meeting's start."));
@@ -923,7 +1046,8 @@ impl Core {
                 self.ocs(&l, "PUT", &format!("{at}/password"), Some(json!({ "password": password }))).await?;
             }
             if lobby && has_lobby {
-                self.ocs(&l, "PUT", &format!("{at}/webinar/lobby"), Some(json!({ "state": 1, "timer": start }))).await?;
+                self.ocs(&l, "PUT", &format!("{at}/webinar/lobby"), Some(json!({ "state": 1, "timer": start })))
+                    .await?;
             }
             Ok::<_, Error>(())
         };
@@ -937,7 +1061,9 @@ impl Core {
             let _ = self.ocs(&l, "PUT", &format!("{at}/description"), Some(json!({ "description": d }))).await;
         }
         let shown = if room["displayName"].is_null() { name } else { js_string(&room["displayName"]) };
-        Ok(json!({ "token": token, "name": shown, "url": ocs::talk_link(&l.base, &token), "public": public, "hasPassword": !password.is_empty(), "lobby": lobby && has_lobby }))
+        Ok(
+            json!({ "token": token, "name": shown, "url": ocs::talk_link(&l.base, &token), "public": public, "hasPassword": !password.is_empty(), "lobby": lobby && has_lobby }),
+        )
     }
 
     /// `GET /api/nextcloud/talk/meeting/:token`: a meeting's settings as Talk has them (never its password).
@@ -1009,11 +1135,12 @@ impl Core {
 
     /// A calendar address must be one of the user's own calendars (never an address from the request reaching elsewhere).
     async fn own_calendar(&self, l: &Link, url: &str, comp: &str) -> Result<(String, String), Error> {
-        discover_calendars(&l.base, &Self::creds(l), comp)
-            .await?
-            .into_iter()
-            .find(|(u, _)| u == url)
-            .ok_or_else(|| refuse(Refusal::BadInput, if comp == "VTODO" { "Choose one of your task lists." } else { "Choose one of your calendars." }))
+        discover_calendars(&l.base, &Self::creds(l), comp).await?.into_iter().find(|(u, _)| u == url).ok_or_else(|| {
+            refuse(
+                Refusal::BadInput,
+                if comp == "VTODO" { "Choose one of your task lists." } else { "Choose one of your calendars." },
+            )
+        })
     }
 
     fn message_link(l: &Link, id: i64) -> String {
@@ -1039,13 +1166,20 @@ impl Core {
         let one_line = |s: &str| s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>();
         let (name, addr, subject) = (one_line(&m.from_name), one_line(&m.from_addr), one_line(&m.subject));
         let from = if name.is_empty() { addr } else { format!("{name} <{addr}>") };
-        let date = chrono::DateTime::from_timestamp_millis(m.date).unwrap_or_default().format("%a, %d %b %Y %H:%M:%S GMT");
+        let date =
+            chrono::DateTime::from_timestamp_millis(m.date).unwrap_or_default().format("%a, %d %b %Y %H:%M:%S GMT");
         let subject = if subject.is_empty() { "(no subject)" } else { &subject };
-        [note.trim().to_string(), format!("From: {from}"), format!("Date: {date}"), format!("Subject: {subject}"), format!("Open in Mail: {link}")]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+        [
+            note.trim().to_string(),
+            format!("From: {from}"),
+            format!("Date: {date}"),
+            format!("Subject: {subject}"),
+            format!("Open in Mail: {link}"),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
     }
 
     async fn put_new(&self, l: &Link, cal: &str, uid: &str, ics: &str) -> Result<(), Error> {
@@ -1123,7 +1257,10 @@ impl Core {
                 return Err(ends_first());
             }
             let Some(after) = after else { return Err(ends_first()) };
-            vec![("DTSTART;VALUE=DATE".into(), s.replace('-', "")), ("DTEND;VALUE=DATE".into(), after.format("%Y%m%d").to_string())]
+            vec![
+                ("DTSTART;VALUE=DATE".into(), s.replace('-', "")),
+                ("DTEND;VALUE=DATE".into(), after.format("%Y%m%d").to_string()),
+            ]
         } else {
             match (js_date(&start), js_date(&end)) {
                 (Some(s), Some(e)) if e > s => vec![("DTSTART".into(), stamp(s)), ("DTEND".into(), stamp(e))],
@@ -1169,16 +1306,34 @@ impl Core {
             (None, None) => String::new(),
         };
         let rooms = self.rooms(&l).await?;
-        let Some(room) = rooms.iter().find(|r| !r["token"].is_null() && js_string(&r["token"]) == token && !truthy(&r["readOnly"])) else {
+        let Some(room) =
+            rooms.iter().find(|r| !r["token"].is_null() && js_string(&r["token"]) == token && !truthy(&r["readOnly"]))
+        else {
             return Err(refuse(Refusal::BadInput, "Choose one of your conversations."));
         };
-        let from = if m.from_name.is_empty() { m.from_addr.clone() } else { format!("{} <{}>", m.from_name, m.from_addr) };
+        let from =
+            if m.from_name.is_empty() { m.from_addr.clone() } else { format!("{} <{}>", m.from_name, m.from_addr) };
         let body = if include_text { self.excerpt(m.id).await } else { String::new() };
         let subject = if m.subject.is_empty() { "(no subject)" } else { &m.subject };
-        let quoted = if body.is_empty() { String::new() } else { format!("> {}{}", text::no_mentions(&body), if body.encode_utf16().count() >= 400 { "…" } else { "" }) };
-        let message = [note.trim().to_string(), text::no_mentions(&format!("Mail from {from}: {subject}")), quoted].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let quoted = if body.is_empty() {
+            String::new()
+        } else {
+            format!("> {}{}", text::no_mentions(&body), if body.encode_utf16().count() >= 400 { "…" } else { "" })
+        };
+        let message = [note.trim().to_string(), text::no_mentions(&format!("Mail from {from}: {subject}")), quoted]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let message = js_slice(&message, 32000);
-        let posted = self.ocs(&l, "POST", &format!("/ocs/v2.php/apps/spreed/api/v1/chat/{}", text::enc(&token)), Some(json!({ "message": message }))).await?;
+        let posted = self
+            .ocs(
+                &l,
+                "POST",
+                &format!("/ocs/v2.php/apps/spreed/api/v1/chat/{}", text::enc(&token)),
+                Some(json!({ "message": message })),
+            )
+            .await?;
         let anchor = match posted["id"].as_f64() {
             Some(n) if n.fract() == 0.0 => format!("#message_{}", ocs::num(n)),
             _ => String::new(),
@@ -1200,7 +1355,14 @@ impl Core {
     /// Whether the address is in one of the address books (as copied under Calendars and contacts).
     async fn is_contact(&self, email: &str) -> Result<bool, Error> {
         let e = email.to_string();
-        self.read(move |c| c.query_row("select exists (select 1 from dav_contacts k, json_each(k.emails) j where j.value = ?1)", [e], |r| r.get(0))).await
+        self.read(move |c| {
+            c.query_row(
+                "select exists (select 1 from dav_contacts k, json_each(k.emails) j where j.value = ?1)",
+                [e],
+                |r| r.get(0),
+            )
+        })
+        .await
     }
 
     /// `GET /api/nextcloud/contacts/known?email=`
@@ -1231,15 +1393,25 @@ impl Core {
             return Ok(json!({ "added": false, "reason": "already a contact" }));
         }
         let books = ocs::address_books(&l).await.map_err(|e| self.nc(&l, e))?;
-        let book = books.iter().find(|b| b.trim_end_matches('/').ends_with("/contacts") && b.matches("/contacts").count() > 0).or(books.first()).cloned();
-        let Some(book) = book else { return Err(refuse(Refusal::Unavailable, "You have no address book in Nextcloud Contacts.")) };
+        let book = books
+            .iter()
+            .find(|b| b.trim_end_matches('/').ends_with("/contacts") && b.matches("/contacts").count() > 0)
+            .or(books.first())
+            .cloned();
+        let Some(book) = book else {
+            return Err(refuse(Refusal::Unavailable, "You have no address book in Nextcloud Contacts."));
+        };
         let uid = store::new_id();
         let name = match name.trim() {
             "" => email.split('@').next().unwrap_or_default().to_string(),
             n => n.to_string(),
         };
         let parts: Vec<&str> = name.split(js_space).collect();
-        let (family, given) = if parts.len() > 1 { (parts[parts.len() - 1].to_string(), parts[..parts.len() - 1].join(" ")) } else { (name.clone(), String::new()) };
+        let (family, given) = if parts.len() > 1 {
+            (parts[parts.len() - 1].to_string(), parts[..parts.len() - 1].join(" "))
+        } else {
+            (name.clone(), String::new())
+        };
         let esc = text::esc_text;
         let vcf = [
             "BEGIN:VCARD".to_string(),
@@ -1278,7 +1450,9 @@ impl Core {
             available |= v["available"] == json!(true);
             all.extend(v["teams"].as_array().cloned().unwrap_or_default());
         }
-        all.sort_by(|a, b| store::text_order(a["name"].as_str().unwrap_or_default(), b["name"].as_str().unwrap_or_default()));
+        all.sort_by(|a, b| {
+            store::text_order(a["name"].as_str().unwrap_or_default(), b["name"].as_str().unwrap_or_default())
+        });
         Ok(json!({ "available": available, "teams": all }))
     }
 
@@ -1304,7 +1478,9 @@ impl Core {
             .into_iter()
             .filter(|t| {
                 let status = &t["initiator"]["status"];
-                t["id"].is_string() && bits(&t["config"]) & (1 | 2 | 4 | 1024 | 2048) == 0 && (status.is_null() || status == "Member")
+                t["id"].is_string()
+                    && bits(&t["config"]) & (1 | 2 | 4 | 1024 | 2048) == 0
+                    && (status.is_null() || status == "Member")
             })
             .take(100)
             .collect();
@@ -1314,7 +1490,8 @@ impl Core {
             raw.push(self.teams_ocs(&l, &format!("/circles/{}/members", text::enc(id))).await?.unwrap_or_default());
         }
         let user_ids: Vec<String> = {
-            let mut v: Vec<String> = raw.iter().flatten().filter(|m| m["userType"] == json!(1)).map(|m| js_string(&m["userId"])).collect();
+            let mut v: Vec<String> =
+                raw.iter().flatten().filter(|m| m["userType"] == json!(1)).map(|m| js_string(&m["userId"])).collect();
             v.sort();
             v.dedup();
             v
@@ -1350,7 +1527,15 @@ impl Core {
                 _ => "other",
             }
         };
-        let or = |a: &Value, b: &Value, c: &str| if truthy(a) { js_string(a) } else if truthy(b) { js_string(b) } else { c.to_string() };
+        let or = |a: &Value, b: &Value, c: &str| {
+            if truthy(a) {
+                js_string(a)
+            } else if truthy(b) {
+                js_string(b)
+            } else {
+                c.to_string()
+            }
+        };
         let mut teams: Vec<(String, Value)> = visible
             .iter()
             .zip(raw)
@@ -1432,7 +1617,11 @@ mod tests {
                         }
                     };
                     let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
-                    let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                    let len: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(0);
                     while buf.len() < head_end + len {
                         let n = tcp.read(&mut chunk).await.unwrap_or(0);
                         if n == 0 {
@@ -1444,16 +1633,27 @@ mod tests {
                         tokio::time::sleep(d).await;
                     }
                     let asked = String::from_utf8_lossy(&buf[head_end..]).into_owned();
-                    let ok = |props: &str| format!(r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/remote.php/dav/</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#);
+                    let ok = |props: &str| {
+                        format!(
+                            r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response><d:href>/remote.php/dav/</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"#
+                        )
+                    };
                     let body = if asked.contains("current-user-principal") {
-                        ok("<d:current-user-principal><d:href>/remote.php/dav/principals/users/me/</d:href></d:current-user-principal>")
+                        ok(
+                            "<d:current-user-principal><d:href>/remote.php/dav/principals/users/me/</d:href></d:current-user-principal>",
+                        )
                     } else if asked.contains("calendar-home-set") {
-                        ok("<c:calendar-home-set><d:href>/remote.php/dav/calendars/me/</d:href></c:calendar-home-set><card:addressbook-home-set><d:href>/remote.php/dav/addressbooks/users/me/</d:href></card:addressbook-home-set>")
+                        ok(
+                            "<c:calendar-home-set><d:href>/remote.php/dav/calendars/me/</d:href></c:calendar-home-set><card:addressbook-home-set><d:href>/remote.php/dav/addressbooks/users/me/</d:href></card:addressbook-home-set>",
+                        )
                     } else {
                         r#"<d:multistatus xmlns:d="DAV:"></d:multistatus>"#.to_string()
                     };
                     let status = if head.starts_with("propfind ") { "207 Multi-Status" } else { "200 OK" };
-                    let answer = format!("HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let answer = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
                     let _ = tcp.write_all(answer.as_bytes()).await;
                 });
             }
@@ -1464,7 +1664,14 @@ mod tests {
     async fn linked(core: &Core, base: &str) {
         core.set_setting(crate::settings::NEXTCLOUD_URL, Some(base)).await.unwrap();
         let (b, enc) = (base.to_string(), core.secrets.seal("app-pw").unwrap());
-        core.read(move |c| c.execute("insert into nextcloud_links (id, base_url, username, password_enc) values (?1, ?1, 'me', ?2)", params![b, enc])).await.unwrap();
+        core.read(move |c| {
+            c.execute(
+                "insert into nextcloud_links (id, base_url, username, password_enc) values (?1, ?1, 'me', ?2)",
+                params![b, enc],
+            )
+        })
+        .await
+        .unwrap();
     }
 
     /// A second Nextcloud, named, beside the main one.
@@ -1548,7 +1755,10 @@ mod tests {
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         // just a user name and password: it gets as far as asking which Nextcloud (none is set up here), not refused as input
         let e = core.nextcloud_connect_password(json!({ "username": "anna", "password": "pw" })).await.unwrap_err();
-        assert!(matches!(&e, Error::Refused(Refusal::BadInput, m) if m.contains("No Nextcloud is configured")), "{e:?}");
+        assert!(
+            matches!(&e, Error::Refused(Refusal::BadInput, m) if m.contains("No Nextcloud is configured")),
+            "{e:?}"
+        );
     }
 
     #[tokio::test]
@@ -1567,7 +1777,13 @@ mod tests {
     }
 
     async fn nextcloud_accounts(core: &Core) -> Vec<String> {
-        core.read(|c| c.prepare("select base_url from dav_accounts where use_nextcloud = 1")?.query_map([], |r| r.get(0))?.collect()).await.unwrap()
+        core.read(|c| {
+            c.prepare("select base_url from dav_accounts where use_nextcloud = 1")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
@@ -1604,9 +1820,18 @@ mod tests {
             addressbook_home: String::new(),
             subscription: false,
         };
-        assert_eq!(core.dav_creds(&at("https://cloud.example.invalid/nc/remote.php/dav/")).await.unwrap().password, "app-pw");
+        assert_eq!(
+            core.dav_creds(&at("https://cloud.example.invalid/nc/remote.php/dav/")).await.unwrap().password,
+            "app-pw"
+        );
         assert_eq!(core.dav_creds(&at("https://cloud.example.invalid/nc")).await.unwrap().password, "app-pw");
-        for other in ["https://old.example.invalid/nc/remote.php/dav/", "http://cloud.example.invalid/nc/remote.php/dav/", "https://cloud.example.invalid:8443/nc/remote.php/dav/", "https://cloud.example.invalid/ncx/remote.php/dav/", "https://cloud.example.invalid/remote.php/dav/"] {
+        for other in [
+            "https://old.example.invalid/nc/remote.php/dav/",
+            "http://cloud.example.invalid/nc/remote.php/dav/",
+            "https://cloud.example.invalid:8443/nc/remote.php/dav/",
+            "https://cloud.example.invalid/ncx/remote.php/dav/",
+            "https://cloud.example.invalid/remote.php/dav/",
+        ] {
             assert!(matches!(core.dav_creds(&at(other)).await, Err(Error::Refused(Refusal::BadInput, _))), "{other}");
         }
         // one left from another Nextcloud is dropped when this one's calendars are connected
@@ -1620,7 +1845,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
         core.set_setting(crate::settings::NEXTCLOUD_URL, Some("https://a.example.com")).await.unwrap();
-        let pending = |base: &str| Pending { base: base.into(), main: true, label: String::new(), token: "t".into(), endpoint: "http://127.0.0.1:9/poll".into(), at: Instant::now() };
+        let pending = |base: &str| Pending {
+            base: base.into(),
+            main: true,
+            label: String::new(),
+            token: "t".into(),
+            endpoint: "http://127.0.0.1:9/poll".into(),
+            at: Instant::now(),
+        };
         lock(&core.cloud.pending).insert("one".into(), pending("https://a.example.com"));
         core.set_setting(crate::settings::NEXTCLOUD_URL, Some("https://b.example.com")).await.unwrap();
         let e = core.nextcloud_poll(json!({ "id": "one" })).await.unwrap_err();
@@ -1661,7 +1893,10 @@ mod tests {
         let d = Core::describe(&m, "https://x.test/m/1", "");
         assert_eq!(d.lines().count(), 4, "{d:?}");
         assert!(!d.contains('\r'));
-        assert!(d.lines().all(|l| ["From: ", "Date: ", "Subject: ", "Open in Mail: "].iter().any(|p| l.starts_with(p))), "{d:?}");
+        assert!(
+            d.lines().all(|l| ["From: ", "Date: ", "Subject: ", "Open in Mail: "].iter().any(|p| l.starts_with(p))),
+            "{d:?}"
+        );
     }
 
     #[test]

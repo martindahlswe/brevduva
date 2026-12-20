@@ -202,15 +202,21 @@ fn ms_of_iso(s: &str) -> Option<i64> {
 impl Core {
     pub async fn messages(&self, folder_id: &str, q: ListQuery) -> Result<Page, Error> {
         let folder_id = &folder_id.to_string();
-        let limit = q.limit.as_deref().and_then(|l| l.parse::<f64>().ok()).map_or(50, |l| l as i64).clamp(i64::MIN, 300);
-        let (name, key, desc, kind) =
-            *SORTS.iter().find(|s| Some(s.0) == q.sort.as_deref()).unwrap_or(&SORTS[0]);
-        let filter = q.filter.clone().unwrap_or_else(|| if q.unread.as_deref() == Some("1") { "unread".into() } else { "all".into() });
+        let limit =
+            q.limit.as_deref().and_then(|l| l.parse::<f64>().ok()).map_or(50, |l| l as i64).clamp(i64::MIN, 300);
+        let (name, key, desc, kind) = *SORTS.iter().find(|s| Some(s.0) == q.sort.as_deref()).unwrap_or(&SORTS[0]);
+        let filter = q
+            .filter
+            .clone()
+            .unwrap_or_else(|| if q.unread.as_deref() == Some("1") { "unread".into() } else { "all".into() });
         let threaded = q.threads.as_deref() == Some("1") && name.starts_with("date");
         let cursor: Option<(serde_json::Value, String)> = match (&q.cursor, &q.before_date, &q.before_id) {
-            (Some(c), _, _) => serde_json::from_str::<serde_json::Value>(c)
-                .ok()
-                .map(|j| (j.get("v").cloned().unwrap_or_default(), j.get("id").map(|v| v.as_str().map_or(v.to_string(), str::to_string)).unwrap_or_default())),
+            (Some(c), _, _) => serde_json::from_str::<serde_json::Value>(c).ok().map(|j| {
+                (
+                    j.get("v").cloned().unwrap_or_default(),
+                    j.get("id").map(|v| v.as_str().map_or(v.to_string(), str::to_string)).unwrap_or_default(),
+                )
+            }),
             (None, Some(d), Some(i)) => Some((serde_json::Value::String(d.clone()), i.clone())),
             _ => None,
         };
@@ -278,7 +284,9 @@ impl Core {
         let rows = blocking(move || {
             store.with(|c| -> rusqlite::Result<Vec<(Item, Value, i64)>> {
                 let mut st = c.prepare(&query)?;
-                st.query_map(params_from_iter(args), |r| Ok((item_of(r)?, r.get::<_, Value>("sk")?, r.get::<_, i64>("date")?)))?
+                st.query_map(params_from_iter(args), |r| {
+                    Ok((item_of(r)?, r.get::<_, Value>("sk")?, r.get::<_, i64>("date")?))
+                })?
                 .collect()
             })
         })
@@ -332,8 +340,11 @@ pub(crate) fn preview_of(text: &str) -> String {
     for line in text.lines() {
         let t = line.trim();
         let lower = t.to_lowercase();
-        if t == "--" || lower.starts_with("-----original message") || lower.starts_with("-----ursprungligt meddelande")
-            || lower.starts_with("---------- forwarded message") || lower.starts_with("---------- vidarebefordrat meddelande")
+        if t == "--"
+            || lower.starts_with("-----original message")
+            || lower.starts_with("-----ursprungligt meddelande")
+            || lower.starts_with("---------- forwarded message")
+            || lower.starts_with("---------- vidarebefordrat meddelande")
             || (lower.starts_with("on ") && lower.ends_with("wrote:"))
             || swedish_quote_line(&lower)
         {
@@ -402,7 +413,8 @@ impl Core {
         let store = self.store.clone();
         let muted = blocking(move || {
             store.with(|c| {
-                let account: String = c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get(0))?;
+                let account: String =
+                    c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get(0))?;
                 crate::mute::muted_threads(c, &account, &threads)
             })
         })
@@ -422,7 +434,8 @@ impl Core {
     /// Each row's conversation across the account (without Trash, Junk and Drafts unless looking at them).
     async fn add_thread_stats(&self, folder_id: &str, items: &mut [Item]) -> Result<(), Error> {
         let fid = folder_id.parse::<i64>().unwrap_or(-1);
-        let threads: Vec<i64> = items.iter().filter_map(|i| i.thread_id).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        let threads: Vec<i64> =
+            items.iter().filter_map(|i| i.thread_id).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let store = self.store.clone();
         let stats = blocking(move || {
             store.with(|c| -> rusqlite::Result<std::collections::HashMap<i64, Stats>> {
@@ -464,7 +477,12 @@ impl Core {
             match it.thread_id.and_then(|t| stats.get(&t)) {
                 None => {
                     let name = if it.from_name.is_empty() { it.from_addr.clone() } else { it.from_name.clone() };
-                    it.thread = Some(ThreadInfo { thread_id: None, count: 1, unseen_count: i64::from(!it.seen), names: vec![name] });
+                    it.thread = Some(ThreadInfo {
+                        thread_id: None,
+                        count: 1,
+                        unseen_count: i64::from(!it.seen),
+                        names: vec![name],
+                    });
                 }
                 Some((count, unseen, flagged, att, names)) => {
                     it.seen = *unseen == 0;
@@ -515,11 +533,17 @@ mod tests {
 
     #[test]
     fn previews() {
-        assert_eq!(preview_of("Hi Lina,\n\nThe slides  are attached.\n\nOn Tue, 8 Dec 2026, Bo wrote:\n> old text"), "Hi Lina, The slides are attached.");
+        assert_eq!(
+            preview_of("Hi Lina,\n\nThe slides  are attached.\n\nOn Tue, 8 Dec 2026, Bo wrote:\n> old text"),
+            "Hi Lina, The slides are attached."
+        );
         assert_eq!(preview_of("> quoted first\nMy answer\n-- \nBo Ek\n070-123"), "My answer");
         assert_eq!(preview_of("Kort.\n---------- Forwarded message ---------\nFrom: x"), "Kort.");
         // in Swedish
-        assert_eq!(preview_of("Hej!\n\nDen tis 8 dec. 2026 kl. 10:00 skrev Bo Ek <bo@example.com>:\n> gammalt"), "Hej!");
+        assert_eq!(
+            preview_of("Hej!\n\nDen tis 8 dec. 2026 kl. 10:00 skrev Bo Ek <bo@example.com>:\n> gammalt"),
+            "Hej!"
+        );
         assert_eq!(preview_of("Ja.\n8 dec. 2026 kl. 10:00 skrev Bo Ek:\nnot quoted with >"), "Ja.");
         assert_eq!(preview_of("Kort.\n---------- Vidarebefordrat meddelande ----------\nFrån: x"), "Kort.");
         assert_eq!(preview_of("Hon skrev så här:\nVi ses."), "Hon skrev så här: Vi ses.");
@@ -534,7 +558,10 @@ mod tests {
         let r = |n: &str, a: &str| Recipient { name: n.into(), address: a.into() };
         assert_eq!(sent_to("[]", "[]"), (vec![], 0));
         assert_eq!(sent_to("not json", ""), (vec![], 0));
-        let (list, more) = sent_to(r#"[{"name":"Anna Berg","address":"anna@x.se"},{"name":"","address":"bo@x.se"}]"#, r#"[{"name":"Cia","address":"cia@x.se"}]"#);
+        let (list, more) = sent_to(
+            r#"[{"name":"Anna Berg","address":"anna@x.se"},{"name":"","address":"bo@x.se"}]"#,
+            r#"[{"name":"Cia","address":"cia@x.se"}]"#,
+        );
         assert_eq!(list, [r("Anna Berg", "anna@x.se"), r("", "bo@x.se"), r("Cia", "cia@x.se")]);
         assert_eq!(more, 0);
         let to = serde_json::to_string(&(0..8).map(|i| r("", &format!("p{i}@x.se"))).collect::<Vec<_>>()).unwrap();
@@ -566,7 +593,10 @@ mod tests {
         assert_eq!(items[0]["subject"], "Note");
         // none: left out, as NCMail's rows have no such field
         assert!(items[0].get("toList").is_none() && items[0].get("toMore").is_none());
-        assert_eq!(items[1]["toList"], serde_json::json!([{ "name": "Anna Berg", "address": "anna@x.se" }, { "name": "", "address": "bo@x.se" }]));
+        assert_eq!(
+            items[1]["toList"],
+            serde_json::json!([{ "name": "Anna Berg", "address": "anna@x.se" }, { "name": "", "address": "bo@x.se" }])
+        );
         assert!(items[1].get("toMore").is_none());
     }
 }

@@ -18,11 +18,13 @@ pub fn electron_entries(data: &Path, origin: &str) -> Vec<(String, String)> {
     // LevelDB writes while it opens (it replays its log and takes a lock), so it reads a copy: Electron's own files stay
     // as they are. The copy goes in a new folder only this user can open (the temp folder may be shared by every user),
     // so no one else can read it, swap its files or have it written through a link of theirs
-    let result = fresh_private_dir(&std::env::temp_dir(), "brevduva-localstorage-").map_err(|e| e.to_string()).and_then(|copy| {
-        let read = copy_dir(&source, &copy).map_err(|e| e.to_string()).and_then(|_| read(&copy));
-        let _ = std::fs::remove_dir_all(&copy);
-        read
-    });
+    let result = fresh_private_dir(&std::env::temp_dir(), "brevduva-localstorage-")
+        .map_err(|e| e.to_string())
+        .and_then(|copy| {
+            let read = copy_dir(&source, &copy).map_err(|e| e.to_string()).and_then(|_| read(&copy));
+            let _ = std::fs::remove_dir_all(&copy);
+            read
+        });
     let all = match result {
         Ok(a) => a,
         Err(e) => {
@@ -34,7 +36,8 @@ pub fn electron_entries(data: &Path, origin: &str) -> Vec<(String, String)> {
     if !mine.is_empty() {
         return mine;
     }
-    let mut others: Vec<&str> = all.iter().map(|(o, _, _)| o.as_str()).filter(|o| o.starts_with("http://127.0.0.1:")).collect();
+    let mut others: Vec<&str> =
+        all.iter().map(|(o, _, _)| o.as_str()).filter(|o| o.starts_with("http://127.0.0.1:")).collect();
     others.dedup();
     match others.as_slice() {
         [one] => all.iter().filter(|(o, _, _)| o == one).map(|(_, k, v)| (k.clone(), v.clone())).collect(),
@@ -77,7 +80,9 @@ fn read(dir: &Path) -> Result<Vec<(String, String, String)>, String> {
 /// Chromium's stored text: a format byte, then UTF-16LE (0) or Latin-1 (1).
 fn text(b: &[u8]) -> Option<String> {
     match b.split_first()? {
-        (0, rest) => String::from_utf16(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).ok(),
+        (0, rest) => {
+            String::from_utf16(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).ok()
+        }
         (1, rest) => Some(rest.iter().map(|&c| c as char).collect()),
         _ => None,
     }
@@ -161,7 +166,11 @@ mod tests {
 
     #[test]
     fn the_copy_never_writes_through_a_file_or_link_already_there() {
-        let base = std::env::temp_dir().join(format!("brevduva-pagestore-test-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let base = std::env::temp_dir().join(format!(
+            "brevduva-pagestore-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         let (from, to, other) = (base.join("from"), base.join("to"), base.join("other"));
         for d in [&from, &to] {
             std::fs::create_dir_all(d).unwrap();

@@ -123,7 +123,11 @@ impl Node {
     /// About the decoded size from the size on the server: base64 lines are 76 characters (57 bytes) and CRLF.
     fn decoded_size(&self) -> usize {
         let size = self.size as i64;
-        if self.encoding == "base64" { ((size - 2 * ((size + 77) / 78)).max(0) * 3 / 4) as usize } else { size as usize }
+        if self.encoding == "base64" {
+            ((size - 2 * ((size + 77) / 78)).max(0) * 3 / 4) as usize
+        } else {
+            size as usize
+        }
     }
     fn encoding(&self) -> Encoding {
         match self.encoding.as_str() {
@@ -135,7 +139,8 @@ impl Node {
 }
 
 fn part_spec(part: &str) -> Option<Part> {
-    let nums: Option<Vec<NonZeroU32>> = part.split('.').map(|n| n.parse::<u32>().ok().and_then(NonZeroU32::new)).collect();
+    let nums: Option<Vec<NonZeroU32>> =
+        part.split('.').map(|n| n.parse::<u32>().ok().and_then(NonZeroU32::new)).collect();
     Vec1::try_from(nums?).ok().map(Part)
 }
 
@@ -156,7 +161,11 @@ impl Session {
     async fn structure(&mut self, uid: u32, header: bool) -> Result<Option<(Node, Option<Vec<u8>>)>, ImapError> {
         let mut items = vec![MessageDataItemName::Uid, MessageDataItemName::BodyStructure];
         if header {
-            items.push(MessageDataItemName::BodyExt { section: Some(Section::Header(None)), partial: None, peek: true });
+            items.push(MessageDataItemName::BodyExt {
+                section: Some(Section::Header(None)),
+                partial: None,
+                peek: true,
+            });
         }
         let got = self.fetch_items(uid, items).await?;
         let mut node = None;
@@ -177,7 +186,9 @@ impl Session {
         for w in wants {
             let (section, partial) = match w {
                 Want::Mime(p) => (part_spec(p).map(Section::Mime), None),
-                Want::Content(p, max) => (part_spec(p).map(Section::Part), Some((0, NonZeroU32::new(*max).unwrap_or(NonZeroU32::MIN)))),
+                Want::Content(p, max) => {
+                    (part_spec(p).map(Section::Part), Some((0, NonZeroU32::new(*max).unwrap_or(NonZeroU32::MIN))))
+                }
                 Want::Whole(p) => (part_spec(p).map(Section::Part), None),
             };
             if section.is_none() {
@@ -200,7 +211,11 @@ impl Session {
         Ok(out)
     }
 
-    async fn fetch_items(&mut self, uid: u32, items: Vec<MessageDataItemName<'static>>) -> Result<Vec<MessageDataItem<'static>>, ImapError> {
+    async fn fetch_items(
+        &mut self,
+        uid: u32,
+        items: Vec<MessageDataItemName<'static>>,
+    ) -> Result<Vec<MessageDataItem<'static>>, ImapError> {
         let Some(n) = NonZeroU32::new(uid) else { return Ok(Vec::new()) };
         let (data, _) = self
             .run(CommandBody::Fetch {
@@ -244,11 +259,18 @@ fn head(b: &[u8]) -> Vec<u8> {
 /// were left out get their size from the server, marked `approx`. `max` bounds what's downloaded.
 pub async fn light_body(s: &mut Session, uid: u32, max: u64) -> Result<Option<Body>, ImapError> {
     let Some((bs, Some(header))) = s.structure(uid, true).await? else { return Ok(None) };
-    if !bs.is_multi() || bs.has_attached_message() || secure_kind(&bs.content_type, bs.param("protocol"), bs.param("smime-type")).is_some() {
+    if !bs.is_multi()
+        || bs.has_attached_message()
+        || secure_kind(&bs.content_type, bs.param("protocol"), bs.param("smime-type")).is_some()
+    {
         return Ok(None);
     }
     let all = bs.leaves();
-    let wanted: Vec<&Node> = all.iter().copied().filter(|n| !n.is_attachment() || (n.content_type.starts_with("image/") && n.id.is_some())).collect();
+    let wanted: Vec<&Node> = all
+        .iter()
+        .copied()
+        .filter(|n| !n.is_attachment() || (n.content_type.starts_with("image/") && n.id.is_some()))
+        .collect();
     if wanted.iter().map(|n| n.size as u64).sum::<u64>() > max {
         return Ok(None);
     }
@@ -264,7 +286,13 @@ pub async fn light_body(s: &mut Session, uid: u32, max: u64) -> Result<Option<Bo
     let got = s.sections(uid, &wants).await?;
     let keep: HashSet<&str> = wanted.iter().map(|n| n.part.as_str()).collect();
 
-    fn build(n: &Node, header: Option<&Vec<u8>>, got: &HashMap<String, Vec<u8>>, keep: &HashSet<&str>, out: &mut Vec<u8>) -> bool {
+    fn build(
+        n: &Node,
+        header: Option<&Vec<u8>>,
+        got: &HashMap<String, Vec<u8>>,
+        keep: &HashSet<&str>,
+        out: &mut Vec<u8>,
+    ) -> bool {
         let Some(header) = header else { return false };
         out.extend_from_slice(&head(header));
         if n.is_multi() {
@@ -308,7 +336,12 @@ pub async fn light_body(s: &mut Session, uid: u32, max: u64) -> Result<Option<Bo
 /// The content of these attachments (from a kept body: part number, type and size), each fetched on its own, decoded.
 /// `None` when any of them can't be fetched this way, or comes back other than the parse said it is: the caller then
 /// parses the whole message instead.
-pub async fn download_attachments(s: &mut Session, uid: u32, metas: &[&AttachmentMeta], max: u64) -> Result<Option<Vec<Vec<u8>>>, ImapError> {
+pub async fn download_attachments(
+    s: &mut Session,
+    uid: u32,
+    metas: &[&AttachmentMeta],
+    max: u64,
+) -> Result<Option<Vec<Vec<u8>>>, ImapError> {
     if metas.is_empty() || metas.iter().any(|a| a.part.is_none()) {
         return Ok(None);
     }
@@ -323,14 +356,19 @@ pub async fn download_attachments(s: &mut Session, uid: u32, metas: &[&Attachmen
         if n.part == part {
             return Some(n);
         }
-        n.children.iter().find(|c| part == c.part || part.starts_with(&format!("{}.", c.part))).and_then(|c| find(c, part))
+        n.children
+            .iter()
+            .find(|c| part == c.part || part.starts_with(&format!("{}.", c.part)))
+            .and_then(|c| find(c, part))
     }
     let mut out = Vec::new();
     for a in metas {
         let part = a.part.as_deref().unwrap_or_default();
         let Some(n) = find(&bs, part) else { return Ok(None) };
         // mailparser may name a generic type by the file name (application/octet-stream for "x.pdf" becomes application/pdf)
-        if n.is_multi() || (n.content_type != a.content_type.to_ascii_lowercase() && n.content_type != "application/octet-stream") {
+        if n.is_multi()
+            || (n.content_type != a.content_type.to_ascii_lowercase() && n.content_type != "application/octet-stream")
+        {
             return Ok(None);
         }
         if n.size as u64 > max.saturating_mul(2) {
@@ -353,7 +391,16 @@ mod tests {
     use super::*;
 
     fn leaf(part: &str, t: &str, size: u32, enc: &str) -> Node {
-        Node { part: part.into(), content_type: t.into(), params: vec![], id: None, disposition: None, encoding: enc.into(), size, children: vec![] }
+        Node {
+            part: part.into(),
+            content_type: t.into(),
+            params: vec![],
+            id: None,
+            disposition: None,
+            encoding: enc.into(),
+            size,
+            children: vec![],
+        }
     }
 
     #[test]

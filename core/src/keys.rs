@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 
 use crate::compose::In;
 use crate::encryption::{Reach, suggestion};
+use crate::secure::pgp;
 use crate::secure::smime::{self, SmimeFile};
 use crate::secure::types::{ParsedKey, Protocol, StoredKey, addr_of};
-use crate::secure::pgp;
 use crate::store::rusqlite::{self, OptionalExtension, Row, params};
 use crate::store::{self, iso, now_ms};
 use crate::{Core, Error};
@@ -104,7 +104,10 @@ fn import_in(input: &Value) -> Result<ImportIn, Error> {
     for (n, f) in files.iter().enumerate() {
         let idx = n.to_string();
         let Some(o) = f.as_object() else {
-            i.issue(&["files", &idx], &format!("Invalid input: expected object, received {}", crate::reading::js_type(f)));
+            i.issue(
+                &["files", &idx],
+                &format!("Invalid input: expected object, received {}", crate::reading::js_type(f)),
+            );
             continue;
         };
         let mut field = |k: &str| match o.get(k) {
@@ -114,7 +117,10 @@ fn import_in(input: &Value) -> Result<ImportIn, Error> {
                 None
             }
             Some(v) => {
-                i.issue(&["files", &idx, k], &format!("Invalid input: expected string, received {}", crate::reading::js_type(v)));
+                i.issue(
+                    &["files", &idx, k],
+                    &format!("Invalid input: expected string, received {}", crate::reading::js_type(v)),
+                );
                 None
             }
         };
@@ -131,7 +137,8 @@ impl Core {
     /// Takes in a key's revocation (`k`, as parsed with it) for the copy kept here, if there is one: it can no longer
     /// sign or encrypt, and says it was revoked. Returns whether there was a copy.
     pub(crate) async fn mark_revoked(&self, account_id: &str, k: &ParsedKey) -> Result<bool, Error> {
-        let (a, kind, fp, public) = (account_id.to_string(), k.kind.as_str(), k.fingerprint.clone(), k.public_data.clone());
+        let (a, kind, fp, public) =
+            (account_id.to_string(), k.kind.as_str(), k.fingerprint.clone(), k.public_data.clone());
         let n = self
             .read(move |c| {
                 c.execute(
@@ -146,7 +153,12 @@ impl Core {
 
     /// Stores a key. `from_message` marks a certificate kept from a signed message: it then only adds its addresses
     /// to an existing row, and an imported key for the same address keeps priority over it. Returns (id, created).
-    pub(crate) async fn save_key(&self, account_id: &str, k: &ParsedKey, from_message: bool) -> Result<(String, bool), Error> {
+    pub(crate) async fn save_key(
+        &self,
+        account_id: &str,
+        k: &ParsedKey,
+        from_message: bool,
+    ) -> Result<(String, bool), Error> {
         let sealed = k.private_data.as_deref().map(|p| self.secrets.seal(p)).transpose()?;
         let (a, k, now) = (account_id.to_string(), k.clone(), now_ms());
         self.read(move |c| {
@@ -202,7 +214,9 @@ impl Core {
 
     async fn key_rows(&self, filter: &'static str, args: Vec<String>) -> Result<Vec<KeyRow>, Error> {
         self.read(move |c| {
-            c.prepare(&format!("select {COLS} from crypto_keys k where {filter}"))?.query_map(rusqlite::params_from_iter(args.iter()), key_row)?.collect()
+            c.prepare(&format!("select {COLS} from crypto_keys k where {filter}"))?
+                .query_map(rusqlite::params_from_iter(args.iter()), key_row)?
+                .collect()
         })
         .await
     }
@@ -262,14 +276,24 @@ impl Core {
 
     /// Your private keys, for decrypting.
     pub(crate) async fn private_keys(&self, kind: Protocol) -> Result<Vec<StoredKey>, Error> {
-        self.key_rows("k.kind = ?1 and k.has_private order by k.rowid", vec![kind.as_str().into()]).await?.into_iter().map(|k| self.opened(k)).collect()
+        self.key_rows("k.kind = ?1 and k.has_private order by k.rowid", vec![kind.as_str().into()])
+            .await?
+            .into_iter()
+            .map(|k| self.opened(k))
+            .collect()
     }
 
     /// Imports any number of files; PGP and S/MIME are told apart by content, not by file name.
     pub async fn import_keys(&self, account_id: &str, input: Value) -> Result<Value, Error> {
         let (files, password) = import_in(&input)?;
         let a = account_id.to_string();
-        let ids: Vec<String> = self.read(move |c| c.prepare("select email from identities where account_id = ?1 order by rowid")?.query_map([&a], |r| r.get(0))?.collect()).await?;
+        let ids: Vec<String> = self
+            .read(move |c| {
+                c.prepare("select email from identities where account_id = ?1 order by rowid")?
+                    .query_map([&a], |r| r.get(0))?
+                    .collect()
+            })
+            .await?;
         let mut mine: Vec<String> = Vec::new();
         for e in ids {
             let e = e.to_lowercase();
@@ -277,7 +301,8 @@ impl Core {
                 mine.push(e);
             }
         }
-        let files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(n, c)| (n, crate::secure::mime::node_base64(c.as_bytes()))).collect();
+        let files: Vec<(String, Vec<u8>)> =
+            files.into_iter().map(|(n, c)| (n, crate::secure::mime::node_base64(c.as_bytes()))).collect();
         let pw = password.clone();
         let (parsed, revoked, mut errors, needs_password) = crate::blocking(move || {
             let mut parsed: Vec<ParsedKey> = Vec::new();
@@ -291,7 +316,8 @@ impl Core {
                 errors.extend(r.errors.into_iter().map(|e| format!("{name}: {e}")));
                 needs |= r.needs_password;
             }
-            let others: Vec<SmimeFile> = files.iter().filter(|f| !looks_pgp(&f.1)).map(|(n, d)| SmimeFile { name: n, data: d }).collect();
+            let others: Vec<SmimeFile> =
+                files.iter().filter(|f| !looks_pgp(&f.1)).map(|(n, d)| SmimeFile { name: n, data: d }).collect();
             if !others.is_empty() {
                 let r = smime::parse_smime(&others, pw.as_deref());
                 parsed.extend(r.keys);
@@ -304,7 +330,10 @@ impl Core {
         // a revocation of a key kept here: the copy takes it, and is used no more (RFC 9580 §5.2.1)
         for k in &revoked {
             if self.mark_revoked(account_id, k).await? {
-                errors.push(format!("Your copy of the key for {} is now marked as revoked and will not be used.", if k.emails.is_empty() { &k.name } else { &k.emails[0] }));
+                errors.push(format!(
+                    "Your copy of the key for {} is now marked as revoked and will not be used.",
+                    if k.emails.is_empty() { &k.name } else { &k.emails[0] }
+                ));
             }
         }
         let mut imported = Vec::new();
@@ -333,12 +362,16 @@ impl Core {
         let a = account_id.to_string();
         let ids: Vec<(String, String, String)> = self
             .read(move |c| {
-                c.prepare("select id, name, email from identities where account_id = ?1 order by is_default desc, email")?
-                    .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect()
+                c.prepare(
+                    "select id, name, email from identities where account_id = ?1 order by is_default desc, email",
+                )?
+                .query_map([&a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
             })
             .await?;
-        let keys = self.key_rows("k.account_id = ?1 order by k.created_at desc, k.rowid desc", vec![account_id.to_string()]).await?;
+        let keys = self
+            .key_rows("k.account_id = ?1 order by k.created_at desc, k.rowid desc", vec![account_id.to_string()])
+            .await?;
         let now = now_ms();
         let own: Vec<&KeyRow> = keys.iter().filter(|k| k.key.has_private).collect();
         let emails: Vec<String> = ids.iter().map(|i| i.2.to_lowercase()).collect();
@@ -362,7 +395,12 @@ impl Core {
 
     /// What this message could use, asked while composing: signing and encrypted drafts for the sender, and which
     /// recipients have a key.
-    pub async fn security(&self, account_id: &str, identity_id: Option<&str>, to: Option<&str>) -> Result<Value, Error> {
+    pub async fn security(
+        &self,
+        account_id: &str,
+        identity_id: Option<&str>,
+        to: Option<&str>,
+    ) -> Result<Value, Error> {
         let (a, i) = (account_id.to_string(), identity_id.map(str::to_string));
         let from: String = self
             .read(move |c| {

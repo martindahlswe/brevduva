@@ -46,7 +46,13 @@ pub(crate) fn verdict(auth_results: &[String], from_addr: &str, from_count: usiz
 
 /// Whether a message with this verdict counts as unconfirmed: see the module's notes. `checked`: the account's server
 /// has confirmed a sender before (or this batch did); `own_domains`: the domains of the account's own addresses.
-pub(crate) fn unverified(v: Verdict, from_addr: &str, own_folder: bool, checked: bool, own_domains: &HashSet<String>) -> bool {
+pub(crate) fn unverified(
+    v: Verdict,
+    from_addr: &str,
+    own_folder: bool,
+    checked: bool,
+    own_domains: &HashSet<String>,
+) -> bool {
     if v.confirmed || own_folder || !checked {
         return false;
     }
@@ -57,16 +63,19 @@ pub(crate) fn unverified(v: Verdict, from_addr: &str, own_folder: bool, checked:
 /// account's server confirms senders when one of them is confirmed. `own_folder`: the folder is Sent or Drafts.
 pub(crate) fn judge(c: &Connection, account: &str, own_folder: bool, rows: &[Row]) -> rusqlite::Result<Vec<bool>> {
     let Some((host, saved, checked)) = c
-        .query_row("select imap_host, coalesce(authserv_ids, ''), senders_checked from accounts where id = ?1", [account], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
-        })
+        .query_row(
+            "select imap_host, coalesce(authserv_ids, ''), senders_checked from accounts where id = ?1",
+            [account],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+        )
         .optional()?
     else {
         return Ok(vec![false; rows.len()]);
     };
     let saved: Vec<String> = saved.split(',').map(str::to_string).filter(|s| !s.is_empty()).collect();
     let trusted = auth::trusted_authserv_ids(&auth::configured_authserv_ids(), &saved, &host);
-    let verdicts: Vec<Verdict> = rows.iter().map(|r| verdict(&r.auth_results, &r.from_addr, r.from_count, &trusted)).collect();
+    let verdicts: Vec<Verdict> =
+        rows.iter().map(|r| verdict(&r.auth_results, &r.from_addr, r.from_count, &trusted)).collect();
     let checked = checked || (!own_folder && verdicts.iter().any(|v| v.confirmed));
     if checked {
         c.execute("update accounts set senders_checked = 1 where id = ?1 and not senders_checked", [account])?;
@@ -76,7 +85,11 @@ pub(crate) fn judge(c: &Connection, account: &str, own_folder: bool, rows: &[Row
         .query_map([account], |r| r.get::<_, String>(0))?
         .map(|e| e.map(|e| domain_of(&e)))
         .collect::<rusqlite::Result<_>>()?;
-    Ok(rows.iter().zip(&verdicts).map(|(r, v)| unverified(*v, &r.from_addr, own_folder, checked, &own_domains)).collect())
+    Ok(rows
+        .iter()
+        .zip(&verdicts)
+        .map(|(r, v)| unverified(*v, &r.from_addr, own_folder, checked, &own_domains))
+        .collect())
 }
 
 #[cfg(test)]
@@ -106,7 +119,8 @@ mod tests {
 
     #[test]
     fn results_under_another_name_are_written_by_anyone() {
-        let forged = vec!["mx.attacker.test; dmarc=pass header.from=bank.test; dkim=pass header.d=bank.test".to_string()];
+        let forged =
+            vec!["mx.attacker.test; dmarc=pass header.from=bank.test; dkim=pass header.d=bank.test".to_string()];
         assert_eq!(v(&forged, "a@bank.test"), Verdict { present: false, confirmed: false });
         // nor does a message naming two senders count, whatever the results say
         let two = verdict(&ar("dmarc=pass header.from=bank.test"), "a@bank.test", 2, &[MX.to_string()]);
@@ -130,17 +144,23 @@ mod tests {
     fn the_first_confirmed_sender_switches_the_checks_on() {
         let c = crate::followups::tests::db();
         c.execute("update accounts set authserv_ids = ?1", [MX]).unwrap();
-        let checked = |c: &Connection| c.query_row("select senders_checked from accounts", [], |r| r.get::<_, bool>(0)).unwrap();
+        let checked =
+            |c: &Connection| c.query_row("select senders_checked from accounts", [], |r| r.get::<_, bool>(0)).unwrap();
         // nothing confirmed yet: as before
         let forged = row(1, "ann@bank.test", "");
         assert_eq!(judge(&c, "a", false, std::slice::from_ref(&forged)).unwrap(), [false]);
         assert!(!checked(&c));
         // a batch with a confirmed sender: the others in it are judged by it already
         let ok = row(2, "eva@shop.test", &format!("Authentication-Results: {MX}; dkim=pass header.d=shop.test\r\n"));
-        let failed = row(3, "ann@bank.test", &format!("Authentication-Results: {MX}; dmarc=fail header.from=bank.test\r\n"));
+        let failed =
+            row(3, "ann@bank.test", &format!("Authentication-Results: {MX}; dmarc=fail header.from=bank.test\r\n"));
         assert_eq!(judge(&c, "a", false, &[ok, failed.clone()]).unwrap(), [false, true]);
         assert!(checked(&c));
-        assert_eq!(judge(&c, "a", false, &[forged, row(4, "bo@x.test", "")]).unwrap(), [true, false], "a colleague without results");
+        assert_eq!(
+            judge(&c, "a", false, &[forged, row(4, "bo@x.test", "")]).unwrap(),
+            [true, false],
+            "a colleague without results"
+        );
         // your own folders
         assert_eq!(judge(&c, "a", true, &[failed]).unwrap(), [false]);
     }

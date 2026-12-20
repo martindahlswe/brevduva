@@ -57,7 +57,8 @@ impl Adapter {
         }
         if from_elsewhere(&parts.method, &parts.headers) || !from_the_app(&parts.method, &parts.headers) {
             // as the routes refuse a request without the app's token (brevduva-http)
-            let mut r = http::Response::new(br#"{"error":"This request did not come from the app","code":"desktop"}"#.to_vec());
+            let mut r =
+                http::Response::new(br#"{"error":"This request did not come from the app","code":"desktop"}"#.to_vec());
             *r.status_mut() = StatusCode::FORBIDDEN;
             r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
             return r;
@@ -194,11 +195,18 @@ mod tests {
         for o in ["null", "https://example.com", "tauri://localhost", other] {
             let r = a.answer(patch(o, false)).await;
             assert_eq!(r.status(), StatusCode::FORBIDDEN, "{o}");
-            assert_eq!(serde_json::from_slice::<serde_json::Value>(r.body()).unwrap()["error"], "This request did not come from the app");
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(r.body()).unwrap()["error"],
+                "This request did not come from the app"
+            );
         }
         assert_eq!(a.json(Method::GET, "/api/prefs").await.unwrap()["notifyNewMail"], true);
         // a GET changes nothing, so it is answered as before
-        let get = http::Request::builder().uri(format!("{}/api/health", origin())).header("origin", "null").body(Vec::new()).unwrap();
+        let get = http::Request::builder()
+            .uri(format!("{}/api/health", origin()))
+            .header("origin", "null")
+            .body(Vec::new())
+            .unwrap();
         assert_eq!(a.answer(get).await.status(), StatusCode::OK);
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -218,7 +226,10 @@ mod tests {
         let a = Adapter::new(core, None);
         let upload = |with_header: bool| {
             let body = b"--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--XX--\r\n";
-            let mut b = http::Request::builder().method("POST").uri(format!("{}/api/uploads", origin())).header("content-type", "multipart/form-data; boundary=XX");
+            let mut b = http::Request::builder()
+                .method("POST")
+                .uri(format!("{}/api/uploads", origin()))
+                .header("content-type", "multipart/form-data; boundary=XX");
             if with_header {
                 b = b.header(APP_HEADER, "1");
             }
@@ -226,7 +237,10 @@ mod tests {
         };
         let r = a.answer(upload(false)).await;
         assert_eq!(r.status(), StatusCode::FORBIDDEN, "{}", String::from_utf8_lossy(r.body()));
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(r.body()).unwrap()["error"], "This request did not come from the app");
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(r.body()).unwrap()["error"],
+            "This request did not come from the app"
+        );
         let r = a.answer(upload(true)).await;
         assert_eq!(r.status(), StatusCode::CREATED, "{}", String::from_utf8_lossy(r.body()));
         let made: serde_json::Value = serde_json::from_slice(r.body()).unwrap();

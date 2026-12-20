@@ -35,7 +35,10 @@ async fn refuses_requests_without_the_token_or_with_another() {
         for path in ["/api/health", "/api/auth/me", "/api/events", "/api/alerts", "/api/accounts"] {
             let r = app.clone().oneshot(get(path, token)).await.unwrap();
             assert_eq!(r.status(), StatusCode::FORBIDDEN, "{path} with {token:?}");
-            assert_eq!(json(r).await, serde_json::json!({ "error": "This request did not come from the app", "code": "desktop" }));
+            assert_eq!(
+                json(r).await,
+                serde_json::json!({ "error": "This request did not come from the app", "code": "desktop" })
+            );
         }
     }
 }
@@ -146,7 +149,10 @@ async fn accounts_and_identities_answer() {
     let a = json(r).await;
     let id = a["id"].as_str().unwrap().to_string();
     assert_eq!(a["identities"][0]["isDefault"], true);
-    assert_eq!(a["imap"], json!({ "host": "127.0.0.1", "port": 143, "security": "none", "username": "me@example.test" }));
+    assert_eq!(
+        a["imap"],
+        json!({ "host": "127.0.0.1", "port": 143, "security": "none", "username": "me@example.test" })
+    );
     assert!(a.get("password").is_none() && a["imap"].get("password").is_none());
 
     let ids = format!("/api/accounts/{id}/identities");
@@ -157,10 +163,12 @@ async fn accounts_and_identities_answer() {
     assert_eq!(json(r).await, json!({ "error": "That address is already configured for this account" }));
     assert_eq!(json(app.clone().oneshot(get(&ids, None)).await.unwrap()).await.as_array().unwrap().len(), 2);
 
-    let p = json(app.clone().oneshot(send("PATCH", "/api/prefs", json!({ "readReceipts": "never" }))).await.unwrap()).await;
+    let p =
+        json(app.clone().oneshot(send("PATCH", "/api/prefs", json!({ "readReceipts": "never" }))).await.unwrap()).await;
     assert_eq!(p, json!({ "notifyNewMail": true, "readReceipts": "never" }));
 
-    let r = app.clone().oneshot(Request::delete(format!("/api/accounts/{id}")).body(Body::empty()).unwrap()).await.unwrap();
+    let r =
+        app.clone().oneshot(Request::delete(format!("/api/accounts/{id}")).body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     assert_eq!(json(app.oneshot(get("/api/accounts", None)).await.unwrap()).await, json!([]));
 }
@@ -173,18 +181,40 @@ async fn sent_folders_and_shared_senders_have_routes() {
     let (core, _dir) = core().await;
     let app = router(core, None);
     let server = |port| json!({ "host": "127.0.0.1", "port": port, "security": "none", "username": "me@example.test", "password": "pw" });
-    let a = json(app.clone().oneshot(send("POST", "/api/accounts", json!({ "name": "Work", "email": "me@example.test", "imap": server(143), "smtp": server(25) }))).await.unwrap()).await;
+    let a = json(
+        app.clone()
+            .oneshot(send(
+                "POST",
+                "/api/accounts",
+                json!({ "name": "Work", "email": "me@example.test", "imap": server(143), "smtp": server(25) }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
     let id = a["id"].as_str().unwrap().to_string();
     assert!(a["identities"][0].get("sentFolder").is_none());
     let ids = format!("/api/accounts/{id}/identities");
-    let r = app.clone().oneshot(send("POST", &ids, json!({ "name": "Support", "email": "support@example.test", "sentFolder": "Shared/support/Sent" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            &ids,
+            json!({ "name": "Support", "email": "support@example.test", "sentFolder": "Shared/support/Sent" }),
+        ))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     assert_eq!(json(r).await, json!({ "error": "That folder isn't on the mail server" }));
     // "" is your own Sent
     let r = app.clone().oneshot(send("POST", &ids, json!({ "name": "Support", "email": "support@example.test", "sentFolder": "", "sharedRoot": "Shared/support" }))).await.unwrap();
     assert_eq!(r.status(), StatusCode::CREATED);
     assert!(json(r).await.get("sentFolder").is_none());
-    let r = app.clone().oneshot(send("POST", &format!("/api/accounts/{id}/shared-senders/decline"), json!({ "root": "Public/sales" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", &format!("/api/accounts/{id}/shared-senders/decline"), json!({ "root": "Public/sales" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
 }
 
@@ -195,7 +225,17 @@ async fn the_mail_server_name_has_a_route_of_its_own() {
     let (core, _dir) = core().await;
     let app = router(core, None);
     let server = |port| json!({ "host": "imap.example.test", "port": port, "security": "none", "username": "me@example.test", "password": "pw" });
-    let a = json(app.clone().oneshot(send("POST", "/api/accounts", json!({ "name": "Work", "email": "me@example.test", "imap": server(143), "smtp": server(25) }))).await.unwrap()).await;
+    let a = json(
+        app.clone()
+            .oneshot(send(
+                "POST",
+                "/api/accounts",
+                json!({ "name": "Work", "email": "me@example.test", "imap": server(143), "smtp": server(25) }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
     let path = format!("/api/accounts/{}/authserv", a["id"].as_str().unwrap());
     let r = json(app.clone().oneshot(get(&path, None)).await.unwrap()).await;
     assert_eq!((&r["ids"], &r["host"], &r["suggestion"]), (&json!([]), &json!("imap.example.test"), &json!(null)));
@@ -212,23 +252,49 @@ async fn follow_ups_and_muting_have_routes_of_their_own() {
     let (core, _dir) = core().await;
     let app = router(core, Some(TOKEN.into()));
     let send = |method: &str, path: &str, body: serde_json::Value| {
-        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(TOKEN_HEADER, TOKEN)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
     };
     let r = app.clone().oneshot(get("/api/follow-ups", Some(TOKEN))).await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(json(r).await, serde_json::json!([]));
     // a message that isn't there, a time that isn't one, a reminder that isn't there
     let soon = brevduva_core::store::iso(brevduva_core::store::now_ms() + 86_400_000);
-    let r = app.clone().oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": soon }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": soon })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
-    let r = app.clone().oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": "2099-01-01T08:00:00.000Z" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send(
+            "POST",
+            "/api/follow-ups",
+            serde_json::json!({ "messageId": "1", "due": "2099-01-01T08:00:00.000Z" }),
+        ))
+        .await
+        .unwrap();
     assert_eq!(json(r).await, serde_json::json!({ "error": "A reminder can be at most a year ahead" }));
-    let r = app.clone().oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": "tomorrow" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/follow-ups", serde_json::json!({ "messageId": "1", "due": "tomorrow" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     let r = app.clone().oneshot(send("DELETE", "/api/follow-ups/1", serde_json::json!({}))).await.unwrap();
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     // muting nothing changes nothing
-    let r = app.clone().oneshot(send("POST", "/api/threads/mute", serde_json::json!({ "messageIds": ["5"], "muted": true }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/threads/mute", serde_json::json!({ "messageIds": ["5"], "muted": true })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(json(r).await, serde_json::json!({ "muted": true, "threads": 0, "archived": 0, "undo": null }));
     let r = app.oneshot(send("POST", "/api/threads/mute", serde_json::json!({ "threadIds": ["5"] }))).await.unwrap();
@@ -240,11 +306,21 @@ async fn vips_and_their_smart_folder() {
     let (core, _dir) = core().await;
     let app = router(core, Some(TOKEN.into()));
     let send = |method: &str, path: &str, body: serde_json::Value| {
-        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(TOKEN_HEADER, TOKEN)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
     };
     let r = app.clone().oneshot(get("/api/vips", Some(TOKEN))).await.unwrap();
     assert_eq!(json(r).await, serde_json::json!({ "vips": [], "total": 0, "unseen": 0 }));
-    let r = app.clone().oneshot(send("POST", "/api/vips", serde_json::json!({ "addresses": ["Ann@Y.test"], "name": "Ann" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/vips", serde_json::json!({ "addresses": ["Ann@Y.test"], "name": "Ann" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(json(r).await["vips"], serde_json::json!([{ "address": "ann@y.test", "name": "Ann" }]));
     let r = app.clone().oneshot(send("POST", "/api/vips", serde_json::json!({ "addresses": ["ann"] }))).await.unwrap();
@@ -253,9 +329,16 @@ async fn vips_and_their_smart_folder() {
     assert_eq!(json(r).await, serde_json::json!({ "items": [], "next": null }));
     let r = app.clone().oneshot(send("DELETE", "/api/vips/ann@y.test", serde_json::json!({}))).await.unwrap();
     assert_eq!(json(r).await["vips"], serde_json::json!([]));
-    let r = app.clone().oneshot(send("POST", "/api/desktop/notifications/reply", serde_json::json!({ "id": "1", "text": "" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/desktop/notifications/reply", serde_json::json!({ "id": "1", "text": "" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-    let r = app.oneshot(send("PATCH", "/api/desktop/notify", serde_json::json!({ "quiet": { "on": true } }))).await.unwrap();
+    let r = app
+        .oneshot(send("PATCH", "/api/desktop/notify", serde_json::json!({ "quiet": { "on": true } })))
+        .await
+        .unwrap();
     assert_eq!(json(r).await["quiet"]["on"], true);
 }
 
@@ -264,7 +347,13 @@ async fn the_screener_and_the_split_inbox() {
     let (core, _dir) = core().await;
     let app = router(core, Some(TOKEN.into()));
     let send = |method: &str, path: &str, body: serde_json::Value| {
-        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(TOKEN_HEADER, TOKEN)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
     };
     let r = app.clone().oneshot(get("/api/screener", Some(TOKEN))).await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
@@ -272,12 +361,21 @@ async fn the_screener_and_the_split_inbox() {
         json(r).await,
         serde_json::json!({ "splitInbox": false, "counts": { "important": 0, "newsletters": 0, "notifications": 0, "screener": 0 }, "senders": [] })
     );
-    let r = app.clone().oneshot(send("PATCH", "/api/screener", serde_json::json!({ "splitInbox": true }))).await.unwrap();
+    let r =
+        app.clone().oneshot(send("PATCH", "/api/screener", serde_json::json!({ "splitInbox": true }))).await.unwrap();
     assert_eq!(json(r).await["splitInbox"], true);
-    let r = app.clone().oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "Bo@Y.test", "decision": "yes" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "Bo@Y.test", "decision": "yes" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(json(r).await, serde_json::json!({ "address": "bo@y.test", "decision": "yes", "moved": 0, "undo": [] }));
-    let r = app.clone().oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "bo", "decision": "yes" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/screener", serde_json::json!({ "address": "bo", "decision": "yes" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     let r = app.clone().oneshot(send("DELETE", "/api/screener/bo@y.test", serde_json::json!({}))).await.unwrap();
     assert_eq!(json(r).await, serde_json::json!({ "address": "bo@y.test", "removed": true }));
@@ -292,24 +390,59 @@ async fn smart_features_have_routes_of_their_own() {
     let (core, _dir) = core().await;
     let app = router(core, Some(TOKEN.into()));
     let send = |method: &str, path: &str, body: serde_json::Value| {
-        Request::builder().method(method).uri(path).header(TOKEN_HEADER, TOKEN).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(TOKEN_HEADER, TOKEN)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
     };
     let s = json(app.clone().oneshot(get("/api/smart", Some(TOKEN))).await.unwrap()).await;
     assert_eq!(s["enabled"], false);
     assert!(s["models"].as_array().unwrap().iter().all(|m| m["licence"] == "Apache-2.0" && m["downloaded"] == false));
-    let r = app.clone().oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "query", "question": "mail from anna" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "query", "question": "mail from anna" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::FORBIDDEN);
-    let r = app.clone().oneshot(send("PATCH", "/api/smart", serde_json::json!({ "enabled": true, "model": "qwen2.5-1.5b" }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("PATCH", "/api/smart", serde_json::json!({ "enabled": true, "model": "qwen2.5-1.5b" })))
+        .await
+        .unwrap();
     assert_eq!(json(r).await["enabled"], true);
     let r = app.clone().oneshot(send("PATCH", "/api/smart", serde_json::json!({ "model": "other" }))).await.unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     // on, with no model downloaded
-    let r = app.clone().oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "summary", "messageIds": ["1"] }))).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(send("POST", "/api/smart/jobs", serde_json::json!({ "kind": "summary", "messageIds": ["1"] })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(app.clone().oneshot(get("/api/smart/jobs/nope", Some(TOKEN))).await.unwrap().status(), StatusCode::NOT_FOUND);
-    assert_eq!(app.clone().oneshot(send("DELETE", "/api/smart/jobs/nope", serde_json::json!({}))).await.unwrap().status(), StatusCode::NOT_FOUND);
-    assert_eq!(app.clone().oneshot(send("POST", "/api/smart/models/nope/download", serde_json::json!({}))).await.unwrap().status(), StatusCode::NOT_FOUND);
-    let r = app.clone().oneshot(send("PUT", "/api/smart/file", serde_json::json!({ "path": "/no/such/model.gguf" }))).await.unwrap();
+    assert_eq!(
+        app.clone().oneshot(get("/api/smart/jobs/nope", Some(TOKEN))).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.clone().oneshot(send("DELETE", "/api/smart/jobs/nope", serde_json::json!({}))).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        app.clone()
+            .oneshot(send("POST", "/api/smart/models/nope/download", serde_json::json!({})))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let r = app
+        .clone()
+        .oneshot(send("PUT", "/api/smart/file", serde_json::json!({ "path": "/no/such/model.gguf" })))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::BAD_REQUEST);
     let r = app.oneshot(send("POST", "/api/smart/download/cancel", serde_json::json!({}))).await.unwrap();
     assert_eq!(json(r).await["download"], serde_json::Value::Null);
@@ -329,14 +462,24 @@ async fn json_bodies_must_say_they_are_json() {
         }
         r.body(Body::from(body.to_string())).unwrap()
     };
-    for t in [None, Some("text/plain"), Some("application/x-www-form-urlencoded"), Some("multipart/form-data; boundary=x"), Some("application/jsonx")] {
+    for t in [
+        None,
+        Some("text/plain"),
+        Some("application/x-www-form-urlencoded"),
+        Some("multipart/form-data; boundary=x"),
+        Some("application/jsonx"),
+    ] {
         let r = app.clone().oneshot(typed(t, r#"{"readReceipts":"never"}"#)).await.unwrap();
         assert_eq!(r.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE, "{t:?}");
         assert_eq!(json(r).await["error"], "The request's body must be JSON");
     }
     let prefs = json(app.clone().oneshot(get("/api/prefs", None)).await.unwrap()).await;
     assert_eq!(prefs["readReceipts"], "ask", "{prefs}");
-    let r = app.clone().oneshot(typed(Some("Application/JSON; charset=utf-8"), r#"{"readReceipts":"never"}"#)).await.unwrap();
+    let r = app
+        .clone()
+        .oneshot(typed(Some("Application/JSON; charset=utf-8"), r#"{"readReceipts":"never"}"#))
+        .await
+        .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(json(app.clone().oneshot(get("/api/prefs", None)).await.unwrap()).await["readReceipts"], "never");
     // no body: nothing to say

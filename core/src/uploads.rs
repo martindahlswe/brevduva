@@ -57,7 +57,9 @@ pub(crate) struct Uploads {
 }
 
 fn dir() -> PathBuf {
-    std::env::var_os("BREVDUVA_UPLOAD_DIR").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join(default_name()))
+    std::env::var_os("BREVDUVA_UPLOAD_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(default_name()))
 }
 
 /// One name per user, so two people on one computer don't share (or block) a folder.
@@ -118,9 +120,17 @@ impl Uploads {
 
 impl Core {
     /// Keeps a file until it is sent (or a day has passed).
-    pub async fn stage_upload(&self, filename: &str, content_type: &str, content: Vec<u8>) -> Result<UploadInfo, Error> {
+    pub async fn stage_upload(
+        &self,
+        filename: &str,
+        content_type: &str,
+        content: Vec<u8>,
+    ) -> Result<UploadInfo, Error> {
         if content.len() > MAX_FILE_BYTES {
-            return Err(Error::Refused(Refusal::TooLarge, format!("Files can be at most {} MB", MAX_FILE_BYTES / 1024 / 1024)));
+            return Err(Error::Refused(
+                Refusal::TooLarge,
+                format!("Files can be at most {} MB", MAX_FILE_BYTES / 1024 / 1024),
+            ));
         }
         if self.uploads.staged() + content.len() > max_staged_bytes() {
             return Err(quota());
@@ -142,8 +152,8 @@ impl Core {
             ready(&dir())?;
             #[cfg(unix)]
             {
-                use std::os::unix::fs::OpenOptionsExt;
                 use std::io::Write;
+                use std::os::unix::fs::OpenOptionsExt;
                 std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p)?.write_all(&data)?;
             }
             #[cfg(not(unix))]
@@ -153,7 +163,8 @@ impl Core {
         .await?
         .map_err(|e| Error::Stopped(format!("the attachment could not be kept: {e}")))?;
         let filename = if filename.is_empty() { "attachment".to_string() } else { filename.to_string() };
-        let content_type = if content_type.is_empty() { "application/octet-stream".to_string() } else { content_type.to_string() };
+        let content_type =
+            if content_type.is_empty() { "application/octet-stream".to_string() } else { content_type.to_string() };
         let info = UploadInfo { id: id.clone(), filename: filename.clone(), content_type: content_type.clone(), size };
         let mut files = self.uploads.files.lock().unwrap_or_else(|p| p.into_inner());
         // two uploads finishing at once can't pass the quota together
@@ -170,7 +181,20 @@ impl Core {
     pub async fn upload(&self, id: &str) -> Result<Option<(UploadInfo, Vec<u8>)>, Error> {
         let found = {
             let files = self.uploads.files.lock().unwrap_or_else(|p| p.into_inner());
-            files.get(id).map(|u| (UploadInfo { id: id.to_string(), filename: u.filename.clone(), content_type: u.content_type.clone(), size: u.size }, u.path.clone(), u.key, u.iv, u.tag))
+            files.get(id).map(|u| {
+                (
+                    UploadInfo {
+                        id: id.to_string(),
+                        filename: u.filename.clone(),
+                        content_type: u.content_type.clone(),
+                        size: u.size,
+                    },
+                    u.path.clone(),
+                    u.key,
+                    u.iv,
+                    u.tag,
+                )
+            })
         };
         let Some((info, path, key, iv, tag)) = found else { return Ok(None) };
         let content = crate::blocking(move || -> Option<Vec<u8>> {
@@ -212,7 +236,12 @@ impl Core {
         if let Ok(entries) = std::fs::read_dir(d) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > TTL);
+                let old = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|a| a > TTL);
                 if !files.contains_key(&name) && old {
                     let _ = std::fs::remove_file(e.path());
                 }

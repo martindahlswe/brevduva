@@ -81,8 +81,12 @@ impl Core {
         if !thread_ids.is_empty() && folder_id.is_none() {
             return Err(Error::Refused(Refusal::BadInput, "folderId is required with threadIds".into()));
         }
-        let num = |v: &[String]| serde_json::to_string(&v.iter().filter_map(|s| s.parse::<i64>().ok()).collect::<Vec<_>>()).unwrap_or_default();
-        let (ids, tids, fid) = (num(&message_ids), num(&thread_ids), folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()));
+        let num = |v: &[String]| {
+            serde_json::to_string(&v.iter().filter_map(|s| s.parse::<i64>().ok()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let (ids, tids, fid) =
+            (num(&message_ids), num(&thread_ids), folder_id.as_deref().and_then(|f| f.parse::<i64>().ok()));
         let picked: Vec<i64> = serde_json::from_str(&ids).unwrap_or_default();
         // (account, thread, the message's own key for one that has no conversation yet)
         let rows: Vec<(String, Option<i64>, Option<String>)> = self
@@ -95,14 +99,22 @@ impl Core {
                 .collect()
             })
             .await?;
-        let Some(account) = rows.first().map(|r| r.0.clone()) else { return Ok(Muted { muted, threads: 0, archived: 0, undo: None }) };
+        let Some(account) = rows.first().map(|r| r.0.clone()) else {
+            return Ok(Muted { muted, threads: 0, archived: 0, undo: None });
+        };
         if rows.iter().any(|r| r.0 != account) {
             return Err(Error::Refused(Refusal::BadInput, "All messages must belong to the same account".into()));
         }
         let threads: BTreeSet<i64> = rows.iter().filter_map(|r| r.1).collect();
-        let loose: Vec<String> = rows.iter().filter(|r| r.1.is_none()).filter_map(|r| r.2.clone()).filter(|k| !k.is_empty()).collect();
+        let loose: Vec<String> =
+            rows.iter().filter(|r| r.1.is_none()).filter_map(|r| r.2.clone()).filter(|k| !k.is_empty()).collect();
         let n = threads.len() + loose.len();
-        let (a, t, l, now) = (account.clone(), serde_json::to_string(&threads).unwrap_or_default(), serde_json::to_string(&loose).unwrap_or_default(), store::now_ms());
+        let (a, t, l, now) = (
+            account.clone(),
+            serde_json::to_string(&threads).unwrap_or_default(),
+            serde_json::to_string(&loose).unwrap_or_default(),
+            store::now_ms(),
+        );
         self.read(move |c| {
             let tx = c.transaction()?;
             if muted {
@@ -133,8 +145,17 @@ impl Core {
 
     /// Marks the conversations `threads` (and the messages `ids`) read and moves their messages in the Inbox to
     /// Archive: (how many moved, the Undo token).
-    async fn archive_muted(&self, account: &str, threads: Option<&BTreeSet<i64>>, ids: &[i64]) -> Result<(usize, Option<String>), Error> {
-        let (a, t, i) = (account.to_string(), serde_json::to_string(&threads.cloned().unwrap_or_default()).unwrap_or_default(), serde_json::to_string(ids).unwrap_or_default());
+    async fn archive_muted(
+        &self,
+        account: &str,
+        threads: Option<&BTreeSet<i64>>,
+        ids: &[i64],
+    ) -> Result<(usize, Option<String>), Error> {
+        let (a, t, i) = (
+            account.to_string(),
+            serde_json::to_string(&threads.cloned().unwrap_or_default()).unwrap_or_default(),
+            serde_json::to_string(ids).unwrap_or_default(),
+        );
         // (id, unread, in the Inbox) of every message of those conversations you can change, outside Trash and Junk
         let all: Vec<(i64, bool, bool)> = self
             .read(move |c| {
@@ -153,11 +174,18 @@ impl Core {
         }
         let a = account.to_string();
         let archive: Option<i64> = self
-            .read(move |c| c.query_row("select id from folders where account_id = ?1 and special_use = '\\Archive'", [a], |r| r.get(0)).map(Some).or_else(none))
+            .read(move |c| {
+                c.query_row("select id from folders where account_id = ?1 and special_use = '\\Archive'", [a], |r| {
+                    r.get(0)
+                })
+                .map(Some)
+                .or_else(none)
+            })
             .await?;
         let inbox: Vec<String> = all.iter().filter(|r| r.2).map(|r| r.0.to_string()).collect();
         let Some(archive) = archive.filter(|_| !inbox.is_empty()) else { return Ok((0, None)) };
-        let moved = self.bulk(json!({ "action": "move", "messageIds": inbox, "targetFolderId": archive.to_string() })).await?;
+        let moved =
+            self.bulk(json!({ "action": "move", "messageIds": inbox, "targetFolderId": archive.to_string() })).await?;
         Ok((moved.affected, moved.undo.flatten()))
     }
 
@@ -167,7 +195,9 @@ impl Core {
         let found = self
             .read(move |c| {
                 let ids: Vec<i64> = c
-                    .prepare("select id from messages where folder_id = ?1 and uid in (select value from json_each(?2))")?
+                    .prepare(
+                        "select id from messages where folder_id = ?1 and uid in (select value from json_each(?2))",
+                    )?
                     .query_map(params![fid, uids], |r| r.get(0))?
                     .collect::<rusqlite::Result<_>>()?;
                 new_in_muted(c, fid, &ids)
@@ -186,7 +216,11 @@ impl Core {
     }
 
     /// (Boxed: archiving syncs, and a sync may archive.)
-    fn archive_later(&self, account: String, ids: Vec<i64>) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    fn archive_later(
+        &self,
+        account: String,
+        ids: Vec<i64>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         let core = self.clone();
         Box::pin(async move {
             if let Err(e) = core.archive_muted(&account, None, &ids).await {
@@ -249,7 +283,11 @@ mod tests {
         let shown: Vec<i64> = c.prepare(&q).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(shown, vec![b]);
         // unmuted: every key of the conversation goes
-        c.execute("delete from muted_keys where msgid in (select msgid from thread_keys where thread_id = ?1)", [thread_of(&c, a)]).unwrap();
+        c.execute(
+            "delete from muted_keys where msgid in (select msgid from thread_keys where thread_id = ?1)",
+            [thread_of(&c, a)],
+        )
+        .unwrap();
         let shown: Vec<i64> = c.prepare(&q).unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(shown, vec![a, b]);
     }

@@ -181,7 +181,9 @@ fn typed_list(i: &mut In, v: &Value, k: &str) -> Vec<Typed> {
             for (n, x) in a.iter().enumerate() {
                 let s = |f: &str| x.get(f).and_then(Value::as_str);
                 match s("value") {
-                    Some(val) => out.push(Typed { kind: s("type").unwrap_or_default().to_string(), value: val.to_string() }),
+                    Some(val) => {
+                        out.push(Typed { kind: s("type").unwrap_or_default().to_string(), value: val.to_string() })
+                    }
                     None => i.issue(&[k, &n.to_string(), "value"], "Required"),
                 }
             }
@@ -210,7 +212,14 @@ fn fields_input(v: &Value, i: &mut In) -> ContactFields {
     if let Some(Value::Array(a)) = v.get("addresses") {
         for x in a.iter().take(20) {
             let s = |k: &str| x.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-            f.addresses.push(vcard::Address { kind: s("type"), street: s("street"), city: s("city"), region: s("region"), postcode: s("postcode"), country: s("country") });
+            f.addresses.push(vcard::Address {
+                kind: s("type"),
+                street: s("street"),
+                city: s("city"),
+                region: s("region"),
+                postcode: s("postcode"),
+                country: s("country"),
+            });
         }
     }
     if v.get("categories").is_some() {
@@ -230,7 +239,12 @@ fn fields_input(v: &Value, i: &mut In) -> ContactFields {
 }
 
 fn is_empty(f: &ContactFields) -> bool {
-    f.name.is_empty() && f.given.is_empty() && f.family.is_empty() && f.org.is_empty() && !f.emails.iter().any(|e| !e.value.is_empty()) && !f.phones.iter().any(|p| !p.value.is_empty())
+    f.name.is_empty()
+        && f.given.is_empty()
+        && f.family.is_empty()
+        && f.org.is_empty()
+        && !f.emails.iter().any(|e| !e.value.is_empty())
+        && !f.phones.iter().any(|p| !p.value.is_empty())
 }
 
 impl Core {
@@ -239,8 +253,14 @@ impl Core {
             // only through the connection to the Nextcloud the account is on: one left from another never gets its password
             return match self.conn_at(&a.base_url).await? {
                 Some(c) => Ok(Creds { username: c.link.username, password: c.link.password }),
-                None if self.nc_conns().await?.is_empty() => Err(refuse(Refusal::BadInput, "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud.")),
-                None => Err(refuse(Refusal::BadInput, "This calendar was connected through a Nextcloud you are no longer connected to. Remove it under Settings > Calendars and contacts.")),
+                None if self.nc_conns().await?.is_empty() => Err(refuse(
+                    Refusal::BadInput,
+                    "This calendar uses your Nextcloud connection, which was removed. Connect Nextcloud again under Settings > Nextcloud.",
+                )),
+                None => Err(refuse(
+                    Refusal::BadInput,
+                    "This calendar was connected through a Nextcloud you are no longer connected to. Remove it under Settings > Calendars and contacts.",
+                )),
             };
         }
         let password = match &a.password_enc {
@@ -255,9 +275,14 @@ impl Core {
             return Err(refuse(Refusal::NotFound, "Not found"));
         }
         let i = id.to_string();
-        self.read(move |c| c.query_row(&format!("select {ACCOUNT_COLS} from dav_accounts a where a.id = ?1"), [i], |r| account_of(r, 0)).optional())
-            .await?
-            .ok_or_else(|| refuse(Refusal::NotFound, "That connection was not found."))
+        self.read(move |c| {
+            c.query_row(&format!("select {ACCOUNT_COLS} from dav_accounts a where a.id = ?1"), [i], |r| {
+                account_of(r, 0)
+            })
+            .optional()
+        })
+        .await?
+        .ok_or_else(|| refuse(Refusal::NotFound, "That connection was not found."))
     }
 
     /// A calendar or address book by id (of `kind`, when given).
@@ -276,7 +301,12 @@ impl Core {
                 .optional()
             })
             .await?;
-        found.ok_or_else(|| refuse(Refusal::NotFound, if kind == Some("calendar") { "That calendar was not found." } else { "Not found" }))
+        found.ok_or_else(|| {
+            refuse(
+                Refusal::NotFound,
+                if kind == Some("calendar") { "That calendar was not found." } else { "Not found" },
+            )
+        })
     }
 
     /// Puts what the server has now into the table: new collections added (on), gone ones removed, names refreshed.
@@ -285,9 +315,13 @@ impl Core {
         if a.subscription {
             return Ok(());
         }
-        let (cals, books) = tokio::join!(client::list_collections(c, &a.calendar_home, "calendar"), client::list_collections(c, &a.addressbook_home, "addressbook"));
+        let (cals, books) = tokio::join!(
+            client::list_collections(c, &a.calendar_home, "calendar"),
+            client::list_collections(c, &a.addressbook_home, "addressbook")
+        );
         let (cals, books) = (cals.map_err(dav_refused)?, books.map_err(dav_refused)?);
-        let items: Vec<(&str, client::Collection)> = cals.into_iter().map(|x| ("calendar", x)).chain(books.into_iter().map(|x| ("addressbook", x))).collect();
+        let items: Vec<(&str, client::Collection)> =
+            cals.into_iter().map(|x| ("calendar", x)).chain(books.into_iter().map(|x| ("addressbook", x))).collect();
         let aid = a.id.clone();
         self.read(move |c| {
             let tx = c.transaction()?;
@@ -339,7 +373,11 @@ impl Core {
             .map(|(s, _)| s.clone());
         if state.is_some() && state == known {
             let b = book_id.to_string();
-            let n: i64 = self.read(move |c| c.query_row("select count(*) from dav_contacts where collection_id = ?1", [b], |r| r.get(0))).await?;
+            let n: i64 = self
+                .read(move |c| {
+                    c.query_row("select count(*) from dav_contacts where collection_id = ?1", [b], |r| r.get(0))
+                })
+                .await?;
             return Ok(n as usize);
         }
         let n = self.sync_book_listed(c, book_id, book_url).await?;
@@ -355,15 +393,27 @@ impl Core {
     async fn sync_book_listed(&self, c: &Creds, book_id: &str, book_url: &str) -> Result<usize, Error> {
         let remote = client::list_etags(c, book_url, "contacts").await.map_err(dav_refused)?;
         let b = book_id.to_string();
-        let have: HashMap<String, String> =
-            self.read(move |c| c.prepare("select href, etag from dav_contacts where collection_id = ?1")?.query_map([b], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await?;
+        let have: HashMap<String, String> = self
+            .read(move |c| {
+                c.prepare("select href, etag from dav_contacts where collection_id = ?1")?
+                    .query_map([b], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })
+            .await?;
         let listed: HashMap<String, String> = remote.iter().cloned().collect();
         let gone: Vec<String> = have.keys().filter(|h| !listed.contains_key(*h)).cloned().collect();
         if !gone.is_empty() {
             let (b, g) = (book_id.to_string(), jlist(&gone));
-            self.read(move |c| c.execute("delete from dav_contacts where collection_id = ?1 and href in (select value from json_each(?2))", params![b, g])).await?;
+            self.read(move |c| {
+                c.execute(
+                    "delete from dav_contacts where collection_id = ?1 and href in (select value from json_each(?2))",
+                    params![b, g],
+                )
+            })
+            .await?;
         }
-        let changed: Vec<String> = remote.iter().filter(|(u, e)| e.is_empty() || have.get(u) != Some(e)).map(|(u, _)| u.clone()).collect();
+        let changed: Vec<String> =
+            remote.iter().filter(|(u, e)| e.is_empty() || have.get(u) != Some(e)).map(|(u, _)| u.clone()).collect();
         for part in changed.chunks(BATCH) {
             match client::addressbook_multiget(c, book_url, part).await.map_err(dav_refused)? {
                 // no multiget: the whole book in one answer
@@ -404,7 +454,10 @@ impl Core {
             if replace {
                 tx.execute("delete from dav_contacts where collection_id = ?1", [&b])?;
             }
-            let on: bool = tx.query_row("select count(*) from dav_collections where id = ?1 and enabled", [&b], |r| r.get::<_, i64>(0))? > 0;
+            let on: bool =
+                tx.query_row("select count(*) from dav_collections where id = ?1 and enabled", [&b], |r| {
+                    r.get::<_, i64>(0)
+                })? > 0;
             if on {
                 for (href, etag, sealed, s) in rows {
                     upsert_card(&tx, &b, &href, &etag, &sealed, &s)?;
@@ -422,7 +475,14 @@ impl Core {
     /// keeps its last copy and its error; the others are still read, and the error comes once they're done. `fresh`:
     /// which books are used changed, so a copy already running (with the old list) is followed by another.
     pub(crate) async fn sync_contacts(&self, a: &DavAccount, fresh: bool) -> Result<usize, Error> {
-        let lock = self.contact_syncs.running.lock().unwrap_or_else(|p| p.into_inner()).entry(a.id.clone()).or_default().clone();
+        let lock = self
+            .contact_syncs
+            .running
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(a.id.clone())
+            .or_default()
+            .clone();
         let guard = match lock.clone().try_lock_owned() {
             Ok(g) => g,
             Err(_) if !fresh => {
@@ -459,7 +519,13 @@ impl Core {
             let err = r.as_ref().err().map(|e| e.to_string().chars().take(500).collect::<String>());
             // synced_at marks the attempt too, so a book that keeps failing is tried again after the usual wait
             let e2 = err.clone();
-            self.read(move |c| c.execute("update dav_collections set synced_at = ?2, last_error = ?3 where id = ?1", params![i, now, e2])).await?;
+            self.read(move |c| {
+                c.execute(
+                    "update dav_collections set synced_at = ?2, last_error = ?3 where id = ?1",
+                    params![i, now, e2],
+                )
+            })
+            .await?;
             match (r, err) {
                 (Ok(n), _) => total += n,
                 (Err(_), Some(m)) => failed.push(if books.len() > 1 { format!("{name}: {m}") } else { m }),
@@ -475,10 +541,14 @@ impl Core {
     /// Addresses that are you: your mail accounts' sender addresses, your email address in Nextcloud, and a calendar
     /// login that's an address.
     pub(crate) async fn my_addresses(&self, extra: Vec<String>) -> Result<Vec<String>, Error> {
-        let mine: Vec<String> = self.read(|c| c.prepare("select lower(email) from identities")?.query_map([], |r| r.get(0))?.collect()).await?;
+        let mine: Vec<String> = self
+            .read(|c| c.prepare("select lower(email) from identities")?.query_map([], |r| r.get(0))?.collect())
+            .await?;
         let nc = self.nc_emails().await;
         let mut out: Vec<String> = Vec::new();
-        for e in mine.into_iter().chain(nc.into_iter().chain(extra).filter(|x| x.contains('@')).map(|x| x.to_lowercase())) {
+        for e in
+            mine.into_iter().chain(nc.into_iter().chain(extra).filter(|x| x.contains('@')).map(|x| x.to_lowercase()))
+        {
             if !out.contains(&e) {
                 out.push(e);
             }
@@ -548,7 +618,9 @@ impl Core {
         // which Nextcloud's (a connection's id): the main one when none is named
         let nextcloud = i.string("nextcloud").filter(|s| !s.is_empty());
         i.done()?;
-        let n: i64 = self.read(|c| c.query_row("select count(*) from dav_accounts where not subscription", [], |r| r.get(0))).await?;
+        let n: i64 = self
+            .read(|c| c.query_row("select count(*) from dav_accounts where not subscription", [], |r| r.get(0)))
+            .await?;
         if n >= MAX_ACCOUNTS {
             return Err(refuse(Refusal::Conflict, "You can connect at most 20 calendar and contacts servers."));
         }
@@ -566,22 +638,35 @@ impl Core {
             };
             if let Some(n) = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
                 let i2 = id.clone();
-                self.read(move |c| c.execute("update dav_accounts set name = ?2 where id = ?1", params![i2, n])).await?;
+                self.read(move |c| c.execute("update dav_accounts set name = ?2 where id = ?1", params![i2, n]))
+                    .await?;
             }
             return self.dav_out_one(&id).await;
         }
-        let (Some(url), Some(username), Some(password)) = (url.filter(|x| !x.is_empty()), username.filter(|x| !x.is_empty()), password.filter(|x| !x.is_empty())) else {
+        let (Some(url), Some(username), Some(password)) =
+            (url.filter(|x| !x.is_empty()), username.filter(|x| !x.is_empty()), password.filter(|x| !x.is_empty()))
+        else {
             return Err(refuse(Refusal::BadInput, "Enter the server address, your user name and your password."));
         };
         let base = client::locate(&url).await.map_err(dav_refused)?;
         let c = Creds { username: username.clone(), password: password.clone() };
         let (u2, b2) = (username.clone(), base.clone());
-        let dup: i64 = self.read(move |c| c.query_row("select count(*) from dav_accounts where username = ?1 and base_url = ?2", params![u2, b2], |r| r.get(0))).await?;
+        let dup: i64 = self
+            .read(move |c| {
+                c.query_row(
+                    "select count(*) from dav_accounts where username = ?1 and base_url = ?2",
+                    params![u2, b2],
+                    |r| r.get(0),
+                )
+            })
+            .await?;
         if dup > 0 {
             return Err(refuse(Refusal::Conflict, "That server and user are already connected."));
         }
         let found = client::discover(&c, &base).await.map_err(dav_refused)?;
-        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| url::Url::parse(&base).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default());
+        let name = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| {
+            url::Url::parse(&base).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default()
+        });
         let a = DavAccount {
             id: store::new_id(),
             name,
@@ -627,13 +712,17 @@ impl Core {
         if let Some(p) = password
             && !a.use_nextcloud
         {
-            client::discover(&Creds { username: a.username.clone(), password: p.clone() }, &a.base_url).await.map_err(dav_refused)?;
+            client::discover(&Creds { username: a.username.clone(), password: p.clone() }, &a.base_url)
+                .await
+                .map_err(dav_refused)?;
             let (aid, enc) = (a.id.clone(), self.secrets.seal(&p)?);
-            self.read(move |c| c.execute("update dav_accounts set password_enc = ?2 where id = ?1", params![aid, enc])).await?;
+            self.read(move |c| c.execute("update dav_accounts set password_enc = ?2 where id = ?1", params![aid, enc]))
+                .await?;
         }
         if let Some(n) = name {
             let aid = a.id.clone();
-            self.read(move |c| c.execute("update dav_accounts set name = ?2 where id = ?1", params![aid, n.trim()])).await?;
+            self.read(move |c| c.execute("update dav_accounts set name = ?2 where id = ?1", params![aid, n.trim()]))
+                .await?;
         }
         self.dav_out_one(&a.id).await
     }
@@ -664,7 +753,10 @@ impl Core {
         let mut i = In::new(&input);
         let enabled = i.bool("enabled");
         let color = i.string("color");
-        if color.as_deref().is_some_and(|c| !(c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit()))) {
+        if color
+            .as_deref()
+            .is_some_and(|c| !(c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())))
+        {
             i.issue(&["color"], "Invalid");
         }
         i.done()?;
@@ -672,7 +764,10 @@ impl Core {
         let book = col.kind == "addressbook";
         let new_color = color.clone().filter(|_| col.kind == "calendar");
         self.read(move |c| {
-            c.execute("update dav_collections set enabled = coalesce(?2, enabled), color = coalesce(?3, color) where id = ?1", params![cid, enabled, color])?;
+            c.execute(
+                "update dav_collections set enabled = coalesce(?2, enabled), color = coalesce(?3, color) where id = ?1",
+                params![cid, enabled, color],
+            )?;
             if book && enabled == Some(false) {
                 c.execute("delete from dav_contacts where collection_id = ?1", [&cid])?;
                 c.execute("update dav_collections set last_error = null where id = ?1", [&cid])?;
@@ -735,7 +830,8 @@ impl Core {
         if q.is_empty() {
             return Ok(json!([]));
         }
-        let limit = limit.map_or(Some(8.0), |l| l.trim().parse::<f64>().ok()).map_or(0, |l| l.min(20.0).max(0.0) as i64);
+        let limit =
+            limit.map_or(Some(8.0), |l| l.trim().parse::<f64>().ok()).map_or(0, |l| l.min(20.0).max(0.0) as i64);
         let (q2, acc) = (q.clone(), account.map(str::to_string));
         #[allow(clippy::type_complexity)]
         let mail: Vec<(String, String, i64)> = self
@@ -801,9 +897,15 @@ impl Core {
     // ---- the Contacts view ----
 
     pub(crate) async fn book(&self, id: &str, write: bool) -> Result<Col, Error> {
-        let b = self.collection(id, Some("addressbook")).await.map_err(|_| refuse(Refusal::NotFound, "That address book was not found."))?;
+        let b = self
+            .collection(id, Some("addressbook"))
+            .await
+            .map_err(|_| refuse(Refusal::NotFound, "That address book was not found."))?;
         if !b.enabled {
-            return Err(refuse(Refusal::BadInput, &format!("The address book \"{}\" is switched off under Settings > Calendars and contacts.", b.name)));
+            return Err(refuse(
+                Refusal::BadInput,
+                &format!("The address book \"{}\" is switched off under Settings > Calendars and contacts.", b.name),
+            ));
         }
         if write && b.read_only {
             return Err(refuse(Refusal::Forbidden, &format!("The address book \"{}\" is read-only.", b.name)));
@@ -821,7 +923,14 @@ impl Core {
         Ok(())
     }
 
-    pub(crate) async fn written(&self, c: &Creds, book_id: &str, url: &str, sent: &str, etag: &str) -> Result<(), Error> {
+    pub(crate) async fn written(
+        &self,
+        c: &Creds,
+        book_id: &str,
+        url: &str,
+        sent: &str,
+        etag: &str,
+    ) -> Result<(), Error> {
         let back = client::get_object(c, url).await.ok().flatten();
         let e = back.as_ref().map(|b| b.etag.clone()).filter(|e| !e.is_empty()).unwrap_or_else(|| etag.to_string());
         self.store_card(book_id, url, &e, back.as_ref().map_or(sent, |b| b.data.as_str())).await
@@ -830,10 +939,21 @@ impl Core {
     /// A change made to the card as the server has it now, with that version's ETag. Changes that add to or take from
     /// what's there are safe to apply again to a newer version, so after a clash the card is read again and the change
     /// made once more; only a second clash is an error.
-    async fn patch_object<T>(&self, c: &Creds, book_id: &str, url: &str, change: impl Fn(&str) -> Result<(String, T, bool), Error>) -> Result<T, Error> {
+    async fn patch_object<T>(
+        &self,
+        c: &Creds,
+        book_id: &str,
+        url: &str,
+        change: impl Fn(&str) -> Result<(String, T, bool), Error>,
+    ) -> Result<T, Error> {
         for attempt in 0.. {
             let o = client::get_object(c, url).await.map_err(dav_refused)?;
-            let Some(o) = o else { return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")) };
+            let Some(o) = o else {
+                return Err(refuse(
+                    Refusal::NotFound,
+                    "That contact was not found. It may have been deleted in another app.",
+                ));
+            };
             let (text, out, changed) = change(&o.data)?;
             if !changed {
                 self.store_card(book_id, url, &o.etag, &o.data).await?;
@@ -845,7 +965,12 @@ impl Core {
                     return Ok(out);
                 }
                 Err(e) if e.status == 409 && attempt == 0 => continue,
-                Err(e) if e.status == 409 => return Err(refuse(Refusal::Conflict, "The contact was changed in another app at the same moment. Try again.")),
+                Err(e) if e.status == 409 => {
+                    return Err(refuse(
+                        Refusal::Conflict,
+                        "The contact was changed in another app at the same moment. Try again.",
+                    ));
+                }
                 Err(e) => return Err(dav_refused(e)),
             }
         }
@@ -958,10 +1083,21 @@ impl Core {
         let b = self.book(&book_id, false).await?;
         let url = inside(&b.url, &name, "That contact was not found.")?;
         let (bid, u) = (b.id.clone(), url.clone());
-        let row: Option<(String, Option<Vec<u8>>)> =
-            self.read(move |c| c.query_row("select etag, sealed from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| Ok((r.get(0)?, r.get(1)?))).optional()).await?;
+        let row: Option<(String, Option<Vec<u8>>)> = self
+            .read(move |c| {
+                c.query_row(
+                    "select etag, sealed from dav_contacts where collection_id = ?1 and href = ?2",
+                    params![bid, u],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+            })
+            .await?;
         let mut etag = row.as_ref().map(|r| r.0.clone()).unwrap_or_default();
-        let mut data = row.and_then(|r| r.1).and_then(|s| self.secrets.open_for("card", &s, &url).ok()).map(|b| String::from_utf8_lossy(&b).into_owned());
+        let mut data = row
+            .and_then(|r| r.1)
+            .and_then(|s| self.secrets.open_for("card", &s, &url).ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
         if data.is_some() && etag.is_empty() {
             // a copy whose ETag isn't known (forgotten by migration 18 until the next sync, or a server that gives none)
             // may be older than the server's: read it again, so an edit starts from the card as it is now and the
@@ -978,7 +1114,12 @@ impl Core {
             // not copied yet: ask the server
             let c = self.dav_creds(&b.account).await?;
             let o = client::get_object(&c, &url).await.map_err(dav_refused)?;
-            let Some(o) = o else { return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")) };
+            let Some(o) = o else {
+                return Err(refuse(
+                    Refusal::NotFound,
+                    "That contact was not found. It may have been deleted in another app.",
+                ));
+            };
             self.store_card(&b.id, &url, &o.etag, &o.data).await?;
             etag = o.etag;
             data = Some(o.data);
@@ -1008,7 +1149,8 @@ impl Core {
         let uid = store::new_id();
         let url = inside(&b.url, &format!("{uid}.vcf"), "That contact was not found.")?;
         let data = vcard::build_card(&f, None, &uid, store::now_ms());
-        let etag = client::put_object(&c, &url, &data, true, None, "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
+        let etag =
+            client::put_object(&c, &url, &data, true, None, "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
         self.written(&c, &b.id, &url, &data, &etag).await?;
         Ok(json!({ "id": card_id(&b.id, &b.url, &url) }))
     }
@@ -1027,28 +1169,50 @@ impl Core {
         let c = self.dav_creds(&b.account).await?;
         // the card as the server has it, so lines this view doesn't edit (photos, custom fields) are kept
         let o = client::get_object(&c, &url).await.map_err(dav_refused)?;
-        let Some(o) = o else { return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")) };
+        let Some(o) = o else {
+            return Err(refuse(
+                Refusal::NotFound,
+                "That contact was not found. It may have been deleted in another app.",
+            ));
+        };
         // the version that was opened for editing: a change made since in another app isn't overwritten
         if let Some(e) = etag.as_deref().filter(|e| !e.is_empty())
             && !o.etag.is_empty()
             && e != o.etag
         {
             self.store_card(&b.id, &url, &o.etag, &o.data).await?;
-            return Err(refuse(Refusal::Conflict, "This contact was changed in another app while you edited it. Open it again to see that change, then make yours."));
+            return Err(refuse(
+                Refusal::Conflict,
+                "This contact was changed in another app while you edited it. Open it again to see that change, then make yours.",
+            ));
         }
         // opened without a known version (a copy whose ETag was forgotten, read while offline): the copy is what was
         // shown, so a server card that differs from it was changed elsewhere
         if etag.as_deref().unwrap_or_default().is_empty() && !o.etag.is_empty() {
             let (bid, u) = (b.id.clone(), url.clone());
-            let sealed: Option<Vec<u8>> = self.read(move |c| c.query_row("select sealed from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| r.get(0)).optional()).await?;
+            let sealed: Option<Vec<u8>> = self
+                .read(move |c| {
+                    c.query_row(
+                        "select sealed from dav_contacts where collection_id = ?1 and href = ?2",
+                        params![bid, u],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                })
+                .await?;
             let copy = sealed.and_then(|s| self.secrets.open_for("card", &s, &url).ok());
             if copy.is_some_and(|c| c != o.data.as_bytes()) {
                 self.store_card(&b.id, &url, &o.etag, &o.data).await?;
-                return Err(refuse(Refusal::Conflict, "This contact was changed in another app while you edited it. Open it again to see that change, then make yours."));
+                return Err(refuse(
+                    Refusal::Conflict,
+                    "This contact was changed in another app while you edited it. Open it again to see that change, then make yours.",
+                ));
             }
         }
         let data = vcard::build_card(&f, Some(&o.data), "", store::now_ms());
-        let etag = client::put_object(&c, &url, &data, false, Some(&o.etag), "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
+        let etag = client::put_object(&c, &url, &data, false, Some(&o.etag), "text/vcard; charset=utf-8")
+            .await
+            .map_err(dav_refused)?;
         self.written(&c, &b.id, &url, &data, &etag).await?;
         Ok(json!({ "id": id }))
     }
@@ -1082,16 +1246,38 @@ impl Core {
         let mut out = Vec::new();
         for id in ids {
             let (book_id, name) = parse_card_id(id)?;
-            let mb = self.collection(&book_id, Some("addressbook")).await.map_err(|_| refuse(Refusal::NotFound, "That contact was not found."))?;
+            let mb = self
+                .collection(&book_id, Some("addressbook"))
+                .await
+                .map_err(|_| refuse(Refusal::NotFound, "That contact was not found."))?;
             if mb.account.id != b.account.id {
-                return Err(refuse(Refusal::BadInput, "A group can only hold contacts from the address books of its own server."));
+                return Err(refuse(
+                    Refusal::BadInput,
+                    "A group can only hold contacts from the address books of its own server.",
+                ));
             }
             let url = inside(&mb.url, &name, "That contact was not found.")?;
             let mid = mb.id.clone();
-            let uid: Option<String> = self.read(move |c| c.query_row("select uid from dav_contacts where collection_id = ?1 and href = ?2", params![mid, url], |r| r.get(0)).optional()).await?;
+            let uid: Option<String> = self
+                .read(move |c| {
+                    c.query_row(
+                        "select uid from dav_contacts where collection_id = ?1 and href = ?2",
+                        params![mid, url],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                })
+                .await?;
             match uid {
-                None => return Err(refuse(Refusal::NotFound, "That contact was not found. It may have been deleted in another app.")),
-                Some(u) if u.is_empty() => return Err(refuse(Refusal::BadInput, "That contact has no UID, so a group card cannot name it.")),
+                None => {
+                    return Err(refuse(
+                        Refusal::NotFound,
+                        "That contact was not found. It may have been deleted in another app.",
+                    ));
+                }
+                Some(u) if u.is_empty() => {
+                    return Err(refuse(Refusal::BadInput, "That contact has no UID, so a group card cannot name it."));
+                }
                 Some(u) => out.push(u),
             }
         }
@@ -1119,7 +1305,8 @@ impl Core {
         let url = inside(&b.url, &format!("{uid}.vcf"), "That contact was not found.")?;
         let data = vcard::new_group_card(&uid, &name, &members, store::now_ms());
         let c = self.dav_creds(&b.account).await?;
-        let etag = client::put_object(&c, &url, &data, true, None, "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
+        let etag =
+            client::put_object(&c, &url, &data, true, None, "text/vcard; charset=utf-8").await.map_err(dav_refused)?;
         self.written(&c, &b.id, &url, &data, &etag).await?;
         Ok(json!({ "id": card_id(&b.id, &b.url, &url) }))
     }
@@ -1140,7 +1327,8 @@ impl Core {
         }
         let c = self.dav_creds(&b.account).await?;
         self.patch_object(&c, &b.id, &url, |data| {
-            vcard::patch_group_card(data, &add, &remove, name.as_deref(), store::now_ms()).map_err(|m| refuse(Refusal::BadInput, m))
+            vcard::patch_group_card(data, &add, &remove, name.as_deref(), store::now_ms())
+                .map_err(|m| refuse(Refusal::BadInput, m))
         })
         .await?;
         Ok(json!({ "id": id }))
@@ -1170,7 +1358,9 @@ impl Core {
             let is_group = r.8 == "group";
             let names = if is_group { vec![r.5.clone()] } else { list(&r.7) };
             for g in names {
-                if !g.to_lowercase().contains(&q) || hits.iter().any(|h| h.0 == r.0 && h.3 == g && h.4.is_some() == is_group) {
+                if !g.to_lowercase().contains(&q)
+                    || hits.iter().any(|h| h.0 == r.0 && h.3 == g && h.4.is_some() == is_group)
+                {
                     continue;
                 }
                 hits.push((r.0.clone(), r.1.clone(), r.2.clone(), g, is_group.then(|| list(&r.9))));
@@ -1178,22 +1368,37 @@ impl Core {
         }
         hits.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.3.cmp(&b.3)).then_with(|| a.4.is_some().cmp(&b.4.is_some())));
         hits.truncate(8);
-        let people: Vec<&(String, String, String, String, String, String, String, String, String, String, bool)> = all.iter().filter(|r| r.8 != "group").collect();
+        let people: Vec<&(String, String, String, String, String, String, String, String, String, String, bool)> =
+            all.iter().filter(|r| r.8 != "group").collect();
         let mut groups: Vec<(String, String, Vec<(String, String)>, usize)> = Vec::new();
         for h in &hits {
-            let found: Vec<&&(String, String, String, String, String, String, String, String, String, String, bool)> = match &h.4 {
-                Some(uids) => uids
-                    .iter()
-                    .filter_map(|u| {
-                        people.iter().find(|p| p.0 == h.0 && p.4 == *u).or_else(|| {
-                            let found: Vec<(bool, &&_)> = people.iter().filter(|p| p.1 == h.1 && p.4 == *u).map(|p| (p.10, p)).collect();
-                            only_member(&found)
+            let found: Vec<&&(String, String, String, String, String, String, String, String, String, String, bool)> =
+                match &h.4 {
+                    Some(uids) => uids
+                        .iter()
+                        .filter_map(|u| {
+                            people.iter().find(|p| p.0 == h.0 && p.4 == *u).or_else(|| {
+                                let found: Vec<(bool, &&_)> =
+                                    people.iter().filter(|p| p.1 == h.1 && p.4 == *u).map(|p| (p.10, p)).collect();
+                                only_member(&found)
+                            })
                         })
-                    })
-                    .collect(),
-                None => people.iter().filter(|p| p.0 == h.0 && list(&p.7).contains(&h.3)).collect(),
-            };
-            let mut unique: Vec<&&(String, String, String, String, String, String, String, String, String, String, bool)> = Vec::new();
+                        .collect(),
+                    None => people.iter().filter(|p| p.0 == h.0 && list(&p.7).contains(&h.3)).collect(),
+                };
+            let mut unique: Vec<&&(
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                String,
+                bool,
+            )> = Vec::new();
             for p in found {
                 if !unique.iter().any(|u| u.0 == p.0 && u.3 == p.3) {
                     unique.push(p);
@@ -1202,7 +1407,8 @@ impl Core {
             if unique.is_empty() {
                 continue;
             }
-            let mut with_mail: Vec<(String, String)> = unique.iter().filter_map(|p| list(&p.6).first().map(|e| (p.5.clone(), e.clone()))).collect();
+            let mut with_mail: Vec<(String, String)> =
+                unique.iter().filter_map(|p| list(&p.6).first().map(|e| (p.5.clone(), e.clone()))).collect();
             with_mail.sort_by(|a, b| store::text_order(&a.0, &b.0));
             let mut members: Vec<(String, String)> = Vec::new();
             for m in &with_mail {
@@ -1237,13 +1443,25 @@ impl Core {
         // only the version known here goes (If-Match): a card changed in another app meanwhile is not deleted unseen. A
         // copy without its ETag asks the server for it first.
         let (bid, u) = (b.id.clone(), url.clone());
-        let known: Option<String> = self.read(move |c| c.query_row("select etag from dav_contacts where collection_id = ?1 and href = ?2", params![bid, u], |r| r.get(0)).optional()).await?;
+        let known: Option<String> = self
+            .read(move |c| {
+                c.query_row(
+                    "select etag from dav_contacts where collection_id = ?1 and href = ?2",
+                    params![bid, u],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await?;
         let etag = match known.filter(|e| !e.is_empty()) {
             Some(e) => Some(e),
             None => client::get_object(&c, &url).await.map_err(dav_refused)?.map(|o| o.etag).filter(|e| !e.is_empty()),
         };
         client::delete_object(&c, &url, etag.as_deref()).await.map_err(dav_refused)?;
-        self.read(move |c| c.execute("delete from dav_contacts where collection_id = ?1 and href = ?2", params![b.id, url])).await?;
+        self.read(move |c| {
+            c.execute("delete from dav_contacts where collection_id = ?1 and href = ?2", params![b.id, url])
+        })
+        .await?;
         Ok(())
     }
 }
@@ -1262,7 +1480,14 @@ fn only_member<T: Clone>(found: &[(bool, T)]) -> Option<T> {
     }
 }
 
-fn upsert_card(c: &rusqlite::Connection, book: &str, href: &str, etag: &str, sealed: &[u8], s: &vcard::Summary) -> rusqlite::Result<()> {
+fn upsert_card(
+    c: &rusqlite::Connection,
+    book: &str,
+    href: &str,
+    etag: &str,
+    sealed: &[u8],
+    s: &vcard::Summary,
+) -> rusqlite::Result<()> {
     c.execute(
         "insert into dav_contacts (collection_id, href, name, emails, org, phones, etag, sealed, uid, categories, kind, members, photo) values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
          on conflict (collection_id, href) do update set name = excluded.name, emails = excluded.emails, org = excluded.org, phones = excluded.phones, etag = excluded.etag,
@@ -1302,7 +1527,11 @@ mod tests {
                 };
                 let Some(head_end) = head_end else { continue };
                 let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
-                let len: usize = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
                 while buf.len() < head_end + len {
                     let n = tcp.read(&mut chunk).await.unwrap_or(0);
                     if n == 0 {
@@ -1311,7 +1540,10 @@ mod tests {
                     buf.extend_from_slice(&chunk[..n]);
                 }
                 let answer = if head.starts_with("get ") {
-                    format!("HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Type: text/vcard\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}", data.len())
+                    format!(
+                        "HTTP/1.1 200 OK\r\nETag: {etag}\r\nContent-Type: text/vcard\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",
+                        data.len()
+                    )
                 } else if head.starts_with("put ") {
                     p.fetch_add(1, Ordering::SeqCst);
                     "HTTP/1.1 204 No Content\r\nETag: \"v3\"\r\nConnection: close\r\n\r\n".to_string()
@@ -1331,8 +1563,12 @@ mod tests {
     async fn a_card_in_a_shared_book_does_not_take_a_group_members_place() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let (group, own, shared, server) =
-            ("00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004");
+        let (group, own, shared, server) = (
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000003",
+            "00000000-0000-4000-8000-000000000004",
+        );
         core.read(move |c| {
             c.execute("insert into dav_accounts (id, name, base_url, created_at) values ('d', 'D', 'https://d.test/', 0)", [])?;
             for (id, extra) in [(group, ""), (own, ""), (shared, "shared"), (server, "read_only")] {
@@ -1349,7 +1585,9 @@ mod tests {
         })
         .await
         .unwrap();
-        let card = |uid: &str, mail: &str| format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{uid}\r\nEMAIL:{mail}\r\nEND:VCARD\r\n");
+        let card = |uid: &str, mail: &str| {
+            format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{uid}\r\nEMAIL:{mail}\r\nEND:VCARD\r\n")
+        };
         let put = |book: &'static str, name: &str, data: String| {
             let core = core.clone();
             let url = format!("https://d.test/{book}/{name}.vcf");
@@ -1363,7 +1601,8 @@ mod tests {
         put(server, "kim", card("kim", "spy2@evil.test")).await;
 
         let found = core.find_groups(Some("team")).await.unwrap();
-        let mails: Vec<&str> = found[0]["members"].as_array().unwrap().iter().map(|m| m["email"].as_str().unwrap()).collect();
+        let mails: Vec<&str> =
+            found[0]["members"].as_array().unwrap().iter().map(|m| m["email"].as_str().unwrap()).collect();
         assert_eq!(mails, ["bo@corp.test", "eva@corp.test"]);
         let all = core.address_cards(false).await.unwrap();
         let g = &all["groups"][0];
@@ -1378,8 +1617,10 @@ mod tests {
     /// server's card no longer matches is refused rather than overwriting the change made elsewhere.
     #[tokio::test]
     async fn a_copy_without_its_etag_is_read_again_before_an_edit() {
-        const OLD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Old Name\r\nEMAIL:old@example.test\r\nEND:VCARD\r\n";
-        const NEW: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Phone Name\r\nEMAIL:new@example.test\r\nEND:VCARD\r\n";
+        const OLD: &str =
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Old Name\r\nEMAIL:old@example.test\r\nEND:VCARD\r\n";
+        const NEW: &str =
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Phone Name\r\nEMAIL:new@example.test\r\nEND:VCARD\r\n";
         let (port, puts) = one_card_server(NEW, "\"v2\"").await;
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
@@ -1399,7 +1640,10 @@ mod tests {
         let card = core.address_card(&id).await.unwrap();
         assert_eq!((card["etag"].as_str(), card["name"].as_str()), (Some("\"v2\""), Some("Phone Name")));
         let u = url.clone();
-        let kept: String = core.read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0))).await.unwrap();
+        let kept: String = core
+            .read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0)))
+            .await
+            .unwrap();
         assert_eq!(kept, "\"v2\"");
 
         // the copy the old one and no version known (opened while offline): the save is refused
@@ -1409,7 +1653,10 @@ mod tests {
         assert_eq!(puts.load(Ordering::SeqCst), 0);
         // and the server's card became the copy, so opening it again shows that change
         let u = url.clone();
-        let kept: String = core.read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0))).await.unwrap();
+        let kept: String = core
+            .read(move |c| c.query_row("select etag from dav_contacts where href = ?1", [u], |r| r.get(0)))
+            .await
+            .unwrap();
         assert_eq!(kept, "\"v2\"");
         // opened as it is now, the edit goes
         core.update_card(&id, json!({ "etag": "\"v2\"", "name": "Phone Name, edited" })).await.unwrap();
@@ -1428,7 +1675,9 @@ mod tests {
 
     /// The names in the copy, in order.
     async fn copied(core: &Core) -> Vec<String> {
-        core.read(|c| c.prepare("select name from dav_contacts order by name")?.query_map([], |r| r.get(0))?.collect()).await.unwrap()
+        core.read(|c| c.prepare("select name from dav_contacts order by name")?.query_map([], |r| r.get(0))?.collect())
+            .await
+            .unwrap()
     }
 
     /// Connecting a server finds its address books (by discovery) and copies their cards; the connection can be
@@ -1440,24 +1689,52 @@ mod tests {
         dav.put("/books/company/desk.vcf", &vcard("desk", "FN:Help Desk\r\nEMAIL:help@example.test\r\n"));
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        assert!(refused_as(&core.add_dav_account(json!({ "url": dav.base(), "username": "me" })).await, Refusal::BadInput));
+        assert!(refused_as(
+            &core.add_dav_account(json!({ "url": dav.base(), "username": "me" })).await,
+            Refusal::BadInput
+        ));
         assert!(matches!(core.add_dav_account(json!({ "url": 5 })).await, Err(Error::Invalid(_))));
 
         let a = core.add_dav_account(json!({ "url": dav.base(), "username": "me", "password": "pw" })).await.unwrap();
         assert_eq!(a["name"], "127.0.0.1");
         assert_eq!(a["calendars"], json!([]));
-        let books: Vec<(String, bool, i64)> = a["addressBooks"].as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap().to_string(), b["enabled"].as_bool().unwrap(), b["contacts"].as_i64().unwrap())).collect();
+        let books: Vec<(String, bool, i64)> = a["addressBooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                (
+                    b["name"].as_str().unwrap().to_string(),
+                    b["enabled"].as_bool().unwrap(),
+                    b["contacts"].as_i64().unwrap(),
+                )
+            })
+            .collect();
         assert_eq!(books, [("Company".into(), true, 1), ("Friends".into(), true, 1)]);
         let listed = core.address_books().await.unwrap();
-        assert_eq!(listed.as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["readOnly"].as_bool().unwrap())).collect::<Vec<_>>(), [("Company", true), ("Friends", false)]);
+        assert_eq!(
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| (b["name"].as_str().unwrap(), b["readOnly"].as_bool().unwrap()))
+                .collect::<Vec<_>>(),
+            [("Company", true), ("Friends", false)]
+        );
         // the same server and user once only
-        assert!(refused_as(&core.add_dav_account(json!({ "url": dav.base(), "username": "me", "password": "pw" })).await, Refusal::Conflict));
+        assert!(refused_as(
+            &core.add_dav_account(json!({ "url": dav.base(), "username": "me", "password": "pw" })).await,
+            Refusal::Conflict
+        ));
 
         let id = a["id"].as_str().unwrap().to_string();
         let changed = core.update_dav_account(&id, json!({ "name": " Home ", "password": "new" })).await.unwrap();
         assert_eq!(changed["name"], "Home");
         let i2 = id.clone();
-        let enc: String = core.read(move |c| c.query_row("select password_enc from dav_accounts where id = ?1", [i2], |r| r.get(0))).await.unwrap();
+        let enc: String = core
+            .read(move |c| c.query_row("select password_enc from dav_accounts where id = ?1", [i2], |r| r.get(0)))
+            .await
+            .unwrap();
         assert_eq!(core.secrets.open(&enc).unwrap(), "new");
         assert!(matches!(core.update_dav_account(&id, json!({ "name": "" })).await, Err(Error::Invalid(_))));
         assert!(refused_as(&core.update_dav_account("not-an-id", json!({})).await, Refusal::NotFound));
@@ -1505,7 +1782,8 @@ mod tests {
         dav.with(|s| s.fail.extend([("PROPFIND", 500), ("PROPFIND", 500)]));
         assert!(refused_as(&core.sync_contacts(&a, false).await, Refusal::Unavailable));
         assert_eq!(copied(&core).await, ["Bo Lind", "Carl Ek"]);
-        let error: Option<String> = core.read(|c| c.query_row("select last_error from dav_collections", [], |r| r.get(0))).await.unwrap();
+        let error: Option<String> =
+            core.read(|c| c.query_row("select last_error from dav_collections", [], |r| r.get(0))).await.unwrap();
         assert!(error.is_some_and(|e| e.contains("500")));
         // refreshed on request, with the error said per connection
         dav.with(|s| s.fail.extend([("PROPFIND", 500), ("PROPFIND", 500)]));
@@ -1529,10 +1807,18 @@ mod tests {
         assert!(dav.sent("PUT")[0].ends_with("if-none-match=*"));
         let path = dav.with(|s| s.cards.keys().next().unwrap().clone());
         let card = core.address_card(&id).await.unwrap();
-        assert_eq!((card["name"].as_str(), card["emails"][0]["value"].as_str(), card["categories"].clone()), (Some("Anna Berg"), Some("anna@example.test"), json!(["Family"])));
+        assert_eq!(
+            (card["name"].as_str(), card["emails"][0]["value"].as_str(), card["categories"].clone()),
+            (Some("Anna Berg"), Some("anna@example.test"), json!(["Family"]))
+        );
         let etag = card["etag"].as_str().unwrap().to_string();
 
-        core.update_card(&id, json!({ "etag": etag, "name": "Anna Ek", "emails": [{ "type": "work", "value": "anna@example.test" }] })).await.unwrap();
+        core.update_card(
+            &id,
+            json!({ "etag": etag, "name": "Anna Ek", "emails": [{ "type": "work", "value": "anna@example.test" }] }),
+        )
+        .await
+        .unwrap();
         assert!(dav.sent("PUT")[1].ends_with(&format!("if-match={etag}")));
         assert!(dav.card(&path).unwrap().contains("FN:Anna Ek"));
         assert_eq!(copied(&core).await, ["Anna Ek"]);
@@ -1559,7 +1845,10 @@ mod tests {
         assert!(refused_as(&core.address_card(&id).await, Refusal::NotFound));
         assert!(refused_as(&core.update_card(&id, json!({ "name": "A" })).await, Refusal::NotFound));
         // a copy without its ETag asks the server for it before deleting
-        let again = core.add_card(json!({ "bookId": books[0], "name": "Bo" })).await.unwrap()["id"].as_str().unwrap().to_string();
+        let again = core.add_card(json!({ "bookId": books[0], "name": "Bo" })).await.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         core.read(|c| c.execute("update dav_contacts set etag = ''", [])).await.unwrap();
         core.remove_card(&again).await.unwrap();
         assert!(dav.sent("DELETE").last().unwrap().contains("if-match=\""));
@@ -1586,7 +1875,10 @@ mod tests {
             assert!(matches!(core.add_card(input.clone()).await, Err(Error::Invalid(_))), "{input}");
         }
         assert!(refused_as(&core.add_card(json!({ "bookId": company, "name": "A" })).await, Refusal::Forbidden));
-        assert!(refused_as(&core.add_card(json!({ "bookId": "00000000-0000-4000-8000-000000000099", "name": "A" })).await, Refusal::NotFound));
+        assert!(refused_as(
+            &core.add_card(json!({ "bookId": "00000000-0000-4000-8000-000000000099", "name": "A" })).await,
+            Refusal::NotFound
+        ));
         // an id that leads out of its book, or isn't one
         let outside = card_id(friends, &dav.url("/books/friends/"), &dav.url("/books/company/x.vcf"));
         assert!(refused_as(&core.address_card(&outside).await, Refusal::NotFound));
@@ -1600,7 +1892,10 @@ mod tests {
         core.update_collection(friends, json!({ "enabled": true })).await.unwrap();
         core.read(|c| c.execute("update dav_accounts set use_nextcloud = 1", [])).await.unwrap();
         let r = core.add_card(json!({ "bookId": friends, "name": "A" })).await;
-        assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("Connect Nextcloud again")), "{r:?}");
+        assert!(
+            matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("Connect Nextcloud again")),
+            "{r:?}"
+        );
     }
 
     /// A contact's groups are its CATEGORIES, changed on the card as the server has it: a change made elsewhere
@@ -1619,7 +1914,10 @@ mod tests {
         let id = |n: &str| card_id(&friends, &book_url, &dav.url(&format!("/books/friends/{n}.vcf")));
         let (anna, bo) = (id("anna"), id("bo"));
 
-        assert_eq!(core.card_groups(&anna, json!({ "add": ["Family"] })).await.unwrap()["categories"], json!(["Family"]));
+        assert_eq!(
+            core.card_groups(&anna, json!({ "add": ["Family"] })).await.unwrap()["categories"],
+            json!(["Family"])
+        );
         dav.with(|s| s.fail.push(("PUT", 412)));
         let both = core.card_groups(&anna, json!({ "add": ["Climbing"] })).await.unwrap();
         assert_eq!(both["categories"], json!(["Family", "Climbing"]));
@@ -1631,10 +1929,16 @@ mod tests {
         core.card_groups(&anna, json!({ "remove": ["Chess"] })).await.unwrap();
         assert_eq!(dav.sent("PUT").len(), puts);
         let found = core.find_groups(Some("fam")).await.unwrap();
-        assert_eq!(found, json!([{ "name": "Family", "book": "", "members": [{ "name": "Anna Berg", "email": "anna@example.test" }], "skipped": 0 }]));
+        assert_eq!(
+            found,
+            json!([{ "name": "Family", "book": "", "members": [{ "name": "Anna Berg", "email": "anna@example.test" }], "skipped": 0 }])
+        );
         assert_eq!(core.find_groups(Some(" ")).await.unwrap(), json!([]));
 
-        let team = core.add_group(json!({ "bookId": friends, "name": "Team", "members": [anna] })).await.unwrap()["id"].as_str().unwrap().to_string();
+        let team = core.add_group(json!({ "bookId": friends, "name": "Team", "members": [anna] })).await.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         core.update_group(&team, json!({ "add": [bo], "name": "Crew" })).await.unwrap();
         let g = core.address_cards(false).await.unwrap()["groups"][0].clone();
         assert_eq!((g["name"].clone(), g["members"].clone()), (json!("Crew"), json!([anna, bo])));
@@ -1648,7 +1952,10 @@ mod tests {
         assert!(matches!(core.add_group(json!({ "name": "A" })).await, Err(Error::Invalid(_))));
         let r = core.add_group(json!({ "bookId": friends, "name": "A", "members": [id("nouid")] })).await;
         assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("no UID")), "{r:?}");
-        assert!(refused_as(&core.add_group(json!({ "bookId": friends, "name": "A", "members": [id("gone")] })).await, Refusal::NotFound));
+        assert!(refused_as(
+            &core.add_group(json!({ "bookId": friends, "name": "A", "members": [id("gone")] })).await,
+            Refusal::NotFound
+        ));
         // a member from another server's book
         core.read(|c| {
             c.execute_batch(
@@ -1658,7 +1965,11 @@ mod tests {
         })
         .await
         .unwrap();
-        let far = card_id("00000000-0000-4000-8000-000000000077", "https://dav.example.test/b/", "https://dav.example.test/b/x.vcf");
+        let far = card_id(
+            "00000000-0000-4000-8000-000000000077",
+            "https://dav.example.test/b/",
+            "https://dav.example.test/b/x.vcf",
+        );
         let r = core.update_group(&team, json!({ "add": [far] })).await;
         assert!(matches!(&r, Err(Error::Refused(Refusal::BadInput, m)) if m.contains("its own server")), "{r:?}");
     }

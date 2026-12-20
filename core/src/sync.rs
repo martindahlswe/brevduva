@@ -13,10 +13,10 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 
-use crate::mail::headers::Row;
-use crate::mail::imap::{ImapError, Session};
 use crate::mail::Server;
 use crate::mail::acl::AclSession;
+use crate::mail::headers::Row;
+use crate::mail::imap::{ImapError, Session};
 use crate::mail::mailbox::{Listed, Namespace, Resync, Selected};
 use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::store::{self, now_ms};
@@ -321,7 +321,9 @@ impl Core {
     pub(crate) async fn special_folders(&self, account_id: &str, roles: &[&str]) -> Result<Vec<String>, Error> {
         let (id, roles) = (account_id.to_string(), serde_json::to_string(roles).expect("roles serialise"));
         self.write(move |c| {
-            let mut q = c.prepare("select id from folders where account_id = ?1 and special_use in (select value from json_each(?2))")?;
+            let mut q = c.prepare(
+                "select id from folders where account_id = ?1 and special_use in (select value from json_each(?2))",
+            )?;
             q.query_map(params![id, roles], |r| Ok(r.get::<_, i64>(0)?.to_string()))?.collect()
         })
         .await
@@ -332,7 +334,9 @@ impl Core {
         let (store, fid) = (self.store.clone(), id.parse::<i64>().unwrap_or(-1));
         let f = blocking(move || {
             store.with(|c| -> rusqlite::Result<Option<Folder>> {
-                let Some(mut f) = c.query_row("select * from folders where id = ?1", [fid], folder).optional()? else { return Ok(None) };
+                let Some(mut f) = c.query_row("select * from folders where id = ?1", [fid], folder).optional()? else {
+                    return Ok(None);
+                };
                 let prefix = own_prefix(c, &f.account_id)?;
                 with_prefix(&mut f, prefix.as_deref());
                 Ok(Some(f))
@@ -349,8 +353,15 @@ impl Core {
         let (store, id) = (self.store.clone(), account_id.to_string());
         let (months, older) = blocking(move || {
             store.with(|c| -> rusqlite::Result<(Option<i64>, i64)> {
-                let months = c.query_row("select sync_months from accounts where id = ?1", [&id], |r| r.get(0)).optional()?.flatten();
-                let older = c.query_row("select coalesce(sum(unsynced_older), 0) from folders where account_id = ?1", [&id], |r| r.get(0))?;
+                let months = c
+                    .query_row("select sync_months from accounts where id = ?1", [&id], |r| r.get(0))
+                    .optional()?
+                    .flatten();
+                let older = c.query_row(
+                    "select coalesce(sum(unsynced_older), 0) from folders where account_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
                 Ok((months, older))
             })
         })
@@ -362,12 +373,17 @@ impl Core {
     /// Sets how far back the first sync goes (`None`: the default; 0: everything).
     pub async fn set_sync_window(&self, account_id: &str, months: Option<i64>) -> Result<(), Error> {
         if months.is_some_and(|m| !(0..=600).contains(&m)) {
-            return Err(Error::Invalid(vec![crate::Issue { path: vec!["months".into()], message: "Number must be between 0 and 600".into() }]));
+            return Err(Error::Invalid(vec![crate::Issue {
+                path: vec!["months".into()],
+                message: "Number must be between 0 and 600".into(),
+            }]));
         }
         let (store, id) = (self.store.clone(), account_id.to_string());
-        blocking(move || store.with(|c| c.execute("update accounts set sync_months = ?2 where id = ?1", params![id, months])))
-            .await?
-            .map_err(sql)?;
+        blocking(move || {
+            store.with(|c| c.execute("update accounts set sync_months = ?2 where id = ?1", params![id, months]))
+        })
+        .await?
+        .map_err(sql)?;
         Ok(())
     }
 
@@ -472,7 +488,10 @@ impl Core {
 
     /// [`Core::sync_folder`] as a boxed future: a sync that retries itself refers to its own future, which the
     /// compiler can only see is thread-safe through a box.
-    fn sync_folder_later(&self, id: i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>> {
+    fn sync_folder_later(
+        &self,
+        id: i64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>> {
         let core = self.clone();
         Box::pin(async move { core.sync_folder(&id.to_string()).await })
     }
@@ -499,7 +518,10 @@ impl Core {
     async fn position_where(&self, account_id: &str, cond: &'static str) -> Result<Option<Position>, Error> {
         let (store, id) = (self.store.clone(), account_id.to_string());
         blocking(move || {
-            store.with(|c| c.query_row(&format!("select * from folders where account_id = ?1 and {cond}"), [&id], position).optional())
+            store.with(|c| {
+                c.query_row(&format!("select * from folders where account_id = ?1 and {cond}"), [&id], position)
+                    .optional()
+            })
         })
         .await?
         .map_err(sql)
@@ -516,7 +538,12 @@ impl Core {
     /// Someone else's folders get your rights in them (MYRIGHTS, asked every time: a right taken back must count at
     /// once); those the server refuses counts for, or refuses to open, are marked so the list can leave them out.
     /// Returns whether anything the list shows changed.
-    pub(crate) async fn sync_folder_list(&self, s: &mut Session, imap: &Server, account_id: &str) -> Result<bool, Error> {
+    pub(crate) async fn sync_folder_list(
+        &self,
+        s: &mut Session,
+        imap: &Server,
+        account_id: &str,
+    ) -> Result<bool, Error> {
         let (listed, own_prefix) = s.list_with_prefix().await.map_err(refused)?;
         let acl = s.has("ACL");
         let now = now_ms();
@@ -547,7 +574,11 @@ impl Core {
         // is tried again on a new connection)
         let mut dropped_at: Option<String> = None;
         // counts: your own folders all at once; someone else's one by one, so a server that hangs up on one is caught
-        let own: Vec<String> = listed.iter().filter(|f| f.selectable && f.namespace == Namespace::Personal).map(|f| f.path.clone()).collect();
+        let own: Vec<String> = listed
+            .iter()
+            .filter(|f| f.selectable && f.namespace == Namespace::Personal)
+            .map(|f| f.path.clone())
+            .collect();
         let mut counts = s.counts(&own).await.map_err(refused)?;
         for f in listed.iter().filter(|f| f.selectable && f.namespace != Namespace::Personal) {
             if is_quarantined(&f.path) {
@@ -562,14 +593,18 @@ impl Core {
             }
         }
         let mut rights: HashMap<String, Option<String>> = HashMap::new();
-        let shared: Vec<&Listed> = listed.iter().filter(|f| f.namespace != Namespace::Personal && f.selectable).collect();
+        let shared: Vec<&Listed> =
+            listed.iter().filter(|f| f.namespace != Namespace::Personal && f.selectable).collect();
         if acl && !shared.is_empty() && dropped_at.is_none() {
             match AclSession::open(imap).await {
                 Ok(mut a) => {
                     for f in shared {
                         match known.get(&f.path) {
                             Some(k) if k.quarantined => {
-                                rights.insert(f.path.clone(), Some(k.rights.clone().unwrap_or_else(|| QUARANTINE_RIGHTS.into())));
+                                rights.insert(
+                                    f.path.clone(),
+                                    Some(k.rights.clone().unwrap_or_else(|| QUARANTINE_RIGHTS.into())),
+                                );
                                 continue;
                             }
                             Some(k) if k.refused => continue,
@@ -741,7 +776,10 @@ impl Core {
                              where id = ?1 and (unavailable_at is not null or open_refused_at is not null)",
                             [id],
                         )?,
-                        Some(false) => c.execute("update folders set open_refused_at = ?2 where id = ?1 and open_refused_at is null", params![id, now])?,
+                        Some(false) => c.execute(
+                            "update folders set open_refused_at = ?2 where id = ?1 and open_refused_at is null",
+                            params![id, now],
+                        )?,
                         None => 0,
                     } > 0)
                 })
@@ -796,7 +834,8 @@ impl Core {
             }
             Err(e) => {
                 if let Error::Refused(Refusal::Unavailable, m) = &e {
-                    let (id, now, no_perm) = (p.id, now_ms(), m.contains("NOPERM") || m.to_lowercase().contains("permission"));
+                    let (id, now, no_perm) =
+                        (p.id, now_ms(), m.contains("NOPERM") || m.to_lowercase().contains("permission"));
                     let _ = self
                         .write(move |c| {
                             c.execute(
@@ -818,7 +857,10 @@ impl Core {
                     e => e.to_string(),
                 };
                 let store = self.store.clone();
-                let _ = blocking(move || store.with(|c| c.execute("update folders set sync_error = ?2 where id = ?1", params![p.id, words]))).await;
+                let _ = blocking(move || {
+                    store.with(|c| c.execute("update folders set sync_error = ?2 where id = ?1", params![p.id, words]))
+                })
+                .await;
                 Err(e)
             }
         }
@@ -850,7 +892,10 @@ impl Core {
         if !renumbered && (sel.uid_validity == 0 || kept.is_none()) {
             renumbered = self.uids_moved(s, f.id).await?;
             if renumbered {
-                crate::note!("folder {} has no UIDVALIDITY on the server and its UIDs name other messages now; syncing it afresh", f.id);
+                crate::note!(
+                    "folder {} has no UIDVALIDITY on the server and its UIDs name other messages now; syncing it afresh",
+                    f.id
+                );
             }
         }
         if renumbered {
@@ -872,9 +917,13 @@ impl Core {
         }
         let fid = f.id;
         let count = |store: store::Store| async move {
-            blocking(move || store.with(|c| c.query_row("select count(*) from messages where folder_id = ?1", [fid], |r| r.get::<_, i64>(0))))
-                .await?
-                .map_err(sql)
+            blocking(move || {
+                store.with(|c| {
+                    c.query_row("select count(*) from messages where folder_id = ?1", [fid], |r| r.get::<_, i64>(0))
+                })
+            })
+            .await?
+            .map_err(sql)
         };
         let had = count(self.store.clone()).await?;
         // new mail is everything from where the last sync ended (older mail left on the server may have higher UIDs)
@@ -882,9 +931,15 @@ impl Core {
             Some(n) => n - 1,
             None => {
                 let store = self.store.clone();
-                blocking(move || store.with(|c| c.query_row("select coalesce(max(uid), 0) from messages where folder_id = ?1", [fid], |r| r.get(0))))
-                    .await?
-                    .map_err(sql)?
+                blocking(move || {
+                    store.with(|c| {
+                        c.query_row("select coalesce(max(uid), 0) from messages where folder_id = ?1", [fid], |r| {
+                            r.get(0)
+                        })
+                    })
+                })
+                .await?
+                .map_err(sql)?
             }
         };
         let (mut window_start, mut older) = (f.window_start, f.unsynced_older);
@@ -902,7 +957,8 @@ impl Core {
                     let since = chrono::Local::now().date_naive() - chrono::Months::new(months as u32);
                     fresh = s.uid_search(crate::mail::imap::since(since)).await.map_err(refused)?;
                     older = i64::from(sel.exists).saturating_sub(fresh.len() as i64).max(0);
-                    window_start = (older > 0).then(|| since.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp_millis());
+                    window_start =
+                        (older > 0).then(|| since.and_hms_opt(0, 0, 0).expect("midnight").and_utc().timestamp_millis());
                 } else {
                     fresh = s.uids_from((max_uid + 1) as u32).await.map_err(refused)?;
                     window_start = None;
@@ -1052,7 +1108,11 @@ impl Core {
             }
             if n > 0 {
                 // the text index has more to do
-                let account = self.read(move |c| c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get::<_, String>(0))).await;
+                let account = self
+                    .read(move |c| {
+                        c.query_row("select account_id from folders where id = ?1", [fid], |r| r.get::<_, String>(0))
+                    })
+                    .await;
                 if let Ok(a) = account {
                     self.forget_index_counts(&a);
                     self.queue_invites(&a, fid, invites);
@@ -1083,7 +1143,12 @@ impl Core {
         let out = tokio::time::timeout(HEAVY_DEADLINE, run).await;
         counts(&|c| c.running -= 1);
         drop(turn);
-        out.map_err(|_| Error::Refused(Refusal::Unavailable, "Importing this folder took too long; it continues with the next sync".into()))?
+        out.map_err(|_| {
+            Error::Refused(
+                Refusal::Unavailable,
+                "Importing this folder took too long; it continues with the next sync".into(),
+            )
+        })?
     }
 
     /// How big imports are doing.
@@ -1093,7 +1158,8 @@ impl Core {
     }
 
     fn is_queued(&self, fid: &str) -> bool {
-        fid.parse::<i64>().is_ok_and(|id| self.heavy.counts.lock().unwrap_or_else(|p| p.into_inner()).queued.contains(&id))
+        fid.parse::<i64>()
+            .is_ok_and(|id| self.heavy.counts.lock().unwrap_or_else(|p| p.into_inner()).queued.contains(&id))
     }
 
     /// Whether a folder (or its account) is being synced, its older mail loaded, or it waits for a turn.
@@ -1101,7 +1167,9 @@ impl Core {
         f.syncing = self.is_syncing(&format!("f:{}", f.id))
             || self.is_syncing(&format!("a:{}", f.account_id))
             || self.is_syncing(&format!("o:{}", f.id))
-            || f.id.parse::<i64>().is_ok_and(|id| self.syncs.lock().unwrap_or_else(|p| p.into_inner()).retrying.contains(&id));
+            || f.id
+                .parse::<i64>()
+                .is_ok_and(|id| self.syncs.lock().unwrap_or_else(|p| p.into_inner()).retrying.contains(&id));
         f.queued = self.is_queued(&f.id);
     }
 
@@ -1418,7 +1486,9 @@ pub(crate) fn note_drop(c: &rusqlite::Connection, account_id: &str, path: &str, 
         )
         .optional()?;
     if drops == Some(2) {
-        crate::note!("the mail server closed the connection twice when asked about a shared folder; not asking again for a week");
+        crate::note!(
+            "the mail server closed the connection twice when asked about a shared folder; not asking again for a week"
+        );
     }
     Ok(drops.is_some_and(|d| d >= 2))
 }
@@ -1499,7 +1569,8 @@ mod tests {
         .unwrap();
         core.sync_folder("1").await.unwrap();
         assert!(seen.lock().unwrap().iter().any(|c| c == "UID SEARCH UID 6:*"), "{:?}", seen.lock().unwrap());
-        let next: Option<i64> = core.read(|c| c.query_row("select uidnext from folders where id = 1", [], |r| r.get(0))).await.unwrap();
+        let next: Option<i64> =
+            core.read(|c| c.query_row("select uidnext from folders where id = 1", [], |r| r.get(0))).await.unwrap();
         assert_eq!(next, Some(6));
     }
 
@@ -1567,7 +1638,8 @@ mod tests {
             core.folders("a").await.unwrap()
         };
         let folders = list().await;
-        let prefix = |path: &str| folders.iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path}")).prefix.clone();
+        let prefix =
+            |path: &str| folders.iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path}")).prefix.clone();
         assert_eq!(prefix("INBOX"), None);
         assert_eq!(prefix("INBOX.Sent"), Some("INBOX.".into()));
         assert_eq!(prefix("INBOX.Projects"), Some("INBOX.".into()));
@@ -1583,7 +1655,10 @@ mod tests {
         *personal.lock().unwrap() = r#"(("INBOX." "."))"#.to_string();
         list().await;
         core.remove_account("a").await.unwrap();
-        let left: i64 = core.read(|c| c.query_row("select count(*) from settings where key like 'folder-prefix:%'", [], |r| r.get(0))).await.unwrap();
+        let left: i64 = core
+            .read(|c| c.query_row("select count(*) from settings where key like 'folder-prefix:%'", [], |r| r.get(0)))
+            .await
+            .unwrap();
         assert_eq!(left, 0);
     }
 
@@ -1597,7 +1672,8 @@ mod tests {
         assert!(spread(&all, 0).is_empty());
         assert_eq!(spread(&all, UID_CHECK_SAMPLE).len(), UID_CHECK_SAMPLE);
         let id = |s: &str| Some(s.to_string());
-        let mirror: HashMap<u32, Option<String>> = [(1, id("<a@x>")), (2, None), (3, id("<c@x>"))].into_iter().collect();
+        let mirror: HashMap<u32, Option<String>> =
+            [(1, id("<a@x>")), (2, None), (3, id("<c@x>"))].into_iter().collect();
         // the same messages (and one gone, which is a deletion): nothing moved
         assert!(!uids_name_others(&mirror, &[(1, id("<a@x>")), (2, None)]));
         // another message under a mirrored UID, with or without a Message-ID
@@ -1610,7 +1686,10 @@ mod tests {
 
     /// A server that answers SELECT with `select` (its UIDVALIDITY line, if any) and FETCH of Message-IDs with
     /// `ids`; what it was asked is logged.
-    async fn no_uidvalidity_server(select: &'static str, ids: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    async fn no_uidvalidity_server(
+        select: &'static str,
+        ids: &'static str,
+    ) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::sync::{Arc, Mutex};
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1637,7 +1716,9 @@ mod tests {
                         } else if rest.starts_with("UID SEARCH") {
                             format!("* SEARCH 5 6\r\n{tag} OK done\r\n")
                         } else if rest.starts_with("UID FETCH") && rest.contains("FLAGS") && !rest.contains("BODY") {
-                            format!("* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n* 2 FETCH (UID 6 FLAGS ())\r\n{tag} OK done\r\n")
+                            format!(
+                                "* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n* 2 FETCH (UID 6 FLAGS ())\r\n{tag} OK done\r\n"
+                            )
                         } else if rest.starts_with("LOGOUT") {
                             format!("* BYE\r\n{tag} OK bye\r\n")
                         } else {
@@ -1687,7 +1768,10 @@ mod tests {
             core.sync_folder("1").await.unwrap();
             // checked before the queued deletion was sent, and again by the sync
             let asked = seen.lock().unwrap().clone();
-            let check = asked.iter().position(|c| c.starts_with("UID FETCH 5:6 ") && c.contains("MESSAGE-ID")).expect("checked");
+            let check = asked
+                .iter()
+                .position(|c| c.starts_with("UID FETCH 5:6 ") && c.contains("MESSAGE-ID"))
+                .expect("checked");
             let store = asked.iter().position(|c| c.starts_with("UID STORE 6 ")).expect("sent");
             assert!(check < store, "{asked:?}");
             let (msgs, uv, pending): (i64, Option<i64>, Option<i64>) = core
@@ -1695,7 +1779,8 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!((msgs, uv, pending), (2, None, None), "{select}");
-            let left: i64 = core.read(|c| c.query_row("select count(*) from pending_changes", [], |r| r.get(0))).await.unwrap();
+            let left: i64 =
+                core.read(|c| c.query_row("select count(*) from pending_changes", [], |r| r.get(0))).await.unwrap();
             assert_eq!(left, 0);
         }
     }
@@ -1714,15 +1799,24 @@ mod tests {
             .unwrap();
         // the queued deletion was not sent (its UID names another message now): given up and reported
         assert_eq!((old, pending), (0, None));
-        assert!(!seen.lock().unwrap().iter().any(|c| c.contains("STORE") || c.contains("EXPUNGE")), "{:?}", seen.lock().unwrap());
-        let failed: i64 = core.read(|c| c.query_row("select count(*) from pending_failures", [], |r| r.get(0))).await.unwrap();
+        assert!(
+            !seen.lock().unwrap().iter().any(|c| c.contains("STORE") || c.contains("EXPUNGE")),
+            "{:?}",
+            seen.lock().unwrap()
+        );
+        let failed: i64 =
+            core.read(|c| c.query_row("select count(*) from pending_failures", [], |r| r.get(0))).await.unwrap();
         assert_eq!(failed, 1);
         // a change made before, pinned when such a folder is mirrored afresh, is set aside for good: no folder's
         // UIDVALIDITY is 0
-        assert!(!crate::mail::mailbox::Selected { exists: 0, uid_validity: 0, uid_next: 0, highest_modseq: None }.same_uids(kept_uidvalidity(Some(0))));
+        assert!(
+            !crate::mail::mailbox::Selected { exists: 0, uid_validity: 0, uid_next: 0, highest_modseq: None }
+                .same_uids(kept_uidvalidity(Some(0)))
+        );
         let (_d, c2) = core_with_inbox(port, "null").await;
-        c2.read(|c| { crate::sync::pin_uidvalidity(c, 1) }).await.unwrap();
-        let pinned: Option<i64> = c2.read(|c| c.query_row("select uidvalidity from pending_changes", [], |r| r.get(0))).await.unwrap();
+        c2.read(|c| crate::sync::pin_uidvalidity(c, 1)).await.unwrap();
+        let pinned: Option<i64> =
+            c2.read(|c| c.query_row("select uidvalidity from pending_changes", [], |r| r.get(0))).await.unwrap();
         assert_eq!(pinned, Some(0));
         // a folder that had a real UIDVALIDITY and now gives none is renumbered as far as the mirror knows
         let (port, _) = no_uidvalidity_server("", ids).await;
@@ -1817,35 +1911,66 @@ mod scenarios {
         let mut events = k.core.events();
         let inbox = synced(&k).await;
         let folders = k.core.folders("a").await.unwrap();
-        let shown: Vec<(&str, Option<&str>)> = folders.iter().map(|f| (f.path.as_str(), f.special_use.as_deref())).collect();
-        assert_eq!(shown, [("INBOX", Some("\\Inbox")), ("Drafts", Some("\\Drafts")), ("Sent", Some("\\Sent")), ("Junk", Some("\\Junk")), ("Trash", Some("\\Trash"))]);
+        let shown: Vec<(&str, Option<&str>)> =
+            folders.iter().map(|f| (f.path.as_str(), f.special_use.as_deref())).collect();
+        assert_eq!(
+            shown,
+            [
+                ("INBOX", Some("\\Inbox")),
+                ("Drafts", Some("\\Drafts")),
+                ("Sent", Some("\\Sent")),
+                ("Junk", Some("\\Junk")),
+                ("Trash", Some("\\Trash"))
+            ]
+        );
         assert_eq!(
             k.mirror("INBOX").await,
-            [(1, "Lunch".into(), vec!["\\Seen".into()]), (2, "Report".into(), vec!["\\Flagged".into()]), (3, "Hello".into(), vec![])]
+            [
+                (1, "Lunch".into(), vec!["\\Seen".into()]),
+                (2, "Report".into(), vec!["\\Flagged".into()]),
+                (3, "Hello".into(), vec![])
+            ]
         );
         let f = k.core.folder(&inbox).await.unwrap();
         assert_eq!((f.total, f.unseen, f.sync_error, f.last_synced_at.is_some()), (3, 2, None, true));
-        let pos: (i64, i64, i64) = k.with(|c| c.query_row("select uidvalidity, uidnext, highestmodseq from folders where path = 'INBOX'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))).await;
+        let pos: (i64, i64, i64) = k
+            .with(|c| {
+                c.query_row("select uidvalidity, uidnext, highestmodseq from folders where path = 'INBOX'", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+            })
+            .await;
         assert_eq!(pos, (1, 4, 4));
         assert_eq!(k.number("select count(*) from messages where thread_id is null").await, 0);
         assert_eq!(k.number("select from_count from contacts where email = 'ann@example.test'").await, 2);
         assert!(k.core.folder_is_fresh(&inbox, 60).await.unwrap());
         let told = events.try_recv().unwrap();
-        assert!(matches!(told, Event::Sync { ref account_id, folder_id: Some(ref f) } if account_id == "a" && *f == inbox), "{told:?}");
+        assert!(
+            matches!(told, Event::Sync { ref account_id, folder_id: Some(ref f) } if account_id == "a" && *f == inbox),
+            "{told:?}"
+        );
     }
 
     /// Mail you sent counts the people it went to; the Sent folder's own mail is not anyone's "from".
     #[tokio::test]
     async fn sent_mail_counts_whom_you_write_to() {
         let k = kit().await;
-        let raw = b"From: me@example.test\r\nTo: Cy <cy@example.test>\r\nCc: dy@example.test\r\nSubject: Plans\r\n\r\nx\r\n";
+        let raw =
+            b"From: me@example.test\r\nTo: Cy <cy@example.test>\r\nCc: dy@example.test\r\nSubject: Plans\r\n\r\nx\r\n";
         k.imap.deliver("Sent", raw, &["\\Seen"]);
         synced(&k).await;
         k.core.sync_folder(&k.folder("Sent").await.to_string()).await.unwrap();
         let people: Vec<(String, String, i64, i64)> = k
-            .with(|c| c.prepare("select email, name, from_count, to_count from contacts order by email")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect())
+            .with(|c| {
+                c.prepare("select email, name, from_count, to_count from contacts order by email")?
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                    .collect()
+            })
             .await;
-        assert_eq!(people, [("cy@example.test".into(), "Cy".into(), 0, 1), ("dy@example.test".into(), String::new(), 0, 1)]);
+        assert_eq!(
+            people,
+            [("cy@example.test".into(), "Cy".into(), 0, 1), ("dy@example.test".into(), String::new(), 0, 1)]
+        );
     }
 
     /// New mail is fetched from where the last sync ended, newest first, without fetching what is mirrored again; a
@@ -1869,7 +1994,11 @@ mod scenarios {
         // nothing new: no fetch, no event
         k.imap.clear_commands();
         k.core.sync_folder(&inbox).await.unwrap();
-        assert!(!k.imap.commands().iter().any(|c| c.starts_with("UID FETCH") || c.starts_with("UID SEARCH")), "{:?}", k.imap.commands());
+        assert!(
+            !k.imap.commands().iter().any(|c| c.starts_with("UID FETCH") || c.starts_with("UID SEARCH")),
+            "{:?}",
+            k.imap.commands()
+        );
         assert!(events.try_recv().is_err());
     }
 
@@ -1906,7 +2035,11 @@ mod scenarios {
         assert!(!k.imap.commands().iter().any(|c| c.contains("FLAGS")), "{:?}", k.imap.commands());
         k.imap.set_flags("INBOX", 1, &["\\Seen"]);
         k.core.sync_folder(&inbox).await.unwrap();
-        assert!(k.imap.commands().iter().any(|c| c.starts_with("UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE 2)")), "{:?}", k.imap.commands());
+        assert!(
+            k.imap.commands().iter().any(|c| c.starts_with("UID FETCH 1:* (UID FLAGS) (CHANGEDSINCE 2)")),
+            "{:?}",
+            k.imap.commands()
+        );
         let k = kit_with(WAYS[2]).await;
         k.imap.deliver("INBOX", &mail(ANN, "One"), &[]);
         let inbox = synced(&k).await;
@@ -1935,7 +2068,11 @@ mod scenarios {
             assert_eq!((f.total, f.unseen), (2, 2), "{caps:?}");
             assert!(matches!(events.try_recv(), Ok(Event::Sync { .. })), "{caps:?}");
             if caps.contains(&"QRESYNC") {
-                assert!(k.imap.commands().iter().any(|c| c.starts_with("SELECT INBOX (QRESYNC (1 ")), "{:?}", k.imap.commands());
+                assert!(
+                    k.imap.commands().iter().any(|c| c.starts_with("SELECT INBOX (QRESYNC (1 ")),
+                    "{:?}",
+                    k.imap.commands()
+                );
             }
         }
     }
@@ -1948,7 +2085,8 @@ mod scenarios {
         k.imap.deliver("INBOX", &mail(ANN, "Old one"), &[]);
         k.imap.deliver("INBOX", &mail(ANN, "Old two"), &[]);
         let inbox = synced(&k).await;
-        let old_ids: Vec<i64> = k.with(|c| c.prepare("select id from messages order by uid")?.query_map([], |r| r.get(0))?.collect()).await;
+        let old_ids: Vec<i64> =
+            k.with(|c| c.prepare("select id from messages order by uid")?.query_map([], |r| r.get(0))?.collect()).await;
         // the first message is deleted on the server and the folder rebuilt: "Old two" is UID 1 now
         k.imap.expunge("INBOX", 1);
         k.imap.renumber("INBOX", 77);
@@ -1971,7 +2109,13 @@ mod scenarios {
         assert_eq!(k.number("select count(*) from pending_failures").await, 1);
         // the old rows went with the old numbering
         let ids = serde_json::to_string(&old_ids).unwrap();
-        let left: i64 = k.with(move |c| c.query_row("select count(*) from messages where id in (select value from json_each(?1))", [ids], |r| r.get(0))).await;
+        let left: i64 = k
+            .with(move |c| {
+                c.query_row("select count(*) from messages where id in (select value from json_each(?1))", [ids], |r| {
+                    r.get(0)
+                })
+            })
+            .await;
         assert_eq!(left, 0);
     }
 
@@ -2050,7 +2194,10 @@ mod scenarios {
         let mirror = k.mirror("INBOX").await;
         assert_eq!(mirror.len(), 102);
         // the newest of the older mail came first
-        assert!(mirror.iter().any(|m| m.1 == format!("Old {}", CAP_MIN_MESSAGES - 1)) && !mirror.iter().any(|m| m.1 == "Old 0"));
+        assert!(
+            mirror.iter().any(|m| m.1 == format!("Old {}", CAP_MIN_MESSAGES - 1))
+                && !mirror.iter().any(|m| m.1 == "Old 0")
+        );
         assert_eq!(k.core.folder(&inbox).await.unwrap().older_on_server, i64::from(CAP_MIN_MESSAGES) - 100);
         assert_eq!(k.core.load_older(&inbox, None).await.unwrap(), CAP_MIN_MESSAGES as usize - 100);
         let f = k.core.folder(&inbox).await.unwrap();

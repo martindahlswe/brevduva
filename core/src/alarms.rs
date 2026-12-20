@@ -27,8 +27,8 @@ use crate::contacts::{b64, name_in};
 use crate::dav::events::{self, Budget};
 use crate::dav::ical::{self, Comp, Duration, R, Rules, Time, Zone, Zones};
 use crate::notices::EVENTS;
-use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::store::now_ms;
+use crate::store::rusqlite::{self, OptionalExtension, params};
 use crate::{Core, Error, Refusal, blocking, store};
 
 const MINUTE: i64 = 60_000;
@@ -117,7 +117,11 @@ fn triggers(c: &Comp, z: &Zones) -> Triggers {
         } else {
             let Ok(d) = Duration::from_string(p.value.trim()) else { continue };
             let ms = d.to_seconds() * 1000;
-            if p.param("related").is_some_and(|r| r.eq_ignore_ascii_case("end")) { Trigger::End(ms) } else { Trigger::Start(ms) }
+            if p.param("related").is_some_and(|r| r.eq_ignore_ascii_case("end")) {
+                Trigger::End(ms)
+            } else {
+                Trigger::Start(ms)
+            }
         };
         // always UTC (RFC 9074)
         let acknowledged = a
@@ -142,7 +146,14 @@ pub fn occurrence_ms(s: &str, all_day: bool) -> Option<i64> {
 /// The alarms of one calendar object's events that go off in [from, to).
 /// `me`: your own addresses (lower case); an event you declined has no alarms, unless you organise it. `rules`: how its
 /// repeat rules are read (Nextcloud's server's for a calendar on a Nextcloud connection).
-pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashSet<String>, rules: Rules) -> R<Vec<Alarm>> {
+pub fn alarms_in(
+    data: &str,
+    from: i64,
+    to: i64,
+    budget: &mut Budget,
+    me: &HashSet<String>,
+    rules: Rules,
+) -> R<Vec<Alarm>> {
     if !data.contains("VALARM") && !data.to_ascii_uppercase().contains("BEGIN:VALARM") {
         return Ok(Vec::new());
     }
@@ -179,7 +190,9 @@ pub fn alarms_in(data: &str, from: i64, to: i64, budget: &mut Budget, me: &HashS
         if o.status == "CANCELLED" || declined {
             continue;
         }
-        let (Some(start), Some(end)) = (occurrence_ms(&o.start, o.all_day), occurrence_ms(&o.end, o.all_day)) else { continue };
+        let (Some(start), Some(end)) = (occurrence_ms(&o.start, o.all_day), occurrence_ms(&o.end, o.all_day)) else {
+            continue;
+        };
         let master = series.get(&o.uid);
         // the occurrence's original start, in the series' time zone (as the engine writes it)
         let rid_ms = (!o.recurrence_id.is_empty())
@@ -256,7 +269,10 @@ pub fn sort_out(fired: &mut HashMap<String, i64>, alarms: Vec<Alarm>, now: i64) 
 }
 
 fn local(ms: i64) -> chrono::DateTime<Local> {
-    Local.timestamp_millis_opt(ms).single().unwrap_or_else(|| Local.timestamp_millis_opt(0).single().expect("the epoch"))
+    Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .unwrap_or_else(|| Local.timestamp_millis_opt(0).single().expect("the epoch"))
 }
 
 /// "today", "tomorrow", or the day ("Tue 15 Dec").
@@ -279,7 +295,15 @@ pub fn describe(now: i64, start: i64, end: i64, all_day: bool, location: &str) -
     } else {
         let until = start - now;
         let mins = (until.abs() + MINUTE / 2) / MINUTE;
-        let span = |m: i64| if m < 60 { format!("{m} min") } else if m % 60 == 0 { format!("{} h", m / 60) } else { format!("{} h {} min", m / 60, m % 60) };
+        let span = |m: i64| {
+            if m < 60 {
+                format!("{m} min")
+            } else if m % 60 == 0 {
+                format!("{} h", m / 60)
+            } else {
+                format!("{} h {} min", m / 60, m % 60)
+            }
+        };
         parts.push(if mins == 0 {
             "now".into()
         } else if until > 0 && mins < 24 * 60 {
@@ -292,7 +316,8 @@ pub fn describe(now: i64, start: i64, end: i64, all_day: bool, location: &str) -
             format!("started {}", day_word(now, start))
         });
         let same_day = local(start).date_naive() == local(end).date_naive();
-        let (s, e) = (local(start).format("%H:%M"), local(end).format(if same_day { "%H:%M" } else { "%a %-d %b %H:%M" }));
+        let (s, e) =
+            (local(start).format("%H:%M"), local(end).format(if same_day { "%H:%M" } else { "%a %-d %b %H:%M" }));
         parts.push(if same_day { format!("{s}–{e}") } else { format!("{s} – {e}") });
     }
     let place: String = location.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
@@ -304,9 +329,17 @@ pub fn describe(now: i64, start: i64, end: i64, all_day: bool, location: &str) -
 
 // ---- online meetings, as talkLink.ts and meetingLink.ts find them ----
 
-static TALK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s"'<>]+?/(?:index\.php/)?call/[a-z0-9]{4,64}(?:#message_\d+)?"#).expect("a valid pattern"));
-static TEAMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)https://(?:teams\.microsoft\.com/(?:l/meetup-join/|meet/)|teams\.live\.com/meet/)[^\s"'<>]+"#).expect("a valid pattern"));
-static MEET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}"#).expect("a valid pattern"));
+static TALK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)https?://[^\s"'<>]+?/(?:index\.php/)?call/[a-z0-9]{4,64}(?:#message_\d+)?"#)
+        .expect("a valid pattern")
+});
+static TEAMS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)https://(?:teams\.microsoft\.com/(?:l/meetup-join/|meet/)|teams\.live\.com/meet/)[^\s"'<>]+"#)
+        .expect("a valid pattern")
+});
+static MEET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}"#).expect("a valid pattern")
+});
 
 /// What may follow a link (the end of the text, a space, a quote, a bracket or punctuation).
 fn ends(text: &str, at: usize, more: &str) -> bool {
@@ -384,7 +417,10 @@ fn get(c: &rusqlite::Connection, key: &str) -> rusqlite::Result<Option<String>> 
 }
 
 fn put(c: &rusqlite::Connection, key: &str, value: &str) -> rusqlite::Result<()> {
-    c.execute("insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value", params![key, value])?;
+    c.execute(
+        "insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value",
+        params![key, value],
+    )?;
     Ok(())
 }
 
@@ -415,8 +451,10 @@ impl Core {
             store.with(|c| -> rusqlite::Result<_> {
                 let on = get(c, EVENTS)?.as_deref() != Some("false");
                 let checked = get(c, CHECKED)?.and_then(|s| s.parse::<i64>().ok());
-                let fired: HashMap<String, i64> = get(c, FIRED)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-                let snoozes: Vec<Snoozed> = get(c, SNOOZES)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+                let fired: HashMap<String, i64> =
+                    get(c, FIRED)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+                let snoozes: Vec<Snoozed> =
+                    get(c, SNOOZES)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 Ok((on, checked, fired, snoozes))
             })
         })
@@ -424,7 +462,8 @@ impl Core {
         .map_err(sql)?;
         let mut out = Reminders { due: Vec::new(), missed: Vec::new() };
         // the snoozed ones handed out (or, switched off, dropped): by key and time
-        let mut taken: Vec<(String, i64)> = if on { Vec::new() } else { snoozes.iter().map(|s| (s.reminder.key.clone(), s.until)).collect() };
+        let mut taken: Vec<(String, i64)> =
+            if on { Vec::new() } else { snoozes.iter().map(|s| (s.reminder.key.clone(), s.until)).collect() };
         if on {
             // from the last check (a day at most), so what was missed while asleep is found
             let from = checked.map_or(now - LATE, |t| t.clamp(now - LOOK_BACK, now - LATE).min(now - LATE));
@@ -477,7 +516,11 @@ impl Core {
 
     /// The alarms in the copies of the shown calendars going off in [from, to), each with where it came from (calendar
     /// id, calendar address, object address), for the event's id.
-    pub(crate) async fn alarms_between(&self, from: i64, to: i64) -> Result<Vec<(Alarm, (String, String, String))>, Error> {
+    pub(crate) async fn alarms_between(
+        &self,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<(Alarm, (String, String, String))>, Error> {
         let store = self.store.clone();
         let rows: Vec<(String, String, String, Vec<u8>, bool)> = blocking(move || {
             store.with(|c| -> rusqlite::Result<_> {
@@ -500,7 +543,14 @@ impl Core {
             let data = String::from_utf8_lossy(&bytes);
             // each object its own budget (a series is expanded from its start, so a few old daily ones mustn't use up
             // everyone's); one the engine can't read, or that is too much to expand, doesn't hide the rest
-            let found = match alarms_in(&data, from, to, &mut Budget::new(PER_OBJECT_STEPS, PER_OBJECT_MS), &me, Rules::for_calendar(on_nextcloud)) {
+            let found = match alarms_in(
+                &data,
+                from,
+                to,
+                &mut Budget::new(PER_OBJECT_STEPS, PER_OBJECT_MS),
+                &me,
+                Rules::for_calendar(on_nextcloud),
+            ) {
                 Ok(found) => found,
                 Err(e) => {
                     skipped(&url, &e.to_string());
@@ -522,12 +572,15 @@ impl Core {
         }
         let reminder = i.get("reminder").cloned().map(serde_json::from_value::<Reminder>);
         i.done()?;
-        let Some(Ok(reminder)) = reminder else { return Err(Error::Refused(Refusal::BadInput, "Which reminder?".into())) };
+        let Some(Ok(reminder)) = reminder else {
+            return Err(Error::Refused(Refusal::BadInput, "Which reminder?".into()));
+        };
         let until = now_ms() + minutes * MINUTE;
         let store = self.store.clone();
         blocking(move || {
             store.with(|c| -> rusqlite::Result<()> {
-                let mut list: Vec<Snoozed> = get(c, SNOOZES)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+                let mut list: Vec<Snoozed> =
+                    get(c, SNOOZES)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
                 list.retain(|s| s.reminder.key != reminder.key);
                 list.push(Snoozed { until, reminder });
                 put(c, SNOOZES, &serde_json::to_string(&list).unwrap_or_default())
@@ -558,7 +611,9 @@ mod tests {
     }
 
     fn event(uid: &str, extra: &str, alarms: &str) -> String {
-        format!("BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:Standup\r\nLOCATION:Room 4\r\n{extra}{alarms}END:VEVENT\r\n")
+        format!(
+            "BEGIN:VEVENT\r\nUID:{uid}\r\nDTSTAMP:20261201T000000Z\r\nSUMMARY:Standup\r\nLOCATION:Room 4\r\n{extra}{alarms}END:VEVENT\r\n"
+        )
     }
 
     fn all(data: &str, from: &str, to: &str) -> Vec<Alarm> {
@@ -568,9 +623,21 @@ mod tests {
     #[test]
     fn an_event_you_declined_has_no_reminder_unless_you_organise_it() {
         let when = "DTSTART:20261215T090000Z\r\nDTEND:20261215T100000Z\r\n";
-        let people = |organizer: &str| format!("{when}ORGANIZER:mailto:{organizer}\r\nATTENDEE;PARTSTAT=DECLINED:mailto:Me@Example.com\r\n");
+        let people = |organizer: &str| {
+            format!("{when}ORGANIZER:mailto:{organizer}\r\nATTENDEE;PARTSTAT=DECLINED:mailto:Me@Example.com\r\n")
+        };
         let me: HashSet<String> = ["me@example.com".to_string()].into();
-        let got = |extra: String| alarms_in(&ics(&event("d", &extra, &alarm("TRIGGER:-PT15M"))), utc("2026-12-15T08:00:00Z"), utc("2026-12-15T09:00:00Z"), &mut Budget::default(), &me, Rules::Standard).unwrap();
+        let got = |extra: String| {
+            alarms_in(
+                &ics(&event("d", &extra, &alarm("TRIGGER:-PT15M"))),
+                utc("2026-12-15T08:00:00Z"),
+                utc("2026-12-15T09:00:00Z"),
+                &mut Budget::default(),
+                &me,
+                Rules::Standard,
+            )
+            .unwrap()
+        };
         assert!(got(people("boss@example.com")).is_empty());
         assert_eq!(got(people("me@example.com")).len(), 1);
         assert_eq!(got(when.to_string()).len(), 1);
@@ -587,7 +654,10 @@ mod tests {
         // outside the window: nothing
         assert!(all(&d, "2026-12-14T11:51:00Z", "2026-12-15T00:00:00Z").is_empty());
         // no alarms at all: nothing, without expanding
-        assert!(all(&ics(&event("b", "DTSTART:20261214T120000Z\r\n", "")), "2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z").is_empty());
+        assert!(
+            all(&ics(&event("b", "DTSTART:20261214T120000Z\r\n", "")), "2026-12-01T00:00:00Z", "2027-01-01T00:00:00Z")
+                .is_empty()
+        );
     }
 
     #[test]
@@ -603,17 +673,30 @@ mod tests {
     #[test]
     fn email_alarms_and_dismissed_ones_are_not_shown() {
         let email = "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n";
-        let dismissed = "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nACKNOWLEDGED:20261214T113500Z\r\nEND:VALARM\r\n";
-        let d = ics(&event("a", "DTSTART:20261214T120000Z\r\nDTEND:20261214T130000Z\r\n", &format!("{email}{dismissed}{}", alarm("TRIGGER:-PT15M"))));
+        let dismissed =
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nACKNOWLEDGED:20261214T113500Z\r\nEND:VALARM\r\n";
+        let d = ics(&event(
+            "a",
+            "DTSTART:20261214T120000Z\r\nDTEND:20261214T130000Z\r\n",
+            &format!("{email}{dismissed}{}", alarm("TRIGGER:-PT15M")),
+        ));
         let got: Vec<i64> = all(&d, "2026-12-14T00:00:00Z", "2026-12-15T00:00:00Z").iter().map(|a| a.trigger).collect();
         assert_eq!(got, vec![utc("2026-12-14T11:45:00Z")]);
     }
 
     #[test]
     fn a_repeating_series_and_a_changed_occurrence() {
-        let series = event("s", "DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\n", &alarm("TRIGGER:-PT10M"));
+        let series = event(
+            "s",
+            "DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\nRRULE:FREQ=DAILY;COUNT=5\r\n",
+            &alarm("TRIGGER:-PT10M"),
+        );
         // the third one moved an hour later, with its own alarm 30 minutes before
-        let moved = event("s", "RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T100000Z\r\nDTEND:20261216T101500Z\r\n", &alarm("TRIGGER:-PT30M"));
+        let moved = event(
+            "s",
+            "RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T100000Z\r\nDTEND:20261216T101500Z\r\n",
+            &alarm("TRIGGER:-PT30M"),
+        );
         let d = ics(&(series + &moved));
         let got = all(&d, "2026-12-14T00:00:00Z", "2026-12-20T00:00:00Z");
         let times: Vec<i64> = got.iter().map(|a| a.trigger).collect();
@@ -637,29 +720,54 @@ mod tests {
 
     #[test]
     fn a_changed_occurrence_without_alarms_has_the_series_ones_as_the_editor_shows() {
-        let series = event("s", "DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n", &alarm("TRIGGER:-PT10M"));
+        let series = event(
+            "s",
+            "DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n",
+            &alarm("TRIGGER:-PT10M"),
+        );
         // moved an hour later without any VALARM (as Brevduva up to 1.1.1 wrote it); another with only an EMAIL alarm
-        let bare = event("s", "RECURRENCE-ID:20261215T090000Z\r\nDTSTART:20261215T100000Z\r\nDTEND:20261215T101500Z\r\n", "");
-        let email = event("s", "RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T100000Z\r\nDTEND:20261216T101500Z\r\n", "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n");
+        let bare =
+            event("s", "RECURRENCE-ID:20261215T090000Z\r\nDTSTART:20261215T100000Z\r\nDTEND:20261215T101500Z\r\n", "");
+        let email = event(
+            "s",
+            "RECURRENCE-ID:20261216T090000Z\r\nDTSTART:20261216T100000Z\r\nDTEND:20261216T101500Z\r\n",
+            "BEGIN:VALARM\r\nACTION:EMAIL\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n",
+        );
         let d = ics(&(series + &bare + &email));
-        let times: Vec<i64> = all(&d, "2026-12-14T00:00:00Z", "2026-12-20T00:00:00Z").iter().map(|a| a.trigger).collect();
+        let times: Vec<i64> =
+            all(&d, "2026-12-14T00:00:00Z", "2026-12-20T00:00:00Z").iter().map(|a| a.trigger).collect();
         assert_eq!(times, vec![utc("2026-12-14T08:50:00Z"), utc("2026-12-15T09:50:00Z")]);
         // the reminder the editor shows is the one that goes off
-        let shown: Vec<Option<i64>> = events::expand(&d, utc("2026-12-14T00:00:00Z"), utc("2026-12-20T00:00:00Z"), &mut Budget::default()).unwrap().iter().map(|o| o.reminder).collect();
+        let shown: Vec<Option<i64>> =
+            events::expand(&d, utc("2026-12-14T00:00:00Z"), utc("2026-12-20T00:00:00Z"), &mut Budget::default())
+                .unwrap()
+                .iter()
+                .map(|o| o.reminder)
+                .collect();
         assert_eq!(shown, vec![Some(10), Some(10), None]);
     }
 
     #[test]
     fn a_fixed_time_in_a_series_is_one_alarm() {
-        let d = ics(&event("s", "DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n", &alarm("TRIGGER;VALUE=DATE-TIME:20261214T070000Z")));
+        let d = ics(&event(
+            "s",
+            "DTSTART:20261214T090000Z\r\nDTEND:20261214T091500Z\r\nRRULE:FREQ=DAILY;COUNT=3\r\n",
+            &alarm("TRIGGER;VALUE=DATE-TIME:20261214T070000Z"),
+        ));
         assert_eq!(all(&d, "2026-12-14T00:00:00Z", "2026-12-20T00:00:00Z").len(), 1);
     }
 
     #[test]
     fn all_day_events_begin_at_midnight_here() {
-        let d = ics(&event("d", "DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\n", &(alarm("TRIGGER:-PT15H") + &alarm("TRIGGER:PT9H"))));
+        let d = ics(&event(
+            "d",
+            "DTSTART;VALUE=DATE:20261214\r\nDTEND;VALUE=DATE:20261215\r\n",
+            &(alarm("TRIGGER:-PT15H") + &alarm("TRIGGER:PT9H")),
+        ));
         let midnight = ical::time::local_ms(2026, 12, 14, 0, 0, 0);
-        let got: Vec<Alarm> = alarms_in(&d, midnight - DAY, midnight + DAY, &mut Budget::default(), &HashSet::new(), Rules::Standard).unwrap();
+        let got: Vec<Alarm> =
+            alarms_in(&d, midnight - DAY, midnight + DAY, &mut Budget::default(), &HashSet::new(), Rules::Standard)
+                .unwrap();
         // the evening before at 9 (local), and at 9 in the morning (local)
         assert_eq!(got.iter().map(|a| a.trigger).collect::<Vec<_>>(), vec![midnight - 15 * H, midnight + 9 * H]);
         assert!(got[0].all_day);
@@ -754,13 +862,29 @@ mod tests {
     #[test]
     fn online_meetings() {
         let nc = "https://cloud.example.com";
-        assert_eq!(meeting_link("https://cloud.example.com/call/abcd1234", "", nc).as_deref(), Some("https://cloud.example.com/call/abcd1234"));
-        assert_eq!(meeting_link("", "Join: https://cloud.example.com/index.php/call/abcd1234.", nc).as_deref(), Some("https://cloud.example.com/index.php/call/abcd1234"));
+        assert_eq!(
+            meeting_link("https://cloud.example.com/call/abcd1234", "", nc).as_deref(),
+            Some("https://cloud.example.com/call/abcd1234")
+        );
+        assert_eq!(
+            meeting_link("", "Join: https://cloud.example.com/index.php/call/abcd1234.", nc).as_deref(),
+            Some("https://cloud.example.com/index.php/call/abcd1234")
+        );
         // a Talk link elsewhere doesn't count
         assert_eq!(meeting_link("https://evil.example.com/call/abcd1234", "", nc), None);
         assert_eq!(meeting_link("https://cloud.example.com/call/abcd1234", "", ""), None);
-        assert!(meeting_link("Microsoft Teams Meeting", "Join: https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%7d", nc).is_some());
-        assert_eq!(meeting_link("", "https://meet.google.com/ABC-defg-hij", nc).as_deref(), Some("https://meet.google.com/abc-defg-hij"));
+        assert!(
+            meeting_link(
+                "Microsoft Teams Meeting",
+                "Join: https://teams.microsoft.com/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%7d",
+                nc
+            )
+            .is_some()
+        );
+        assert_eq!(
+            meeting_link("", "https://meet.google.com/ABC-defg-hij", nc).as_deref(),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
         assert_eq!(meeting_link("Room 4", "Bring cake", nc), None);
     }
 
@@ -823,8 +947,9 @@ mod tests {
     async fn after_sleep_one_missed_not_each() {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), [7; 32]).await.unwrap();
-        let data = ics(&(event("a", "DTSTART:20261214T120000Z\r\nDTEND:20261214T130000Z\r\n", &alarm("TRIGGER:-PT10M"))
-            + &event("b", "DTSTART:20261214T090000Z\r\nDTEND:20261214T093000Z\r\n", &alarm("TRIGGER:-PT10M"))));
+        let data =
+            ics(&(event("a", "DTSTART:20261214T120000Z\r\nDTEND:20261214T130000Z\r\n", &alarm("TRIGGER:-PT10M"))
+                + &event("b", "DTSTART:20261214T090000Z\r\nDTEND:20261214T093000Z\r\n", &alarm("TRIGGER:-PT10M"))));
         let url = "https://dav.example.com/cal/home/x.ics";
         let sealed = core.secrets().seal_for("dav", data.as_bytes(), url).unwrap();
         core.store.with(|c| {
