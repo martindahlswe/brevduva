@@ -10,7 +10,7 @@ the window checks are partly run by CI and partly by hand.
 | Conformance | `adapters/http/conformance/` | `node adapters/http/conformance/compare.mjs` | the test servers, a debug build of `brevduva-http` |
 | Window checks | `src-tauri/checks/` | see below | a bench or debug build of the app |
 
-Before a pull request, also run `pnpm version:check`, `pnpm typecheck` and `bash scripts/check-core.sh`
+Before a pull request, also run `cargo fmt --all`, `pnpm version:check`, `pnpm typecheck` and `bash scripts/check-core.sh`
 ([CONTRIBUTING.md](../CONTRIBUTING.md#before-opening-a-pull-request)).
 
 ## The test servers
@@ -57,8 +57,9 @@ runners kept between jobs keep their own build folder and use no cache. `scripts
 workflows still build the same things under the same cache keys.
 
 The quick checks job also runs `scripts/check-core.sh` (the core has no HTTP, Tauri or UI dependencies), so that rule
-fails within a minute. Clippy runs in the Linux package job and reports without failing it, until its findings are
-fixed. Known security problems in the npm packages and Rust crates are checked by `audit.yml`: weekly, and when
+fails within a minute. It also checks the Rust code's layout (`cargo fmt --all --check`, with
+`rustfmt.toml`): run `cargo fmt --all` before committing. Clippy runs in the Linux package job and fails it on any
+warning. Known security problems in the npm packages and Rust crates are checked by `audit.yml`: weekly, and when
 `pnpm-lock.yaml` or `Cargo.lock` changes.
 
 ## Node tests

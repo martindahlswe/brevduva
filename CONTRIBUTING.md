@@ -45,6 +45,8 @@ app made with `node src-tauri/stage.mjs --bundle` uses `Brevduva Test`. Neither 
 pnpm version:check
 pnpm typecheck
 pnpm test
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 bash scripts/check-core.sh
 node src-tauri/stage.mjs --bundle   # when packaging changed

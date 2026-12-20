@@ -88,9 +88,16 @@ test("the core rule runs in the quick checks job, before any build", () => {
   assert.doesNotMatch(j.package ?? "", /check-core\.sh/);
 });
 
-test("clippy reports without blocking (until its findings are fixed)", () => {
+test("clippy blocks: any warning fails the package job", () => {
   const step = (jobs(ci).package ?? "").split(/\n(?=\s+- (?:name|uses|run):)/).find((s) => s.includes("cargo clippy")) ?? "";
-  assert.match(step, /continue-on-error: true/);
+  assert.match(step, /cargo clippy --workspace --all-targets .*-- -D warnings/);
+  assert.doesNotMatch(step, /continue-on-error/);
+});
+
+test("the Rust formatting is checked in the quick checks job, with the repository's rustfmt.toml", () => {
+  assert.match(jobs(ci).checks ?? "", /cargo fmt --all --check/);
+  const fmt = readFileSync(new URL("../../rustfmt.toml", import.meta.url), "utf8");
+  assert.match(fmt, /^max_width = 120$/m);
 });
 
 test("the dependency audits are audit.yml's: weekly and on lockfile changes, not in every pull request's CI", () => {

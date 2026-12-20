@@ -97,6 +97,9 @@ jobs:
           rustup toolchain install --no-self-update
       - name: The core has no HTTP, Tauri or UI dependencies
         run: bash scripts/check-core.sh
+      # the layout rustfmt.toml sets: run `cargo fmt --all` before committing
+      - name: The Rust code is formatted
+        run: cargo fmt --all --check
 
   package:
     name: Package and start (${{ matrix.os }})
@@ -195,12 +198,10 @@ jobs:
       # the same ci-profile build as the packages: only the crates' test programs are compiled here
       - name: The tests of every crate in the workspace
         run: cargo test --profile ci --workspace
-      # clippy's findings, as annotations; not blocking yet (one finding left, in quick.rs: fix it with the rustfmt pass
-      # after 1.6.2, then make this blocking: drop continue-on-error and add -- -D warnings)
-      - name: Clippy (report only)
+      # clippy, on the build above: any warning fails the job (fix it, or allow that lint where it is, with a reason)
+      - name: Clippy
         if: runner.os == 'Linux'
-        continue-on-error: true
-        run: cargo clippy --workspace --all-targets --profile ci --message-format short
+        run: cargo clippy --workspace --all-targets --profile ci --message-format short -- -D warnings
       - name: Keep the packages (unsigned) for trying out the change
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
