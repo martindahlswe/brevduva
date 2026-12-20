@@ -63,7 +63,9 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"))
 }
 
-/// The trusted certificates in `text`, then the ones written there with the distrusted label.
+/// The trusted certificates in `text`, then the ones written there with the distrusted label (the keychain's and
+/// Windows' lists; Linux reads its certificate folders instead).
+#[cfg_attr(all(unix, not(target_os = "macos")), allow(dead_code))]
 fn found_in(text: &str) -> Vec<Found> {
     pems(text)
         .into_iter()

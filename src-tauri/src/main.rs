@@ -952,7 +952,7 @@ async fn print_document(app: AppHandle, html: String, title: String) -> Result<(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (app, html, title);
-        return Err("the page prints itself here".into());
+        Err("the page prints itself here".into())
     }
     #[cfg(target_os = "macos")]
     {
