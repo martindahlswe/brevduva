@@ -77,7 +77,7 @@ fn read(dir: &Path) -> Result<Vec<(String, String, String)>, String> {
 /// Chromium's stored text: a format byte, then UTF-16LE (0) or Latin-1 (1).
 fn text(b: &[u8]) -> Option<String> {
     match b.split_first()? {
-        (0, rest) => String::from_utf16(&rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()).ok(),
+        (0, rest) => String::from_utf16(&rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()).ok(),
         (1, rest) => Some(rest.iter().map(|&c| c as char).collect()),
         _ => None,
     }

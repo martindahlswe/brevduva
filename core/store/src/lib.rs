@@ -130,10 +130,10 @@ fn clear_leftovers(conn: &rusqlite::Connection) -> Result<(), StoreError> {
 fn private(data_dir: &Path, db: &Path) {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let tighten = |p: &Path, mode: u32| {
-        if let Ok(m) = std::fs::metadata(p) {
-            if m.permissions().mode() & 0o777 & !mode != 0 {
-                let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
-            }
+        if let Ok(m) = std::fs::metadata(p)
+            && m.permissions().mode() & 0o777 & !mode != 0
+        {
+            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
         }
     };
     tighten(data_dir, 0o700);

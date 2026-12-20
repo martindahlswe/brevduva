@@ -18,7 +18,7 @@ calendars and contacts are handled by a Rust core on SQLite, which runs inside t
 | `test/` | the Node tests (`pnpm test`) |
 | `testing/` | throwaway mail, calendar and contacts servers for the checks (`pnpm test:up`) |
 | `build/` | the app and tray icons the shell builds in |
-| `scripts/` | helpers, each described in its first lines: `version.mjs` (set and check the version), `notices.mjs` (third-party notices), `latest-json.mjs` (the updater's `latest.json`), `nix-source.mjs` (point Nix at a release), `check-core.sh`, `tray-icons.cjs` |
+| `scripts/` | helpers, each described in its first lines: `version.mjs` (set and check the version), `notices.mjs` (third-party notices), `latest-json.mjs` (the updater's `latest.json`), `nix-source.mjs` (point Nix at a release), `check-core.sh`, `tray-icons.mjs` (the tray icons, drawn in a Chrome or Edge already on the computer) |
 | `docs/` | [the documentation](docs/README.md) |
 | `nix/`, `flake.nix` | the Nix package |
 

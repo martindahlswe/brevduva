@@ -1,9 +1,14 @@
 import { fmtMediumDate, fmtShortDate, fmtTime } from "./format.ts";
 import { N_, fmtNumber, lang, serverText, t } from "./i18n.ts";
 import { ownPath } from "./folderDrag.ts";
+/**
+ * Sent with every request the page makes to the app: in the desktop app, a request that changes something and isn't JSON
+ * (an upload, a POST with no body) is taken only with it, since a page that isn't the app's can't add it.
+ */
+export const APP_HEADER = "x-brevduva-app";
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  // Only declare JSON when there is a body: Fastify rejects an empty body with a JSON content-type.
-  const headers = init?.body != null ? { "content-type": "application/json" } : undefined;
+  // Only declare JSON when there is a body: an empty body with a JSON content-type is refused.
+  const headers: Record<string, string> = init?.body != null ? { "content-type": "application/json", [APP_HEADER]: "1" } : { [APP_HEADER]: "1" };
   const r = await fetch(`/api${path}`, { ...init, headers });
   if (!r.ok) {
     const body = await r.json().catch(() => ({}));
@@ -179,6 +184,7 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
   const xhr = new XMLHttpRequest();
   const promise = new Promise<UploadedFile>((resolve, reject) => {
     xhr.open("POST", "/api/uploads");
+    xhr.setRequestHeader(APP_HEADER, "1");
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
     xhr.onload = () => {
       try {

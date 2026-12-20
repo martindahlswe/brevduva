@@ -104,7 +104,7 @@ fn cstr_latin1(b: &[u8]) -> String {
 }
 
 fn cstr_utf16(b: &[u8]) -> String {
-    let units: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16_lossy(&units).trim_end_matches('\0').to_string()
 }
 

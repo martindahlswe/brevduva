@@ -1007,12 +1007,11 @@ fn clean(text: &str) -> String {
     if let Some(i) = out.find(" (0.") {
         out.truncate(i);
     }
-    if out.starts_with('[') {
-        if let Some(i) = out.find("] ") {
-            if out[1..i].chars().all(|c| c.is_ascii_digit() || " -:".contains(c)) {
-                out = out[i + 2..].to_string();
-            }
-        }
+    if out.starts_with('[')
+        && let Some(i) = out.find("] ")
+        && out[1..i].chars().all(|c| c.is_ascii_digit() || " -:".contains(c))
+    {
+        out = out[i + 2..].to_string();
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect()
 }

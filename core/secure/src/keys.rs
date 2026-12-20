@@ -313,7 +313,7 @@ pub fn key_from_pem(block: &str, label: &str, body: &[u8], password: Option<&str
         let (alg, iv_hex) = info.trim().split_once(',').ok_or(KeyError::Unreadable)?;
         // by bytes, not by slicing the text: a letter outside ASCII would put a slice boundary inside it (a panic)
         let iv: Vec<u8> =
-            iv_hex.as_bytes().chunks_exact(2).filter_map(|p| std::str::from_utf8(p).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
+            iv_hex.as_bytes().as_chunks::<2>().0.iter().filter_map(|p| std::str::from_utf8(p).ok().and_then(|h| u8::from_str_radix(h, 16).ok())).collect();
         let (cipher, len) = match alg {
             "AES-128-CBC" => ("aes128", 16),
             "AES-192-CBC" => ("aes192", 24),

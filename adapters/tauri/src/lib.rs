@@ -19,6 +19,10 @@ use tower::ServiceExt;
 /// `http://brevduva-app.localhost/` ([`origin`]).
 pub const SCHEME: &str = "brevduva-app";
 
+/// The header the app's own page and shell send with every request that changes something. A form can't set a header,
+/// and another page can't send one here without asking first (a CORS preflight, which the scheme doesn't grant).
+pub const APP_HEADER: &str = "x-brevduva-app";
+
 /// The page's origin on this system.
 pub fn origin() -> String {
     if cfg!(windows) { format!("http://{SCHEME}.localhost") } else { format!("{SCHEME}://localhost") }
@@ -51,7 +55,7 @@ impl Adapter {
             // streamed, so it can't be answered whole: the window reads it through forward_events
             return plain(StatusCode::NOT_FOUND, "The events come over the app's channel");
         }
-        if from_elsewhere(&parts.method, &parts.headers) {
+        if from_elsewhere(&parts.method, &parts.headers) || !from_the_app(&parts.method, &parts.headers) {
             // as the routes refuse a request without the app's token (brevduva-http)
             let mut r = http::Response::new(br#"{"error":"This request did not come from the app","code":"desktop"}"#.to_vec());
             *r.status_mut() = StatusCode::FORBIDDEN;
@@ -73,7 +77,7 @@ impl Adapter {
 
     /// A route's JSON, asked for by the app itself (the tray's unread count, the notifications): what the page would get.
     pub async fn json(&self, method: Method, path: &str) -> Option<serde_json::Value> {
-        let req = http::Request::builder().method(method).uri(path).body(Vec::new()).ok()?;
+        let req = http::Request::builder().method(method).uri(path).header(APP_HEADER, "1").body(Vec::new()).ok()?;
         let res = self.answer(req).await;
         if !res.status().is_success() {
             return None;
@@ -115,6 +119,21 @@ fn from_elsewhere(method: &Method, headers: &http::HeaderMap) -> bool {
         return false;
     }
     headers.get_all(header::ORIGIN).iter().any(|o| o.as_bytes() != origin().as_bytes())
+}
+
+/// A request that changes something is the app's own when it is JSON (which another page can't send without asking first)
+/// or carries [`APP_HEADER`]. This matters where the Origin is missing: WebKit on macOS sends none to a custom scheme, so
+/// without it a form (an upload is multipart/form-data) or a POST with no body could come from a page that isn't the app's.
+fn from_the_app(method: &Method, headers: &http::HeaderMap) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return true;
+    }
+    let json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|t| t.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"));
+    json || headers.contains_key(APP_HEADER)
 }
 
 fn plain(status: StatusCode, text: &str) -> http::Response<Vec<u8>> {
@@ -188,5 +207,49 @@ mod tests {
         core.publish(brevduva_core::Event::Outbox { account_id: "1".into() });
         let got = rx.recv().await.unwrap();
         assert!(got.contains("\"outbox\""), "{got}");
+    }
+
+    /// With no Origin (as WebKit on macOS sends), a request that isn't JSON changes something only with the app's
+    /// header: a form's upload, or a POST with no body, from a page that isn't the app's is refused.
+    #[tokio::test]
+    async fn without_an_origin_only_json_or_the_apps_header_changes_anything() {
+        let d = tempfile::tempdir().unwrap();
+        let core = Core::open(&d.path().join("data"), [7; 32]).await.unwrap();
+        let a = Adapter::new(core, None);
+        let upload = |with_header: bool| {
+            let body = b"--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--XX--\r\n";
+            let mut b = http::Request::builder().method("POST").uri(format!("{}/api/uploads", origin())).header("content-type", "multipart/form-data; boundary=XX");
+            if with_header {
+                b = b.header(APP_HEADER, "1");
+            }
+            b.body(body.to_vec()).unwrap()
+        };
+        let r = a.answer(upload(false)).await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{}", String::from_utf8_lossy(r.body()));
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(r.body()).unwrap()["error"], "This request did not come from the app");
+        let r = a.answer(upload(true)).await;
+        assert_eq!(r.status(), StatusCode::CREATED, "{}", String::from_utf8_lossy(r.body()));
+        let made: serde_json::Value = serde_json::from_slice(r.body()).unwrap();
+        assert_eq!(made["filename"], "a.txt");
+        // a form's other kinds, and a POST with no body
+        for ct in [Some("application/x-www-form-urlencoded"), Some("text/plain"), None] {
+            let mut b = http::Request::builder().method("POST").uri(format!("{}/api/desktop/notifications", origin()));
+            if let Some(ct) = ct {
+                b = b.header("content-type", ct);
+            }
+            assert_eq!(a.answer(b.body(Vec::new()).unwrap()).await.status(), StatusCode::FORBIDDEN, "{ct:?}");
+        }
+        // the shell's own requests carry the header
+        assert!(a.json(Method::POST, "/api/desktop/notifications").await.is_some());
+        // JSON needs no header; reading needs none either
+        let json = http::Request::builder()
+            .method("PATCH")
+            .uri(format!("{}/api/prefs", origin()))
+            .header("content-type", "application/json; charset=utf-8")
+            .body(br#"{"notifyNewMail":false}"#.to_vec())
+            .unwrap();
+        assert!(a.answer(json).await.status().is_success());
+        let get = http::Request::builder().uri(format!("{}/api/health", origin())).body(Vec::new()).unwrap();
+        assert_eq!(a.answer(get).await.status(), StatusCode::OK);
     }
 }

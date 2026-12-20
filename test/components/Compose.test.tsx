@@ -129,16 +129,18 @@ test("a forward keeps its files: listed with their size, sent by reference, and 
 
 /** Uploads go through XMLHttpRequest (for their progress): this one is answered by the test, never by a network. */
 function fakeUploads() {
-  const pending: { done: (r: object) => void; fail: () => void; name: string }[] = [];
+  const pending: { done: (r: object) => void; fail: () => void; name: string; headers: Record<string, string> }[] = [];
   class FakeXhr {
     upload = { onprogress: null as null | ((e: object) => void) };
+    headers: Record<string, string> = {};
+    setRequestHeader(k: string, v: string) { this.headers[k.toLowerCase()] = v; }
     status = 0; responseText = "";
     onload: null | (() => void) = null; onerror: null | (() => void) = null; onabort: null | (() => void) = null;
     open() {}
     abort() { this.onabort?.(); }
     send(fd: FormData) {
       const file = fd.get("file") as File;
-      pending.push({ name: file.name, done: (r) => { this.status = 200; this.responseText = JSON.stringify(r); this.onload?.(); }, fail: () => this.onerror?.() });
+      pending.push({ name: file.name, headers: this.headers, done: (r) => { this.status = 200; this.responseText = JSON.stringify(r); this.onload?.(); }, fail: () => this.onerror?.() });
     }
   }
   const real = globalThis.XMLHttpRequest;
@@ -154,6 +156,7 @@ test("a file added is uploaded first; Send waits for it, then sends it", async (
     fireEvent.change(picker, { target: { files: [new File(["x".repeat(3000)], "photo.jpg", { type: "image/jpeg" })] } });
     await waitFor(() => assert.equal(up.pending.length, 1));
     assert.equal(up.pending[0]!.name, "photo.jpg");
+    assert.equal(up.pending[0]!.headers["x-brevduva-app"], "1", "the app's header, which the desktop app wants on uploads");
     assert.ok(sendButton().disabled, "not while uploading");
     assert.equal(sendButton().textContent, "Uploading…");
     await act(async () => up.pending[0]!.done({ id: "up7", filename: "photo.jpg", contentType: "image/jpeg", size: 3000 }));

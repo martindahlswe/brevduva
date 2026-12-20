@@ -23,6 +23,7 @@ const lines = [...out.matchAll(/\[test main\] (.*)/g)].map((m) => m[1]);
 const file = join(downloads, "scheme-check.bin");
 const expected = Buffer.from(new Uint8Array(2 * 1024 * 1024).map((_, i) => (i * 7) % 251));
 const checks = [
+  ["an upload without the app's header refused", lines.includes("without the app's header 403")],
   ["uploaded", lines.some((l) => l.startsWith("uploaded 201 with an id") || l.startsWith("uploaded 200 with an id"))],
   ["fetched back the same", lines.includes("fetched back the same")],
   ["downloaded to the folder", existsSync(file)],

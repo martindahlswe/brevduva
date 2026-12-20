@@ -671,10 +671,9 @@ impl Core {
             return self.undo_queued(&account, moved, dest).await;
         }
         let entry = self.changes.undo.lock().unwrap_or_else(|p| p.into_inner()).remove(token);
-        let Some((account, entries, at)) = entry.filter(|(_, _, at)| at.elapsed() < UNDO_FOR) else {
+        let Some((account, entries, _)) = entry.filter(|(_, _, at)| at.elapsed() < UNDO_FOR) else {
             return Err(Error::Refused(Refusal::Gone, "This can no longer be undone".into()));
         };
-        let _ = at;
         let (imap, _) = self.account_servers(&account).await?;
         let mut s = self.imap_session(&imap).await.map_err(crate::sync::refused)?;
         let mut restored = 0;
@@ -1797,5 +1796,17 @@ mod offline {
         // back in the Inbox under a new UID
         assert_eq!(k.imap.uids("INBOX"), [1, 3, 4, 5]);
         assert!(k.core.remember_queued_undo("a", vec![], archive).is_none());
+    }
+
+    /// An Undo that is unknown or older than UNDO_FOR is refused as gone, and an expired one is forgotten.
+    #[tokio::test]
+    async fn an_old_or_unknown_undo_is_gone() {
+        let k = four().await;
+        let gone = |r: Result<Value, Error>| matches!(r, Err(Error::Refused(Refusal::Gone, _)));
+        assert!(gone(k.core.undo("no-such-token").await));
+        let long_ago = Instant::now().checked_sub(UNDO_FOR + Duration::from_secs(1)).unwrap();
+        k.core.changes.undo.lock().unwrap().insert("old".into(), ("a".into(), Vec::new(), long_ago));
+        assert!(gone(k.core.undo("old").await));
+        assert!(k.core.changes.undo.lock().unwrap().is_empty());
     }
 }

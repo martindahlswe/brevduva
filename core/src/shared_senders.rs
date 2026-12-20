@@ -354,13 +354,15 @@ impl Core {
             .await
             .map_err(|_| Fallback::Failed)?;
         let Some((selectable, mut rights, shared, acl)) = known else { return Err(Fallback::Missing) };
-        if selectable && shared && acl {
-            if let Ok(mut s) = AclSession::open(imap).await {
-                if let Ok(Some(now)) = s.my_rights(path).await {
-                    rights = Some(now);
-                }
-                s.logout().await;
+        if selectable
+            && shared
+            && acl
+            && let Ok(mut s) = AclSession::open(imap).await
+        {
+            if let Ok(Some(now)) = s.my_rights(path).await {
+                rights = Some(now);
             }
+            s.logout().await;
         }
         may_save_in(Some((selectable, rights.as_deref())))
     }
