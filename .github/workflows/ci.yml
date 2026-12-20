@@ -87,8 +87,16 @@ jobs:
       # (the license audit, 2026-12-13); stage.mjs writes the notices themselves into each package
       - name: Licenses of what ships
         run: for t in aarch64-apple-darwin x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do node scripts/notices.mjs --check --target "$t"; done
-      - name: Dependency audit (high and above)
-        run: pnpm audit --audit-level high
+      # (the dependency audits are audit.yml's: weekly and on lockfile changes, so a new advisory doesn't fail an
+      # unrelated pull request)
+      # the core rule needs only Cargo's dependency list, not a build: it fails here in a minute instead of after the
+      # package jobs' build
+      - name: Rust
+        run: |
+          # the version rust-toolchain.toml names (rustup reads it in the repository)
+          rustup toolchain install --no-self-update
+      - name: The core has no HTTP, Tauri or UI dependencies
+        run: bash scripts/check-core.sh
 
   package:
     name: Package and start (${{ matrix.os }})
@@ -187,9 +195,12 @@ jobs:
       # the same ci-profile build as the packages: only the crates' test programs are compiled here
       - name: The tests of every crate in the workspace
         run: cargo test --profile ci --workspace
-      - name: The core has no HTTP, Tauri or UI dependencies
+      # clippy's findings, as annotations; not blocking yet (one finding left, in quick.rs: fix it with the rustfmt pass
+      # after 1.6.2, then make this blocking: drop continue-on-error and add -- -D warnings)
+      - name: Clippy (report only)
         if: runner.os == 'Linux'
-        run: bash scripts/check-core.sh
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --profile ci --message-format short
       - name: Keep the packages (unsigned) for trying out the change
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -73,3 +73,33 @@ test("pnpm's cache is GitHub's runners' only (a kept runner keeps its store)", (
 test("a warm-up runs to the end (a newer merge waits, it doesn't cancel it)", () => {
   assert.match(warm, /\nconcurrency:\n {2}group: warm-cache\n {2}cancel-in-progress: false\n/);
 });
+
+/** A workflow's jobs by id: each job's text up to the next. */
+function jobs(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of text.split(/\n(?=  [a-z0-9-]+:\n)/).slice(1)) out[part.match(/^  ([a-z0-9-]+):/)?.[1] ?? ""] = part;
+  return out;
+}
+
+test("the core rule runs in the quick checks job, before any build", () => {
+  const j = jobs(ci);
+  assert.match(j.checks ?? "", /bash scripts\/check-core\.sh/);
+  assert.match(j.checks ?? "", /rustup toolchain install --no-self-update/);
+  assert.doesNotMatch(j.package ?? "", /check-core\.sh/);
+});
+
+test("clippy reports without blocking (until its findings are fixed)", () => {
+  const step = (jobs(ci).package ?? "").split(/\n(?=\s+- (?:name|uses|run):)/).find((s) => s.includes("cargo clippy")) ?? "";
+  assert.match(step, /continue-on-error: true/);
+});
+
+test("the dependency audits are audit.yml's: weekly and on lockfile changes, not in every pull request's CI", () => {
+  const audit = read("audit.yml");
+  for (const [name, text] of [["ci.yml", ci], ["release.yml", release], ["warm-cache.yml", warm]] as const) {
+    assert.doesNotMatch(text, /pnpm audit|cargo audit/, name);
+  }
+  assert.match(audit, /pnpm audit --audit-level high/);
+  assert.match(audit, /cargo install cargo-audit --version [\d.]+ --locked/);
+  assert.match(audit, /\n {2}schedule:\n {4}- cron:/);
+  for (const lock of ["pnpm-lock.yaml", "Cargo.lock"]) assert.ok((audit.match(new RegExp(lock.replace(".", "\\."), "g")) ?? []).length >= 2, lock);
+});

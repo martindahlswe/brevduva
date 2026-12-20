@@ -56,6 +56,11 @@ On GitHub's runners (pull requests) CI starts from the Rust build `warm-cache.ym
 runners kept between jobs keep their own build folder and use no cache. `scripts/test/workflows.test.ts` checks that the two
 workflows still build the same things under the same cache keys.
 
+The quick checks job also runs `scripts/check-core.sh` (the core has no HTTP, Tauri or UI dependencies), so that rule
+fails within a minute. Clippy runs in the Linux package job and reports without failing it, until its findings are
+fixed. Known security problems in the npm packages and Rust crates are checked by `audit.yml`: weekly, and when
+`pnpm-lock.yaml` or `Cargo.lock` changes.
+
 ## Node tests
 
 `pnpm test` runs three folders with Node's own test runner (`node --test`, TypeScript by stripping types):
