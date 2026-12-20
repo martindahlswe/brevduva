@@ -1,7 +1,7 @@
 /**
  * The calendar's date maths and words (Calendar.tsx): days in local time (all-day events are plain dates), the clock in
  * another time zone, the range and heading of each view, an event's time and repeat in words, and where timed events sit
- * in a day's column. No DOM here, so the tests run it as it is (test/calendarDates.test.ts).
+ * in a day's column. No DOM here, so the tests run it as it is (ui/test/calendarDates.test.ts).
  */
 import { fmtDayRange, fmtLongDay, fmtMonth, fmtShortDate, fmtTime, fmtTimeRange } from "./format.ts";
 import { describeRule } from "./repeat.ts";

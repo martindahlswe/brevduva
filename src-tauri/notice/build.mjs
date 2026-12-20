@@ -1,5 +1,5 @@
 // The update notice for the window (notice.ts, drawing with view.ts): into src-tauri/src/notice.js, which
-// main.rs includes, so building the shell needs no Node. Kept in git; test/notice-js.test.ts checks it is up to date.
+// main.rs includes, so building the shell needs no Node. Kept in git; src-tauri/notice/test/notice-js.test.ts checks it is up to date.
 //   node src-tauri/notice/build.mjs
 import { build } from "esbuild";
 import { dirname, join } from "node:path";

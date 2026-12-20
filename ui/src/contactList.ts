@@ -1,7 +1,7 @@
 /**
  * The pure parts of Contacts (Contacts.tsx): the cards and groups as the list shows them, searching and sorting names in
  * the language's order, the letter headings, the words for a field's type and a birthday, and the card the editor saves.
- * No React, no page, so the tests run it as it is (test/contactList.test.ts).
+ * No React, no page, so the tests run it as it is (ui/test/contactList.test.ts).
  */
 import { fmtLongDate } from "./format.ts";
 import { N_, fmtNumber, intlLocale, lang, t, tn } from "./i18n.ts";

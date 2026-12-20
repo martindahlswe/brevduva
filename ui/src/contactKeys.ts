@@ -5,7 +5,7 @@
  * not shown, so they do nothing; an arrow lets go of the choice and moves on from the open contact, as an arrow does in
  * Finder and Mail (one item selected again). In the Duplicates view, or while chosen contacts are being merged, the list's
  * contacts are behind the merge panel, so neither does anything there.
- * Pure, tested in test/contactKeys.test.ts.
+ * Pure, tested in ui/test/contactKeys.test.ts.
  */
 export interface ContactKeyState {
   /** more than one contact chosen */

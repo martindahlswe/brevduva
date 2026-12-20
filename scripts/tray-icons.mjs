@@ -1,4 +1,4 @@
-// Makes the menu bar and tray icons in build/tray/ from build/trayTemplate.svg and build/icon.svg (src-tauri/src/tray.rs
+// Makes the menu bar and tray icons in assets/tray/ from assets/trayTemplate.svg and assets/icon.svg (src-tauri/src/tray.rs
 // builds them into the app). Run when either SVG changes, and commit the result:
 //   node scripts/tray-icons.mjs [--out <folder>]
 // It draws them on a canvas in a Chrome, Chromium or Edge already on this computer (headless, through the DevTools
@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const build = join(dirname(fileURLToPath(import.meta.url)), "..", "build");
+const build = join(dirname(fileURLToPath(import.meta.url)), "..", "assets");
 const COUNTS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "9+"];
 
 /** Every picture to make: its file name, the SVG it starts from (or none), its size in pixels, its count (or none). */

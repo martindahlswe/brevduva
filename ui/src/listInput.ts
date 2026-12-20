@@ -1,5 +1,5 @@
 /**
- * The message list's clicks and keys that are not commands (mailActs.ts, MailView.tsx). Pure, tested in test/listInput.test.ts.
+ * The message list's clicks and keys that are not commands (mailActs.ts, MailView.tsx). Pure, tested in ui/test/listInput.test.ts.
  */
 
 /** Enter on a button, a link or a field is that control's own (a Screener's Yes, Load more): it does not also open a message. */

@@ -1,13 +1,13 @@
 // Brevduva 0.11's own updater, from the Electron app (src/update.ts until 1.6). The Tauri app doesn't run it
 // (src-tauri/src/updater.rs does the job): it is kept for state.ts and for checking that a 0.11 install still updates
-// (src-tauri/checks/updates/old-updater.ts, test/update.test.ts). The comment below describes it as it was.
+// (src-tauri/checks/updates/old-updater.ts, src-tauri/notice/test/update.test.ts). The comment below describes it as it was.
 // Updates from the latest published GitHub release. Electron's own updater (Squirrel) needs a code-signed app on macOS,
 // which Brevduva is not yet, so this is a small one of its own:
 //   1. ask GitHub for the latest release (published ones only: drafts and pre-releases are skipped);
 //   2. when it is newer, download this system's package and check its SHA-256 against the digest GitHub reports for it;
 //   3. install it when the app quits: on macOS the app bundle is swapped for the new one, on Windows the installer runs
 //      silently, a Linux AppImage replaces itself. A .deb (or any install the app cannot write to) only offers the download.
-// Nothing here uses Electron, so it can be tested on its own (test/update.test.ts); src/main.ts wires it to the app.
+// Nothing here uses Electron, so it can be tested on its own (src-tauri/notice/test/update.test.ts); src/main.ts wires it to the app.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, chmodSync, constants, createWriteStream, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";

@@ -1,7 +1,7 @@
 /**
  * The pages of Settings (Settings.tsx) and what its menu says about them: the preference pages and an account's tabs with
  * their blurbs, which section a page is in, the Nextcloud entry's line under it, and the examples of the date styles. No
- * React, no page, so the tests run it as it is (test/settingsPages.test.ts).
+ * React, no page, so the tests run it as it is (ui/test/settingsPages.test.ts).
  */
 import type { NcState } from "./nc.ts";
 import { N_, intlLocale, t } from "./i18n.ts";

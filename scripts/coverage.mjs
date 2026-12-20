@@ -58,7 +58,7 @@ const perFile = [];
 {
   for (const [file, lines] of merged) {
     const rel = relative(root, file);
-    if (rel.startsWith("..") || rel.includes("node_modules") || rel.startsWith("test/") || rel.includes("/tests/")) continue;
+    if (rel.startsWith("..") || rel.includes("node_modules") || rel.split("/").includes("test") || rel.includes("/tests/")) continue;
     // test-only files: live tests, and the fake servers and kits other crates' tests use (test-support feature)
     if (/^(live_|fake_)|^(scripted|testkit)\.rs$/.test(basename(rel)) || !existsSync(file)) continue;
     const area = areas.find(([p]) => rel.startsWith(p))?.[1];

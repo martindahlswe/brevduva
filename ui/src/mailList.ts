@@ -1,7 +1,7 @@
 /**
  * The pure parts of the message list (MailView.tsx): the request for a page, lists kept for coming back to them, merging
  * a fresh first page into what is shown, date headings, selecting rows, and what a bulk action does to a row and says
- * when it is done. No React, no page, so the tests run it as it is (test/mailList.test.ts).
+ * when it is done. No React, no page, so the tests run it as it is (ui/test/mailList.test.ts).
  */
 import { folderName, folderPath, type BulkAction, type FilterKey, type Folder, type ListPage, type MessageItem, type SearchState, type SortKey } from "./api.ts";
 import { smartScope } from "./extras.ts";

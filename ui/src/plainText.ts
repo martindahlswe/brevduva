@@ -5,7 +5,7 @@
  * and the signature follows a "-- " line (the usual separator, which mail programs recognise). Switching to rich text
  * turns those back into a quote and a signature block.
  *
- * Everything here but htmlToPlainText is plain string work, so it is tested without a browser (test/composer.test.ts).
+ * Everything here but htmlToPlainText is plain string work, so it is tested without a browser (ui/test/composer.test.ts).
  */
 
 import { N_, t as tr } from "./i18n.ts";

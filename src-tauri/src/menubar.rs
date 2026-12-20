@@ -258,7 +258,7 @@ pub fn view(state: Option<&State>, now: i64, clock: &dyn Fn(i64) -> String, tota
     }
 }
 
-/// The name of the count image for `n` unread (build/tray/tray-<name>.png), or None for none.
+/// The name of the count image for `n` unread (assets/tray/tray-<name>.png), or None for none.
 pub fn count_name(n: u64) -> Option<String> {
     match n {
         0 => None,
