@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-20
+
 ### Security
 
 - Libraries for zip files, server lookups, the database and encryption (OpenPGP and S/MIME) are updated to versions
@@ -1353,7 +1355,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.3
 [1.6.2]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.2
 [1.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.1
 [1.6.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.0
