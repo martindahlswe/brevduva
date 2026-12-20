@@ -582,7 +582,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.11.1",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-core"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.22.1",
@@ -656,7 +656,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-dav"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-http"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-llm"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "llama-cpp-2",
  "thiserror 2.0.21",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-mail"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-nextcloud"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "base64 0.22.1",
  "brevduva-dav",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-secure"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-sieve"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "base64 0.22.1",
  "brevduva-mail",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-store"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "aes-gcm 0.11.1",
  "base64 0.22.1",
@@ -804,7 +804,7 @@ dependencies = [
 
 [[package]]
 name = "brevduva-tauri-adapter"
-version = "1.6.0"
+version = "1.6.1"
 dependencies = [
  "axum",
  "brevduva-core",

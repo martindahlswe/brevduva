@@ -6,6 +6,8 @@ All notable changes to Brevduva are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-20
+
 ### Removed
 
 - The option to follow your Nextcloud's theme, which never worked in Brevduva, is gone. The colour themes under
@@ -30,11 +32,20 @@ All notable changes to Brevduva are documented here. The format follows
 - **Damaged certificates and key files no longer crash Brevduva.** A signed message carrying a certificate with an
   empty extension, or an imported key file with an unusual letter in its header, made the app quit; an RSA key with an
   empty number showed a nonsense size when imported. Such input is now refused or described plainly.
+- **The window keeps its size on Windows and Linux.** It grew a little at every start, because the size was saved
+  with the title bar and frame but restored without them.
+- **The main window comes back after it's closed** while a message you're writing or Settings is still open. The
+  tray's Open, a notification, a mailto: link and the New Message shortcut did nothing until Brevduva was restarted.
+- **"Brevduva x is available" shows once per version** in copies that can't update themselves (Nix, or an app run
+  from Downloads or a disk image), instead of every six hours even after "Later".
+- If the computer's certificate store can't be read, the certificates Brevduva trusts stay as they were, instead of
+  being emptied until the next good read.
 
 ### Security
 
 - An old copy of the Nextcloud app password, left behind in the database when 1.5.0 moved to several Nextclouds, is
   now deleted when Brevduva starts.
+- Tighter checks on requests inside the app's windows, and on signed and authenticated mail.
 
 ## [1.6.0] - 2026-12-19
 
@@ -1305,7 +1316,8 @@ The first release as Brevduva, a project of its own.
   you about the new version and opens its release page.
 - A new icon: a carrier pigeon with a letter.
 
-[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/martindahlswe/brevduva/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.1
 [1.6.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.6.0
 [1.5.1]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.1
 [1.5.0]: https://github.com/martindahlswe/brevduva/releases/tag/v1.5.0
